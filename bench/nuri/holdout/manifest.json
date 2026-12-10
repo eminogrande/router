@@ -1,0 +1,14 @@
+{
+  "count": 300,
+  "difficulty_counts": {
+    "high": 100,
+    "low": 100,
+    "medium": 100
+  },
+  "file": "prompts.jsonl",
+  "frozen": true,
+  "license": "Apache-2.0",
+  "provenance": "synthetic-nuri-v1",
+  "schema_version": "nuri-holdout-manifest-v1",
+  "sha256": "f831ec563a2a873b2c35c066eca4f0764809d22f91ec8d7355b617b668c452a9"
+}
