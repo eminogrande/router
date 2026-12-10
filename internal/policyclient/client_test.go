@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -726,6 +727,31 @@ func TestClientReportsAttemptBudgetWhenEveryAttemptStalls(t *testing.T) {
 	assert.Equal(t, defaultRouteAttempts, attempts)
 }
 
+func TestClientShortBudgetUsesOneImmediateAttempt(t *testing.T) {
+	var attempts atomic.Int64
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		attempts.Add(1)
+		select {
+		case <-request.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	started := time.Now()
+	_, err := New(server.URL, server.Client(), 50*time.Millisecond, WithAttemptTimeout(time.Second)).Decide(
+		context.Background(),
+		policy.Query{Candidates: []policy.Candidate{{RosterID: "model-a"}}},
+	)
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, int64(1), attempts.Load())
+	assert.Less(t, time.Since(started), 250*time.Millisecond)
+}
+
 func TestClientAttemptBudgetNeverOutlivesDecisionBudget(t *testing.T) {
 	attempts := 0
 	release := make(chan struct{})
@@ -751,6 +777,8 @@ func TestClientAttemptBudgetNeverOutlivesDecisionBudget(t *testing.T) {
 func TestDeriveAttemptTimeoutLeavesRoomForRetries(t *testing.T) {
 	assert.Equal(t, 1800*time.Millisecond, DeriveAttemptTimeout(DefaultTimeout))
 	assert.Equal(t, 1800*time.Millisecond, DeriveAttemptTimeout(0))
+	assert.Equal(t, 50*time.Millisecond, DeriveAttemptTimeout(50*time.Millisecond))
+	assert.Equal(t, 100*time.Millisecond, DeriveAttemptTimeout(100*time.Millisecond))
 	// Budgets too small to split still get one usable attempt.
 	assert.Equal(t, 300*time.Millisecond, DeriveAttemptTimeout(300*time.Millisecond))
 	assert.Equal(t, minAttemptTimeout, DeriveAttemptTimeout(700*time.Millisecond))

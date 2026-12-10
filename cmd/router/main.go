@@ -36,6 +36,7 @@ import (
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/observability/apm"
 	"weave-os/router/internal/observability/otel"
+	"weave-os/router/internal/paymentedge"
 	"weave-os/router/internal/policyclient"
 	"weave-os/router/internal/policyregistry"
 	"weave-os/router/internal/postgres"
@@ -1042,6 +1043,17 @@ func main() {
 		observability.Middleware(),
 		observability.AccessLog(),
 	)
+	if strings.EqualFold(config.GetOr("ROUTER_PAYMENT_EDGE_ENABLED", "false"), "true") {
+		payTo := strings.TrimSpace(config.GetOr("ROUTER_X402_PAY_TO", ""))
+		if payTo == "" {
+			panic("ROUTER_X402_PAY_TO is required when ROUTER_PAYMENT_EDGE_ENABLED=true")
+		}
+		engine.Use(paymentedge.Middleware(paymentedge.Config{
+			Enabled: true, X402PayTo: payTo,
+			X402Amount:  config.GetOr("ROUTER_X402_AMOUNT", paymentedge.DefaultX402Amount),
+			L402Enabled: strings.EqualFold(config.GetOr("ROUTER_L402_ENABLED", "true"), "true"),
+		}))
+	}
 
 	analyticsSvc := analytics.NewService(repo.Analytics, time.Now)
 	defaultStrategy, defaultStrategyErr := defaultStrategyFromEnv()

@@ -28,10 +28,14 @@ func (t SessionTurn) Route(ctx context.Context, res *TurnRoute) (TurnRoute, erro
 	if holdToolResult {
 		res.AuthoritativePerTurn = false
 	}
-	if served, ok := t.unscorableSticky(ctx, res); ok {
-		return served, nil
+	stage1 := EvaluateStage1(req, pin, t.PinFound)
+	bypassPin := !res.AuthoritativePerTurn && stage1.Escalation.Escalate
+	if !bypassPin {
+		if served, ok := t.unscorableSticky(ctx, res); ok {
+			return served, nil
+		}
 	}
-	turn := continuity.Turn{IsToolResult: res.TurnType == turntype.ToolResult, Escalated: req.Escalation != nil, AuthoritativePerTurn: res.AuthoritativePerTurn}
+	turn := continuity.Turn{IsToolResult: res.TurnType == turntype.ToolResult, Escalated: req.Escalation != nil || bypassPin, AuthoritativePerTurn: res.AuthoritativePerTurn}
 	continuityCfg := continuity.Config{PlannerEnabled: t.Settings.PlannerEnabled, ScoreToolResultTurns: t.Settings.ScoreToolResultTurns, HoldToolResult: holdToolResult, Planner: t.Settings.ContinuityPlanner}
 	if continuity.ToolResultSticky(req.Session, turn, continuityCfg) {
 		return t.reusePin(ctx, res, "postgres_tool_result_sc"), nil

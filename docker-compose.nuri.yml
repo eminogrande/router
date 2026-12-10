@@ -1,0 +1,145 @@
+# Local Nuri open-model router stack. Development only; do not expose directly.
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: router
+      POSTGRES_PASSWORD: router
+      POSTGRES_DB: router
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U router -d router"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - nuri_postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+
+  pubsub-emulator:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    entrypoint: ["/entrypoint.sh"]
+    ports:
+      - "8085:8085"
+    environment:
+      PUBSUB_PROJECT_ID: router-local
+      PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate
+    volumes:
+      - ./db/pubsub/entrypoint.sh:/entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8085 >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: migrate/migrate:v4.17.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./db/migrations:/migrations
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://router:router@postgres:5432/router?sslmode=disable&search_path=router"
+      - "up"
+    restart: "no"
+
+  nuri-embedder:
+    build:
+      context: ./sidecars/nuri-embedder
+    environment:
+      PORT: "8091"
+      NURI_EMBEDDER_MODE: "${NURI_EMBEDDER_MODE:-onnx}"
+      NURI_EMBED_DIM: "${NURI_EMBED_DIM:-512}"
+    expose:
+      - "8091"
+    volumes:
+      - nuri_embedder_models:/models
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8091/readyz >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  nuri-scorer:
+    build:
+      context: ./sidecars/nuri-scorer
+    depends_on:
+      nuri-embedder:
+        condition: service_healthy
+    environment:
+      PORT: "8090"
+      NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
+      NURI_EMBED_TIMEOUT_MS: "${NURI_EMBED_TIMEOUT_MS:-35}"
+    expose:
+      - "8090"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8090/readyz >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  server:
+    image: router-server-nuri
+    build:
+      context: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      pubsub-emulator:
+        condition: service_healthy
+      nuri-scorer:
+        condition: service_healthy
+    env_file:
+      - path: .env.development
+        required: false
+      - path: .env.local
+        required: false
+    environment:
+      DATABASE_URL: postgres://router:router@postgres:5432/router?sslmode=disable
+      PORT: "8080"
+      PUBSUB_EMULATOR_HOST: pubsub-emulator:8085
+      PUBSUB_PROJECT_ID: router-local
+      PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate
+      PUBSUB_SUBSCRIPTION_ROUTER_INVALIDATION: router-installation-invalidate
+      ROUTER_HTTP_CAPTURE_LISTEN_HOST: "0.0.0.0"
+      ROUTER_DEFAULT_STRATEGY: nuri
+      ROUTER_POLICY_SIDECARS: '{"nuri":"http://nuri-scorer:8090"}'
+      ROUTER_POLICY_SIDECAR_AUTH: '{"nuri":"none"}'
+      ROUTER_POLICY_SIDECAR_TIMEOUT_MS: "${ROUTER_POLICY_SIDECAR_TIMEOUT_MS:-50}"
+      ROUTER_POLICY_DEADLINE_FALLBACK: "true"
+      ROUTER_POLICY_DEADLINE_DEFAULT_MODEL: minimax/minimax-m4
+      ROUTER_DEFAULT_BASELINE_MODEL: minimax/minimax-m4
+      ROUTER_SESSION_PIN_ENABLED: "true"
+      ROUTER_PAYMENT_EDGE_ENABLED: "${ROUTER_PAYMENT_EDGE_ENABLED:-true}"
+      ROUTER_X402_PAY_TO: "${ROUTER_X402_PAY_TO:-0xd353663587c3eFbeF566cbA5527D755D624E0205}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  seed:
+    image: router-seed-nuri
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: seed-runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://router:router@postgres:5432/router?sslmode=disable
+    profiles:
+      - tools
+    restart: "no"
+
+volumes:
+  nuri_postgres_data:
+  nuri_embedder_models:

@@ -467,6 +467,12 @@ var Models = withConcentrateBindings(append([]Model{
 			Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.015 / 0.150}},
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.10}},
 	}},
+	{ID: "minimax/minimax-m4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_000_000, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "minimax/minimax-m4",
+			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100}},
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M4",
+			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100, CacheReadMultiplier: 0.05 / 0.800}},
+	}},
 	{ID: "minimax/minimax-m3", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 512_000, AgenticUse: AgenticLow, Providers: []ProviderBinding{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/minimax-m3",
 			Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheReadMultiplier: 0.20}},
@@ -493,6 +499,10 @@ var Models = withConcentrateBindings(append([]Model{
 	{ID: "z-ai/glm-5.3", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/glm-5p3",
 			Price: Pricing{InputUSDPer1M: 1.400, OutputUSDPer1M: 4.400, CacheReadMultiplier: 0.26 / 1.400}},
+	}},
+	{ID: "z-ai/glm-5.4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "z-ai/glm-5.4",
+			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.200}},
 	}},
 	{ID: "z-ai/glm-5.3-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 1_048_576, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "zai-org/GLM-5.3-Flash",
@@ -532,4 +542,15 @@ var Models = withConcentrateBindings(append([]Model{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/qwen3p8-max",
 			Price: Pricing{InputUSDPer1M: 2.000, OutputUSDPer1M: 6.000, CacheReadMultiplier: 0.125}},
 	}},
-}, append(append(openAIGPT6Models, googleGemini4Models...), forceOnlyModels...)...))
+}, append(append(openAIGPT6Models, googleGemini4Models...), activeForceOnlyModels()...)...))
+
+func activeForceOnlyModels() []Model {
+	kept := forceOnlyModels[:0]
+	for _, model := range forceOnlyModels {
+		if model.ID != "minimax/minimax-m4" {
+			kept = append(kept, model)
+		}
+	}
+	forceOnlyModels = kept
+	return kept
+}
