@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir \
     "fastapi>=0.115,<1" \
     "uvicorn>=0.32,<1" \
     "xgboost==3.4.1" \
+    "scikit-learn>=1.5,<2" \
     "numpy>=1.26,<3" \
     "httpx>=0.27,<1" \
     "PyYAML>=6,<7"
