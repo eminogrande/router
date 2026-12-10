@@ -2,6 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     HF_HUB_DISABLE_TELEMETRY=1 \
+    HF_HOME=/models/.hf-cache \
+    HOME=/models \
     TOKENIZERS_PARALLELISM=false \
     NURI_EMBEDDER_MODEL_DIR=/models \
     NURI_EMBEDDER_MODE=onnx \
