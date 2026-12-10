@@ -1,0 +1,53 @@
+name: Sync fork with upstream
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-fork-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Sync main with upstream
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/weave-os/router.git
+          git fetch --no-tags upstream main
+
+          # This workflow is the only fork-only file. Preserve it across the
+          # reset, otherwise syncing main to upstream would delete the job
+          # that performs the sync.
+          workflow=.github/workflows/sync-upstream.yml
+          cp "$workflow" /tmp/sync-upstream.yml
+
+          git checkout main
+          git reset --hard upstream/main
+
+          mkdir -p .github/workflows
+          cp /tmp/sync-upstream.yml "$workflow"
+          git add "$workflow"
+
+          if git diff --cached --quiet; then
+            echo "main already matches upstream; nothing to push"
+            exit 0
+          fi
+
+          git commit -m "chore: sync main with upstream"
+          git push origin main
