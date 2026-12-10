@@ -1,0 +1,4 @@
+# Model weights belong on the /models volume, never in git.
+*.onnx
+*.onnx_data
+/models/
