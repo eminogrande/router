@@ -25,7 +25,7 @@ class LoadedArtifact:
     model_sha256: str
     policy_sha256: str
     manifest: dict[str, Any]
-    model: xgb.XGBRegressor
+    model: xgb.Booster
 
 
 def _file_sha256(path: Path) -> str:
@@ -66,10 +66,9 @@ def load_artifact(root: str | Path | None = None, version: str | None = None) ->
     observed_sha256 = _file_sha256(model_path)
     if observed_sha256 != expected_sha256:
         raise ValueError("artifact model SHA-256 mismatch")
-    model = xgb.XGBRegressor()
+    model = xgb.Booster({"nthread": 1})
     model.load_model(model_path)
-    model.n_jobs = 1
-    if model.n_features_in_ != len(FEATURE_NAMES):
+    if model.num_features() != len(FEATURE_NAMES):
         raise ValueError("artifact model feature count mismatch")
     return LoadedArtifact(
         artifact_id=artifact_id,

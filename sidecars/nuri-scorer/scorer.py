@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 
 import httpx
 import numpy as np
+import xgboost as xgb
 
 from artifacts import LoadedArtifact
 from capability_table import DEFAULT_MODEL, ModelCapability, default_capability_table
@@ -72,7 +73,10 @@ class XGBoostScorer:
         ).reshape(1, -1)
         if features.shape[1] != len(FEATURE_NAMES):
             raise ValueError("difficulty feature count mismatch")
-        prediction = float(self.artifact.model.predict(features)[0])
+        if hasattr(self.artifact.model, "inplace_predict"):
+            prediction = float(self.artifact.model.inplace_predict(features)[0])
+        else:
+            prediction = float(self.artifact.model.predict(features)[0])
         if not math.isfinite(prediction):
             raise ValueError("difficulty regressor returned a non-finite value")
         return min(1.0, max(0.0, prediction))
