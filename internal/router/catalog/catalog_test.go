@@ -120,6 +120,62 @@ func TestCodexSubscriptionCoverageComesFromCatalog(t *testing.T) {
 	assert.False(t, CodexSubscriptionCoversModel("gpt-6-luna-2026-10-01"))
 }
 
+func TestCatalog_NuriOpenModels(t *testing.T) {
+	tests := []struct {
+		id            string
+		contextWindow int
+		bindings      map[string]struct {
+			upstream string
+			input    float64
+			output   float64
+		}
+	}{
+		{id: "minimax/minimax-m4", contextWindow: 1_000_000, bindings: map[string]struct {
+			upstream string
+			input    float64
+			output   float64
+		}{
+			providers.ProviderOpenRouter: {upstream: "minimax/minimax-m4", input: 0.80, output: 3.10},
+			providers.ProviderMiniMax:    {upstream: "MiniMax-M4", input: 0.80, output: 3.10},
+		}},
+		{id: "z-ai/glm-5.4", contextWindow: 1_048_576, bindings: map[string]struct {
+			upstream string
+			input    float64
+			output   float64
+		}{
+			providers.ProviderOpenRouter: {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.id, func(t *testing.T) {
+			model, ok := ByID(test.id)
+			require.True(t, ok)
+			assert.Equal(t, SourceOpenSource, model.Source)
+			assert.Equal(t, TierHigh, model.Tier)
+			assert.False(t, model.ForceModelOnly)
+			assert.Equal(t, test.contextWindow, model.ContextWindow)
+			require.Len(t, model.Providers, len(test.bindings))
+			for _, binding := range model.Providers {
+				want, ok := test.bindings[binding.Provider]
+				require.True(t, ok, "unexpected provider %s", binding.Provider)
+				assert.Equal(t, want.upstream, binding.UpstreamID)
+				assert.InDelta(t, want.input, binding.Price.InputUSDPer1M, 1e-9)
+				assert.InDelta(t, want.output, binding.Price.OutputUSDPer1M, 1e-9)
+			}
+		})
+	}
+
+	kimi, ok := ByID("moonshotai/kimi-k3.1")
+	require.True(t, ok)
+	for _, binding := range kimi.Providers {
+		if binding.Provider == providers.ProviderOpenRouter {
+			assert.Equal(t, "moonshotai/kimi-k3.1-pro", binding.UpstreamID)
+			return
+		}
+	}
+	t.Fatal("Kimi k3.1 has no OpenRouter binding")
+}
+
 func TestPriceFor_UnknownProviderForKnownModel(t *testing.T) {
 	_, ok := PriceFor(providers.ProviderOpenAI, "claude-opus-4-7")
 	assert.False(t, ok)

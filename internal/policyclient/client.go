@@ -45,6 +45,9 @@ func DeriveAttemptTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	if timeout <= 100*time.Millisecond {
+		return timeout
+	}
 	attemptTimeout := time.Duration(float64(timeout) * defaultAttemptFraction)
 	if attemptTimeout < sidecarInferenceFloor && timeout >= sidecarInferenceFloor+minAttemptTimeout {
 		attemptTimeout = sidecarInferenceFloor
@@ -129,6 +132,9 @@ func New(baseURL string, client *http.Client, timeout time.Duration, opts ...Opt
 	}
 	for _, opt := range opts {
 		opt(sidecar)
+	}
+	if sidecar.timeout <= 100*time.Millisecond {
+		sidecar.attemptTimeout = sidecar.timeout
 	}
 	return sidecar
 }
@@ -971,7 +977,11 @@ func pointerTo[T any](value T) *T {
 
 func (c *Client) doPolicyRequest(ctx context.Context, path string, body []byte) (int, []byte, error) {
 	var lastErr, lastStatusErr error
-	for attempt := 1; attempt <= defaultRouteAttempts; attempt++ {
+	attempts := defaultRouteAttempts
+	if c.timeout <= 100*time.Millisecond {
+		attempts = 1
+	}
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return 0, nil, exhaustedPolicyErr(lastStatusErr, lastErr, err)
 		}
@@ -984,7 +994,7 @@ func (c *Client) doPolicyRequest(ctx context.Context, path string, body []byte) 
 		if errors.As(attemptErr, &statusErr) {
 			lastStatusErr = attemptErr
 		}
-		if attempt == defaultRouteAttempts {
+		if attempt == attempts {
 			break
 		}
 		timer := time.NewTimer(time.Duration(attempt) * routeRetryBackoff)
