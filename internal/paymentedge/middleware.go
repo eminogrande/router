@@ -58,7 +58,7 @@ func Middleware(cfg Config) gin.HandlerFunc {
 		}
 
 		c.Request.Header.Del(PaymentRailHeader)
-		if hasRouterBearer(c.GetHeader("Authorization")) {
+		if hasRouterAuth(c) {
 			c.Next()
 			return
 		}
@@ -86,9 +86,20 @@ func protectedPath(path string) bool {
 	}
 }
 
-func hasRouterBearer(header string) bool {
-	scheme, credential := authorizationParts(header)
-	if !strings.EqualFold(scheme, "Bearer") || credential == "" || strings.ContainsAny(credential, " \t\r\n") {
+func hasRouterAuth(c *gin.Context) bool {
+	if hasRouterBearer(c.GetHeader("Authorization")) {
+		return true
+	}
+	for _, header := range []string{"X-Weave-Router-Key", "x-api-key"} {
+		if isRouterCredential(strings.TrimSpace(c.GetHeader(header))) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRouterCredential(credential string) bool {
+	if credential == "" || strings.ContainsAny(credential, " \t\r\n") {
 		return false
 	}
 	for _, prefix := range []string{"rk_", "nuri_sk_"} {
@@ -97,6 +108,11 @@ func hasRouterBearer(header string) bool {
 		}
 	}
 	return false
+}
+
+func hasRouterBearer(header string) bool {
+	scheme, credential := authorizationParts(header)
+	return strings.EqualFold(scheme, "Bearer") && isRouterCredential(credential)
 }
 
 func paymentsFromRequest(req *http.Request) []Payment {

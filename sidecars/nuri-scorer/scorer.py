@@ -210,6 +210,16 @@ def score_candidates(
         ]
         if preferred_candidates:
             normalized = preferred_candidates
+    elif not forced_model:
+        # Restrict automatic routing to our configured open-model pool whenever
+        # at least one pool model is present in Go's candidate list.
+        pool_candidates = [
+            candidate
+            for candidate in normalized
+            if any(name in table for name in _candidate_names(candidate))
+        ]
+        if pool_candidates:
+            normalized = pool_candidates
     difficulty = min(1.0, max(0.0, float(difficulty)))
     try:
         bias = float(quality_price_bias)
