@@ -1,0 +1,48 @@
+# Offline Nuri training
+
+All learning is offline. The serving endpoints never retain outcomes or update a model.
+
+## Dataset
+
+Extract the MIT-licensed `NPULH/LLMRouterBench` `bench-release.tar.gz`, then run:
+
+```sh
+python training/build_dataset.py /path/to/bench-release \
+  --embedder-url http://nuri-embedder:8091/embed --output /tmp/nuri/train.jsonl
+```
+
+The reader handles raw JSON and BaselineRecord-style JSONL, nested ArenaHard prompts, arbitrary source-file index offsets, and disjoint model pools. Null scores are skipped. Prompts join on `(dataset_id, split, normalised_record_index)` and difficulty is `1 - mean(available model scores)`. Source files must cover the same prompt sequence for index-offset normalisation. Without `--embedder-url`, the output contains labels but no embeddings; add 512d embeddings before training.
+
+Synthetic wiring checks need no dataset or credentials:
+
+```sh
+python training/build_dataset.py --bootstrap --output /tmp/nuri/bootstrap.jsonl
+python training/train_xgboost.py --dataset /tmp/nuri/bootstrap.jsonl \
+  --output-root /tmp/nuri/artifacts --version v0.2.0
+```
+
+To rebuild the committed bootstrap artifact into an empty directory:
+
+```sh
+python training/train_xgboost.py --bootstrap --output-root /tmp/nuri/artifacts --version v0.1.0
+```
+
+Training uses 512 embedding values followed by the fixed Stage 1 numeric feature order. Ten percent embedding dropout by default teaches the feature-only fallback. Artifact writes are atomic and existing versions are rejected. The bootstrap model is deliberately small and makes no benchmark-quality claim.
+
+## Evaluation and promotion
+
+```sh
+python training/evaluate.py --dataset /tmp/nuri/holdout.jsonl \
+  --artifact-root /tmp/nuri/artifacts --version v0.2.0
+python training/promote.py --candidate-metrics candidate.json \
+  --current-metrics current.json --default-metrics default.json \
+  --source-root /tmp/nuri/artifacts --destination-root artifacts --version v0.2.0
+```
+
+Promotion requires strictly higher 300-prompt `holdout_accuracy` than both the current Nuri policy and Weave's default cluster scorer, plus `p95_route_ms < 50`. Metrics files are reviewed offline evaluation outputs; promotion copies and re-verifies the immutable artifact.
+
+## Live-pool calibration and judging
+
+`calibrate_live_pool.py --holdout holdout.jsonl --output pool.json` estimates capabilities and successful-difficulty centres from `model_scores` for MiniMax-M4, GLM-5.4, and Kimi-K3.1. Prices stay explicit in the table. Review the generated JSON before deploying it through `NURI_CAPABILITY_TABLE`.
+
+`judge_label.py --input judged.jsonl --output labelled.jsonl` accepts exactly three scores per row in `judge_scores` and writes their median. Judge calls and credential handling remain outside this repository; this script only combines already-produced offline judgments.
