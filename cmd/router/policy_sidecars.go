@@ -136,11 +136,15 @@ func buildConfiguredPolicySidecars(
 		if err != nil {
 			return nil, err
 		}
+		providerPolicy := policy.ManagedProviderPolicy()
+		if strings.EqualFold(strings.TrimSpace(config.GetOr("ROUTER_DEPLOYMENT_MODE", "")), "selfhosted") {
+			providerPolicy = policy.ProviderPolicy{}
+		}
 		resolver := policy.NewResolver(
 			deployed,
 			availableProviders,
 			func(model catalog.Model) string { return model.ID },
-			policy.ManagedProviderPolicy(),
+			providerPolicy,
 		)
 		unavailable := fmt.Errorf("%s policy router unavailable: %w", strategy, router.ErrStrategyUnavailable)
 		adapter := policy.NewSidecarRouter(policy.SidecarRouterConfig{
