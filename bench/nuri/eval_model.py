@@ -85,7 +85,13 @@ def enabled_models(config: Mapping[str, Any]) -> list[str]:
     return [
         model
         for model, raw in models.items()
-        if isinstance(model, str) and isinstance(raw, Mapping) and raw.get("enabled") is not False
+        if isinstance(model, str)
+        and isinstance(raw, Mapping)
+        and raw.get("enabled") is not False
+        # Exception-only models serve stuck turns on a ChatGPT subscription,
+        # not routine eval sweeps: they need an enrolled login and an
+        # exception signal, so an ordinary sweep would only measure failures.
+        and raw.get("exception_only") is not True
     ]
 
 

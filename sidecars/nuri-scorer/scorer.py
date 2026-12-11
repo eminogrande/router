@@ -49,6 +49,47 @@ COLLAPSE_FAIR_SLOPE = 0.50
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
 
+# ChatGPT/Codex-subscription models are the exception path: they stay out of
+# the candidate pool until a turn reports enough consecutive failures. The
+# signal is a caller-supplied fact, not a probe, and fails closed.
+EXCEPTION_MIN_FAILURES_DEFAULT = 3
+
+
+def exception_min_failures() -> int:
+    try:
+        configured = int(
+            os.environ.get(
+                "NURI_EXCEPTION_MIN_FAILURES", str(EXCEPTION_MIN_FAILURES_DEFAULT)
+            )
+        )
+    except (TypeError, ValueError):
+        configured = EXCEPTION_MIN_FAILURES_DEFAULT
+    return max(1, configured)
+
+
+def _failure_count(value: Any) -> float:
+    """A caller-reported failure count, or -1 when absent or malformed."""
+    if isinstance(value, bool) or value is None:
+        return -1.0
+    try:
+        count = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return -1.0
+    if not math.isfinite(count) or count < 0:
+        return -1.0
+    return count
+
+
+def exception_signal(request: Mapping[str, Any]) -> bool:
+    """True when this turn is genuinely stuck. Fails closed."""
+    threshold = exception_min_failures()
+    if _failure_count(request.get("previous_attempts_failed")) >= threshold:
+        return True
+    payload = request.get("exception")
+    if not isinstance(payload, Mapping) or payload.get("stuck") is not True:
+        return False
+    return _failure_count(payload.get("consecutive_failures")) >= threshold
+
 
 def refusal_min_confidence() -> float:
     try:
@@ -240,6 +281,7 @@ def _candidate_capability(
             overall_win_rate=known.overall_win_rate,
             speed_score=known.speed_score,
             refusal_only=known.refusal_only,
+            exception_only=known.exception_only,
         ),
         canonical or identity,
     )
@@ -322,6 +364,7 @@ def score_candidates(
     route_share: Mapping[str, float] | None = None,
     route_count: int = 0,
     refusal_detected: bool = False,
+    exception_detected: bool = False,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
     table = table or default_capability_table()
@@ -344,6 +387,18 @@ def score_candidates(
         if not normalized:
             raise ValueError(
                 "no eligible candidates: refusal-only models need a refusal signal"
+            )
+    if not exception_detected:
+        # Codex subscription models are reserved for stuck turns: no signal,
+        # no seat, even when the model is forced or preferred.
+        normalized = [
+            candidate
+            for candidate in normalized
+            if not _candidate_capability(candidate, table)[0].exception_only
+        ]
+        if not normalized:
+            raise ValueError(
+                "no eligible candidates: exception-only models need an exception signal"
             )
     preferred = {model for model in (preferred_models or []) if model}
     if preferred:
@@ -647,6 +702,7 @@ class NuriScorer:
             route_share=routing["route_share"],
             route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
+            exception_detected=exception_signal(request),
         )
 
     def _fallback(

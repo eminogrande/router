@@ -29,6 +29,10 @@ class ModelCapability:
     # Abliterated / uncensored models serve refusal turns only. The scorer
     # excludes them from every request that carries no refusal signal.
     refusal_only: bool = False
+    # ChatGPT/Codex-subscription models are the escape hatch for genuinely
+    # stuck turns. The scorer excludes them unless the request carries an
+    # exception signal, so they never serve ordinary routed traffic.
+    exception_only: bool = False
 
 
 _DEFAULTS = (
@@ -117,6 +121,7 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             overall_win_rate=overall,
             speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
             refusal_only=_boolean(raw.get("refusal_only", False), f"{model}.refusal_only"),
+            exception_only=_boolean(raw.get("exception_only", False), f"{model}.exception_only"),
         )
         table[model] = entry
     if not table:
@@ -136,6 +141,7 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "difficulty_center": entry.difficulty_center,
             "speed_score": entry.speed_score,
             "refusal_only": entry.refusal_only,
+            "exception_only": entry.exception_only,
         }
         if entry.skills or entry.overall_win_rate is not None:
             payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}

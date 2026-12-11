@@ -26,6 +26,7 @@ ROUTER_POLICY_SIDECARS='{"nuri":"http://nuri-scorer:8090"}'
 | `NURI_ARTIFACT_ROOT` | `./artifacts` | Immutable artifact parent |
 | `NURI_ARTIFACT_VERSION` | `v0.1.0` | Boot-loaded version |
 | `NURI_CAPABILITY_TABLE` | built-in pool | Refreshable JSON or YAML table |
+| `NURI_EXCEPTION_MIN_FAILURES` | `3` | Consecutive failures that admit `exception_only` models to a stuck turn |
 
 The embedder accepts `{"text":"..."}` and returns `{"embedding":[...512 values...]}`. Embedder failure or timeout uses zeroed embeddings plus Stage 1 features. Regressor failure or deadline expiry uses the deterministic MiniMax-M4 fallback. If Go supplies candidates, every response selects only that set; a rule targeting an absent model degrades to the best eligible utility.
 
