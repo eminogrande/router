@@ -516,10 +516,6 @@ var Models = withConcentrateBindings(append([]Model{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/glm-5p3",
 			Price: Pricing{InputUSDPer1M: 1.400, OutputUSDPer1M: 4.400, CacheReadMultiplier: 0.26 / 1.400}},
 	}},
-	{ID: "z-ai/glm-5.4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
-		{Provider: providers.ProviderOpenRouter, UpstreamID: "z-ai/glm-5.4",
-			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.200}},
-	}},
 	{ID: "z-ai/glm-5.3-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 1_048_576, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "zai-org/GLM-5.3-Flash",
 			Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.500, CacheReadMultiplier: 0.20}},
@@ -558,7 +554,7 @@ var Models = withConcentrateBindings(append([]Model{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/qwen3p8-max",
 			Price: Pricing{InputUSDPer1M: 2.000, OutputUSDPer1M: 6.000, CacheReadMultiplier: 0.125}},
 	}},
-}, append(append(append(openAIGPT6Models, googleGemini4Models...), allModelsModels...), activeForceOnlyModels()...)...))
+}, append(append(append(append(openAIGPT6Models, googleGemini4Models...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...))
 
 func activeForceOnlyModels() []Model {
 	kept := forceOnlyModels[:0]

@@ -226,7 +226,7 @@ def test_high_difficulty_architecture_prefers_frontier_model() -> None:
         table=table,
         task_domain=classify_task_domain(request, features),
     )
-    assert decision.model in {"moonshotai/kimi-k3.1", "minimax/minimax-m4"}
+    assert decision.model in {"moonshotai/kimi-k3.1", "minimax/minimax-m4", "qwen/qwen4-max"}
 
 
 def test_rolling_share_dampens_dominant_model() -> None:

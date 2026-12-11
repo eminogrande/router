@@ -144,7 +144,16 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 			input    float64
 			output   float64
 		}{
-			providers.ProviderOpenRouter: {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
+			providers.ProviderOpenRouter:    {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
+			providers.ProviderOpenAIGateway: {upstream: "glm-5.4", input: 0.01, output: 0.01},
+		}},
+		{id: "qwen/qwen4-max", contextWindow: 1_000_000, bindings: map[string]struct {
+			upstream string
+			input    float64
+			output   float64
+		}{
+			providers.ProviderDeepInfra:     {upstream: "Qwen/Qwen4-Max", input: 1.413, output: 4.240},
+			providers.ProviderOpenAIGateway: {upstream: "qwen4-max", input: 0.01, output: 0.01},
 		}},
 	}
 	for _, test := range tests {
