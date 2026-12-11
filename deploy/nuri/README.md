@@ -1,6 +1,6 @@
 # Nuri production operator runbook
 
-Runs the open-model router, EmbeddingGemma 2, scorer v0.2.0, PostgreSQL and the Pub/Sub emulator on one 4 vCPU / 8 GB VPS. Only `127.0.0.1:8080` is exposed; put Caddy or nginx in front. The internal network permits outbound model downloads, provider calls and PayAI settlement, but PostgreSQL and sidecars have no host ports.
+Runs the open-model router, EmbeddingGemma 2, scorer v0.3.0, PostgreSQL and the Pub/Sub emulator on one 4 vCPU / 8 GB VPS. Only `127.0.0.1:8080` is exposed; put Caddy or nginx in front. The internal network permits outbound model downloads, provider calls and PayAI settlement, but PostgreSQL and sidecars have no host ports.
 
 Read [the four-pillar overview](../../README.nuri.md) and [architecture guide](../../docs/NURI-ARCHITECTURE.md) before deploying. This runbook is the operational source of truth; the calibration and latency numbers in the overview are small measurements, not production guarantees.
 

@@ -7,7 +7,7 @@ proxy, protocol translation, streaming, tools, BYOK dashboard and PostgreSQL cor
 | Pillar | What Nuri provides |
 | --- | --- |
 | **1. Open models only** | An automatic pool of MiniMax M4, Kimi K3.1 Pro, DeepSeek V4.1 Flash, Inkling 2 Small and Ergo 1.0, with optional GLM-5.4, HY4 and Qwen4. No closed model is required. |
-| **2. Self-trained auto router** | Apache-2.0 EmbeddingGemma 2 plus the locally trained XGBoost `v0.2.0` artifact, deterministic rules, Turn-1 session pinning, cost-aware selection and anti-collapse checks. |
+| **2. Self-trained auto router** | Apache-2.0 EmbeddingGemma 2 plus the locally trained XGBoost `v0.3.0` artifact, deterministic rules, Turn-1 session pinning, cost-aware selection and anti-collapse checks. |
 | **3. Your subscriptions and tokens** | Flat-rate MiniMax and Kimi capacity first, metered OpenRouter overflow second, configured through Weave's `/ui/` dashboard or environment variables. |
 | **4. x402 and MPP payments** | Base USDC x402 v2, Lightning L402/MPP and durable `nuri_sk_*` bearer tokens in the isolated `internal/paymentedge/` package. |
 
@@ -30,7 +30,7 @@ flowchart LR
     Stage1["Stage 1 rules<br/>tokens · tools · errors · turns"]
     Pin{"Turn-1<br/>session pin?"}
     Embed["nuri-embedder<br/>EmbeddingGemma 2 · 512d ONNX"]
-    Score["nuri-scorer v0.2.0<br/>XGBoost difficulty + skill/price map"]
+    Score["nuri-scorer v0.3.0<br/>XGBoost difficulty + skill/price map"]
     Config["config/nuri-models.yaml<br/>hot-reloadable open-model pool"]
 
     MiniMax["MiniMax M4<br/>M Plan"]
@@ -124,7 +124,7 @@ the benchmark dataset has its own MIT license.
 Weights download on first boot (about 330 MiB) and are not committed. The Hugging Face revision is pinned, with an
 optional SHA-256 check for the ONNX graph.
 
-### XGBoost `v0.2.0`, trained offline
+### XGBoost `v0.3.0`, trained offline
 
 The scorer combines the 512 embedding values with 11 deterministic Stage-1 features. XGBoost predicts
 **model-agnostic prompt difficulty**, defined as `1 − mean(available benchmark model scores)`. A separate live-pool
@@ -144,7 +144,7 @@ Training used **all 27,203 real prompts** from
 | Test MAE, embeddings + Stage 1 | **0.2054** |
 | Test RMSE, embeddings + Stage 1 | 0.2526 |
 
-The immutable artifact and its manifest live in `sidecars/nuri-scorer/artifacts/v0.2.0/`; the loader verifies the
+The immutable artifact and its manifest live in `sidecars/nuri-scorer/artifacts/v0.3.0/`; the loader verifies the
 model SHA-256. Difficulty transfer matters because the benchmark's 33 models do not include Nuri's live models.
 The older `v0.1.0` artifact is only a synthetic serving-path bootstrap and makes no quality claim.
 
@@ -269,7 +269,7 @@ credentials and ordinary router authentication before sending inference. Do not 
   evaluation or a 300-request result. Rerun it on your workload before making capacity or savings decisions.
 - The **21 ms** route observation is not a cold-cache or p95 guarantee. The embedder README publishes slower uncached
   CPU measurements; timeout fallbacks are part of the design.
-- `v0.2.0` predicts difficulty, not a per-model winner. New live models need measured skills and current prices.
+- `v0.3.0` predicts difficulty, not a per-model winner. New live models need measured skills and current prices.
 - Subscription prices and the ~$150 versus ~$350–430 comparison are approximate examples, not commitments.
 - Open-weight availability and provider terms can change. Keep optional models disabled until you validate them.
 

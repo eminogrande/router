@@ -46,7 +46,7 @@ flowchart LR
     Rules["Stage 1<br/>deterministic request facts"]
     Pin{"Reusable<br/>Turn-1 pin?"}
     Embed["nuri-embedder<br/>EmbeddingGemma 2 · quantized ONNX"]
-    Score["nuri-scorer v0.2.0<br/>XGBoost + live skill/price table"]
+    Score["nuri-scorer v0.3.0<br/>XGBoost + live skill/price table"]
     Pool["config/nuri-models.yaml<br/>enabled models · skills · prices"]
 
     MiniMax["MiniMax<br/>M4 · M Plan"]
@@ -221,7 +221,7 @@ The **~21 ms live-route observation** reported for Nuri is a point measurement f
 breakdown. The embedder README's uncached CPU benchmark is substantially slower at longer inputs. Treat cache hit rate, input length, CPU allocation and
 p95/p99 fallback rate as production metrics; do not quote 21 ms as a universal cold-start latency.
 
-## `nuri-scorer` `v0.2.0`
+## `nuri-scorer` `v0.3.0`
 
 ### Part 1: offline difficulty regression
 
