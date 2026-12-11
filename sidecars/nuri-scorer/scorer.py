@@ -1,4 +1,13 @@
-"""Part 1 difficulty inference and Part 2 live-pool utility mapping."""
+"""Part 1 difficulty inference and Part 2 live-pool utility mapping.
+
+Routing is learned and measured, never hand-tuned. A turn's difficulty comes
+from the trained XGBoost model; every candidate's quality and cost come from
+its measured profile in config/nuri-models.yaml (per-topic win rate, refusal
+rate, served-turn latency, price). The only tunable is the quality-vs-cost
+weight. Uncallable models are excluded by availability filtering, never by a
+routing rule; collapse_warning is reported but never scored; refusal-only
+models stay gated on the trained refusal-detector signal.
+"""
 
 from __future__ import annotations
 
@@ -18,36 +27,27 @@ import numpy as np
 import xgboost as xgb
 
 from artifacts import LoadedArtifact
-from capability_table import DEFAULT_MODEL, ModelCapability, default_capability_table
-from stage1 import (
-    EMBEDDING_DIM,
-    FEATURE_NAMES,
-    Stage1Features,
-    deterministic_rule,
-    extract_stage1,
-)
+from capability_table import ModelCapability, default_capability_table
+from stage1 import EMBEDDING_DIM, FEATURE_NAMES, Stage1Features, extract_stage1
 
-REASON_STAGE1 = "nuri_stage1_rule"
 REASON_STAGE2 = "nuri_stage2_xgb"
-REASON_FALLBACK = "nuri_fallback_minimax"
+REASON_FALLBACK = "nuri_fallback"
+MIN_DIFFICULTY_ARTIFACT_VERSION = (0, 3, 0)
 
-# Anti-collapse dampener. The soft penalty below only bends scores, so a model
-# whose utility leads by more than the penalty keeps winning and the pool
-# collapses onto it. Past this share a model yields to a healthy peer outright,
-# but only when the pool is wide enough that yielding cannot empty it.
-COLLAPSE_SHARE_CAP = 0.60
-COLLAPSE_CAP_MIN_POOL = 3
-COLLAPSE_MIN_ROUTES = 10
-# Wide pools also starve: a model can sit far above its fair share without ever
-# reaching the cap, and its peers then get no traffic at all. This slope charges
-# for the excess over an even split so the next healthy peer can win the turn.
-COLLAPSE_FAIR_SLOPE = 0.50
-
-# Abliterated / uncensored models are gated: they never compete unless the
-# request carries a refusal signal. On a refusal turn they get a small edge
-# proportional to their own measured quality, so the preference stays data-driven.
-REFUSAL_ONLY_QUALITY_EDGE = 0.05
+# The single documented routing weight. 0.5 prices a unit of measured quality
+# and a unit of relative cost equally, 1.0 is quality-only, 0.0 is cost-only.
+# The auto-improve loop tunes it from data; nothing else in this module is
+# tunable.
+QUALITY_COST_WEIGHT_ENV = "NURI_QUALITY_COST_WEIGHT"
+DEFAULT_QUALITY_COST_WEIGHT = 0.5
+# Only used when the trained model failed and the pool has no measured centre.
+NEUTRAL_DIFFICULTY = 0.5
+# Refusal-detector operating point for the refusal-only gate.
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
+# Reporting only: collapse_warning never changes a score.
+COLLAPSE_WARNING_SHARE = 0.80
+ROUTE_WINDOW = 200
+_TOKENS_PER_MILLION = 1_000_000
 
 
 def refusal_min_confidence() -> float:
@@ -141,29 +141,46 @@ class XGBoostScorer:
         return min(1.0, max(0.0, prediction))
 
 
-def policy_label(difficulty: float) -> str:
-    if difficulty < 0.34:
-        return "low"
-    if difficulty < 0.67:
-        return "medium"
-    return "high"
+def difficulty_bands(table: Mapping[str, ModelCapability]) -> tuple[float, float]:
+    """Terciles of the pool's measured difficulty centres.
+
+    Difficulty labels and effort bands are read from the same measured data the
+    score uses, so calibration moves them instead of leaving hard-coded cutoffs.
+    """
+    centers = sorted(
+        float(entry.difficulty_center)
+        for entry in table.values()
+        if entry.difficulty_center is not None
+    )
+    if not centers:
+        return 0.0, 1.0
+    return centers[len(centers) // 3], centers[(2 * len(centers)) // 3]
 
 
-def thinking_effort(difficulty: float, stage1: Stage1Features) -> str:
-    """Map predicted difficulty and Stage 1 signals to a thinking-effort level."""
-    if stage1.consecutive_tool_errors >= 2:
-        return EFFORT_HIGH
+def _bands_label(level: float, bands: tuple[float, float] | None) -> str:
+    low, high = bands if bands is not None else (0.0, 1.0)
+    if level < low:
+        return EFFORT_LOW
+    if level < high:
+        return EFFORT_MEDIUM
+    return EFFORT_HIGH
+
+
+def policy_label(difficulty: float, bands: tuple[float, float] | None = None) -> str:
+    return _bands_label(difficulty, bands)
+
+
+def thinking_effort(
+    difficulty: float, bands: tuple[float, float] | None = None
+) -> str:
+    """Map predicted difficulty onto the pool's measured effort bands."""
     try:
         level = float(difficulty)
     except (TypeError, ValueError, OverflowError):
         level = 0.0
     if not math.isfinite(level):
         level = 0.0
-    if level < 0.35:
-        return EFFORT_LOW
-    if level < 0.70:
-        return EFFORT_MEDIUM
-    return EFFORT_HIGH
+    return _bands_label(level, bands)
 
 
 def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
@@ -200,16 +217,9 @@ def _candidate_capability(
     )
     tier = str(raw_capabilities.get("tier") or (known.tier if known else "balanced"))
     if known is None:
-        lowered = tier.lower()
-        capability = (
-            0.85
-            if any(word in lowered for word in ("frontier", "hard", "maximum"))
-            else 0.76
-            if any(word in lowered for word in ("balanced", "coding", "medium"))
-            else 0.62
-        )
-        center = 0.85 if capability >= 0.85 else 0.55 if capability >= 0.76 else 0.20
-        known = ModelCapability(identity, provider, tier, capability, 0.80, 3.10, center)
+        # No measured profile yet: every measured field stays unknown and is
+        # filled from the candidate pool, never from a tier prior.
+        known = ModelCapability(model=identity, provider=provider, tier=tier)
 
     def price(*keys: str, default: float) -> float:
         for key in keys:
@@ -238,7 +248,8 @@ def _candidate_capability(
             difficulty_center=known.difficulty_center,
             skills=known.skills,
             overall_win_rate=known.overall_win_rate,
-            speed_score=known.speed_score,
+            latency_ms=known.latency_ms,
+            refusal_rate=known.refusal_rate,
             refusal_only=known.refusal_only,
         ),
         canonical or identity,
@@ -308,77 +319,155 @@ def classify_task_domain(request: Mapping[str, Any], stage1: Stage1Features) -> 
     return "general"
 
 
+def _pool_median(values: Sequence[float | None]) -> float | None:
+    """Median of the measurements present; None when nothing was measured."""
+    measured = sorted(value for value in values if value is not None)
+    if not measured:
+        return None
+    middle = len(measured) // 2
+    if len(measured) % 2:
+        return measured[middle]
+    return (measured[middle - 1] + measured[middle]) / 2.0
+
+
+def measured_win_rate(capability: ModelCapability, domain: str) -> float | None:
+    """Measured win rate for the turn's topic, else the measured overall rate."""
+    if domain in capability.skills:
+        return float(capability.skills[domain])
+    if capability.overall_win_rate is not None:
+        return float(capability.overall_win_rate)
+    if capability.capability is not None:
+        return float(capability.capability)
+    return None
+
+
+def _measured_latency(capability: ModelCapability) -> float | None:
+    if capability.latency_ms is None or capability.latency_ms <= 0.0:
+        return None
+    return float(capability.latency_ms)
+
+
+def _measured_refusal_rate(capability: ModelCapability) -> float | None:
+    if capability.refusal_rate is None:
+        return None
+    return min(1.0, max(0.0, float(capability.refusal_rate)))
+
+
+def quality_cost_weight(value: float | None = None) -> float:
+    """Resolve the single quality-vs-cost weight, clamped to [0, 1]."""
+    if value is None:
+        value = os.environ.get(QUALITY_COST_WEIGHT_ENV)
+    if value is None or value == "":
+        return DEFAULT_QUALITY_COST_WEIGHT
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_QUALITY_COST_WEIGHT
+    if not math.isfinite(parsed):
+        return DEFAULT_QUALITY_COST_WEIGHT
+    return min(1.0, max(0.0, parsed))
+
+
+def _expected_output_tokens(request: Mapping[str, Any] | None) -> int:
+    """Go's expected output size, else the previous turn's measured size."""
+    if not isinstance(request, Mapping):
+        return 0
+    knobs = request.get("routing_knobs")
+    knobs = knobs if isinstance(knobs, Mapping) else {}
+    expected = knobs.get("expected_output_tokens")
+    if isinstance(expected, int) and not isinstance(expected, bool) and expected >= 0:
+        return expected
+    prior = request.get("prior_output_tokens")
+    if isinstance(prior, int) and not isinstance(prior, bool) and prior > 0:
+        return prior
+    return 0
+
+
+def _candidate_cost(
+    candidate: Mapping[str, Any],
+    capability: ModelCapability,
+    stage1: Stage1Features,
+    request: Mapping[str, Any] | None,
+) -> float:
+    """Measured price of the turn: Go's effective estimate, or price x tokens."""
+    effective = candidate.get("effective_estimated_cost_usd")
+    if (
+        isinstance(effective, (int, float))
+        and not isinstance(effective, bool)
+        and math.isfinite(float(effective))
+    ):
+        return max(0.0, float(effective))
+    output_tokens = _expected_output_tokens(request)
+    return (
+        stage1.estimated_input_tokens * capability.input_usd
+        + output_tokens * capability.output_usd
+    ) / _TOKENS_PER_MILLION
+
+
 def score_candidates(
     difficulty: float,
     stage1: Stage1Features,
     candidates: Sequence[Mapping[str, Any]],
-    quality_price_bias: float = 0.5,
+    quality_price_bias: float | None = None,
     *,
     table: Mapping[str, ModelCapability] | None = None,
     reason: str = REASON_STAGE2,
     forced_model: str | None = None,
     preferred_models: Sequence[str] | None = None,
     task_domain: str | None = None,
-    route_share: Mapping[str, float] | None = None,
-    route_count: int = 0,
     refusal_detected: bool = False,
+    request: Mapping[str, Any] | None = None,
 ) -> ScoreDecision:
-    """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
-    table = table or default_capability_table()
-    normalized = normalize_candidates(candidates, table=table)
-    normalized = [
-        candidate
-        for candidate in normalized
-        if _candidate_capability(candidate, table)[0].overall_win_rate != 0.0
+    """Rank candidates by trained difficulty x measured profile.
+
+    Quality is measured topic win rate x (1 - measured refusal rate) x
+    difficulty fit against the measured centre x measured relative speed.
+    Cost is the measured turn price relative to the cheapest candidate.  The
+    only weight is ``quality_price_bias`` (the quality-vs-cost weight); there
+    is no near-tie band, provider pin, speed bonus or collapse penalty.
+    """
+    table = default_capability_table() if table is None else table
+    resolved = [
+        (candidate, *_candidate_capability(candidate, table))
+        for candidate in normalize_candidates(candidates, table=table)
     ]
-    if not normalized:
+    resolved = [item for item in resolved if item[1].overall_win_rate != 0.0]
+    if not resolved:
         raise ValueError("no eligible candidates after dropping zero-win models")
     if not refusal_detected:
         # Abliterated models must never win ordinary traffic, even when forced
-        # or preferred: an explicit refusal signal is the only way in.
-        normalized = [
-            candidate
-            for candidate in normalized
-            if not _candidate_capability(candidate, table)[0].refusal_only
-        ]
-        if not normalized:
+        # or preferred: the trained refusal-detector signal is the only way in.
+        resolved = [item for item in resolved if not item[1].refusal_only]
+        if not resolved:
             raise ValueError(
                 "no eligible candidates: refusal-only models need a refusal signal"
             )
     preferred = {model for model in (preferred_models or []) if model}
     if preferred:
-        preferred_candidates = [
-            candidate
-            for candidate in normalized
-            if preferred.intersection(_candidate_names(candidate))
+        restricted = [
+            item for item in resolved if preferred.intersection(_candidate_names(item[0]))
         ]
-        if preferred_candidates:
-            normalized = preferred_candidates
+        if restricted:
+            resolved = restricted
     elif not forced_model:
-        # Restrict automatic routing to our configured open-model pool whenever
-        # at least one pool model is present in Go's candidate list.
-        pool_candidates = [
-            candidate
-            for candidate in normalized
-            if _canonical_name(_candidate_names(candidate), table)
+        # Restrict automatic routing to the configured pool whenever at least
+        # one pool model is present in Go's candidate list. Membership comes
+        # from config/nuri-models.yaml; the provider binding is not pinned.
+        pool = [item for item in resolved if item[2]]
+        if pool:
+            resolved = pool
+    if forced_model:
+        forced = [
+            item
+            for item in resolved
+            if forced_model in _candidate_names(item[0]) or forced_model == item[2]
         ]
-        if pool_candidates:
-            # Prefer the exact provider configured in nuri-models.yaml (e.g. CodeFast
-            # subscription or MiniMax M Plan) over pay-per-token OpenRouter fallbacks.
-            preferred_provider_candidates = []
-            for candidate in pool_candidates:
-                canonical = _canonical_name(_candidate_names(candidate), table)
-                want_provider = table[canonical].provider if canonical else ""
-                if not want_provider or str(candidate.get("provider") or "") == want_provider:
-                    preferred_provider_candidates.append(candidate)
-            normalized = preferred_provider_candidates or pool_candidates
+        if not forced:
+            raise ValueError("forced model is not an eligible candidate")
+        resolved = forced
+
     difficulty = min(1.0, max(0.0, float(difficulty)))
-    try:
-        bias = float(quality_price_bias)
-    except (TypeError, ValueError, OverflowError):
-        bias = 0.5
-    bias = min(1.0, max(0.0, bias)) if math.isfinite(bias) else 0.5
-    quality_weight = 0.65 + 0.30 * bias
+    weight = quality_cost_weight(quality_price_bias)
     domain = (
         task_domain
         if task_domain in {"coding", "reasoning", "tools", "general"}
@@ -386,120 +475,78 @@ def score_candidates(
         if stage1.has_tools or stage1.tool_call_count or stage1.consecutive_tool_errors
         else "general"
     )
+    bands = difficulty_bands(table)
+
+    normalized = [item[0] for item in resolved]
+    capabilities = [item[1] for item in resolved]
+    canonicals = [item[2] for item in resolved]
+    identities = [capability.model for capability in capabilities]
+    win_rates = [measured_win_rate(capability, domain) for capability in capabilities]
+    refusal_rates = [_measured_refusal_rate(capability) for capability in capabilities]
+    latencies = [_measured_latency(capability) for capability in capabilities]
+    centers = [
+        float(capability.difficulty_center)
+        if capability.difficulty_center is not None
+        else None
+        for capability in capabilities
+    ]
+    costs = [
+        _candidate_cost(candidate, capability, stage1, request)
+        for candidate, capability in zip(normalized, capabilities)
+    ]
+    pool_win_rate = _pool_median(win_rates)
+    pool_refusal_rate = _pool_median(refusal_rates)
+    pool_latency = _pool_median(latencies)
+    pool_center = _pool_median(centers)
+    fastest = min((value for value in latencies if value is not None), default=None)
+    cheapest = min(costs)
+
     scores: dict[str, float] = {}
-    ranking_quality: list[float] = []
-    over_cap: list[bool] = []
-    pool_wide = len(normalized) >= COLLAPSE_CAP_MIN_POOL
-    fair_share = 1.0 / len(normalized) if pool_wide else 0.0
     utilities: list[
         tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
     ] = []
-    hard_turn = difficulty >= 0.70 or stage1.consecutive_tool_errors >= 2
-    for index, candidate in enumerate(normalized):
-        capability, canonical = _candidate_capability(candidate, table)
-        identity = capability.model
-        fit = max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
-        skill = capability.skills.get(domain)
-        learned_quality = skill if skill is not None else capability.capability
-        if hard_turn:
-            # On hard turns, a high center marks frontier suitability; closeness
-            # would incorrectly favor mid-tier models at the high-band boundary.
-            quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
-        elif difficulty < 0.45:
-            # Straightforward turns value throughput over frontier headroom.
-            quality = 0.35 * learned_quality + 0.65 * capability.speed_score
-        else:
-            quality = 0.55 * learned_quality + 0.45 * fit
-        if refusal_detected and capability.refusal_only:
-            quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
-        estimated_output_tokens = 512
-        estimated_cost = (
-            stage1.estimated_input_tokens * capability.input_usd
-            + estimated_output_tokens * capability.output_usd
-        ) / 1_000_000
-        cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
-        speed_bonus = (
-            (1.0 - difficulty) * 0.12 * capability.speed_score
-            if not hard_turn
-            else 0.0
+    for index, (candidate, capability) in enumerate(zip(normalized, capabilities)):
+        win_rate = win_rates[index]
+        if win_rate is None:
+            win_rate = pool_win_rate if pool_win_rate is not None else 1.0
+        refusal_rate = refusal_rates[index]
+        if refusal_rate is None:
+            refusal_rate = pool_refusal_rate if pool_refusal_rate is not None else 0.0
+        latency = latencies[index] if latencies[index] is not None else pool_latency
+        relative_speed = fastest / latency if fastest is not None and latency else 1.0
+        center = centers[index] if centers[index] is not None else pool_center
+        fit = 1.0 if center is None else max(0.0, 1.0 - abs(difficulty - center))
+        quality = (
+            min(1.0, max(0.0, win_rate))
+            * (1.0 - refusal_rate)
+            * fit
+            * relative_speed
         )
-        try:
-            share = float(
-                (route_share or {}).get(
-                    canonical, (route_share or {}).get(identity, 0.0)
-                )
-            )
-        except (TypeError, ValueError, OverflowError):
-            share = 0.0
-        share = min(1.0, max(0.0, share)) if math.isfinite(share) else 0.0
-        collapse_penalty = (
-            0.08 * max(0.0, share - 0.65) if route_count >= COLLAPSE_MIN_ROUTES else 0.0
-        )
-        if route_count >= COLLAPSE_MIN_ROUTES and pool_wide:
-            collapse_penalty += COLLAPSE_FAIR_SLOPE * max(0.0, share - fair_share)
-        over_cap.append(
-            route_count >= COLLAPSE_MIN_ROUTES
-            and pool_wide
-            and share > COLLAPSE_SHARE_CAP
-        )
-        utility = min(
-            1.0,
-            max(
-                0.0,
-                quality_weight * quality
-                - (1.0 - quality_weight) * cost
-                + speed_bonus
-                - collapse_penalty,
-            ),
-        )
-        scores[identity] = utility
-        ranking_quality.append(quality + speed_bonus - collapse_penalty)
+        estimated_cost = costs[index]
+        relative_cost = 1.0 - cheapest / estimated_cost if estimated_cost > 0.0 else 0.0
+        raw_utility = weight * quality - (1.0 - weight) * relative_cost
+        utility = min(1.0, max(0.0, raw_utility))
+        scores[identities[index]] = utility
         utilities.append(
-            (utility, quality, estimated_cost, index, candidate, capability, canonical)
+            (
+                raw_utility,
+                quality,
+                estimated_cost,
+                index,
+                candidate,
+                capability,
+                canonicals[index],
+            )
         )
 
-    # An over-cap model stays scored for observability but must yield selection.
-    selectable = utilities
-    if any(over_cap):
-        under_cap = [item for item in utilities if not over_cap[item[3]]]
-        if under_cap:
-            selectable = under_cap
-
-    chosen = None
-    if stage1.consecutive_tool_errors >= 2 and any(
-        item[5].skills.get("coding") is not None or item[5].skills.get("tools") is not None
-        for item in selectable
-    ):
-        chosen = max(
-            selectable,
-            key=lambda item: (
-                max(item[5].skills.get("coding", 0.0), item[5].skills.get("tools", 0.0)),
-                item[1],
-                -item[2],
-                -item[3],
-            ),
-        )
-    elif forced_model:
-        forced = [
-            item
-            for item in utilities
-            if forced_model in _candidate_names(item[4]) or forced_model == item[6]
-        ]
-        if forced:
-            chosen = forced[0]
-    if chosen is None:
-        top_rank = max(ranking_quality[item[3]] for item in selectable)
-        near_ties = [
-            item
-            for item in selectable
-            if ranking_quality[item[3]] >= top_rank - 0.02 - 1e-12
-        ]
-        chosen = min(
-            near_ties,
-            key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
-        )
-
-    utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
+    # Ranking keeps the signed utility so cost-only selection can separate a
+    # cheap candidate from an expensive one instead of tying both at zero.
+    chosen = max(
+        utilities,
+        key=lambda item: (item[0], item[1], -item[2], -item[3]),
+    )
+    _, quality, estimated_cost, _, candidate, capability, canonical = chosen
+    utility = scores[capability.model]
     return ScoreDecision(
         model=canonical,
         selected_roster_id=capability.model,
@@ -507,25 +554,26 @@ def score_candidates(
         difficulty=difficulty,
         score=utility,
         candidate_scores=scores,
-        policy_label=policy_label(difficulty),
+        policy_label=policy_label(difficulty, bands),
         reason=reason,
         selected_arm_id=str(candidate.get("arm_id") or ""),
         domain=domain,
         quality_score=quality,
         estimated_cost_usd=estimated_cost,
-        effort=thinking_effort(difficulty, stage1),
+        effort=thinking_effort(difficulty, bands),
     )
 
 
-def _quality_price_bias(request: Mapping[str, Any]) -> float:
+def _quality_price_bias(request: Mapping[str, Any]) -> float | None:
+    """Read the installation quality-vs-cost weight; None lets the scorer default."""
     value = request.get("quality_bias")
     knobs = request.get("routing_knobs")
     if value is None and isinstance(knobs, Mapping):
         value = knobs.get("quality_bias")
     try:
-        return float(value) if value is not None else 0.5
+        return float(value) if value is not None else None
     except (TypeError, ValueError, OverflowError):
-        return 0.5
+        return None
 
 
 def _embedding_from_payload(payload: Any) -> Sequence[float]:
@@ -558,6 +606,10 @@ class NuriScorer:
         embed_timeout_ms: float | None = None,
         route_deadline_ms: float | None = None,
     ):
+        match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", str(artifact.artifact_id))
+        version = tuple(int(part) for part in match.groups()) if match else (0, 0, 0)
+        if version < MIN_DIFFICULTY_ARTIFACT_VERSION:
+            raise ValueError("nuri scorer requires XGBoost difficulty artifact v0.3.0+")
         self.xgb = XGBoostScorer(artifact)
         self.artifact = artifact
         self.table = table or default_capability_table()
@@ -581,7 +633,7 @@ class NuriScorer:
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="nuri-xgb"
         )
-        self._route_history: deque[str] = deque(maxlen=200)
+        self._route_history: deque[str] = deque(maxlen=ROUTE_WINDOW)
         self._route_lock = threading.Lock()
 
     def record_route(self, model: str) -> None:
@@ -597,9 +649,11 @@ class NuriScorer:
         shares = {model: count / total for model, count in sorted(counts.items())}
         return {
             "route_count": total,
-            "route_window": 200,
+            "route_window": ROUTE_WINDOW,
             "route_share": shares,
-            "collapse_warning": any(share > 0.80 for share in shares.values()),
+            # Report-only: measured concentration for operators and the
+            # auto-improve loop. It never feeds a routing score.
+            "collapse_warning": any(share > COLLAPSE_WARNING_SHARE for share in shares.values()),
         }
 
     def close(self) -> None:
@@ -633,7 +687,6 @@ class NuriScorer:
             request.get("candidate_providers") or {},
             self.table,
         )
-        routing = self.routing_stats()
         return score_candidates(
             difficulty,
             features,
@@ -644,24 +697,29 @@ class NuriScorer:
             forced_model=forced_model,
             preferred_models=request.get("preferred_models") or [],
             task_domain=classify_task_domain(request, features),
-            route_share=routing["route_share"],
-            route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
+            request=request,
         )
 
     def _fallback(
         self, request: Mapping[str, Any], features: Stage1Features
     ) -> ScoreDecision:
-        difficulty = min(
-            1.0,
-            0.20
-            + 0.15 * float(features.has_tools)
-            + 0.20 * float(features.has_images)
-            + min(0.35, features.estimated_input_tokens / 10000),
+        """Degrade without a hand-written difficulty or a pinned model.
+
+        The fallback difficulty is the pool's measured median difficulty
+        centre, so the same measured-profile ranking still chooses the model.
+        """
+        difficulty = _pool_median(
+            [
+                float(entry.difficulty_center)
+                if entry.difficulty_center is not None
+                else None
+                for entry in self.table.values()
+            ]
         )
-        return self._decision(
-            request, features, difficulty, REASON_FALLBACK, DEFAULT_MODEL
-        )
+        if difficulty is None:
+            difficulty = NEUTRAL_DIFFICULTY
+        return self._decision(request, features, difficulty, REASON_FALLBACK)
 
     def _outcome(
         self,
@@ -686,15 +744,8 @@ class NuriScorer:
     async def route(self, request: Mapping[str, Any]) -> RouteOutcome:
         started = time.perf_counter()
         features = extract_stage1(request)
-        rule = deterministic_rule(request, features)
-        if rule is not None:
-            decision = self._decision(
-                request, features, rule.difficulty, REASON_STAGE1, rule.target_model
-            )
-            return self._outcome(
-                decision, features, started, started, 0.0, "not_needed"
-            )
-
+        # Every turn goes through the trained difficulty model: there is no
+        # deterministic shortcut that picks a model or a difficulty band.
         embedding: Sequence[float] | None = None
         embedder_status = "disabled"
         embed_ms = 0.0
@@ -718,8 +769,8 @@ class NuriScorer:
         remaining = self._remaining_s(started)
         try:
             if embedder_status == "unavailable":
-                # An embedder failure must not force MiniMax: feature-only inference
-                # preserves skill-, speed-, and cost-aware candidate selection.
+                # An embedder failure still runs the trained model on
+                # feature-only inputs; no hand-written fallback policy.
                 difficulty = self.xgb.predict_difficulty(None, features)
             else:
                 loop = asyncio.get_running_loop()

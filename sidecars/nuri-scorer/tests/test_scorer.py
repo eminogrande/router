@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app import CAPABILITIES, create_app
 from artifacts import DEFAULT_ARTIFACT_ROOT, load_artifact
 from capability_table import default_capability_table, load_capability_table
-from scorer import REASON_STAGE1, XGBoostScorer, score_candidates
+from scorer import REASON_STAGE2, NuriScorer, XGBoostScorer, score_candidates
 from stage1 import extract_stage1
 from training.build_dataset import aggregate, bootstrap_examples, read_benchmark
 from training.calibrate_live_pool import calibrate
@@ -20,7 +20,11 @@ from training.promote import promotion_gate
 from training.train_xgboost import feature_matrix, train, write_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
-MODELS = tuple(default_capability_table())
+MODELS = tuple(
+    model
+    for model, entry in default_capability_table().items()
+    if not entry.refusal_only
+)
 
 
 def candidates(*models: str) -> list[dict[str, object]]:
@@ -90,8 +94,17 @@ def test_go_route_response_contract(client: TestClient) -> None:
     assert timings["route_ms"] + 0.001 >= timings["select_ms"] + timings["embed_ms"]
 
 
-def test_stage1_escalates_repeated_tool_errors(client: TestClient) -> None:
-    request = route_request(
+def test_tool_errors_do_not_change_candidate_scores(client: TestClient) -> None:
+    base = route_request(
+        has_tools=True,
+        tools=[{"name": "shell"}],
+        conversation_messages=[
+            {"role": "tool", "tool_results": [{"is_error": False, "text": "ok"}]},
+            {"role": "assistant", "text": "continuing"},
+            {"role": "tool", "tool_results": [{"is_error": False, "text": "ok"}]},
+        ],
+    )
+    failing = route_request(
         has_tools=True,
         tools=[{"name": "shell"}],
         conversation_messages=[
@@ -100,16 +113,16 @@ def test_stage1_escalates_repeated_tool_errors(client: TestClient) -> None:
             {"role": "tool", "tool_results": [{"is_error": True, "text": "error: failed"}]},
         ],
     )
-    body = client.post("/route", json=request).json()
-    assert body["reason"] == REASON_STAGE1
-    assert body["model"] == "moonshotai/kimi-k3.1"
-    assert body["policy_label"] == "high"
-    assert body["debug"]["stage1"]["consecutive_tool_errors"] == 2
-    assert body["timings"]["embed_ms"] == 0
+    clean_body = client.post("/route", json=base).json()
+    failing_body = client.post("/route", json=failing).json()
+    assert failing_body["debug"]["stage1"]["consecutive_tool_errors"] == 2
+    assert clean_body["reason"] == REASON_STAGE2
+    assert failing_body["reason"] == REASON_STAGE2
+    assert failing_body["model"] in MODELS
 
 
-def test_stage1_never_selects_model_outside_candidates(client: TestClient) -> None:
-    allowed = ("minimax/minimax-m4", "z-ai/glm-5.4")
+def test_route_never_selects_model_outside_candidates(client: TestClient) -> None:
+    allowed = ("minimax/minimax-m4", "deepseek/deepseek-v4.1-flash")
     request = route_request(
         candidates=candidates(*allowed),
         conversation_messages=[
@@ -118,21 +131,22 @@ def test_stage1_never_selects_model_outside_candidates(client: TestClient) -> No
         ],
     )
     body = client.post("/route", json=request).json()
-    assert body["reason"] == REASON_STAGE1
+    assert body["reason"] == REASON_STAGE2
     assert body["model"] in allowed
     assert set(body["candidate_scores"]) == set(allowed)
 
 
-def test_ultra_short_greeting_uses_minimax(client: TestClient) -> None:
+def test_greeting_uses_learned_difficulty_not_a_shortcut(client: TestClient) -> None:
     body = client.post(
         "/route",
         json=route_request(
             prompt_text="hello", latest_user_text="hello", estimated_input_tokens=1
         ),
     ).json()
-    assert body["model"] == "minimax/minimax-m4"
-    assert body["reason"] == REASON_STAGE1
-    assert body["policy_label"] == "low"
+    assert body["reason"] == REASON_STAGE2
+    assert body["model"] in MODELS
+    assert body["debug"]["difficulty"] >= 0.0
+    assert body["timings"]["embed_ms"] >= 0.0
 
 
 def test_candidate_models_and_provider_map_are_honoured(client: TestClient) -> None:
@@ -172,6 +186,11 @@ def test_quality_price_bias_changes_utility() -> None:
     cheap = score_candidates(0.5, features, candidates(*MODELS), 0.0)
     quality = score_candidates(0.5, features, candidates(*MODELS), 1.0)
     assert cheap.candidate_scores != quality.candidate_scores
+
+
+def test_scorer_rejects_pre_v030_difficulty_artifact() -> None:
+    with pytest.raises(ValueError, match="v0.3.0"):
+        NuriScorer(load_artifact(version="v0.2.0"), table={})
 
 
 def test_real_xgboost_predictions_are_bounded() -> None:

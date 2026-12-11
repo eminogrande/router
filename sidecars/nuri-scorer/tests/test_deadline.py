@@ -6,6 +6,7 @@ import time
 import httpx
 
 from artifacts import load_artifact
+from capability_table import ModelCapability
 from scorer import REASON_FALLBACK, REASON_STAGE2, NuriScorer
 
 
@@ -55,12 +56,30 @@ def test_slow_regressor_is_cut_off_and_falls_back() -> None:
             time.sleep(0.2)
             return 0.9
 
+    table = {
+        "other/model": ModelCapability(
+            model="other/model",
+            provider="openrouter",
+            tier="mid",
+            capability=0.7,
+            input_usd=0.1,
+            output_usd=0.1,
+            difficulty_center=0.4,
+            skills={"general": 0.7},
+            overall_win_rate=0.7,
+        )
+    }
+
     async def scenario() -> tuple[float, object]:
-        service = NuriScorer(load_artifact(), route_deadline_ms=20)
+        service = NuriScorer(load_artifact(), table=table, route_deadline_ms=20)
         service.xgb = SlowScorer()
         try:
             started = time.perf_counter()
-            outcome = await service.route(request())
+            payload = request()
+            payload["candidates"] = [
+                {"roster_id": "other/model", "catalog_id": "other/model", "provider": "openrouter"}
+            ]
+            outcome = await service.route(payload)
             return time.perf_counter() - started, outcome
         finally:
             service.close()
@@ -68,7 +87,8 @@ def test_slow_regressor_is_cut_off_and_falls_back() -> None:
     elapsed, outcome = asyncio.run(scenario())
     assert elapsed < 0.050
     assert outcome.decision.reason == REASON_FALLBACK
-    assert outcome.decision.model == "minimax/minimax-m4"
+    # Fallback no longer pins a default model: the measured pool decides.
+    assert outcome.decision.model == "other/model"
 
 
 def test_malformed_embedding_uses_feature_only_xgboost() -> None:

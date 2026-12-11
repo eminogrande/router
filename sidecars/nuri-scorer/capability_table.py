@@ -1,4 +1,14 @@
-"""Refreshable capability, domain-skill, and price data for the live pool."""
+"""Refreshable capability, domain-skill, and price data for the live pool.
+
+The schema carries only learned or measured fields. ``capability``,
+``difficulty_center`` and ``skills`` are fitted by
+training/calibrate_live_pool.py; ``overall_win_rate`` comes from the
+head-to-head measurement loop; ``latency_ms`` and ``refusal_rate`` come from
+observed served turns. A missing measurement stays ``None`` and the scorer
+fills it from the pool's measured median, never from a hand-written prior.
+Models with ``enabled: false`` are dropped: callability is availability
+filtering, not a routing preference.
+"""
 
 from __future__ import annotations
 
@@ -10,8 +20,9 @@ from typing import Any, Mapping
 
 import yaml
 
-DEFAULT_MODEL = "minimax/minimax-m4"
 SKILL_DOMAINS = ("coding", "reasoning", "tools", "general")
+REPO_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "nuri-models.yaml"
+CONTAINER_CONFIG_PATH = Path("/config/nuri-models.yaml")
 
 
 @dataclass(frozen=True)
@@ -19,32 +30,29 @@ class ModelCapability:
     model: str
     provider: str
     tier: str
-    capability: float
-    input_usd: float
-    output_usd: float
-    difficulty_center: float
+    capability: float | None = None
+    input_usd: float = 0.0
+    output_usd: float = 0.0
+    difficulty_center: float | None = None
     skills: Mapping[str, float] = field(default_factory=dict)
     overall_win_rate: float | None = None
-    speed_score: float = 0.5
+    latency_ms: float | None = None
+    refusal_rate: float | None = None
     # Abliterated / uncensored models serve refusal turns only. The scorer
     # excludes them from every request that carries no refusal signal.
     refusal_only: bool = False
 
 
-_DEFAULTS = (
-    ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20, speed_score=0.55),
-    ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85, speed_score=0.45),
-    ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
-    ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15, speed_score=0.95),
-    ModelCapability("amazon/ergo-1.0", "openrouter", "high", 0.86, 0.50, 1.50, 0.72, speed_score=0.78),
-    ModelCapability("tencent/hy4", "openrouter", "high", 0.84, 0.40, 1.20, 0.68),
-    ModelCapability("qwen/qwen4-35b-a3b", "openrouter", "mid", 0.70, 0.15, 0.60, 0.42),
-    ModelCapability("thinkingmachines/inkling-2-small", "openrouter", "mid", 0.68, 0.30, 0.90, 0.38, speed_score=0.80),
-)
-
-
 def default_capability_table() -> dict[str, ModelCapability]:
-    return {entry.model: entry for entry in _DEFAULTS}
+    """Return the shipped pool from config/nuri-models.yaml.
+
+    The measurement loop rewrites that file, so the scorer's defaults move with
+    the measurements instead of a second copy of the numbers in this module.
+    """
+    for path in (REPO_CONFIG_PATH, CONTAINER_CONFIG_PATH):
+        if path.is_file():
+            return load_capability_table(path)
+    return {}
 
 
 def _finite(value: Any, name: str, *, minimum: float = 0.0, maximum: float | None = None) -> float:
@@ -57,6 +65,12 @@ def _finite(value: Any, name: str, *, minimum: float = 0.0, maximum: float | Non
     if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
         raise ValueError(f"{name} is outside its valid range")
     return number
+
+
+def _optional_finite(raw: Any, name: str, *, maximum: float | None = None) -> float | None:
+    if raw is None:
+        return None
+    return _finite(raw, name, maximum=maximum)
 
 
 def _boolean(value: Any, name: str) -> bool:
@@ -103,19 +117,19 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             raise ValueError("invalid capability table entry")
         if raw.get("enabled") is False:
             continue
-        center_default = next((entry.difficulty_center for entry in _DEFAULTS if entry.model == model), 0.55)
         skills, overall = _skills(raw, model)
         entry = ModelCapability(
             model=model,
             provider=str(raw.get("provider") or "openrouter"),
             tier=str(raw.get("tier") or "balanced"),
-            capability=_finite(raw.get("capability"), f"{model}.capability", maximum=1.0),
+            capability=_optional_finite(raw.get("capability"), f"{model}.capability", maximum=1.0),
             input_usd=_finite(raw.get("input_usd"), f"{model}.input_usd"),
             output_usd=_finite(raw.get("output_usd"), f"{model}.output_usd"),
-            difficulty_center=_finite(raw.get("difficulty_center", center_default), f"{model}.difficulty_center", maximum=1.0),
+            difficulty_center=_optional_finite(raw.get("difficulty_center"), f"{model}.difficulty_center", maximum=1.0),
             skills=skills,
             overall_win_rate=overall,
-            speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
+            latency_ms=_optional_finite(raw.get("latency_ms"), f"{model}.latency_ms"),
+            refusal_rate=_optional_finite(raw.get("refusal_rate"), f"{model}.refusal_rate", maximum=1.0),
             refusal_only=_boolean(raw.get("refusal_only", False), f"{model}.refusal_only"),
         )
         table[model] = entry
@@ -134,7 +148,8 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "input_usd": entry.input_usd,
             "output_usd": entry.output_usd,
             "difficulty_center": entry.difficulty_center,
-            "speed_score": entry.speed_score,
+            "latency_ms": entry.latency_ms,
+            "refusal_rate": entry.refusal_rate,
             "refusal_only": entry.refusal_only,
         }
         if entry.skills or entry.overall_win_rate is not None:

@@ -1,13 +1,21 @@
 # Hot-swappable open-model pool for the Nuri Auto Router.
 # Edit this file to enable/disable models, swap providers, or update costs.
 # nuri-scorer watches mtime and reloads automatically without a Docker restart.
-# Run bench/nuri/eval_model.py --update-config to calibrate per-domain skills.
 #
-# refusal_only: true marks an abliterated / uncensored model. Those entries stay
-# in the pool so the scorer can recognise them, but the scorer drops them from
-# every request that carries no refusal signal, and admits them only when the
-# request reports one ({"refusal": {"detected": true, "confidence": >= 0.80}}
-# or {"previous_refusal": true}).
+# Every routing input is measured or learned, never hand-tuned:
+#   capability / difficulty_center / skills.*  fitted by
+#       training/calibrate_live_pool.py (XGBoost v0.3.0 difficulty) and
+#       bench/nuri/eval_model.py --update-config (per-topic win rates).
+#   latency_ms      measured served-turn latency; omit/null until measured.
+#   refusal_rate    measured refusal rate; omit/null until measured.
+# Unmeasured fields are filled from the candidate pool's measured median at
+# scoring time; no hand-written speed or quality prior is read.
+# enabled: false is availability filtering (callability), not a routing rule.
+#
+# refusal_only: true marks an abliterated / uncensored model. The scorer drops
+# it from every request that carries no refusal signal and admits it only when
+# the trained refusal detector fires ({"refusal": {"detected": true,
+# "confidence": >= 0.80}} or {"previous_refusal": true}).
 schema_version: nuri_live_pool_v1
 
 models:
@@ -17,7 +25,6 @@ models:
     tier: balanced/coding
     capability: 0.65
     difficulty_center: 0.48
-    speed_score: 0.55
     skills:
       coding: 0.8333333333333334
       reasoning: 0.2
@@ -32,7 +39,6 @@ models:
     tier: frontier/hard
     capability: 0.61
     difficulty_center: 0.85
-    speed_score: 0.45
     skills:
       coding: 0.8666666666666667
       reasoning: 0.025
@@ -61,7 +67,6 @@ models:
     tier: fast
     capability: 0.58
     difficulty_center: 0.15
-    speed_score: 0.95
     skills:
       coding: 0.825
       reasoning: 0.0
@@ -76,7 +81,6 @@ models:
     tier: high
     capability: 0.56
     difficulty_center: 0.72
-    speed_score: 0.78
     skills:
       coding: 0.6666666666666666
       reasoning: 0.175
@@ -120,7 +124,6 @@ models:
     tier: mid
     capability: 0.67
     difficulty_center: 0.38
-    speed_score: 0.80
     skills:
       coding: 1.0
       reasoning: 0.0
@@ -130,10 +133,10 @@ models:
     output_usd: 0.90
 
   # --- Abliterated / uncensored models (refusal turns only) -------------------
-  # Prices come from the AllModels catalog bindings. Quality fields are priors
-  # copied from the same-family censored entry where one exists and are
-  # uncalibrated placeholders otherwise: rerun eval_model.py --update-config
-  # before relying on them to win a refusal turn.
+  # Prices come from the AllModels catalog bindings. Quality fields are
+  # placeholders copied from the same-family censored entry until the
+  # measurement loop writes them: rerun eval_model.py --update-config before
+  # relying on them to win a refusal turn.
 
   deepseek/deepseek-v4.1-flash-abliterated:
     enabled: true
@@ -142,7 +145,6 @@ models:
     tier: fast
     capability: 0.58
     difficulty_center: 0.15
-    speed_score: 0.95
     input_usd: 0.1266
     output_usd: 0.4748
 
@@ -193,7 +195,6 @@ models:
     tier: high
     capability: 0.56
     difficulty_center: 0.72
-    speed_score: 0.78
     input_usd: 1.1605
     output_usd: 3.5131
 
@@ -204,6 +205,5 @@ models:
     tier: frontier/hard
     capability: 0.61
     difficulty_center: 0.85
-    speed_score: 0.45
     input_usd: 1.477
     output_usd: 2.954

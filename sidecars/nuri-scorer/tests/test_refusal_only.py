@@ -133,6 +133,27 @@ def test_refusal_only_edge_scales_with_measured_quality() -> None:
     assert gap > 0.0
 
 
+def test_refusal_only_gets_no_hand_tuned_quality_edge() -> None:
+    base = ModelCapability(
+        "base", "openrouter", "mid", 0.9, 1.0, 1.0, 0.5,
+        skills={"general": 0.9}, overall_win_rate=0.9,
+    )
+    gated = replace(base, model="gated", refusal_only=True)
+    table = {"base": base, "gated": gated}
+    decision = score_candidates(
+        0.5,
+        extract_stage1({"estimated_input_tokens": 500}),
+        candidates(table),
+        table=table,
+        task_domain="general",
+        refusal_detected=True,
+    )
+    assert set(decision.candidate_scores) == {"base", "gated"}
+    assert decision.candidate_scores["gated"] == pytest.approx(
+        decision.candidate_scores["base"]
+    )
+
+
 def test_unknown_model_defaults_to_not_refusal_only() -> None:
     features = extract_stage1({"estimated_input_tokens": 10})
     decision = score_candidates(
@@ -227,3 +248,12 @@ def test_configured_abliterated_models_are_all_refusal_only() -> None:
     }
     assert abliterated
     assert abliterated <= gated
+
+
+def test_configured_pool_has_no_hand_written_speed_prior() -> None:
+    path = Path(__file__).resolve().parents[3] / "config" / "nuri-models.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert "speed_score" not in text
+    table = load_capability_table(path)
+    assert all(entry.latency_ms is None for entry in table.values())
+    assert all(entry.refusal_rate is None for entry in table.values())

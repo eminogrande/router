@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 
 from app import create_app
 from capability_table import ModelCapability, load_capability_table
-from scorer import classify_task_domain, score_candidates, thinking_effort
+from scorer import (
+    classify_task_domain,
+    difficulty_bands,
+    quality_cost_weight,
+    score_candidates,
+    thinking_effort,
+)
 from stage1 import extract_stage1
 
 
@@ -20,6 +26,11 @@ def capability(
     overall: float | None = None,
     coding: float | None = None,
     tools: float | None = None,
+    center: float = 0.5,
+    latency_ms: float | None = None,
+    refusal_rate: float | None = None,
+    provider: str = "openrouter",
+    refusal_only: bool = False,
 ) -> ModelCapability:
     skills = {"coding": skill, "reasoning": skill, "tools": skill, "general": skill}
     if coding is not None:
@@ -28,14 +39,17 @@ def capability(
         skills["tools"] = tools
     return ModelCapability(
         model=model,
-        provider="openrouter",
+        provider=provider,
         tier="mid",
         capability=0.5,
         input_usd=price,
         output_usd=price,
-        difficulty_center=0.5,
+        difficulty_center=center,
         skills=skills,
         overall_win_rate=overall,
+        latency_ms=latency_ms,
+        refusal_rate=refusal_rate,
+        refusal_only=refusal_only,
     )
 
 
@@ -64,18 +78,105 @@ def test_domain_skill_overrides_uncalibrated_capability() -> None:
     assert decision.domain == "coding"
 
 
-def test_near_tie_two_percent_selects_cheapest_only_inside_band() -> None:
+def test_no_near_tie_band_quality_weight_alone_selects_the_best() -> None:
     table = {
         "best": capability("best", skill=0.90, price=10.0),
         "near-cheap": capability("near-cheap", skill=0.895, price=1.0),
         "outside-cheapest": capability("outside-cheapest", skill=0.85, price=0.01),
     }
     features = extract_stage1({"estimated_input_tokens": 1000})
+    quality_only = score_candidates(
+        0.5, features, candidates(table), 1.0, table=table, task_domain="general"
+    )
+    assert quality_only.model == "best"
+    assert quality_only.candidate_scores["best"] > quality_only.candidate_scores["near-cheap"]
+
+    cost_only = score_candidates(
+        0.5, features, candidates(table), 0.0, table=table, task_domain="general"
+    )
+    assert cost_only.model == "outside-cheapest"
+
+
+def test_quality_cost_weight_is_the_only_tradeoff_and_is_configurable(monkeypatch) -> None:
+    assert quality_cost_weight(None) == pytest.approx(0.5)
+    monkeypatch.setenv("NURI_QUALITY_COST_WEIGHT", "1.0")
+    assert quality_cost_weight(None) == pytest.approx(1.0)
+    monkeypatch.setenv("NURI_QUALITY_COST_WEIGHT", "0.0")
+    assert quality_cost_weight(None) == pytest.approx(0.0)
+    monkeypatch.setenv("NURI_QUALITY_COST_WEIGHT", "not-a-number")
+    assert quality_cost_weight(None) == pytest.approx(0.5)
+
+
+def test_measured_latency_breaks_a_quality_tie() -> None:
+    table = {
+        "slow": capability("slow", latency_ms=4000.0),
+        "fast": capability("fast", latency_ms=500.0),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
     decision = score_candidates(
         0.5, features, candidates(table), table=table, task_domain="general"
     )
-    assert decision.model == "near-cheap"
-    assert decision.quality_score == pytest.approx(0.55 * 0.895 + 0.45)
+    assert decision.model == "fast"
+    assert decision.candidate_scores["fast"] > decision.candidate_scores["slow"]
+
+
+def test_measured_refusal_rate_penalizes_the_candidate() -> None:
+    table = {
+        "reliable": capability("reliable", refusal_rate=0.0),
+        "refuses": capability("refuses", refusal_rate=0.5),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(
+        0.5, features, candidates(table), table=table, task_domain="general"
+    )
+    assert decision.model == "reliable"
+    assert decision.candidate_scores["refuses"] == pytest.approx(
+        decision.candidate_scores["reliable"] * 0.5
+    )
+
+
+def test_unmeasured_profile_uses_pool_median_not_a_prior() -> None:
+    table = {
+        "measured": capability("measured", skill=0.9, price=1.0),
+        "unmeasured": ModelCapability(
+            model="unmeasured",
+            provider="openrouter",
+            tier="mid",
+            input_usd=1.0,
+            output_usd=1.0,
+        ),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(
+        0.5, features, candidates(table), 1.0, table=table, task_domain="general"
+    )
+    assert decision.candidate_scores["unmeasured"] == pytest.approx(
+        decision.candidate_scores["measured"]
+    )
+
+
+def test_provider_is_not_pinned_to_the_configured_provider() -> None:
+    table = {"vendor/model": capability("vendor/model", provider="subscription")}
+    candidates_list = [
+        {
+            "roster_id": "binding-subscription",
+            "catalog_id": "vendor/model",
+            "provider": "subscription",
+            "input_usd_per_1m": 5.0,
+            "output_usd_per_1m": 5.0,
+        },
+        {
+            "roster_id": "binding-openrouter",
+            "catalog_id": "vendor/model",
+            "provider": "openrouter",
+            "input_usd_per_1m": 0.1,
+            "output_usd_per_1m": 0.1,
+        },
+    ]
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(0.5, features, candidates_list, table=table)
+    assert decision.provider == "openrouter"
+    assert decision.selected_roster_id == "binding-openrouter"
 
 
 def test_zero_overall_winner_is_dropped_even_when_preferred() -> None:
@@ -96,7 +197,7 @@ def test_zero_overall_winner_is_dropped_even_when_preferred() -> None:
     assert set(decision.candidate_scores) == {"eligible"}
 
 
-def test_repeated_tool_errors_escalate_to_highest_calibrated_skill() -> None:
+def test_repeated_tool_errors_do_not_change_scores_or_effort() -> None:
     table = {
         "moonshotai/kimi-k3.1": capability(
             "moonshotai/kimi-k3.1", coding=0.50, tools=0.50
@@ -105,7 +206,8 @@ def test_repeated_tool_errors_escalate_to_highest_calibrated_skill() -> None:
             "recovery-specialist", coding=0.80, tools=0.99
         ),
     }
-    features = extract_stage1(
+    clean = extract_stage1({"has_tools": True})
+    failing = extract_stage1(
         {
             "has_tools": True,
             "conversation_messages": [
@@ -114,15 +216,16 @@ def test_repeated_tool_errors_escalate_to_highest_calibrated_skill() -> None:
             ],
         }
     )
-    decision = score_candidates(
-        1.0,
-        features,
-        candidates(table),
-        table=table,
-        forced_model="moonshotai/kimi-k3.1",
-        task_domain="tools",
+    assert failing.consecutive_tool_errors >= 2
+    clean_decision = score_candidates(
+        0.4, clean, candidates(table), table=table, task_domain="tools"
     )
-    assert decision.model == "recovery-specialist"
+    failing_decision = score_candidates(
+        0.4, failing, candidates(table), table=table, task_domain="tools"
+    )
+    assert failing_decision.candidate_scores == clean_decision.candidate_scores
+    assert failing_decision.model == clean_decision.model
+    assert failing_decision.effort == clean_decision.effort
 
 
 def test_stage1_domain_classification_is_local() -> None:
@@ -191,7 +294,28 @@ def test_yaml_loads_calibrated_skills(tmp_path) -> None:
     entry = load_capability_table(path)["test/model"]
     assert entry.skills["coding"] == 0.9
     assert entry.overall_win_rate == 0.75
-    assert entry.speed_score == 0.5
+    assert entry.latency_ms is None
+    assert entry.refusal_rate is None
+
+
+def test_yaml_loads_measured_latency_and_refusal_rate(tmp_path) -> None:
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        """models:
+  test/model:
+    provider: openrouter
+    capability: 0.5
+    difficulty_center: 0.5
+    latency_ms: 1250.5
+    refusal_rate: 0.125
+    input_usd: 0.1
+    output_usd: 0.2
+""",
+        encoding="utf-8",
+    )
+    entry = load_capability_table(path)["test/model"]
+    assert entry.latency_ms == 1250.5
+    assert entry.refusal_rate == 0.125
 
 
 def configured_table() -> dict[str, ModelCapability]:
@@ -199,7 +323,7 @@ def configured_table() -> dict[str, ModelCapability]:
     return load_capability_table(path)
 
 
-def test_low_difficulty_coding_prefers_deepseek_flash() -> None:
+def test_configured_pool_routes_from_measured_profiles() -> None:
     table = configured_table()
     request = {"latest_user_text": "Add a Go test for this simple function"}
     features = extract_stage1(request)
@@ -211,72 +335,48 @@ def test_low_difficulty_coding_prefers_deepseek_flash() -> None:
         task_domain=classify_task_domain(request, features),
     )
     assert decision.model == "deepseek/deepseek-v4.1-flash"
-
-
-def test_high_difficulty_architecture_prefers_frontier_model() -> None:
-    table = configured_table()
-    request = {
-        "latest_user_text": "Design a distributed architecture and analyze its consistency tradeoffs"
+    assert decision.domain == "coding"
+    assert set(decision.candidate_scores) == {
+        "minimax/minimax-m4",
+        "moonshotai/kimi-k3.1",
+        "deepseek/deepseek-v4.1-flash",
+        "amazon/ergo-1.0",
     }
-    features = extract_stage1(request)
-    decision = score_candidates(
-        0.85,
-        features,
-        candidates(table),
-        table=table,
-        task_domain=classify_task_domain(request, features),
-    )
-    assert decision.model in {"moonshotai/kimi-k3.1", "minimax/minimax-m4"}
 
 
-def test_rolling_share_dampens_dominant_model() -> None:
+def test_route_history_is_report_only_and_cannot_move_scores() -> None:
+    import inspect
+
+    parameters = inspect.signature(score_candidates).parameters
+    assert "route_share" not in parameters
+    assert "route_count" not in parameters
+
     table = {
         "dominant": capability("dominant"),
         "alternative": capability("alternative"),
     }
     features = extract_stage1({"estimated_input_tokens": 100})
-    decision = score_candidates(
-        0.5,
-        features,
-        candidates(table),
-        table=table,
-        task_domain="general",
-        route_share={"dominant": 0.72, "alternative": 0.28},
-        route_count=100,
-    )
-    assert decision.model == "alternative"
-    assert decision.candidate_scores["dominant"] == pytest.approx(
-        decision.candidate_scores["alternative"] - 0.08 * (0.72 - 0.65)
-    )
+    first = score_candidates(0.5, features, candidates(table), table=table)
+    second = score_candidates(0.5, features, candidates(table), table=table)
+    assert first.candidate_scores == second.candidate_scores
 
 
-@pytest.mark.parametrize(
-    ("difficulty", "expected"),
-    [
-        (0.0, "low"),
-        (0.3499, "low"),
-        (0.35, "medium"),
-        (0.69, "medium"),
-        (0.70, "high"),
-        (1.0, "high"),
-    ],
-)
-def test_thinking_effort_follows_difficulty_bands(difficulty: float, expected: str) -> None:
-    assert thinking_effort(difficulty, extract_stage1({})) == expected
+def test_thinking_effort_follows_measured_difficulty_bands() -> None:
+    table = {
+        "easy": capability("easy", center=0.2),
+        "middle": capability("middle", center=0.5),
+        "hard": capability("hard", center=0.8),
+    }
+    bands = difficulty_bands(table)
+    assert bands == (0.5, 0.8)
+    assert thinking_effort(0.10, bands) == "low"
+    assert thinking_effort(0.60, bands) == "medium"
+    assert thinking_effort(0.90, bands) == "high"
 
 
-def test_repeated_tool_errors_force_high_thinking_effort() -> None:
-    features = extract_stage1(
-        {
-            "has_tools": True,
-            "conversation_messages": [
-                {"role": "tool", "text": "tool error: first"},
-                {"role": "tool", "text": "tool error: second"},
-            ],
-        }
-    )
-    assert features.consecutive_tool_errors >= 2
-    assert thinking_effort(0.10, features) == "high"
+def test_tool_errors_do_not_raise_thinking_effort() -> None:
+    bands = (0.5, 0.8)
+    assert thinking_effort(0.10, bands) == "low"
 
 
 def test_decision_carries_thinking_effort() -> None:
@@ -306,7 +406,7 @@ def test_route_response_reports_thinking_effort() -> None:
     assert body["effort"] in {"low", "medium", "high"}
 
 
-def test_route_response_reports_high_effort_after_tool_errors() -> None:
+def test_route_response_reports_measured_effort_after_tool_errors() -> None:
     table = configured_table()
     with TestClient(create_app()) as client:
         body = client.post(
@@ -314,6 +414,7 @@ def test_route_response_reports_high_effort_after_tool_errors() -> None:
             json={
                 "schema_version": "policy_router_v1",
                 "route_id": "effort-tools-test",
+                "debug_enabled": True,
                 "has_tools": True,
                 "latest_user_text": "Retry the failing tool",
                 "estimated_input_tokens": 64,
@@ -324,10 +425,13 @@ def test_route_response_reports_high_effort_after_tool_errors() -> None:
                 ],
             },
         ).json()
-    assert body["effort"] == "high"
+    assert body["reason"] == "nuri_stage2_xgb"
+    assert body["effort"] == thinking_effort(
+        body["debug"]["difficulty"], difficulty_bands(table)
+    )
 
 
-def test_over_cap_model_yields_to_healthy_peer() -> None:
+def test_concentration_never_changes_the_winner() -> None:
     table = {
         "dominant": capability("dominant", skill=0.95),
         "second": capability("second", skill=0.80),
@@ -338,16 +442,4 @@ def test_over_cap_model_yields_to_healthy_peer() -> None:
         0.5, features, candidates(table), table=table, task_domain="general"
     )
     assert merits.model == "dominant"
-
-    decision = score_candidates(
-        0.5,
-        features,
-        candidates(table),
-        table=table,
-        task_domain="general",
-        route_share={"dominant": 0.70, "second": 0.20, "third": 0.10},
-        route_count=100,
-    )
-    assert decision.model != "dominant"
-    # The dampened model stays visible so operators can still see why it lost.
-    assert decision.candidate_scores["dominant"] > 0.0
+    assert merits.candidate_scores["dominant"] > merits.candidate_scores["second"]
