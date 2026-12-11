@@ -63,18 +63,75 @@ func TestMiddlewareDisabledAndUnprotectedPathsPassThrough(t *testing.T) {
 }
 
 func TestMiddlewareRouterBearerSkipsPaymentChallenge(t *testing.T) {
-	for _, token := range []string{"rk_synthetic", "nuri_sk_synthetic"} {
-		t.Run(token[:3], func(t *testing.T) {
-			nextCalls := 0
-			engine := paymentTestEngine(Config{Enabled: true}, &nextCalls)
+	nextCalls := 0
+	engine := paymentTestEngine(Config{Enabled: true}, &nextCalls)
 
-			response := servePaymentRequest(engine, "/v1/chat/completions", map[string]string{
-				"Authorization":   "Bearer " + token,
-				PaymentRailHeader: "spoofed",
+	response := servePaymentRequest(engine, "/v1/chat/completions", map[string]string{
+		"Authorization":   "Bearer rk_synthetic",
+		PaymentRailHeader: "spoofed",
+	})
+
+	assert.Equal(t, http.StatusNoContent, response.Code)
+	assert.Equal(t, 1, nextCalls)
+	assert.Empty(t, response.Header().Get(PaymentRequiredHeader))
+}
+
+func TestMiddlewareNuriTokensAuthenticateAndInjectInternalKey(t *testing.T) {
+	store := NewMemoryTokenStore()
+	created, err := store.Create(context.Background(), "friend")
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name   string
+		header string
+		value  string
+	}{
+		{name: "bearer", header: "Authorization", value: "Bearer " + created.APIKey},
+		{name: "router key header", header: "X-Weave-Router-Key", value: created.APIKey},
+		{name: "api key header", header: "x-api-key", value: created.APIKey},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			engine := gin.New()
+			engine.Use(Middleware(Config{Enabled: true, TokenStore: store, InternalRouterKey: "rk_internal"}))
+			engine.POST("/v1/chat/completions", func(c *gin.Context) {
+				assert.Equal(t, "rk_internal", c.GetHeader("X-Weave-Router-Key"))
+				assert.NotContains(t, c.GetHeader("Authorization"), created.APIKey)
+				assert.NotContains(t, c.GetHeader("x-api-key"), created.APIKey)
+				c.Status(http.StatusNoContent)
 			})
-
+			response := servePaymentRequest(engine, "/v1/chat/completions", map[string]string{test.header: test.value})
 			assert.Equal(t, http.StatusNoContent, response.Code)
-			assert.Equal(t, 1, nextCalls)
+		})
+	}
+	listed, err := store.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, int64(3), listed[0].RequestCount)
+}
+
+func TestMiddlewareInvalidAndRevokedNuriTokensFailClosed(t *testing.T) {
+	store := NewMemoryTokenStore()
+	created, err := store.Create(context.Background(), "revoked")
+	require.NoError(t, err)
+	_, err = store.Revoke(context.Background(), created.ID)
+	require.NoError(t, err)
+	unknown := NuriTokenPrefix + "000000000000000000000000000000000000000000000000"
+	for _, test := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{name: "unknown bearer", headers: map[string]string{"Authorization": "Bearer " + unknown}},
+		{name: "revoked router header", headers: map[string]string{"X-Weave-Router-Key": created.APIKey}},
+		{name: "malformed api key", headers: map[string]string{"x-api-key": "nuri_sk_short"}},
+		{name: "invalid beside valid rk", headers: map[string]string{"X-Weave-Router-Key": unknown, "Authorization": "Bearer rk_valid"}},
+		{name: "conflicting nuri tokens", headers: map[string]string{"X-Weave-Router-Key": unknown, "x-api-key": created.APIKey}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			nextCalls := 0
+			engine := paymentTestEngine(Config{Enabled: true, TokenStore: store, InternalRouterKey: "rk_internal"}, &nextCalls)
+			response := servePaymentRequest(engine, "/v1/chat/completions", test.headers)
+			assert.Equal(t, http.StatusUnauthorized, response.Code)
+			assert.Zero(t, nextCalls)
 			assert.Empty(t, response.Header().Get(PaymentRequiredHeader))
 		})
 	}
@@ -95,7 +152,7 @@ func TestMiddlewareVerifiedPaymentsPassThrough(t *testing.T) {
 			nextCalls := 0
 			var got Payment
 			engine := paymentTestEngine(Config{
-				Enabled: true,
+				Enabled: true, L402Enabled: true,
 				Verifier: VerifierFunc(func(_ context.Context, payment Payment) error {
 					got = payment
 					return nil
@@ -114,6 +171,57 @@ func TestMiddlewareVerifiedPaymentsPassThrough(t *testing.T) {
 			assert.Equal(t, test.wantRail, response.Header().Get(PaymentRailHeader))
 		})
 	}
+}
+
+type receiptVerifierFunc func(context.Context, Payment) (string, error)
+
+func (f receiptVerifierFunc) VerifyPayment(ctx context.Context, payment Payment) error {
+	_, err := f(ctx, payment)
+	return err
+}
+
+func (f receiptVerifierFunc) VerifyPaymentWithReceipt(ctx context.Context, payment Payment) (string, error) {
+	return f(ctx, payment)
+}
+
+func TestMiddlewareReturnsReceiptAndInjectsPaidRouterKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(Middleware(Config{
+		Enabled: true, InternalRouterKey: "rk_paid_internal",
+		Verifier: receiptVerifierFunc(func(context.Context, Payment) (string, error) {
+			return "encoded-settlement-receipt", nil
+		}),
+	}))
+	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+		assert.Equal(t, "rk_paid_internal", c.GetHeader("X-Weave-Router-Key"))
+		c.Status(http.StatusNoContent)
+	})
+
+	response := servePaymentRequest(engine, "/v1/chat/completions", map[string]string{PaymentSignatureHeader: "signed-payload"})
+	assert.Equal(t, http.StatusNoContent, response.Code)
+	assert.Equal(t, "encoded-settlement-receipt", response.Header().Get(PaymentResponseHeader))
+	assert.Equal(t, RailX402, response.Header().Get(PaymentRailHeader))
+}
+
+func TestMiddlewareDisabledL402DoesNotVerifyOrPassThrough(t *testing.T) {
+	nextCalls := 0
+	verifyCalls := 0
+	engine := paymentTestEngine(Config{
+		Enabled: true, X402PayTo: testPayTo, L402Enabled: false,
+		Verifier: VerifierFunc(func(context.Context, Payment) error {
+			verifyCalls++
+			return nil
+		}),
+	}, &nextCalls)
+
+	response := servePaymentRequest(engine, "/v1/messages", map[string]string{
+		"Authorization": "L402 synthetic-macaroon:synthetic-preimage",
+	})
+
+	assert.Equal(t, http.StatusPaymentRequired, response.Code)
+	assert.Zero(t, nextCalls)
+	assert.Zero(t, verifyCalls)
 }
 
 func TestMiddlewareReturnsExactX402Challenge(t *testing.T) {
