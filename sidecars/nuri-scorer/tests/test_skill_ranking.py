@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import create_app
 from capability_table import ModelCapability, load_capability_table
-from scorer import classify_task_domain, score_candidates
+from scorer import classify_task_domain, score_candidates, thinking_effort
 from stage1 import extract_stage1
 
 
@@ -248,3 +248,80 @@ def test_rolling_share_dampens_dominant_model() -> None:
     assert decision.candidate_scores["dominant"] == pytest.approx(
         decision.candidate_scores["alternative"] - 0.08 * (0.72 - 0.65)
     )
+
+
+@pytest.mark.parametrize(
+    ("difficulty", "expected"),
+    [
+        (0.0, "low"),
+        (0.3499, "low"),
+        (0.35, "medium"),
+        (0.69, "medium"),
+        (0.70, "high"),
+        (1.0, "high"),
+    ],
+)
+def test_thinking_effort_follows_difficulty_bands(difficulty: float, expected: str) -> None:
+    assert thinking_effort(difficulty, extract_stage1({})) == expected
+
+
+def test_repeated_tool_errors_force_high_thinking_effort() -> None:
+    features = extract_stage1(
+        {
+            "has_tools": True,
+            "conversation_messages": [
+                {"role": "tool", "text": "tool error: first"},
+                {"role": "tool", "text": "tool error: second"},
+            ],
+        }
+    )
+    assert features.consecutive_tool_errors >= 2
+    assert thinking_effort(0.10, features) == "high"
+
+
+def test_decision_carries_thinking_effort() -> None:
+    table = {"only": capability("only")}
+    decision = score_candidates(
+        0.80,
+        extract_stage1({"estimated_input_tokens": 100}),
+        candidates(table),
+        table=table,
+    )
+    assert decision.effort == "high"
+
+
+def test_route_response_reports_thinking_effort() -> None:
+    table = configured_table()
+    with TestClient(create_app()) as client:
+        body = client.post(
+            "/route",
+            json={
+                "schema_version": "policy_router_v1",
+                "route_id": "effort-test",
+                "latest_user_text": "Explain how this parser handles malformed input.",
+                "estimated_input_tokens": 64,
+                "candidate_models": sorted(table),
+            },
+        ).json()
+    assert body["effort"] in {"low", "medium", "high"}
+
+
+def test_route_response_reports_high_effort_after_tool_errors() -> None:
+    table = configured_table()
+    with TestClient(create_app()) as client:
+        body = client.post(
+            "/route",
+            json={
+                "schema_version": "policy_router_v1",
+                "route_id": "effort-tools-test",
+                "has_tools": True,
+                "latest_user_text": "Retry the failing tool",
+                "estimated_input_tokens": 64,
+                "candidate_models": sorted(table),
+                "conversation_messages": [
+                    {"role": "tool", "text": "tool error: first"},
+                    {"role": "tool", "text": "tool error: second"},
+                ],
+            },
+        ).json()
+    assert body["effort"] == "high"

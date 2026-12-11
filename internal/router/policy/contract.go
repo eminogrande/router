@@ -126,6 +126,7 @@ type Result struct {
 	ArmID                    string
 	Model                    string
 	Provider                 string
+	Effort                   string
 	Score                    float64
 	CandidateScores          map[string]float32
 	ScoreKind                string

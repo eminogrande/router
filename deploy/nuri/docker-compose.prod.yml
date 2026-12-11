@@ -137,7 +137,9 @@ services:
       DATABASE_URL: postgres://router:${ROUTER_POSTGRES_PASSWORD}@postgres:5432/router?sslmode=disable
       PORT: "8080"
       ROUTER_DEPLOYMENT_MODE: selfhosted
-      ROUTER_UI_ENABLED: "false"
+      # /ui/ dashboard; needs ROUTER_ADMIN_PASSWORD to log in and manage keys.
+      ROUTER_UI_ENABLED: "true"
+      ROUTER_ADMIN_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-}
       PUBSUB_EMULATOR_HOST: pubsub:8085
       PUBSUB_PROJECT_ID: nuri-prod
       PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate

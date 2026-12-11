@@ -108,7 +108,8 @@ models:
     output_usd: 0.60
 
   thinkingmachines/inkling-2-small:
-    enabled: true
+    # Disabled: OpenRouter drops the stream with 502 after finish_reason=stop.
+    enabled: false
     provider: openrouter
     tier: mid
     capability: 0.67
