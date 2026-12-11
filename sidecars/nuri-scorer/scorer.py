@@ -6,7 +6,10 @@ import asyncio
 import concurrent.futures
 import math
 import os
+import re
+import threading
 import time
+from collections import Counter, deque
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -40,6 +43,9 @@ class ScoreDecision:
     policy_label: str
     reason: str
     selected_arm_id: str = ""
+    domain: str = "general"
+    quality_score: float = 0.0
+    estimated_cost_usd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -127,7 +133,7 @@ def _candidate_capability(
         for key in keys:
             try:
                 value = float(candidate.get(key))
-                if math.isfinite(value) and value > 0:
+                if math.isfinite(value) and value >= 0:
                     return value
             except (TypeError, ValueError, OverflowError):
                 pass
@@ -148,6 +154,8 @@ def _candidate_capability(
                 default=known.output_usd,
             ),
             difficulty_center=known.difficulty_center,
+            skills=known.skills,
+            overall_win_rate=known.overall_win_rate,
         ),
         canonical or identity,
     )
@@ -187,6 +195,35 @@ def normalize_candidates(
     ]
 
 
+_CODING_DOMAIN = re.compile(
+    r"(?:```|\bcode\b|\bcoding\b|\bdebug\b|\bbug\b|\brefactor\b|\bfunction\b|"
+    r"\bpython\b|\bgo\b|\brust\b|\bjavascript\b|\btypescript\b|\bsql\b|\bapi\b|\btest(?:s|ing)?\b)",
+    re.IGNORECASE,
+)
+_REASONING_DOMAIN = re.compile(
+    r"(?:\breason(?:ing)?\b|\bprove\b|\banaly[sz]e\b|\bdesign\b|\btrade-?offs?\b|"
+    r"\boptimi[sz]e\b|\bsecurity audit\b|\bdistributed systems?\b)",
+    re.IGNORECASE,
+)
+
+
+def classify_task_domain(request: Mapping[str, Any], stage1: Stage1Features) -> str:
+    """Classify locally from Stage 1 signals, without another model call."""
+    explicit = str(request.get("task_domain") or request.get("domain") or "").lower()
+    if explicit in {"coding", "reasoning", "tools", "general"}:
+        return explicit
+    if stage1.has_tools or stage1.tool_call_count or stage1.consecutive_tool_errors:
+        return "tools"
+    latest = request.get("latest_user_text")
+    prompt = request.get("prompt_text")
+    text = str(latest or prompt or "")
+    if _CODING_DOMAIN.search(text):
+        return "coding"
+    if _REASONING_DOMAIN.search(text):
+        return "reasoning"
+    return "general"
+
+
 def score_candidates(
     difficulty: float,
     stage1: Stage1Features,
@@ -197,10 +234,18 @@ def score_candidates(
     reason: str = REASON_STAGE2,
     forced_model: str | None = None,
     preferred_models: Sequence[str] | None = None,
+    task_domain: str | None = None,
 ) -> ScoreDecision:
-    """Choose only from Go's candidates, using bounded quality/cost utility."""
+    """Rank by learned skill, then save cost within two quality points."""
     table = table or default_capability_table()
     normalized = normalize_candidates(candidates, table=table)
+    normalized = [
+        candidate
+        for candidate in normalized
+        if _candidate_capability(candidate, table)[0].overall_win_rate != 0.0
+    ]
+    if not normalized:
+        raise ValueError("no eligible candidates after dropping zero-win models")
     preferred = {model for model in (preferred_models or []) if model}
     if preferred:
         preferred_candidates = [
@@ -235,13 +280,27 @@ def score_candidates(
         bias = 0.5
     bias = min(1.0, max(0.0, bias)) if math.isfinite(bias) else 0.5
     quality_weight = 0.65 + 0.30 * bias
+    domain = (
+        task_domain
+        if task_domain in {"coding", "reasoning", "tools", "general"}
+        else "tools"
+        if stage1.has_tools or stage1.tool_call_count or stage1.consecutive_tool_errors
+        else "general"
+    )
     scores: dict[str, float] = {}
-    utilities: list[tuple[float, int, Mapping[str, Any], ModelCapability, str]] = []
+    utilities: list[
+        tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
+    ] = []
     for index, candidate in enumerate(normalized):
         capability, canonical = _candidate_capability(candidate, table)
         identity = capability.model
         fit = max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
-        quality = 0.55 * capability.capability + 0.45 * fit
+        skill = capability.skills.get(domain)
+        quality = (
+            0.55 * skill + 0.45 * fit
+            if skill is not None
+            else 0.55 * capability.capability + 0.45 * fit
+        )
         estimated_output_tokens = 512
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
@@ -252,17 +311,38 @@ def score_candidates(
             1.0, max(0.0, quality_weight * quality - (1.0 - quality_weight) * cost)
         )
         scores[identity] = utility
-        utilities.append((utility, index, candidate, capability, canonical))
-    chosen = max(utilities, key=lambda item: (item[0], -item[1]))
-    if forced_model:
+        utilities.append(
+            (utility, quality, estimated_cost, index, candidate, capability, canonical)
+        )
+
+    chosen = None
+    if stage1.consecutive_tool_errors >= 2 and any(
+        item[5].skills.get("coding") is not None or item[5].skills.get("tools") is not None
+        for item in utilities
+    ):
+        chosen = max(
+            utilities,
+            key=lambda item: (
+                max(item[5].skills.get("coding", 0.0), item[5].skills.get("tools", 0.0)),
+                item[1],
+                -item[2],
+                -item[3],
+            ),
+        )
+    elif forced_model:
         forced = [
             item
             for item in utilities
-            if forced_model in _candidate_names(item[2]) or forced_model == item[4]
+            if forced_model in _candidate_names(item[4]) or forced_model == item[6]
         ]
         if forced:
             chosen = forced[0]
-    utility, _, candidate, capability, canonical = chosen
+    if chosen is None:
+        top_quality = max(item[1] for item in utilities)
+        near_ties = [item for item in utilities if item[1] >= top_quality - 0.02 - 1e-12]
+        chosen = min(near_ties, key=lambda item: (item[2], -item[1], item[3]))
+
+    utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
     return ScoreDecision(
         model=canonical,
         selected_roster_id=capability.model,
@@ -273,6 +353,9 @@ def score_candidates(
         policy_label=policy_label(difficulty),
         reason=reason,
         selected_arm_id=str(candidate.get("arm_id") or ""),
+        domain=domain,
+        quality_score=quality,
+        estimated_cost_usd=estimated_cost,
     )
 
 
@@ -340,6 +423,26 @@ class NuriScorer:
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="nuri-xgb"
         )
+        self._route_history: deque[str] = deque(maxlen=200)
+        self._route_lock = threading.Lock()
+
+    def record_route(self, model: str) -> None:
+        if model:
+            with self._route_lock:
+                self._route_history.append(model)
+
+    def routing_stats(self) -> dict[str, Any]:
+        with self._route_lock:
+            history = tuple(self._route_history)
+        counts = Counter(history)
+        total = len(history)
+        shares = {model: count / total for model, count in sorted(counts.items())}
+        return {
+            "route_count": total,
+            "route_window": 200,
+            "route_share": shares,
+            "collapse_warning": any(share > 0.80 for share in shares.values()),
+        }
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -381,6 +484,7 @@ class NuriScorer:
             reason=reason,
             forced_model=forced_model,
             preferred_models=request.get("preferred_models") or [],
+            task_domain=classify_task_domain(request, features),
         )
 
     def _fallback(
@@ -406,6 +510,7 @@ class NuriScorer:
         embed_ms: float,
         embedder_status: str,
     ) -> RouteOutcome:
+        self.record_route(decision.model)
         now = time.perf_counter()
         return RouteOutcome(
             decision=decision,

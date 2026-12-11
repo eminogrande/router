@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import create_app
+from capability_table import ModelCapability, load_capability_table
+from scorer import classify_task_domain, score_candidates
+from stage1 import extract_stage1
+
+
+def capability(
+    model: str,
+    *,
+    skill: float = 0.8,
+    price: float = 1.0,
+    overall: float | None = None,
+    coding: float | None = None,
+    tools: float | None = None,
+) -> ModelCapability:
+    skills = {"coding": skill, "reasoning": skill, "tools": skill, "general": skill}
+    if coding is not None:
+        skills["coding"] = coding
+    if tools is not None:
+        skills["tools"] = tools
+    return ModelCapability(
+        model=model,
+        provider="openrouter",
+        tier="mid",
+        capability=0.5,
+        input_usd=price,
+        output_usd=price,
+        difficulty_center=0.5,
+        skills=skills,
+        overall_win_rate=overall,
+    )
+
+
+def candidates(table: dict[str, ModelCapability]) -> list[dict[str, str]]:
+    return [
+        {"roster_id": model, "catalog_id": model, "provider": "openrouter"}
+        for model in table
+    ]
+
+
+def test_domain_skill_overrides_uncalibrated_capability() -> None:
+    table = {
+        "specialist": capability("specialist", skill=0.95),
+        "generalist": capability("generalist", skill=0.40),
+    }
+    table["generalist"] = replace(table["generalist"], capability=0.99)
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(
+        0.5, features, candidates(table), table=table, task_domain="coding"
+    )
+    assert decision.model == "specialist"
+    assert decision.domain == "coding"
+
+
+def test_near_tie_two_percent_selects_cheapest_only_inside_band() -> None:
+    table = {
+        "best": capability("best", skill=0.90, price=10.0),
+        "near-cheap": capability("near-cheap", skill=0.895, price=1.0),
+        "outside-cheapest": capability("outside-cheapest", skill=0.85, price=0.01),
+    }
+    features = extract_stage1({"estimated_input_tokens": 1000})
+    decision = score_candidates(
+        0.5, features, candidates(table), table=table, task_domain="general"
+    )
+    assert decision.model == "near-cheap"
+    assert decision.quality_score == pytest.approx(0.55 * 0.895 + 0.45)
+
+
+def test_zero_overall_winner_is_dropped_even_when_preferred() -> None:
+    table = {
+        "zero": capability("zero", skill=1.0, price=0.01, overall=0.0),
+        "eligible": capability("eligible", skill=0.7, overall=0.4),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(
+        0.5,
+        features,
+        candidates(table),
+        table=table,
+        preferred_models=["zero"],
+        task_domain="general",
+    )
+    assert decision.model == "eligible"
+    assert set(decision.candidate_scores) == {"eligible"}
+
+
+def test_repeated_tool_errors_escalate_to_highest_calibrated_skill() -> None:
+    table = {
+        "moonshotai/kimi-k3.1": capability(
+            "moonshotai/kimi-k3.1", coding=0.50, tools=0.50
+        ),
+        "recovery-specialist": capability(
+            "recovery-specialist", coding=0.80, tools=0.99
+        ),
+    }
+    features = extract_stage1(
+        {
+            "has_tools": True,
+            "conversation_messages": [
+                {"role": "tool", "text": "tool error: first"},
+                {"role": "tool", "text": "tool error: second"},
+            ],
+        }
+    )
+    decision = score_candidates(
+        1.0,
+        features,
+        candidates(table),
+        table=table,
+        forced_model="moonshotai/kimi-k3.1",
+        task_domain="tools",
+    )
+    assert decision.model == "recovery-specialist"
+
+
+def test_stage1_domain_classification_is_local() -> None:
+    coding = extract_stage1({"latest_user_text": "Debug this Python function"})
+    tools = extract_stage1({"has_tools": True})
+    reasoning = extract_stage1({"latest_user_text": "Analyze these design tradeoffs"})
+    general = extract_stage1({"latest_user_text": "Good morning"})
+    assert classify_task_domain({"latest_user_text": "Debug this Python function"}, coding) == "coding"
+    assert classify_task_domain({}, tools) == "tools"
+    assert classify_task_domain({"latest_user_text": "Analyze these design tradeoffs"}, reasoning) == "reasoning"
+    assert classify_task_domain({"latest_user_text": "Good morning"}, general) == "general"
+
+
+def test_readyz_reports_rolling_share_and_strict_collapse_threshold() -> None:
+    with TestClient(create_app()) as client:
+        service = client.app.state.scorer
+        for _ in range(80):
+            service.record_route("a")
+        for _ in range(20):
+            service.record_route("b")
+        ready = client.get("/readyz").json()
+        assert ready["route_count"] == 100
+        assert ready["route_share"] == {"a": 0.8, "b": 0.2}
+        assert ready["collapse_warning"] is False
+        service.record_route("a")
+        ready = client.get("/readyz").json()
+        assert ready["route_share"]["a"] == pytest.approx(81 / 101)
+        assert ready["collapse_warning"] is True
+        for _ in range(200):
+            service.record_route("b")
+        ready = client.get("/readyz").json()
+        assert ready["route_count"] == 200
+        assert ready["route_share"] == {"b": 1.0}
+
+
+def test_all_zero_winners_fail_closed() -> None:
+    table = {"zero": capability("zero", overall=0.0)}
+    with pytest.raises(ValueError, match="zero-win"):
+        score_candidates(
+            0.5,
+            extract_stage1({}),
+            candidates(table),
+            table=table,
+        )
+
+
+def test_yaml_loads_calibrated_skills(tmp_path) -> None:
+    path = tmp_path / "models.yaml"
+    path.write_text(
+        """models:
+  test/model:
+    provider: openrouter
+    capability: 0.5
+    difficulty_center: 0.5
+    input_usd: 0.1
+    output_usd: 0.2
+    skills:
+      coding: 0.9
+      reasoning: 0.8
+      tools: 0.7
+      general: 0.6
+      overall_win_rate: 0.75
+""",
+        encoding="utf-8",
+    )
+    entry = load_capability_table(path)["test/model"]
+    assert entry.skills["coding"] == 0.9
+    assert entry.overall_win_rate == 0.75

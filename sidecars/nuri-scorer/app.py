@@ -101,7 +101,12 @@ def create_app(
                 "status": "ok",
                 "artifact_id": service.artifact.artifact_id,
                 "policy_sha256": service.artifact.policy_sha256,
-                "active_models": sorted(service.table.keys()),
+                "active_models": sorted(
+                    model
+                    for model, capability in service.table.items()
+                    if capability.overall_win_rate != 0.0
+                ),
+                **service.routing_stats(),
             }
         )
 
@@ -162,6 +167,9 @@ def create_app(
         if payload.get("debug_enabled"):
             response["debug"] = {
                 "difficulty": decision.difficulty,
+                "domain": decision.domain,
+                "quality_score": decision.quality_score,
+                "estimated_cost_usd": decision.estimated_cost_usd,
                 "embedder": outcome.embedder_status,
                 "stage1": asdict(outcome.stage1),
             }

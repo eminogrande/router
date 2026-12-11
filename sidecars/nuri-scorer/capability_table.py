@@ -1,16 +1,17 @@
-"""Refreshable capability and price data for the live open-model pool."""
+"""Refreshable capability, domain-skill, and price data for the live pool."""
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
 
 DEFAULT_MODEL = "minimax/minimax-m4"
+SKILL_DOMAINS = ("coding", "reasoning", "tools", "general")
 
 
 @dataclass(frozen=True)
@@ -22,12 +23,19 @@ class ModelCapability:
     input_usd: float
     output_usd: float
     difficulty_center: float
+    skills: Mapping[str, float] = field(default_factory=dict)
+    overall_win_rate: float | None = None
 
 
 _DEFAULTS = (
     ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20),
-    ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
     ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85),
+    ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
+    ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15),
+    ModelCapability("amazon/ergo-1.0", "openrouter", "high", 0.86, 0.50, 1.50, 0.72),
+    ModelCapability("tencent/hy4", "openrouter", "high", 0.84, 0.40, 1.20, 0.68),
+    ModelCapability("qwen/qwen4-35b-a3b", "openrouter", "mid", 0.70, 0.15, 0.60, 0.42),
+    ModelCapability("thinkingmachines/inkling-2-small", "openrouter", "mid", 0.68, 0.30, 0.90, 0.38),
 )
 
 
@@ -45,6 +53,24 @@ def _finite(value: Any, name: str, *, minimum: float = 0.0, maximum: float | Non
     if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
         raise ValueError(f"{name} is outside its valid range")
     return number
+
+
+def _skills(raw: Mapping[str, Any], model: str) -> tuple[dict[str, float], float | None]:
+    raw_skills = raw.get("skills") or {}
+    if not isinstance(raw_skills, Mapping):
+        raise ValueError(f"{model}.skills must be a mapping")
+    skills = {
+        domain: _finite(raw_skills[domain], f"{model}.skills.{domain}", maximum=1.0)
+        for domain in SKILL_DOMAINS
+        if domain in raw_skills
+    }
+    raw_overall = raw_skills.get("overall_win_rate", raw.get("overall_win_rate"))
+    overall = (
+        _finite(raw_overall, f"{model}.skills.overall_win_rate", maximum=1.0)
+        if raw_overall is not None
+        else None
+    )
+    return skills, overall
 
 
 def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapability]:
@@ -68,6 +94,7 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
         if raw.get("enabled") is False:
             continue
         center_default = next((entry.difficulty_center for entry in _DEFAULTS if entry.model == model), 0.55)
+        skills, overall = _skills(raw, model)
         entry = ModelCapability(
             model=model,
             provider=str(raw.get("provider") or "openrouter"),
@@ -76,6 +103,8 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             input_usd=_finite(raw.get("input_usd"), f"{model}.input_usd"),
             output_usd=_finite(raw.get("output_usd"), f"{model}.output_usd"),
             difficulty_center=_finite(raw.get("difficulty_center", center_default), f"{model}.difficulty_center", maximum=1.0),
+            skills=skills,
+            overall_win_rate=overall,
         )
         table[model] = entry
     if not table:
@@ -84,17 +113,19 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
 
 
 def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
-    return {
-        "schema_version": "nuri_live_pool_v1",
-        "models": {
-            model: {
-                "provider": entry.provider,
-                "tier": entry.tier,
-                "capability": entry.capability,
-                "input_usd": entry.input_usd,
-                "output_usd": entry.output_usd,
-                "difficulty_center": entry.difficulty_center,
-            }
-            for model, entry in sorted(table.items())
-        },
-    }
+    models: dict[str, dict[str, Any]] = {}
+    for model, entry in sorted(table.items()):
+        payload: dict[str, Any] = {
+            "provider": entry.provider,
+            "tier": entry.tier,
+            "capability": entry.capability,
+            "input_usd": entry.input_usd,
+            "output_usd": entry.output_usd,
+            "difficulty_center": entry.difficulty_center,
+        }
+        if entry.skills or entry.overall_win_rate is not None:
+            payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}
+            if entry.overall_win_rate is not None:
+                payload["skills"]["overall_win_rate"] = entry.overall_win_rate
+        models[model] = payload
+    return {"schema_version": "nuri_live_pool_v1", "models": models}
