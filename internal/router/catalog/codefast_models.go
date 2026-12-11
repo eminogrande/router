@@ -4,7 +4,7 @@ import "weave-os/router/internal/providers"
 
 var codefastModels = []Model{
 	{ID: "z-ai/glm-5.4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
-		{Provider: providers.ProviderOpenRouter, UpstreamID: "z-ai/glm-5.4",
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "z-ai/glm-5.4", ForceModelOnly: true,
 			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.200}},
 		{Provider: providers.ProviderOpenAIGateway, UpstreamID: "glm-5.4",
 			Price: Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}},

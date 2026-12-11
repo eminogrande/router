@@ -67,15 +67,15 @@ models:
     enabled: true
     provider: openai_gateway
     tier: frontier/hard
-    capability: 0.6558333333333334
+    capability: 1.0
     difficulty_center: 0.85
     # Measured p50 6.62s / p95 16.23s over 12 forced calls: slowest in the pool.
     speed_score: 0.45
     skills:
-      coding: 0.9783333333333334
+      coding: 1.0
       reasoning: 0.0
       general: 1.0
-      overall_win_rate: 0.6558333333333334
+      overall_win_rate: 1.0
     input_usd: 0.01
     output_usd: 0.01
 
@@ -83,13 +83,14 @@ models:
     enabled: true
     provider: openai_gateway
     tier: balanced/coding
-    capability: 0.48
+    capability: 0.8477777777777777
     difficulty_center: 0.55
+    # Measured 2026-12-12 over 9 of 12 holdout prompts; CodeFast rate limits dropped the rest.
     skills:
-      coding: 0.6466666666666666
-      reasoning: 0.2325
-      general: 0.5
-      overall_win_rate: 0.48
+      coding: 0.9083333333333333
+      reasoning: 0.2
+      general: 0.99
+      overall_win_rate: 0.8477777777777777
     input_usd: 0.01
     output_usd: 0.01
 
@@ -97,9 +98,15 @@ models:
     enabled: true
     provider: openai_gateway
     tier: frontier/hard
-    capability: 0.75
+    capability: 0.826
     difficulty_center: 0.75
     speed_score: 0.50
+    # Measured 2026-12-12 over 5 of 12 holdout prompts; CodeFast rate limits dropped the rest.
+    skills:
+      coding: 0.9833333333333334
+      reasoning: 0.18
+      general: 1.0
+      overall_win_rate: 0.826
     input_usd: 0.01
     output_usd: 0.01
 
@@ -107,15 +114,16 @@ models:
     enabled: true
     provider: openai_gateway
     tier: fast
-    capability: 0.6666666666666666
+    capability: 0.878
     difficulty_center: 0.15
     # Measured p50 1.14s / p95 1.48s: fastest in the pool.
     speed_score: 0.95
+    # Measured 2026-12-12 over 10 of 12 holdout prompts; CodeFast rate limits dropped the rest.
     skills:
-      coding: 1.0
-      reasoning: 0.0
-      general: 1.0
-      overall_win_rate: 0.6666666666666666
+      coding: 0.9666666666666667
+      reasoning: 0.5
+      general: 0.99
+      overall_win_rate: 0.878
     input_usd: 0.01
     output_usd: 0.01
 
