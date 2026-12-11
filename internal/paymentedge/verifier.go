@@ -30,8 +30,6 @@ var (
 	paymentHashPattern = regexp.MustCompile(`(?i)(?:payment_hash[=:])?([0-9a-f]{64})`)
 )
 
-// PayAIConfig configures the x402 facilitator and the optional L402/MPP rail.
-// HTTPClient is injectable so verification can be tested without network I/O.
 type PayAIConfig struct {
 	PayTo              string
 	MinAmountAtomic    string
@@ -40,7 +38,6 @@ type PayAIConfig struct {
 	L402MacaroonSecret []byte
 }
 
-// PayAIVerifier verifies x402 v2 payments through PayAI and L402/MPP locally.
 type PayAIVerifier struct {
 	payTo          string
 	minAmount      *big.Int
@@ -81,8 +78,6 @@ func NewPayAIVerifier(cfg PayAIConfig) (*PayAIVerifier, error) {
 	}, nil
 }
 
-// VerifyPayment preserves the original Verifier contract. Middleware uses
-// VerifyPaymentWithReceipt to expose the settlement receipt to the payer.
 func (v *PayAIVerifier) VerifyPayment(ctx context.Context, payment Payment) error {
 	_, err := v.VerifyPaymentWithReceipt(ctx, payment)
 	return err
@@ -258,8 +253,6 @@ func decodeOneJSON(reader io.Reader, target any) error {
 	return nil
 }
 
-// L402 uses a standard packet-serialized macaroon. Its identifier must carry
-// the invoice payment_hash; first-party caveats extend the HMAC chain.
 func (v *PayAIVerifier) verifyL402(credential string) error {
 	if len(v.l402Secret) == 0 {
 		return ErrInvalidPayment
@@ -344,7 +337,6 @@ func parseMacaroon(raw []byte) (parsedMacaroon, error) {
 		case "cid":
 			result.caveats = append(result.caveats, append([]byte(nil), value...))
 		case "vid":
-			// Third-party caveats need caveat-key decryption, which L402 does not use.
 			return parsedMacaroon{}, ErrInvalidPayment
 		case "signature":
 			decoded, err := hex.DecodeString(string(value))
@@ -353,7 +345,6 @@ func parseMacaroon(raw []byte) (parsedMacaroon, error) {
 			}
 			result.signature = decoded
 		case "location", "cl":
-			// Location and caveat locations are not signed independently.
 		default:
 			return parsedMacaroon{}, ErrInvalidPayment
 		}

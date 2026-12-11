@@ -30,8 +30,6 @@ var (
 	ErrInvalidTokenName = errors.New("token name must be 1-128 printable characters")
 )
 
-// Token is safe to return from administration APIs: it contains neither the
-// plaintext credential nor its hash.
 type Token struct {
 	ID           string     `json:"id"`
 	Name         string     `json:"name"`
@@ -50,7 +48,6 @@ type CreatedToken struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// TokenStore atomically authenticates active tokens and increments usage.
 type TokenStore interface {
 	Create(context.Context, string) (CreatedToken, error)
 	Authenticate(context.Context, string) (Token, error)
@@ -125,7 +122,6 @@ func validTokenShape(token string) bool {
 	return err == nil && len(decoded) == 24
 }
 
-// MemoryTokenStore is a concurrency-safe store for tests and local development.
 type MemoryTokenStore struct {
 	mu       sync.Mutex
 	byHash   map[[sha256.Size]byte]tokenRecord
@@ -206,7 +202,6 @@ func (s *MemoryTokenStore) Revoke(_ context.Context, id string) (Token, error) {
 	return record.public(), nil
 }
 
-// PostgresDB is implemented by pgxpool.Pool and pgx.Tx.
 type PostgresDB interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	Query(context.Context, string, ...any) (pgx.Rows, error)

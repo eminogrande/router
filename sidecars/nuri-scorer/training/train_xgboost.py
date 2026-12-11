@@ -64,26 +64,29 @@ def feature_matrix(
     return matrix, np.asarray(targets, dtype=np.float32)
 
 
-def train(matrix: np.ndarray, targets: np.ndarray) -> xgb.XGBRegressor:
-    model = xgb.XGBRegressor(
-        objective="reg:squarederror",
-        n_estimators=12,
-        max_depth=3,
-        learning_rate=0.25,
-        min_child_weight=2,
-        subsample=1.0,
-        colsample_bytree=1.0,
-        reg_lambda=2.0,
-        tree_method="hist",
-        random_state=7,
-        n_jobs=1,
+def train(matrix: np.ndarray, targets: np.ndarray) -> xgb.Booster:
+    """Train with XGBoost's native API, avoiding an undeclared sklearn dependency."""
+    training = xgb.DMatrix(matrix, label=targets, feature_names=list(FEATURE_NAMES))
+    return xgb.train(
+        {
+            "objective": "reg:squarederror",
+            "max_depth": 3,
+            "eta": 0.25,
+            "min_child_weight": 2,
+            "subsample": 1.0,
+            "colsample_bytree": 1.0,
+            "lambda": 2.0,
+            "tree_method": "hist",
+            "seed": 7,
+            "nthread": 1,
+        },
+        training,
+        num_boost_round=12,
     )
-    model.fit(matrix, targets)
-    return model
 
 
 def write_artifact(
-    model: xgb.XGBRegressor,
+    model: xgb.Booster,
     *,
     output_root: str | Path,
     version: str,

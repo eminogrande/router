@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RegisterAdminRoutes adds bearer-protected nuri_sk_* lifecycle endpoints.
 func RegisterAdminRoutes(engine *gin.Engine, store TokenStore, internalBearer string) {
 	group := engine.Group("/v1/internal/nuri-keys")
 	group.Use(func(c *gin.Context) {

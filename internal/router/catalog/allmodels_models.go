@@ -13,11 +13,11 @@ var allModelsModels = []Model{
 	}},
 	{ID: "qwen/qwen4-35b-a3b-abliterated", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 1_048_576, MaxOutputTokens: 1_000_000, Providers: []ProviderBinding{
 		{Provider: providers.ProviderAllModels, UpstreamID: "qwen/qwen4-35b-a3b-abliterated",
-			Price: Pricing{InputUSDPer1M: 0.05275, OutputUSDPer1M: 0.1688, CacheReadMultiplier: 0.0079125 / 0.05275}},
+			Price: Pricing{InputUSDPer1M: 0.05275, OutputUSDPer1M: 0.1688, CacheWriteMultiplier: 0.065938 / 0.05275, CacheReadMultiplier: 0.007913 / 0.05275}},
 	}},
 	{ID: "qwen/qwen3.8-27b-abliterated", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 524_288, MaxOutputTokens: 32_768, Providers: []ProviderBinding{
 		{Provider: providers.ProviderAllModels, UpstreamID: "qwen/qwen3.8-27b-abliterated",
-			Price: Pricing{InputUSDPer1M: 0.22155, OutputUSDPer1M: 1.55085, CacheReadMultiplier: 0.199395 / 0.22155}},
+			Price: Pricing{InputUSDPer1M: 0.22155, OutputUSDPer1M: 1.55085, CacheWriteMultiplier: 0.276938 / 0.22155, CacheReadMultiplier: 0.199395 / 0.22155}},
 	}},
 	{ID: "z-ai/glm-5.3-abliterated", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 1_000_000, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderAllModels, UpstreamID: "z-ai/glm-5.3-abliterated",

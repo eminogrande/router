@@ -131,8 +131,6 @@ func isRouterCredential(credential string) bool {
 		!strings.ContainsAny(credential, " \t\r\n")
 }
 
-// nuriTokenFromRequest deliberately inspects every supported credential slot.
-// A valid rk_ key must not hide an invalid nuri_sk_* presented beside it.
 func nuriTokenFromRequest(req *http.Request) (string, bool) {
 	credentials := []string{
 		strings.TrimSpace(req.Header.Get("X-Weave-Router-Key")),

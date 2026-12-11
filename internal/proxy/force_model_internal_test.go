@@ -159,8 +159,8 @@ func TestResolveForceModel(t *testing.T) {
 		{
 			name:         "alias qwen",
 			input:        "qwen",
-			wantID:       "qwen/qwen3.8-max",
-			wantProvider: providers.ProviderFireworks,
+			wantID:       "qwen/qwen4-max",
+			wantProvider: providers.ProviderDeepInfra,
 			wantKnown:    true,
 		},
 		{
@@ -257,22 +257,22 @@ func TestResolveForceModel(t *testing.T) {
 		{
 			name:         "alias glm current release",
 			input:        "glm",
-			wantID:       "z-ai/glm-5.3",
-			wantProvider: providers.ProviderFireworks,
+			wantID:       "z-ai/glm-5.4",
+			wantProvider: providers.ProviderOpenRouter,
 			wantKnown:    true,
 		},
 		{
 			name:         "alias zai current release",
 			input:        "zai",
-			wantID:       "z-ai/glm-5.3",
-			wantProvider: providers.ProviderFireworks,
+			wantID:       "z-ai/glm-5.4",
+			wantProvider: providers.ProviderOpenRouter,
 			wantKnown:    true,
 		},
 		{
 			name:         "alias z-ai current release",
 			input:        "z-ai",
-			wantID:       "z-ai/glm-5.3",
-			wantProvider: providers.ProviderFireworks,
+			wantID:       "z-ai/glm-5.4",
+			wantProvider: providers.ProviderOpenRouter,
 			wantKnown:    true,
 		},
 		{
@@ -341,8 +341,8 @@ func TestResolveForceModel(t *testing.T) {
 		{
 			name:         "spaced alias resolves as one name",
 			input:        "qwen max",
-			wantID:       "qwen/qwen3.8-max",
-			wantProvider: providers.ProviderFireworks,
+			wantID:       "qwen/qwen4-max",
+			wantProvider: providers.ProviderDeepInfra,
 			wantKnown:    true,
 		},
 		// Matching is exact: a name that merely contains, or is contained by, a
@@ -509,7 +509,7 @@ func TestResolveForceModel_ObservedSpellings(t *testing.T) {
 		{"gemini-3-1-pro-preview", "gemini-3.1-pro-preview", ""},
 		{"glm 5.3", "z-ai/glm-5.3", ""},
 		{"kimi-k2-7", "moonshotai/kimi-k2.7", ""},
-		{"astra high", "gpt-6.2-astra", "high"},
+		{"astra high", "gpt-6.3-astra", "high"},
 		{"gpt-6-sol-max", "gpt-6-sol", "max"},
 		{"gpt-6-astra-max", "gpt-6-astra", "max"},
 		{"opus 5.5 xhigh", "claude-opus-5-5", "xhigh"},
@@ -638,7 +638,7 @@ func TestUnversionedAliasesFollowNewestFamilyRelease(t *testing.T) {
 		"sol":    "gpt-6.2-sol",
 		"gpt":    "gpt-6.2-sol",
 		"openai": "gpt-6.2-sol",
-		"astra":  "gpt-6.2-astra",
+		"astra":  "gpt-6.3-astra",
 		"terra":  "gpt-6.1-terra",
 		"kimi":   "moonshotai/kimi-k3.1",
 	} {

@@ -7,9 +7,11 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:d1eb977fd45c4d98";
+export const PRICING_VERSION = "catalog-sha256:bd24c295204813a5";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
+	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
+	"amazon/ergo-abliterated": { inputUsdPerMillion: 1.1605, outputUsdPerMillion: 3.51315, cacheReadMultiplier: 0.3 },
 	"claude-fable-5": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.1 },
 	"claude-fable-5-1": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.025 },
 	"claude-fable-5-2": { inputUsdPerMillion: 8, outputUsdPerMillion: 40, cacheReadMultiplier: 0.025 },
@@ -35,6 +37,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"deepseek/deepseek-v4-pro-0813": { inputUsdPerMillion: 1.74, outputUsdPerMillion: 3.48, cacheReadMultiplier: 0.0862 },
 	"deepseek/deepseek-v4.1-flash": { inputUsdPerMillion: 0.2, outputUsdPerMillion: 0.99, cacheReadMultiplier: 0.03 },
 	"deepseek/deepseek-v4.1-flash-1017": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.02 },
+	"deepseek/deepseek-v4.1-flash-abliterated": { inputUsdPerMillion: 0.1266, outputUsdPerMillion: 0.47475, cacheReadMultiplier: 0.15833333333333333 },
 	"gemini-2.0-flash": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4, cacheReadMultiplier: 0.25 },
 	"gemini-2.0-flash-lite": { inputUsdPerMillion: 0.075, outputUsdPerMillion: 0.3, cacheReadMultiplier: 0.25 },
 	"gemini-2.5-flash": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.1 },
@@ -85,6 +88,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"gpt-6.1-terra": { inputUsdPerMillion: 1, outputUsdPerMillion: 5, cacheReadMultiplier: 0.05 },
 	"gpt-6.2-astra": { inputUsdPerMillion: 8, outputUsdPerMillion: 40, cacheReadMultiplier: 0.05 },
 	"gpt-6.2-sol": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.05 },
+	"gpt-6.3-astra": { inputUsdPerMillion: 8, outputUsdPerMillion: 40, cacheReadMultiplier: 0.05 },
 	"grok-4.20": { inputUsdPerMillion: 1.25, outputUsdPerMillion: 2.5, cacheReadMultiplier: 0.16 },
 	"grok-4.5": { inputUsdPerMillion: 2, outputUsdPerMillion: 6, cacheReadMultiplier: 0.15 },
 	"grok-4.6": { inputUsdPerMillion: 2, outputUsdPerMillion: 6, cacheReadMultiplier: 0.25 },
@@ -103,6 +107,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"moonshotai/kimi-k2.7": { inputUsdPerMillion: 0.95, outputUsdPerMillion: 4, cacheReadMultiplier: 0.2 },
 	"moonshotai/kimi-k3": { inputUsdPerMillion: 3, outputUsdPerMillion: 15, cacheReadMultiplier: 0.1 },
 	"moonshotai/kimi-k3.1": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
+	"moonshotai/kimi-k3.1-pro-abliterated": { inputUsdPerMillion: 1.477, outputUsdPerMillion: 2.954, cacheReadMultiplier: 0.1 },
 	"muse-ember-1.0": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.04 },
 	"muse-spark-1.3": { inputUsdPerMillion: 1.25, outputUsdPerMillion: 4.25, cacheReadMultiplier: 0.12 },
 	"muse-wonder-1.0": { inputUsdPerMillion: 4, outputUsdPerMillion: 20, cacheReadMultiplier: 0.05 },
@@ -116,9 +121,15 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"qwen/qwen3.7-max": { inputUsdPerMillion: 2.5, outputUsdPerMillion: 7.5, cacheReadMultiplier: 0.2 },
 	"qwen/qwen3.7-plus": { inputUsdPerMillion: 0.4, outputUsdPerMillion: 1.6, cacheReadMultiplier: 0.2 },
 	"qwen/qwen3.8-27b": { inputUsdPerMillion: 0.2, outputUsdPerMillion: 2.5, cacheReadMultiplier: 0.25 },
+	"qwen/qwen3.8-27b-abliterated": { inputUsdPerMillion: 0.22155, outputUsdPerMillion: 1.55085, cacheReadMultiplier: 0.9 },
 	"qwen/qwen3.8-flash": { inputUsdPerMillion: 0.113, outputUsdPerMillion: 0.382, cacheReadMultiplier: 0.12477876106194691 },
 	"qwen/qwen3.8-max": { inputUsdPerMillion: 2, outputUsdPerMillion: 6, cacheReadMultiplier: 0.125 },
+	"qwen/qwen4-35b-a3b": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.5 },
+	"qwen/qwen4-35b-a3b-abliterated": { inputUsdPerMillion: 0.05275, outputUsdPerMillion: 0.1688, cacheReadMultiplier: 0.15000947867298578 },
 	"qwen/qwen4-max": { inputUsdPerMillion: 1.413, outputUsdPerMillion: 4.24, cacheReadMultiplier: 0.05024769992922859 },
+	"tencent/hy4": { inputUsdPerMillion: 0.4, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.5 },
+	"tencent/hy4-flash": { inputUsdPerMillion: 0.07, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.04285714285714286 },
+	"thinkingmachines/inkling-2-small": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 0.9, cacheReadMultiplier: 0.5 },
 	"xiaomi/mimo-v2.5-pro": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.1 },
 	"xiaomi/mimo-v2.6-flash": { inputUsdPerMillion: 0.13, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.015384615384615385 },
 	"xiaomi/mimo-v2.6-pro": { inputUsdPerMillion: 0.435, outputUsdPerMillion: 0.87, cacheReadMultiplier: 0.008275862068965517 },
@@ -126,5 +137,8 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"z-ai/glm-5.1": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"z-ai/glm-5.2": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"z-ai/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
+	"z-ai/glm-5.3-abliterated": { inputUsdPerMillion: 1.055, outputUsdPerMillion: 2.11, cacheReadMultiplier: 0.15 },
 	"z-ai/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
+	"z-ai/glm-5.3-flash-abliterated": { inputUsdPerMillion: 0.1266, outputUsdPerMillion: 0.5275, cacheReadMultiplier: 0.20833333333333334 },
+	"z-ai/glm-5.4": { inputUsdPerMillion: 1, outputUsdPerMillion: 3.2, cacheReadMultiplier: 0.5 },
 });

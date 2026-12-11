@@ -1,6 +1,18 @@
 {
-  "pricing_version": "catalog-sha256:d1eb977fd45c4d98",
+  "pricing_version": "catalog-sha256:bd24c295204813a5",
   "models": {
+    "amazon/ergo-1.0": {
+      "input_usd_per_million": 0.5,
+      "output_usd_per_million": 1.5,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "amazon/ergo-abliterated": {
+      "input_usd_per_million": 1.1605,
+      "output_usd_per_million": 3.51315,
+      "cache_read_multiplier": 0.3,
+      "cache_write_multiplier": 1.25
+    },
     "claude-fable-5": {
       "input_usd_per_million": 10,
       "output_usd_per_million": 50,
@@ -149,6 +161,12 @@
       "input_usd_per_million": 0.3,
       "output_usd_per_million": 1.2,
       "cache_read_multiplier": 0.02,
+      "cache_write_multiplier": 1.25
+    },
+    "deepseek/deepseek-v4.1-flash-abliterated": {
+      "input_usd_per_million": 0.1266,
+      "output_usd_per_million": 0.47475,
+      "cache_read_multiplier": 0.15833333333333333,
       "cache_write_multiplier": 1.25
     },
     "gemini-2.0-flash": {
@@ -451,6 +469,12 @@
       "cache_read_multiplier": 0.05,
       "cache_write_multiplier": 1.25
     },
+    "gpt-6.3-astra": {
+      "input_usd_per_million": 8,
+      "output_usd_per_million": 40,
+      "cache_read_multiplier": 0.05,
+      "cache_write_multiplier": 1.25
+    },
     "grok-4.20": {
       "input_usd_per_million": 1.25,
       "output_usd_per_million": 2.5,
@@ -559,6 +583,12 @@
       "cache_read_multiplier": 0.1,
       "cache_write_multiplier": 1.25
     },
+    "moonshotai/kimi-k3.1-pro-abliterated": {
+      "input_usd_per_million": 1.477,
+      "output_usd_per_million": 2.954,
+      "cache_read_multiplier": 0.1,
+      "cache_write_multiplier": 1.25
+    },
     "muse-ember-1.0": {
       "input_usd_per_million": 0.1,
       "output_usd_per_million": 0.5,
@@ -637,6 +667,12 @@
       "cache_read_multiplier": 0.25,
       "cache_write_multiplier": 1.25
     },
+    "qwen/qwen3.8-27b-abliterated": {
+      "input_usd_per_million": 0.22155,
+      "output_usd_per_million": 1.55085,
+      "cache_read_multiplier": 0.9,
+      "cache_write_multiplier": 1.2500022568269014
+    },
     "qwen/qwen3.8-flash": {
       "input_usd_per_million": 0.113,
       "output_usd_per_million": 0.382,
@@ -649,10 +685,40 @@
       "cache_read_multiplier": 0.125,
       "cache_write_multiplier": 1.25
     },
+    "qwen/qwen4-35b-a3b": {
+      "input_usd_per_million": 0.15,
+      "output_usd_per_million": 0.6,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "qwen/qwen4-35b-a3b-abliterated": {
+      "input_usd_per_million": 0.05275,
+      "output_usd_per_million": 0.1688,
+      "cache_read_multiplier": 0.15000947867298578,
+      "cache_write_multiplier": 1.2500094786729858
+    },
     "qwen/qwen4-max": {
       "input_usd_per_million": 1.413,
       "output_usd_per_million": 4.24,
       "cache_read_multiplier": 0.05024769992922859,
+      "cache_write_multiplier": 1.25
+    },
+    "tencent/hy4": {
+      "input_usd_per_million": 0.4,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "tencent/hy4-flash": {
+      "input_usd_per_million": 0.07,
+      "output_usd_per_million": 0.28,
+      "cache_read_multiplier": 0.04285714285714286,
+      "cache_write_multiplier": 1.25
+    },
+    "thinkingmachines/inkling-2-small": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 0.9,
+      "cache_read_multiplier": 0.5,
       "cache_write_multiplier": 1.25
     },
     "xiaomi/mimo-v2.5-pro": {
@@ -697,10 +763,28 @@
       "cache_read_multiplier": 0.18571428571428572,
       "cache_write_multiplier": 1.25
     },
+    "z-ai/glm-5.3-abliterated": {
+      "input_usd_per_million": 1.055,
+      "output_usd_per_million": 2.11,
+      "cache_read_multiplier": 0.15,
+      "cache_write_multiplier": 1.25
+    },
     "z-ai/glm-5.3-flash": {
       "input_usd_per_million": 0.15,
       "output_usd_per_million": 0.5,
       "cache_read_multiplier": 0.2,
+      "cache_write_multiplier": 1.25
+    },
+    "z-ai/glm-5.3-flash-abliterated": {
+      "input_usd_per_million": 0.1266,
+      "output_usd_per_million": 0.5275,
+      "cache_read_multiplier": 0.20833333333333334,
+      "cache_write_multiplier": 1.25
+    },
+    "z-ai/glm-5.4": {
+      "input_usd_per_million": 1,
+      "output_usd_per_million": 3.2,
+      "cache_read_multiplier": 0.5,
       "cache_write_multiplier": 1.25
     }
   }
