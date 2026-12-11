@@ -50,6 +50,7 @@ STATUS="ok"
 PROBE_LINE="skipped"
 POOL_LINE="no change"
 MEASURE_LINE="skipped"
+LABEL_LINE="skipped"
 RETRAIN_LINE="skipped"
 PROMOTE_LINE="kept current version"
 HEALTH_LINE="unknown"
@@ -182,6 +183,7 @@ report() {
     echo "Probes: $PROBE_LINE"
     echo "Pool changes: $POOL_LINE"
     echo "Measure: $MEASURE_LINE"
+    echo "Label: $LABEL_LINE"
     echo "Retrain: $RETRAIN_LINE"
     echo "Promote: $PROMOTE_LINE"
     echo "Health: $HEALTH_LINE"
@@ -581,6 +583,15 @@ MEASURE_LINE="$(field measure_result.json line)"
 [ -f "$WORK/measure.json" ] && cp -p "$WORK/measure.json" "$REPORTS/measure-$DATE.json"
 [ -f "$WORK/measure.log" ] && cp -p "$WORK/measure.log" "$REPORTS/measure-$DATE.log"
 
+# --- 2b. label: turn real work and judged production turns into labelled rows -
+python3 "$ROOT/sidecars/nuri-scorer/training/collect_labels.py" --root "$ROOT" \
+  >"$WORK/labels.json" 2>"$WORK/labels.err"
+if [ -s "$WORK/labels.json" ]; then
+  LABEL_LINE="$(field labels.json line)"
+else
+  LABEL_LINE="collector failed, nothing labelled ($(tail -1 "$WORK/labels.err" | cut -c1-100))"
+fi
+
 # --- 3. retrain into a new immutable artifact version ------------------------
 python3 - "$WORK" "$TRAINING" "$STATE" > "$WORK/retrain_plan.json" <<'PY'
 import json
@@ -618,7 +629,7 @@ if [ "$RETRAIN_ROWS" = "0" ]; then
   RETRAIN_LINE="skipped, no new labelled rows"
 elif [ "$RETRAIN_CORPUS" != "True" ]; then
   RETRAIN_LINE="skipped, $TRAINING/corpus.jsonl is missing"
-elif docker run --rm --user root --network none \
+elif docker run --rm -i --user root --network none \
     -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -w /app "$SCORER_IMAGE" \
     python - >"$WORK/retrain.json" 2>"$WORK/retrain.err" <<'PY'
 import json
@@ -728,7 +739,7 @@ except ValueError:
     raise SystemExit(1)
 raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)'; then
   PROMOTE_LINE="kept $CURRENT_VERSION, no route-latency sample"
-elif docker run --rm --user root --network none \
+elif docker run --rm -i --user root --network none \
     -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -v "$ROOT/bench/nuri:/bench:ro" \
     -w /app "$SCORER_IMAGE" python - "$CANDIDATE_VERSION" "$CURRENT_VERSION" "$P95_ROUTE_MS" \
     "$MAX_P95_MS" "$MIN_HOLDOUT_ROWS" >"$WORK/gate.json" 2>"$WORK/gate.err" <<'PY'
@@ -754,7 +765,7 @@ targets = np.asarray(targets, dtype=float).reshape(-1)
 
 def holdout_mae(version):
     artifact = load_artifact("/app/artifacts", version)
-    raw = artifact.model.predict(matrix)
+    raw = artifact.model.inplace_predict(matrix)
     predictions = np.clip(np.asarray(raw, dtype=float).reshape(-1), 0.0, 1.0)
     return float(np.mean(np.abs(predictions - targets)))
 

@@ -82,3 +82,55 @@ refuses to write over an existing version and picks the next patch version itsel
 `promote` fails closed unless the candidate's holdout MAE beats both the current
 artifact and the Weave baseline while measured p95 route latency stays under 50 ms;
 `--apply` is required before `NURI_ARTIFACT_VERSION` changes anywhere.
+
+## Real-work labelling
+
+`collect_labels.py` turns work the router already did into labelled rows under
+`/opt/nuri-router/training/labelled`. The daily auto-improve loop runs it as the
+`label` step before `retrain`, so a new run artefact becomes training signal
+without a human. Run it by hand with:
+
+```sh
+python3 sidecars/nuri-scorer/training/collect_labels.py --root /opt/nuri-router --dry-run
+python3 sidecars/nuri-scorer/training/collect_labels.py --root /opt/nuri-router
+```
+
+The two collectors:
+
+- `real_work` reads every run root under `/opt/nuri-router/runs/` (plus
+  `/tmp/swarm14` when present) for `*outcomes*.jsonl` rows and
+  `results/**/*.result.json` files, resolves the prompt from the row, a sibling
+  `<task>.prompt.txt`, or `prompts/t<task>.txt`, and writes one row per
+  `(prompt, model, outcome)`. Difficulty is a property of the prompt:
+  `difficulty_center` from `config/nuri-models.yaml` places each model in a
+  ladder band (`fast` < 0.25, `mid` < 0.50, `balanced` < 0.70, `strong`), then
+  the documented table maps the weakest band that passed, and whether a cheaper
+  band failed, onto difficulty: 0.15, 0.30/0.45, 0.45/0.60, 0.60/0.75, or 0.95
+  when nothing passed. A prompt whose models are absent from the pool config is
+  kept at 0.50 when it passed and 0.80 when it failed. The mapping is monotonic:
+  a stronger weakest passer is harder, and a cheaper failure is harder.
+- `production_judged` runs weekly, samples 200 recent turns from the router
+  Postgres, and writes the median difficulty of three open-model judges
+  (Kimi K3.1, MiniMax M4, DeepSeek V4.1 Flash). It reads prompt text only when
+  the installation's content capture mode is `full`; otherwise it writes
+  nothing and records "content capture is off" in the report. Even with capture
+  on, the known `embed_input` labels and short values are rejected rather than
+  mistaken for prompt text.
+
+Rows are idempotent and append-only. Every row carries `row_id`, a SHA-256 of
+`(source, prompt, model, outcome)` (production rows also include the request
+ID); a digest already in any labelled file is never written twice, and a rerun
+that finds nothing new leaves the files byte-identical. Each row also carries
+the 512d embedding and Stage 1 features, so retraining needs no further
+preparation. Embeddings come from a one-shot container of the serving embedder
+image, never from the serving container itself; if embedding fails the
+collector writes nothing.
+
+Each run appends per-source counts to `reports/labels-YYYY-MM-DD.md`.
+
+The loop's training inputs live under `/opt/nuri-router/training`:
+`corpus.jsonl` (base corpus, empty until the original LLMRouterBench extract is
+restored), `holdout.jsonl` (the frozen 300-prompt holdout with serving-shape
+features and embeddings), and `baseline-metrics.json` (the v0.1.0 bootstrap
+artifact's holdout MAE). `holdout.jsonl` must never contain a row that appears
+in a labelled file, or the promotion gate stops measuring generalization.
