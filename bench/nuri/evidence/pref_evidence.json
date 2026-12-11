@@ -1,0 +1,1280 @@
+{
+  "baseline": {
+    "collapse": true,
+    "cost_usd": 3.103928571428571e-05,
+    "distinct_models": 2,
+    "latency_ms": 1592.7922077922076,
+    "max_share": 0.9123376623376623,
+    "models": {
+      "minimax/minimax-m4": 281,
+      "moonshotai/kimi-k3.1": 27
+    },
+    "quality": 0.8493614718614719
+  },
+  "configs": [
+    {
+      "flag": "baseline",
+      "improved": [],
+      "keep": false,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.103928571428571e-05,
+        "distinct_models": 2,
+        "latency_ms": 1592.7922077922076,
+        "max_share": 0.9123376623376623,
+        "models": {
+          "minimax/minimax-m4": 281,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "baseline (all off)",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed bonus only",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.0228766233766238e-05,
+        "distinct_models": 3,
+        "latency_ms": 1552.272727272727,
+        "max_share": 0.8733766233766234,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 12,
+          "minimax/minimax-m4": 269,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.849280303030303
+      },
+      "name": "near-tie band only",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "tool_error_escalation",
+      "improved": [],
+      "keep": false,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.103928571428571e-05,
+        "distinct_models": 2,
+        "latency_ms": 1592.7922077922076,
+        "max_share": 0.9123376623376623,
+        "models": {
+          "minimax/minimax-m4": 281,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "tool-error escalation only",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": true,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.0001853973051948052,
+        "distinct_models": 4,
+        "latency_ms": 1196.4610389610389,
+        "max_share": 0.44155844155844154,
+        "models": {
+          "amazon/ergo-1.0": 65,
+          "deepseek/deepseek-v4.1-flash": 80,
+          "minimax/minimax-m4": 136,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8477651515151515
+      },
+      "name": "anti-collapse only",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "all",
+      "improved": [
+        "quality",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.0001434826948051948,
+        "distinct_models": 4,
+        "latency_ms": 1252.7662337662337,
+        "max_share": 0.3181818181818182,
+        "models": {
+          "amazon/ergo-1.0": 46,
+          "deepseek/deepseek-v4.1-flash": 92,
+          "minimax/minimax-m4": 72,
+          "moonshotai/kimi-k3.1": 98
+        },
+        "quality": 0.8561796536796537
+      },
+      "name": "all four on",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": true,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed weight 0.04",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.04
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed weight 0.08",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.08
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 7.234077922077921e-05,
+        "distinct_models": 3,
+        "latency_ms": 678.4025974025975,
+        "max_share": 0.8344155844155844,
+        "models": {
+          "amazon/ergo-1.0": 24,
+          "deepseek/deepseek-v4.1-flash": 257,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8447077922077922
+      },
+      "name": "speed weight 0.20",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.2
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 7.234077922077921e-05,
+        "distinct_models": 3,
+        "latency_ms": 678.4025974025975,
+        "max_share": 0.8344155844155844,
+        "models": {
+          "amazon/ergo-1.0": 24,
+          "deepseek/deepseek-v4.1-flash": 257,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8447077922077922
+      },
+      "name": "speed weight 0.30",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.3
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed easy-quality 0.00",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 7.234077922077921e-05,
+        "distinct_models": 3,
+        "latency_ms": 678.4025974025975,
+        "max_share": 0.8344155844155844,
+        "models": {
+          "amazon/ergo-1.0": 24,
+          "deepseek/deepseek-v4.1-flash": 257,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8447077922077922
+      },
+      "name": "speed easy-quality 0.35",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.35,
+          "enabled": true,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed additive weight 0.04",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.04
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed additive weight 0.08",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.08
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 7.234077922077921e-05,
+        "distinct_models": 3,
+        "latency_ms": 678.4025974025975,
+        "max_share": 0.8344155844155844,
+        "models": {
+          "amazon/ergo-1.0": 24,
+          "deepseek/deepseek-v4.1-flash": 257,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8447077922077922
+      },
+      "name": "speed additive weight 0.20",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.2
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 7.234077922077921e-05,
+        "distinct_models": 3,
+        "latency_ms": 678.4025974025975,
+        "max_share": 0.8344155844155844,
+        "models": {
+          "amazon/ergo-1.0": 24,
+          "deepseek/deepseek-v4.1-flash": 257,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8447077922077922
+      },
+      "name": "speed additive weight 0.30",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.3
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "speed_bonus",
+      "improved": [
+        "quality",
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.892123376623377e-05,
+        "distinct_models": 3,
+        "latency_ms": 1147.0779220779223,
+        "max_share": 0.5097402597402597,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 157,
+          "minimax/minimax-m4": 24,
+          "moonshotai/kimi-k3.1": 127
+        },
+        "quality": 0.8601839826839827
+      },
+      "name": "speed additive only",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": true,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [],
+      "keep": false,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.103928571428571e-05,
+        "distinct_models": 2,
+        "latency_ms": 1592.7922077922076,
+        "max_share": 0.9123376623376623,
+        "models": {
+          "minimax/minimax-m4": 281,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "near-tie width 0.005",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.005
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.0499545454545457e-05,
+        "distinct_models": 3,
+        "latency_ms": 1565.7792207792206,
+        "max_share": 0.8863636363636364,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 8,
+          "minimax/minimax-m4": 273,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "near-tie width 0.010",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.01
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.0228766233766238e-05,
+        "distinct_models": 3,
+        "latency_ms": 1552.272727272727,
+        "max_share": 0.8733766233766234,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 12,
+          "minimax/minimax-m4": 269,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.849280303030303
+      },
+      "name": "near-tie width 0.030",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.03
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.7909285714285716e-05,
+        "distinct_models": 3,
+        "latency_ms": 1437.4675324675322,
+        "max_share": 0.762987012987013,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 46,
+          "minimax/minimax-m4": 235,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8491720779220779
+      },
+      "name": "near-tie width 0.050",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.05
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "near_tie_band",
+      "improved": [
+        "cost",
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 2.263616883116883e-05,
+        "distinct_models": 3,
+        "latency_ms": 1180.844155844156,
+        "max_share": 0.5162337662337663,
+        "models": {
+          "deepseek/deepseek-v4.1-flash": 122,
+          "minimax/minimax-m4": 159,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8484956709956709
+      },
+      "name": "near-tie width 0.080",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": true,
+          "width": 0.08
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "tool_error_escalation",
+      "improved": [],
+      "keep": false,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.103928571428571e-05,
+        "distinct_models": 2,
+        "latency_ms": 1592.7922077922076,
+        "max_share": 0.9123376623376623,
+        "models": {
+          "minimax/minimax-m4": 281,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "escalation threshold 1",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": true,
+          "threshold": 1
+        }
+      }
+    },
+    {
+      "flag": "tool_error_escalation",
+      "improved": [],
+      "keep": false,
+      "metrics": {
+        "collapse": true,
+        "cost_usd": 3.103928571428571e-05,
+        "distinct_models": 2,
+        "latency_ms": 1592.7922077922076,
+        "max_share": 0.9123376623376623,
+        "models": {
+          "minimax/minimax-m4": 281,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8493614718614719
+      },
+      "name": "escalation threshold 3",
+      "routing": {
+        "anti_collapse": {
+          "enabled": false,
+          "max_share": 0.6,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": true,
+          "threshold": 3
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.00019082396103896104,
+        "distinct_models": 4,
+        "latency_ms": 1200.1753246753246,
+        "max_share": 0.42207792207792205,
+        "models": {
+          "amazon/ergo-1.0": 67,
+          "deepseek/deepseek-v4.1-flash": 79,
+          "minimax/minimax-m4": 130,
+          "moonshotai/kimi-k3.1": 32
+        },
+        "quality": 0.8476028138528139
+      },
+      "name": "collapse cap 0.45",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.45,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.0001853973051948052,
+        "distinct_models": 4,
+        "latency_ms": 1196.4610389610389,
+        "max_share": 0.44155844155844154,
+        "models": {
+          "amazon/ergo-1.0": 65,
+          "deepseek/deepseek-v4.1-flash": 80,
+          "minimax/minimax-m4": 136,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8477651515151515
+      },
+      "name": "collapse cap 0.55",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.55,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.0001853973051948052,
+        "distinct_models": 4,
+        "latency_ms": 1196.4610389610389,
+        "max_share": 0.44155844155844154,
+        "models": {
+          "amazon/ergo-1.0": 65,
+          "deepseek/deepseek-v4.1-flash": 80,
+          "minimax/minimax-m4": 136,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8477651515151515
+      },
+      "name": "collapse cap 0.70",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.7,
+          "penalty": 0.5
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 9.691912337662338e-05,
+        "distinct_models": 4,
+        "latency_ms": 1262.9805194805194,
+        "max_share": 0.5551948051948052,
+        "models": {
+          "amazon/ergo-1.0": 29,
+          "deepseek/deepseek-v4.1-flash": 81,
+          "minimax/minimax-m4": 171,
+          "moonshotai/kimi-k3.1": 27
+        },
+        "quality": 0.8475757575757576
+      },
+      "name": "collapse penalty 0.25",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.6,
+          "penalty": 0.25
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    },
+    {
+      "flag": "anti_collapse",
+      "improved": [
+        "latency",
+        "max_share"
+      ],
+      "keep": true,
+      "metrics": {
+        "collapse": false,
+        "cost_usd": 0.00021210256493506494,
+        "distinct_models": 4,
+        "latency_ms": 1169.1948051948052,
+        "max_share": 0.3961038961038961,
+        "models": {
+          "amazon/ergo-1.0": 76,
+          "deepseek/deepseek-v4.1-flash": 82,
+          "minimax/minimax-m4": 122,
+          "moonshotai/kimi-k3.1": 28
+        },
+        "quality": 0.8477380952380953
+      },
+      "name": "collapse penalty 0.75",
+      "routing": {
+        "anti_collapse": {
+          "enabled": true,
+          "max_share": 0.6,
+          "penalty": 0.75
+        },
+        "near_tie_band": {
+          "enabled": false,
+          "width": 0.02
+        },
+        "speed_bonus": {
+          "easy_quality": 0.0,
+          "enabled": false,
+          "weight": 0.12
+        },
+        "tool_error_escalation": {
+          "enabled": false,
+          "threshold": 2
+        }
+      }
+    }
+  ],
+  "defaults": {
+    "anti_collapse": {
+      "enabled": true,
+      "max_share": 0.6,
+      "penalty": 0.5
+    },
+    "near_tie_band": {
+      "enabled": true,
+      "width": 0.02
+    },
+    "speed_bonus": {
+      "easy_quality": 0.0,
+      "enabled": true,
+      "weight": 0.12
+    },
+    "tool_error_escalation": {
+      "enabled": false,
+      "threshold": 2
+    }
+  },
+  "defaults_metrics": {
+    "collapse": false,
+    "cost_usd": 0.0001434826948051948,
+    "distinct_models": 4,
+    "latency_ms": 1252.7662337662337,
+    "max_share": 0.3181818181818182,
+    "models": {
+      "amazon/ergo-1.0": 46,
+      "deepseek/deepseek-v4.1-flash": 92,
+      "minimax/minimax-m4": 72,
+      "moonshotai/kimi-k3.1": 98
+    },
+    "quality": 0.8561796536796537
+  },
+  "holdout_sha256": "f831ec563a2a873b2c35c066eca4f0764809d22f91ec8d7355b617b668c452a9",
+  "prompts": 308,
+  "quality_floor": 0.99,
+  "schema": "nuri_pref_ab_v1",
+  "selection": "speed_bonus: historical value kept; near_tie_band: historical value kept; tool_error_escalation: off (no keeper); anti_collapse: historical value kept"
+}

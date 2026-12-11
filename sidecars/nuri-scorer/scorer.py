@@ -18,7 +18,13 @@ import numpy as np
 import xgboost as xgb
 
 from artifacts import LoadedArtifact
-from capability_table import DEFAULT_MODEL, ModelCapability, default_capability_table
+from capability_table import (
+    DEFAULT_MODEL,
+    DEFAULT_ROUTING_PREFS,
+    ModelCapability,
+    RoutingPrefs,
+    default_capability_table,
+)
 from stage1 import (
     EMBEDDING_DIM,
     FEATURE_NAMES,
@@ -33,15 +39,17 @@ REASON_FALLBACK = "nuri_fallback_minimax"
 
 # Anti-collapse dampener. The soft penalty below only bends scores, so a model
 # whose utility leads by more than the penalty keeps winning and the pool
-# collapses onto it. Past this share a model yields to a healthy peer outright,
-# but only when the pool is wide enough that yielding cannot empty it.
-COLLAPSE_SHARE_CAP = 0.60
+# collapses onto it. Past `anti_collapse.max_share` a model yields to a healthy
+# peer outright, but only when the pool is wide enough that yielding cannot
+# empty it. All of it is switched by `routing.anti_collapse.enabled`.
 COLLAPSE_CAP_MIN_POOL = 3
 COLLAPSE_MIN_ROUTES = 10
+COLLAPSE_SOFT_SLOPE = 0.08
+COLLAPSE_SOFT_SHARE = 0.65
 # Wide pools also starve: a model can sit far above its fair share without ever
-# reaching the cap, and its peers then get no traffic at all. This slope charges
-# for the excess over an even split so the next healthy peer can win the turn.
-COLLAPSE_FAIR_SLOPE = 0.50
+# reaching the cap, and its peers then get no traffic at all. The configured
+# `anti_collapse.penalty` charges for the excess over an even split so the next
+# healthy peer can win the turn.
 
 # Abliterated / uncensored models are gated: they never compete unless the
 # request carries a refusal signal. On a refusal turn they get a small edge
@@ -322,8 +330,14 @@ def score_candidates(
     route_share: Mapping[str, float] | None = None,
     route_count: int = 0,
     refusal_detected: bool = False,
+    routing: RoutingPrefs | None = None,
 ) -> ScoreDecision:
-    """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
+    """Rank by difficulty-fit skill and speed, then save cost inside near-ties.
+
+    `routing` carries the operator preferences from `config/nuri-models.yaml`.
+    Each one can be switched off, in which case it leaves the decision untouched.
+    """
+    routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
     normalized = normalize_candidates(candidates, table=table)
     normalized = [
@@ -394,7 +408,11 @@ def score_candidates(
     utilities: list[
         tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
     ] = []
-    hard_turn = difficulty >= 0.70 or stage1.consecutive_tool_errors >= 2
+    escalate = (
+        routing.escalation_enabled
+        and stage1.consecutive_tool_errors >= routing.escalation_threshold
+    )
+    hard_turn = difficulty >= 0.70 or escalate
     for index, candidate in enumerate(normalized):
         capability, canonical = _candidate_capability(candidate, table)
         identity = capability.model
@@ -405,9 +423,12 @@ def score_candidates(
             # On hard turns, a high center marks frontier suitability; closeness
             # would incorrectly favor mid-tier models at the high-band boundary.
             quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
-        elif difficulty < 0.45:
+        elif difficulty < 0.45 and routing.speed_bonus_enabled:
             # Straightforward turns value throughput over frontier headroom.
-            quality = 0.35 * learned_quality + 0.65 * capability.speed_score
+            quality = (
+                (1.0 - routing.speed_bonus_easy_quality) * learned_quality
+                + routing.speed_bonus_easy_quality * capability.speed_score
+            )
         else:
             quality = 0.55 * learned_quality + 0.45 * fit
         if refusal_detected and capability.refusal_only:
@@ -419,8 +440,8 @@ def score_candidates(
         ) / 1_000_000
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
         speed_bonus = (
-            (1.0 - difficulty) * 0.12 * capability.speed_score
-            if not hard_turn
+            (1.0 - difficulty) * routing.speed_bonus_weight * capability.speed_score
+            if routing.speed_bonus_enabled and not hard_turn
             else 0.0
         )
         try:
@@ -432,15 +453,16 @@ def score_candidates(
         except (TypeError, ValueError, OverflowError):
             share = 0.0
         share = min(1.0, max(0.0, share)) if math.isfinite(share) else 0.0
-        collapse_penalty = (
-            0.08 * max(0.0, share - 0.65) if route_count >= COLLAPSE_MIN_ROUTES else 0.0
-        )
-        if route_count >= COLLAPSE_MIN_ROUTES and pool_wide:
-            collapse_penalty += COLLAPSE_FAIR_SLOPE * max(0.0, share - fair_share)
+        collapse_penalty = 0.0
+        dampened = routing.anti_collapse_enabled and route_count >= COLLAPSE_MIN_ROUTES
+        if dampened:
+            collapse_penalty = COLLAPSE_SOFT_SLOPE * max(0.0, share - COLLAPSE_SOFT_SHARE)
+            if pool_wide:
+                collapse_penalty += routing.anti_collapse_penalty * max(
+                    0.0, share - fair_share
+                )
         over_cap.append(
-            route_count >= COLLAPSE_MIN_ROUTES
-            and pool_wide
-            and share > COLLAPSE_SHARE_CAP
+            dampened and pool_wide and share > routing.anti_collapse_max_share
         )
         utility = min(
             1.0,
@@ -466,7 +488,7 @@ def score_candidates(
             selectable = under_cap
 
     chosen = None
-    if stage1.consecutive_tool_errors >= 2 and any(
+    if escalate and any(
         item[5].skills.get("coding") is not None or item[5].skills.get("tools") is not None
         for item in selectable
     ):
@@ -489,10 +511,11 @@ def score_candidates(
             chosen = forced[0]
     if chosen is None:
         top_rank = max(ranking_quality[item[3]] for item in selectable)
+        band = routing.near_tie_width if routing.near_tie_enabled else 0.0
         near_ties = [
             item
             for item in selectable
-            if ranking_quality[item[3]] >= top_rank - 0.02 - 1e-12
+            if ranking_quality[item[3]] >= top_rank - band - 1e-12
         ]
         chosen = min(
             near_ties,
@@ -557,10 +580,12 @@ class NuriScorer:
         embedder_url: str | None = None,
         embed_timeout_ms: float | None = None,
         route_deadline_ms: float | None = None,
+        routing: RoutingPrefs | None = None,
     ):
         self.xgb = XGBoostScorer(artifact)
         self.artifact = artifact
         self.table = table or default_capability_table()
+        self.routing = routing or DEFAULT_ROUTING_PREFS
         self.http_client = http_client
         self.embedder_url = (
             embedder_url if embedder_url is not None else os.environ.get("NURI_EMBEDDER_URL", "")
@@ -647,6 +672,7 @@ class NuriScorer:
             route_share=routing["route_share"],
             route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
+            routing=self.routing,
         )
 
     def _fallback(
