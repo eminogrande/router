@@ -64,7 +64,7 @@ def test_health_ready_and_exact_capabilities(client: TestClient) -> None:
     assert client.get("/livez").json() == {"status": "ok"}
     ready = client.get("/readyz")
     assert ready.status_code == 200
-    assert ready.json()["artifact_id"] == "v0.1.0"
+    assert ready.json()["artifact_id"] == "v0.3.0"
     assert len(ready.json()["policy_sha256"]) == 64
     assert client.get("/capabilities").json() == CAPABILITIES
     assert CAPABILITIES["authoritative_per_turn_selection"] is False
@@ -189,11 +189,11 @@ def test_artifact_sha256_tamper_is_rejected(tmp_path: Path) -> None:
     model = tmp_path / "v0.1.0" / "difficulty_xgb.json"
     model.write_bytes(model.read_bytes() + b"tampered")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        load_artifact(tmp_path)
+        load_artifact(tmp_path, version="v0.1.0")
 
 
 def test_bootstrap_artifact_is_small_and_verified() -> None:
-    artifact = load_artifact()
+    artifact = load_artifact(version="v0.1.0")
     assert artifact.manifest["bootstrap"] is True
     total = sum(path.stat().st_size for path in (DEFAULT_ARTIFACT_ROOT / "v0.1.0").iterdir())
     assert total < 200_000

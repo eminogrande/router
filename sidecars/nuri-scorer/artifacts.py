@@ -38,7 +38,7 @@ def _file_sha256(path: Path) -> str:
 
 def load_artifact(root: str | Path | None = None, version: str | None = None) -> LoadedArtifact:
     artifact_root = Path(root or os.environ.get("NURI_ARTIFACT_ROOT", DEFAULT_ARTIFACT_ROOT)).resolve()
-    artifact_id = version or os.environ.get("NURI_ARTIFACT_VERSION", "v0.1.0")
+    artifact_id = version or os.environ.get("NURI_ARTIFACT_VERSION", "v0.3.0")
     if not _VERSION.fullmatch(artifact_id):
         raise ValueError("invalid Nuri artifact version")
     directory = (artifact_root / artifact_id).resolve()
