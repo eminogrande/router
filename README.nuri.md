@@ -53,6 +53,10 @@ The pin branch above means “reuse the Go-owned session decision”; it does no
 [the full request walk-through](docs/NURI-ARCHITECTURE.md) for the exact selection, fallback and payment order.
 For secrets, TLS, token management and wallet examples, use the [production runbook](deploy/nuri/README.md).
 
+## Changelog
+
+The [Nuri changelog](docs/NURI-CHANGELOG.md) records each build round, its reasons, and its measured results. **Every future Nuri round must append an entry there as part of that round's changes, before the round is pushed.**
+
 ## 1. Open models only
 
 The checked-in pool contains eight open-weights models. Five are enabled by default; the other three are opt-in.
