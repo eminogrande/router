@@ -25,17 +25,18 @@ class ModelCapability:
     difficulty_center: float
     skills: Mapping[str, float] = field(default_factory=dict)
     overall_win_rate: float | None = None
+    speed_score: float = 0.5
 
 
 _DEFAULTS = (
-    ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20),
-    ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85),
+    ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20, speed_score=0.55),
+    ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85, speed_score=0.45),
     ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
-    ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15),
-    ModelCapability("amazon/ergo-1.0", "openrouter", "high", 0.86, 0.50, 1.50, 0.72),
+    ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15, speed_score=0.95),
+    ModelCapability("amazon/ergo-1.0", "openrouter", "high", 0.86, 0.50, 1.50, 0.72, speed_score=0.78),
     ModelCapability("tencent/hy4", "openrouter", "high", 0.84, 0.40, 1.20, 0.68),
     ModelCapability("qwen/qwen4-35b-a3b", "openrouter", "mid", 0.70, 0.15, 0.60, 0.42),
-    ModelCapability("thinkingmachines/inkling-2-small", "openrouter", "mid", 0.68, 0.30, 0.90, 0.38),
+    ModelCapability("thinkingmachines/inkling-2-small", "openrouter", "mid", 0.68, 0.30, 0.90, 0.38, speed_score=0.80),
 )
 
 
@@ -105,6 +106,7 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             difficulty_center=_finite(raw.get("difficulty_center", center_default), f"{model}.difficulty_center", maximum=1.0),
             skills=skills,
             overall_win_rate=overall,
+            speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
         )
         table[model] = entry
     if not table:
@@ -122,6 +124,7 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "input_usd": entry.input_usd,
             "output_usd": entry.output_usd,
             "difficulty_center": entry.difficulty_center,
+            "speed_score": entry.speed_score,
         }
         if entry.skills or entry.overall_win_rate is not None:
             payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}
