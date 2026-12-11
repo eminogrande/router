@@ -73,6 +73,7 @@ services:
         condition: service_healthy
     environment:
       PORT: "8090"
+      NURI_ARTIFACT_VERSION: "${NURI_ARTIFACT_VERSION:-v0.2.0}"
       NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
       NURI_EMBED_TIMEOUT_MS: "${NURI_EMBED_TIMEOUT_MS:-35}"
       NURI_CAPABILITY_TABLE: /config/nuri-models.yaml

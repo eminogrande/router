@@ -216,6 +216,10 @@ def _message_content(response: Mapping[str, Any]) -> str:
         )
         if text.strip():
             return text
+    for reasoning_key in ("reasoning_content", "reasoning"):
+        reasoning = message.get(reasoning_key)
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning
     raise RequestError("response omitted completion text")
 
 
@@ -254,10 +258,14 @@ def _judge_score(content: str) -> float:
         value = payload.get("score") if isinstance(payload, Mapping) else payload
         score = float(value)
     except (json.JSONDecodeError, TypeError, ValueError, OverflowError):
-        match = re.fullmatch(r"\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*", text)
-        if not match:
-            raise ValueError("judge returned no numeric score") from None
-        score = float(match.group(1))
+        json_match = re.search(r'"score"\s*:\s*(0(?:\.\d+)?|1(?:\.0+)?)', text)
+        if json_match:
+            score = float(json_match.group(1))
+        else:
+            match = re.fullmatch(r"\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*", text)
+            if not match:
+                raise ValueError("judge returned no numeric score") from None
+            score = float(match.group(1))
     if not math.isfinite(score) or not 0 <= score <= 1:
         raise ValueError("judge score is outside [0,1]")
     return score
@@ -331,7 +339,7 @@ async def evaluate_one(
     try:
         payload = {
             "model": requested_model,
-            "max_tokens": 256,
+            "max_tokens": 1024,
             "messages": list(prompt["messages"]),
             "metadata": {"user_id": "nuri-eval-" + str(uuid.uuid4())},
         }
@@ -358,7 +366,7 @@ async def evaluate_one(
         async def judge(model: str) -> float:
             judge_payload = {
                 "model": model,
-                "max_tokens": 32,
+                "max_tokens": 512,
                 "temperature": 0,
                 "messages": _judge_messages(prompt, answer),
                 "metadata": {"user_id": "nuri-judge-" + str(uuid.uuid4())},
