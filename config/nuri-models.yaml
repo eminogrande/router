@@ -17,29 +17,36 @@ models:
     tier: balanced/coding
     capability: 0.65
     difficulty_center: 0.48
+    # Measured p50 3.82s / p95 5.56s over 12 forced calls.
     speed_score: 0.55
     skills:
       coding: 0.8333333333333334
       reasoning: 0.2
       general: 1.0
       overall_win_rate: 0.65
-    input_usd: 0.05
-    output_usd: 0.05
+    # MiniMax list price; measured $0.0010 per 256-token call.
+    input_usd: 0.80
+    output_usd: 3.10
 
   moonshotai/kimi-k3.1:
     enabled: true
-    provider: openai_gateway
+    # Measured 2026-12-11: openai_gateway has no credentials on this deployment,
+    # so the scorer filtered this model out of every automatic route. openrouter
+    # is the provider that actually serves it (12/12 HTTP 200, p50 6.62s).
+    provider: openrouter
     tier: frontier/hard
     capability: 0.61
     difficulty_center: 0.85
+    # Measured p50 6.62s / p95 16.23s over 12 forced calls: slowest in the pool.
     speed_score: 0.45
     skills:
       coding: 0.8666666666666667
       reasoning: 0.025
       general: 1.0
       overall_win_rate: 0.61
-    input_usd: 0.10
-    output_usd: 0.10
+    # OpenRouter list price for this binding; measured $0.0029 per 256-token call.
+    input_usd: 2.00
+    output_usd: 10.00
 
   z-ai/glm-5.4:
     enabled: false
@@ -57,18 +64,21 @@ models:
 
   deepseek/deepseek-v4.1-flash:
     enabled: true
-    provider: openai_gateway
+    # Same openai_gateway gap as kimi: switched to the provider that serves it.
+    provider: openrouter
     tier: fast
     capability: 0.58
     difficulty_center: 0.15
+    # Measured p50 1.14s / p95 1.48s: fastest in the pool.
     speed_score: 0.95
     skills:
       coding: 0.825
       reasoning: 0.0
       general: 1.0
       overall_win_rate: 0.58
-    input_usd: 0.01
-    output_usd: 0.01
+    # OpenRouter list price; measured $0.000135 per 256-token call.
+    input_usd: 0.10
+    output_usd: 0.50
 
   amazon/ergo-1.0:
     enabled: true
