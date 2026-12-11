@@ -2,6 +2,8 @@
 
 Runs the open-model router, EmbeddingGemma 2, scorer v0.2.0, PostgreSQL and the Pub/Sub emulator on one 4 vCPU / 8 GB VPS. Only `127.0.0.1:8080` is exposed; put Caddy or nginx in front. The internal network permits outbound model downloads, provider calls and PayAI settlement, but PostgreSQL and sidecars have no host ports.
 
+Read [the four-pillar overview](../../README.nuri.md) and [architecture guide](../../docs/NURI-ARCHITECTURE.md) before deploying. This runbook is the operational source of truth; the calibration and latency numbers in the overview are small measurements, not production guarantees.
+
 ## Prepare secrets
 
 Install Docker with the Compose plugin and Go 1.26. Create the Git-ignored `.env.production` in the repository root with mode `0600`:
@@ -20,6 +22,12 @@ MINIMAX_API_KEY=
 ```
 
 Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres password alphanumeric so the DSN needs no URL escaping. Generate the Tink keyset with `tinkey create-keyset --key-template AES256_GCM --out-format json` and keep its JSON on one env-file line. Configure every provider used by enabled models. `ROUTER_X402_AMOUNT` defaults to `1000` atomic USDC units (0.001 USDC); `ROUTER_X402_FACILITATOR_URL` defaults to PayAI. Set `ROUTER_L402_ENABLED=false` only when intentionally disabling that rail.
+
+### Subscriptions: dashboard or environment
+
+This bundle uses environment-based provider credentials and sets `ROUTER_UI_ENABLED=false`. Weave's built-in `/ui/` BYOK and subscription dashboard is the alternative management surface for supported providers; enable it only deliberately and keep it behind TLS and normal Weave authentication. Do not expose the loopback port publicly to make the dashboard reachable.
+
+The intended spending order is MiniMax M Plan and Kimi Code included capacity first, then OpenRouter overflow. Two roughly $50 fixed plans plus roughly $50 overflow give our example **~$150/month**, compared with roughly **$350–430/month PAYG** for the same comparison workload. These are approximate budgeting figures, not a savings guarantee; included quotas, fair-use rules, overage settings and current provider prices remain authoritative. `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` configure the compatible Kimi/DeepSeek gateway used by the checked-in pool.
 
 ## Deploy in three commands
 
@@ -57,9 +65,11 @@ go run ./cmd/nuri-token list
 go run ./cmd/nuri-token revoke key_0123456789ab
 ```
 
-`add` prints `nuri_sk_*` once. `list` shows only id, name, safe prefix, activity, request count and timestamps. Revocation is immediate; unknown and revoked keys return 401, never a payment challenge. Clients use any of:
+`add` prints `nuri_sk_*` once. Store that value in your secret manager and set it as `NURI_API_KEY` in the client environment; never paste it into committed files or shell history. `list` shows only id, name, safe prefix, activity, request count and timestamps. Revocation is immediate; unknown and revoked keys return 401, never a payment challenge. Clients use any of:
 
 ```sh
+# Placeholder only: replace with the value printed once by `nuri-token add`.
+export NURI_API_KEY='nuri_sk_replace_with_your_token'
 curl https://router.example.com/v1/chat/completions \
   -H "Authorization: Bearer $NURI_API_KEY" \
   -H 'Content-Type: application/json' \
