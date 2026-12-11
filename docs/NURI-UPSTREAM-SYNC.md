@@ -1,0 +1,156 @@
+# Nuri upstream sync
+
+This procedure merges `weave-os/router` upstream `main` into the fork's
+`paymentrequired` branch without losing Nuri behavior. Run it weekly and
+whenever an upstream fix is needed. This is a local source update, not a
+production deployment.
+
+The `origin` remote is `https://github.com/weave-os/router.git`; the `fork`
+remote is `https://github.com/eminogrande/router.git`. Fetch with full
+history: Git's three-dot diff needs the common ancestor and cannot work in a
+shallow checkout.
+
+## Automated path
+
+Run from the repository root on `paymentrequired`:
+
+```sh
+scripts/nuri-sync-upstream.sh --dry-run
+scripts/nuri-sync-upstream.sh
+```
+
+The dry run fetches upstream, inspects the merge with `git merge-tree`, and
+reports incoming changes and conflicts. It does not change the checkout, run
+tests, create commits, or push. The normal run merges, tests, and commits;
+it does not push. Review and push separately with `git push fork
+paymentrequired`.
+
+A real sync requires a clean checkout, an ancestor between upstream and the
+branch, and `/tmp/nuri-embed-bench/bin/pytest`. A dry run also works with
+uncommitted files but reports only committed branch content. Conflicts abort
+before the merge starts and leave the original branch intact. A failed test
+keeps the uncommitted merge for diagnosis and must not be pushed. Use `--help`
+for all options.
+
+## Exact weekly procedure
+
+1. Confirm that `git branch --show-current` prints `paymentrequired` and
+   `git status --short` is empty. Commit or shelve unrelated work first.
+2. Fetch and update the remote reference without touching the checkout:
+
+   ```sh
+   git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+   ```
+
+   If the repository is shallow, run `git fetch --unshallow --no-tags origin
+   +refs/heads/main:refs/remotes/origin/main` once.
+3. Record the baseline and preview the merge:
+
+   ```sh
+   git merge-base origin/main paymentrequired
+   git log --oneline paymentrequired..origin/main
+   git diff --stat origin/main...paymentrequired
+   git merge-tree --write-tree --name-only origin/main paymentrequired
+   ```
+
+   A nonzero `merge-tree` status means conflicts are listed after its tree
+   object name. Stop and resolve them deliberately; do not force either side
+   wholesale.
+4. Merge upstream into the branch:
+
+   ```sh
+   git merge --no-ff --no-commit origin/main
+   ```
+
+   If Git reports conflicts, list them with `git diff --name-only
+   --diff-filter=U`, resolve every file, inspect with `git diff --check`, then
+   run `git add` only on the resolved files and `git commit` to finish the
+   merge. To abandon the attempt, run `git merge --abort`.
+5. Run the required checks from the repository root:
+
+   ```sh
+   go test ./...
+   /tmp/nuri-embed-bench/bin/pytest -q sidecars/nuri-scorer/tests/
+   make arch-ratchet BASE=origin/main
+   ```
+
+   All three must pass. If Go dependencies changed, also run `go mod tidy` and
+   include its intentional result in the merge commit. Finish a successful
+   merge with `git -c commit.gpgsign=false commit --no-edit`.
+6. Review the merge and confirm Nuri-only files remain:
+
+   ```sh
+   git status --short
+   git diff --check
+   git diff --stat origin/main...paymentrequired
+   git diff HEAD^1..HEAD --stat
+   ```
+
+   Refresh [the change list](NURI-CHANGES-vs-UPSTREAM.md) when the merge
+   changes it.
+7. Push only the reviewed branch:
+
+   ```sh
+   git push fork paymentrequired
+   ```
+
+   Do not push to `origin` or treat this source merge as production recovery.
+   If the push is rejected, fetch the fork branch and reconcile it explicitly;
+   never force-push.
+
+## Nuri-owned paths
+
+Upstream must not replace these files or directories. They are fork additions
+and have no upstream owner:
+
+- `internal/paymentedge/**`
+- `sidecars/nuri-embedder/**`
+- `sidecars/nuri-scorer/**`
+- `bench/nuri/**`
+- `clients/x402-pi-router/**`
+- `config/nuri-models.yaml`
+- `deploy/nuri/**`
+- `docker-compose.nuri.yml`
+- `README.nuri.md`
+- `docs/NURI-*.md`
+
+Treat a deletion or unexpected edit of one of these paths during a merge as a
+conflict even if Git resolved it textually. Restore the branch version and
+review the result before continuing.
+
+## Shared files with Nuri edits
+
+These files also receive upstream changes and therefore need manual semantic
+review, not a blanket checkout from either side:
+
+- `internal/router/catalog/catalog.go`
+- `cmd/router/main.go`
+- `cmd/router/policy_sidecars.go`
+- `internal/policyclient/client.go`
+- `internal/routingpolicy/**`
+
+The real diff contains additional Nuri additions and edits outside that list;
+the current inventory is in [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md).
+In particular, check the catalog provider files, policy sidecar contract,
+payment token CLI and telemetry queries, provider adapters, deployment files,
+and Nuri workflow files during conflict review.
+
+## Conflict-resolution rule
+
+**Nuri behavior wins; upstream code style is kept.** Preserve Nuri's routing,
+payments, model-pool, training, and dashboard behavior while retaining
+upstream's package boundaries, naming, formatting, generated-code conventions,
+and tests. Never discard an upstream security fix or credential-isolation rule
+just to make the merge compile.
+
+For each conflict:
+
+1. Identify the Nuri behavior and the upstream behavior before editing.
+2. Reapply the Nuri behavior on top of the newest upstream structure. Do not
+   blindly use `--ours` or `--theirs`.
+3. For Nuri-only additions, restore the `paymentrequired` version. For shared
+   files, combine both changes and keep upstream style.
+4. Regenerate generated artifacts with their owning tool instead of editing
+   conflict markers by hand where possible.
+5. Add or update a regression test when the conflict changes behavior, then
+   rerun all three required checks. Leave unrelated upstream changes intact.
