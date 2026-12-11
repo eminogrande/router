@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Merge upstream main into paymentrequired, then run the Nuri release checks.
+# The daily GitHub workflow and the daily server report both start with
+# --dry-run, which only previews the merge. Pushing stays a separate step.
 set -euo pipefail
 
 export LC_ALL=C

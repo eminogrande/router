@@ -67,8 +67,9 @@ this change list, the sync procedure, and the sync script.
   configuration.
 - Adds daily external router testing and the existing fork-main upstream sync
   workflow.
-- Adds the weekly `paymentrequired` sync procedure and fail-closed sync script
-  alongside this generated inventory.
+- Adds the daily `paymentrequired` sync procedure, fail-closed sync script,
+  daily GitHub workflow and read-only server report alongside this generated
+  inventory.
 
 ## Additional shared files in the real diff
 

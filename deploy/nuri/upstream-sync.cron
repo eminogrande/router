@@ -1,0 +1,5 @@
+# Daily read-only upstream sync report. The GitHub workflow owns every merge
+# and push; this server job only records what a merge would do.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 5 * * * root /usr/local/sbin/nuri-upstream-sync-report >>/var/log/nuri-upstream-sync.log 2>&1

@@ -1,9 +1,10 @@
 # Nuri upstream sync
 
 This procedure merges `weave-os/router` upstream `main` into the fork's
-`paymentrequired` branch without losing Nuri behavior. Run it weekly and
-whenever an upstream fix is needed. This is a local source update, not a
-production deployment.
+`paymentrequired` branch without losing Nuri behavior. It runs every day at
+05:00 UTC through `.github/workflows/nuri-daily-upstream-sync.yml`, with a
+read-only server report at 05:30 UTC. Run it manually whenever an upstream
+fix is needed. This is a source update, not a production deployment.
 
 The `origin` remote is `https://github.com/weave-os/router.git`; the `fork`
 remote is `https://github.com/eminogrande/router.git`. Fetch with full
@@ -19,11 +20,11 @@ scripts/nuri-sync-upstream.sh --dry-run
 scripts/nuri-sync-upstream.sh
 ```
 
-The dry run fetches upstream, inspects the merge with `git merge-tree`, and
-reports incoming changes and conflicts. It does not change the checkout, run
-tests, create commits, or push. The normal run merges, tests, and commits;
-it does not push. Review and push separately with `git push fork
-paymentrequired`.
+The dry run is report mode: it fetches upstream, inspects the merge with
+`git merge-tree`, and reports incoming changes and conflicts. It does not
+change the checkout, run tests, create commits, or push. The normal run
+merges, tests, and commits; it does not push. Review and push separately
+with `git push fork paymentrequired`.
 
 A real sync requires a clean checkout, an ancestor between upstream and the
 branch, and `/tmp/nuri-embed-bench/bin/pytest`. A dry run also works with
@@ -32,7 +33,28 @@ before the merge starts and leave the original branch intact. A failed test
 keeps the uncommitted merge for diagnosis and must not be pushed. Use `--help`
 for all options.
 
-## Exact weekly procedure
+## Daily automation
+
+The GitHub workflow runs report mode first. Only a clean report continues to
+a merge, tests for the changed Go packages, the scorer tests when Python is
+available, and the architecture ratchet. It pushes `paymentrequired` only
+when every check passes. Conflicts or a failed check leave the branch
+unpushed and open or update the issue **Upstream sync needs a human** in
+`eminogrande/router` with the conflicting paths and the failing checks.
+
+The server cron is a read-only second safety net. It clones the fork's
+`paymentrequired` commit into a temporary directory, runs the same script in
+report mode there, and writes `/opt/nuri-router/reports/sync-YYYY-MM-DD.md`.
+It never touches serving files, tests, commits, pushes, or deploys. Install
+or refresh it as root:
+
+```sh
+install -m 0755 deploy/nuri/upstream-sync-report.sh \
+  /usr/local/sbin/nuri-upstream-sync-report
+install -m 0644 deploy/nuri/upstream-sync.cron /etc/cron.d/nuri-upstream-sync
+```
+
+## Exact daily manual procedure
 
 1. Confirm that `git branch --show-current` prints `paymentrequired` and
    `git status --short` is empty. Commit or shelve unrelated work first.
