@@ -49,8 +49,9 @@ class EvalModelTests(unittest.TestCase):
             self.assertEqual(result, 0)
             report = json.loads(stdout.getvalue())
             self.assertEqual(report, json.loads(output.read_text(encoding="utf-8")))
-            self.assertEqual(len(report["models"]), 6)
-            self.assertEqual(len(report["results"]), 36)
+            enabled = eval_model.enabled_models(eval_model.load_config(REPO_ROOT / "config" / "nuri-models.yaml"))
+            self.assertEqual(len(report["models"]), len(enabled) + 1)
+            self.assertEqual(len(report["results"]), (len(enabled) + 1) * 6)
             self.assertEqual(
                 report["judge_models"], list(eval_model.DEFAULT_JUDGE_MODELS)
             )

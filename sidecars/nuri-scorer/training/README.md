@@ -49,3 +49,36 @@ The committed `artifacts/v0.3.0` release was trained on 28,403 rows (27,203 `NPU
 `calibrate_live_pool.py --holdout holdout.jsonl --output pool.json` estimates capabilities and successful-difficulty centres from `model_scores` for MiniMax-M4, GLM-5.4, and Kimi-K3.1. Prices stay explicit in the table. Review the generated JSON before deploying it through `NURI_CAPABILITY_TABLE`.
 
 `judge_label.py --input judged.jsonl --output labelled.jsonl` accepts exactly three scores per row in `judge_scores` and writes their median. Judge calls and credential handling remain outside this repository; this script only combines already-produced offline judgments.
+
+## Continuous improvement loop
+
+`continuous.py` runs the whole loop. Every step is read-only against production and
+fails closed: no step writes a prompt, a credential, or a partially measured result.
+
+```sh
+# 1. collect: append routed turns as hashes and metadata (weekly)
+python training/continuous.py collect --hours 168 --limit 5000
+
+# 2. measure: score every enabled model live and rewrite config/nuri-models.yaml (weekly)
+WEAVE_ROUTER_KEY=... python training/continuous.py measure
+
+# 3. retrain: write a NEW immutable artifact version from the corpus plus labelled rows (monthly)
+python training/continuous.py retrain --corpus /tmp/nuri/train.jsonl --labelled /tmp/nuri/labelled.jsonl
+
+# 4. promote: gate on the 300-prompt holdout and the p95 route budget, then swap the default (monthly)
+python training/continuous.py promote --candidate-version v0.3.1 --current-version v0.3.0 \
+  --holdout /tmp/nuri/holdout.jsonl --baseline-metrics baseline.json --apply
+```
+
+Cadence: run `collect` and `measure` weekly, `retrain` and `promote` monthly. Promotion
+needs a full holdout and a fresh latency sample, so it never runs on a partial week.
+
+`collect` queries the router Postgres over SSH in a read-only transaction, hashes the
+prompt identity server-side, and never selects a content column. When an installation
+has content capture off — the default — only the hash and metadata are stored, and any
+row that carries a content-shaped field is dropped. `measure` evaluates into a temporary
+copy of the model table and replaces the real file only after a clean run. `retrain`
+refuses to write over an existing version and picks the next patch version itself.
+`promote` fails closed unless the candidate's holdout MAE beats both the current
+artifact and the Weave baseline while measured p95 route latency stays under 50 ms;
+`--apply` is required before `NURI_ARTIFACT_VERSION` changes anywhere.
