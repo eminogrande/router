@@ -1,0 +1,926 @@
+#!/usr/bin/env bash
+# Nuri router self-improvement loop: zero human decisions, fail closed.
+#
+# Daily at 04:00 UTC (see /etc/cron.d/nuri-auto-improve) this script:
+#   1. probes every enabled model and auto-disables one that fails 3 probes in
+#      a row; a model this loop disabled is re-enabled after 3 passing probes;
+#   2. re-measures the pool with bench/nuri/eval_model.py and writes measured
+#      quality, speed and cost into config/nuri-models.yaml;
+#   3. retrains the difficulty model into a NEW immutable artifact version when
+#      new labelled rows appear under /opt/nuri-router/training/labelled;
+#   4. promotes that version only when the holdout gate and the route-latency
+#      budget pass, otherwise keeps the current version;
+#   5. rolls back to the previous artifact version and pool config when the
+#      daily health test fails after a promote, or collapse_warning stays true
+#      for two days in a row;
+#   6. appends a 10-line summary to reports/auto-YYYY-MM-DD.md.
+#
+# Every step is idempotent and fails closed: a failed step changes nothing.
+# The operator token is read from .env.prod and is never printed.
+# Stop the loop with: rm /etc/cron.d/nuri-auto-improve
+set -uo pipefail
+
+ROOT=${NURI_ROOT:-/opt/nuri-router}
+BASE_URL=${NURI_BASE_URL:-http://127.0.0.1:8080}
+SCORER_CONTAINER=${NURI_SCORER_CONTAINER:-nuri-router-nuri-scorer-1}
+PG_CONTAINER=${NURI_PG_CONTAINER:-nuri-router-postgres-1}
+COMPOSE_PROJECT=${NURI_COMPOSE_PROJECT:-nuri-router}
+MEASURE_LIMIT=${NURI_MEASURE_LIMIT:-4}
+MEASURE_CONCURRENCY=${NURI_MEASURE_CONCURRENCY:-2}
+MIN_MEASURE_SAMPLES=${NURI_MIN_MEASURE_SAMPLES:-3}
+MAX_P95_MS=${NURI_PROMOTE_MAX_P95_MS:-50}
+MIN_HOLDOUT_ROWS=${NURI_MIN_HOLDOUT_ROWS:-300}
+PROBE_TIMEOUT=${NURI_PROBE_TIMEOUT:-120}
+PROMOTE_WAIT_S=${NURI_PROMOTE_WAIT_S:-150}
+KEEP_HISTORY=${NURI_KEEP_HISTORY:-5}
+
+CONFIG="$ROOT/config/nuri-models.yaml"
+COMPOSE="$ROOT/deploy/nuri/docker-compose.prod.yml"
+STATE_DIR="$ROOT/state"
+STATE="$STATE_DIR/auto-improve.json"
+HISTORY="$ROOT/history"
+TRAINING="$ROOT/training"
+REPORTS="$ROOT/reports"
+ARTIFACTS="$ROOT/sidecars/nuri-scorer/artifacts"
+DATE="$(date -u +%F)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+STATUS="ok"
+PROBE_LINE="skipped"
+POOL_LINE="no change"
+MEASURE_LINE="skipped"
+RETRAIN_LINE="skipped"
+PROMOTE_LINE="kept current version"
+HEALTH_LINE="unknown"
+ROLLBACK_LINE="none"
+
+mkdir -p /var/lock "$STATE_DIR" "$HISTORY" "$REPORTS" "$TRAINING/labelled"
+chmod 700 "$TRAINING"
+exec 9>/var/lock/nuri-auto-improve.lock
+flock -n 9 || { echo "auto-improve already running"; exit 0; }
+
+set -a
+# shellcheck source=/dev/null
+. "$ROOT/.env.prod"
+set +a
+TOKEN="${NURI_OPERATOR_TOKEN:-}"
+
+cat > "$WORK/nuri_auto.py" <<'PY'
+"""Shared helpers for the Nuri auto-improve loop (stdlib + PyYAML only)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import tempfile
+
+import yaml
+
+VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+
+
+def load_state(path):
+    try:
+        data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    for key, default in (
+        ("models", {}),
+        ("consumed_labelled", {}),
+        ("collapse_days", []),
+        ("candidate_version", None),
+        ("last_promote", None),
+        ("last_rollback", None),
+        ("last_run", None),
+    ):
+        data.setdefault(key, default)
+    return data
+
+
+def save_state(path, state):
+    write_atomic_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n", 0o600)
+
+
+def write_atomic_text(path, text, mode=0o644):
+    target = pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=str(target.parent), prefix=target.name + ".", delete=False
+    )
+    with handle:
+        handle.write(text)
+    os.chmod(handle.name, mode)
+    os.replace(handle.name, target)
+
+
+def load_config(path):
+    payload = yaml.safe_load(pathlib.Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), dict) or not payload["models"]:
+        raise ValueError("model config must contain a non-empty models mapping")
+    return payload
+
+
+def write_config(path, config):
+    target = pathlib.Path(path)
+    mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+    write_atomic_text(path, yaml.safe_dump(config, sort_keys=False, allow_unicode=True), mode)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with pathlib.Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def compose_version(path):
+    pattern = re.compile(r"^\s*NURI_ARTIFACT_VERSION:\s*\"?([^\"\s]+)\"?\s*$")
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        match = pattern.match(line)
+        if match:
+            return match.group(1)
+    raise ValueError("compose file does not set NURI_ARTIFACT_VERSION")
+
+
+def json_field(path, key, default=""):
+    try:
+        payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    value = payload.get(key, default)
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, list):
+        return ", ".join(str(item) for item in value) or default
+    return str(value)
+PY
+
+field() {
+  python3 - "$WORK" "$1" "$2" <<'PY'
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+print(na.json_field(os.path.join(sys.argv[1], sys.argv[2]), sys.argv[3]))
+PY
+}
+
+report() {
+  {
+    echo "# Nuri auto-improve $DATE — $STATUS"
+    echo "Probes: $PROBE_LINE"
+    echo "Pool changes: $POOL_LINE"
+    echo "Measure: $MEASURE_LINE"
+    echo "Retrain: $RETRAIN_LINE"
+    echo "Promote: $PROMOTE_LINE"
+    echo "Health: $HEALTH_LINE"
+    echo "Rollback: $ROLLBACK_LINE"
+    echo "History: $(ls -1 "$HISTORY" 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
+    echo "Next run: $(date -u -d '+1 day' +%F) 04:00 UTC"
+  } >> "$REPORTS/auto-$DATE.md"
+  tail -10 "$REPORTS/auto-$DATE.md"
+}
+
+scorer_ready() {
+  docker exec "$SCORER_CONTAINER" python -c \
+    "import urllib.request,sys;sys.stdout.write(urllib.request.urlopen('http://127.0.0.1:8090/readyz',timeout=5).read().decode())" \
+    2>/dev/null || echo '{}'
+}
+
+ready_field() {
+  printf '%s' "$1" | python3 -c 'import json,sys
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    payload = {}
+value = payload.get(sys.argv[1])
+print("" if value is None else str(value))' "$2"
+}
+
+recreate_scorer() {
+  docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE" --env-file "$ROOT/.env.prod" \
+    up -d --no-build nuri-scorer >>"$WORK/compose.log" 2>&1
+}
+
+wait_for_version() {
+  local want="$1" waited=0 ready artifact
+  while [ "$waited" -lt "$PROMOTE_WAIT_S" ]; do
+    ready="$(scorer_ready)"
+    artifact="$(ready_field "$ready" artifact_id)"
+    if [ "$artifact" = "$want" ]; then
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  return 1
+}
+
+restore_snapshot() {
+  python3 - "$WORK" "$1" "$CONFIG" "$COMPOSE" <<'PY'
+import pathlib
+import shutil
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+snap = pathlib.Path(sys.argv[2])
+config, compose = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+if not (snap / "nuri-models.yaml").is_file() or not (snap / "docker-compose.prod.yml").is_file():
+    raise SystemExit("snapshot is incomplete: %s" % snap)
+na.write_atomic_text(config, (snap / "nuri-models.yaml").read_text(encoding="utf-8"), config.stat().st_mode & 0o777)
+na.write_atomic_text(
+    compose, (snap / "docker-compose.prod.yml").read_text(encoding="utf-8"), compose.stat().st_mode & 0o777
+)
+print(na.compose_version(compose))
+PY
+}
+
+rollback_to() {
+  local snap="$1" reason="$2" version
+  if ! version="$(restore_snapshot "$snap")"; then
+    STATUS="rollback failed"
+    ROLLBACK_LINE="could not restore $snap ($reason)"
+    return 1
+  fi
+  if recreate_scorer && wait_for_version "$version"; then
+    ROLLBACK_LINE="reverted to $version and its pool config ($reason)"
+  else
+    STATUS="rollback failed"
+    ROLLBACK_LINE="restored $version but the scorer did not come back ($reason)"
+  fi
+  python3 - "$WORK" "$STATE" "$version" "$reason" <<'PY'
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state = na.load_state(sys.argv[2])
+state["last_promote"] = None
+state["candidate_version"] = None
+state["last_rollback"] = {
+    "version": sys.argv[3],
+    "reason": sys.argv[4],
+    "at": datetime.now(timezone.utc).isoformat(),
+}
+na.save_state(sys.argv[2], state)
+PY
+  return 0
+}
+
+# --- guard: the router must be serving before anything is changed -------------
+ROUTER_CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$BASE_URL/readyz" || true)"
+if [ "$ROUTER_CODE" != "200" ] || [ -z "$TOKEN" ]; then
+  STATUS="aborted"
+  PROBE_LINE="router not ready (http ${ROUTER_CODE:-000}) or token missing; nothing changed"
+  HEALTH_LINE="router readyz ${ROUTER_CODE:-000}"
+  report
+  exit 0
+fi
+
+SCORER_IMAGE="$(docker inspect "$SCORER_CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)"
+[ -n "$SCORER_IMAGE" ] || SCORER_IMAGE="nuri-scorer:v0.2.0"
+
+# --- snapshot: keep the last N pool configs and deployment files -------------
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+SNAP="$HISTORY/$STAMP"
+mkdir -p "$SNAP"
+cp -p "$CONFIG" "$SNAP/nuri-models.yaml"
+cp -p "$COMPOSE" "$SNAP/docker-compose.prod.yml"
+SERVED_VERSION="$(python3 - "$WORK" "$COMPOSE" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+print(na.compose_version(sys.argv[2]))
+PY
+)"
+if [ -d "$ARTIFACTS/$SERVED_VERSION" ]; then
+  cp -a "$ARTIFACTS/$SERVED_VERSION" "$SNAP/artifact"
+fi
+python3 - "$WORK" "$SNAP" "$STATE" "$KEEP_HISTORY" "$HISTORY" <<'PY'
+import json
+import pathlib
+import shutil
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+snap, state_path, keep, history = (
+    pathlib.Path(sys.argv[2]),
+    sys.argv[3],
+    int(sys.argv[4]),
+    pathlib.Path(sys.argv[5]),
+)
+state = na.load_state(state_path)
+manifest = {
+    "created_at": datetime.now(timezone.utc).isoformat(),
+    "artifact_version": na.compose_version(snap / "docker-compose.prod.yml"),
+    "config_sha256": na.sha256_file(snap / "nuri-models.yaml"),
+    "compose_sha256": na.sha256_file(snap / "docker-compose.prod.yml"),
+}
+na.write_atomic_text(snap / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+protected = (state.get("last_promote") or {}).get("snapshot")
+snapshots = sorted((entry for entry in history.iterdir() if entry.is_dir()), reverse=True)
+for entry in snapshots[keep:]:
+    if entry.name != protected:
+        shutil.rmtree(entry, ignore_errors=True)
+state["last_run"] = manifest["created_at"]
+na.save_state(state_path, state)
+PY
+
+# --- 1. probe every enabled model, plus every model this loop disabled -------
+python3 - "$WORK" "$CONFIG" "$STATE" > "$WORK/probe_plan.json" <<'PY'
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+config = na.load_config(sys.argv[2])
+state = na.load_state(sys.argv[3])
+models = [
+    name
+    for name, entry in config["models"].items()
+    if isinstance(entry, dict)
+    and (entry.get("enabled") is True or (state["models"].get(name) or {}).get("auto_disabled"))
+]
+print(json.dumps(models))
+PY
+mapfile -t PROBE_MODELS < <(python3 -c 'import json,sys;print("\n".join(json.load(open(sys.argv[1]))))' "$WORK/probe_plan.json")
+
+index=0
+for model in "${PROBE_MODELS[@]}"; do
+  [ -n "$model" ] || continue
+  printf '%s\n' "$model" >> "$WORK/probe_models.txt"
+  python3 -c 'import json,sys;print(json.dumps({"model":sys.argv[1],"max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word OK."}]}))' \
+    "$model" > "$WORK/probe_$index.json"
+  attempt=0
+  while [ "$attempt" -lt 2 ]; do
+    curl -s -m "$PROBE_TIMEOUT" -o "$WORK/probe_$index.out" -w '%{http_code} %{time_total}' \
+      -X POST "$BASE_URL/v1/chat/completions" -H "Authorization: Bearer $TOKEN" \
+      -H 'content-type: application/json' --data-binary "@$WORK/probe_$index.json" > "$WORK/probe_$index.meta"
+    [ "$(cut -d' ' -f1 "$WORK/probe_$index.meta")" = "200" ] && break
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 2 ] && sleep 5
+  done
+  index=$((index + 1))
+done
+
+python3 - "$WORK" "$CONFIG" "$STATE" > "$WORK/probe.json" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+work, config_path, state_path = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+config = na.load_config(config_path)
+state = na.load_state(state_path)
+plan = work / "probe_models.txt"
+models = [line for line in plan.read_text().splitlines() if line.strip()] if plan.exists() else []
+
+rows = []
+for index, model in enumerate(models):
+    try:
+        http = int((work / ("probe_%d.meta" % index)).read_text().split()[0])
+    except (OSError, IndexError, ValueError):
+        http = 0
+    try:
+        payload = json.loads((work / ("probe_%d.out" % index)).read_text() or "{}")
+    except (OSError, ValueError):
+        payload = {}
+    choices = payload.get("choices") or []
+    message = (choices[0].get("message") or {}) if choices else {}
+    answered = bool(
+        (message.get("content") or "").strip()
+        or (message.get("reasoning") or "").strip()
+        or (message.get("reasoning_content") or "").strip()
+    )
+    rows.append({"model": model, "http": http, "ok": http == 200 and answered})
+
+if not rows:
+    print(json.dumps({"line": "no models to probe", "disabled": [], "reenabled": []}))
+    raise SystemExit(0)
+if all(row["http"] == 0 for row in rows):
+    print(json.dumps({"line": "router unreachable during probes; nothing changed", "disabled": [], "reenabled": []}))
+    raise SystemExit(0)
+if not any(row["ok"] for row in rows):
+    print(json.dumps({"line": "every probe failed; treated as infrastructure, nothing changed", "disabled": [], "reenabled": []}))
+    raise SystemExit(0)
+
+disabled, reenabled = [], []
+for row in rows:
+    entry = state["models"].setdefault(row["model"], {})
+    entry["last_probe"] = datetime.now(timezone.utc).isoformat()
+    if row["ok"]:
+        entry["pass_streak"] = int(entry.get("pass_streak") or 0) + 1
+        entry["fail_streak"] = 0
+    else:
+        entry["fail_streak"] = int(entry.get("fail_streak") or 0) + 1
+        entry["pass_streak"] = 0
+    model_entry = config["models"].get(row["model"])
+    if not isinstance(model_entry, dict):
+        continue
+    if model_entry.get("enabled") is True and entry["fail_streak"] >= 3:
+        model_entry["enabled"] = False
+        entry["auto_disabled"] = True
+        entry["disabled_at"] = entry["last_probe"]
+        disabled.append(row["model"])
+    elif (
+        model_entry.get("enabled") is not True
+        and entry.get("auto_disabled")
+        and entry["pass_streak"] >= 3
+    ):
+        model_entry["enabled"] = True
+        entry["auto_disabled"] = False
+        entry["reenabled_at"] = entry["last_probe"]
+        reenabled.append(row["model"])
+
+if disabled or reenabled:
+    na.write_config(config_path, config)
+na.save_state(state_path, state)
+failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"]]
+line = "%d/%d ok" % (len(rows) - len(failed), len(rows))
+if failed:
+    line += " (failing: %s)" % ", ".join(failed)
+print(json.dumps({"line": line, "disabled": disabled, "reenabled": reenabled}))
+PY
+PROBE_LINE="$(field probe.json line)"
+if [ -n "$(field probe.json disabled)$(field probe.json reenabled)" ]; then
+  POOL_LINE="disabled: $(field probe.json disabled); re-enabled: $(field probe.json reenabled)"
+fi
+
+# --- 2. re-measure the pool and write quality, speed and cost ----------------
+cp -p "$CONFIG" "$WORK/measure.yaml"
+WEAVE_ROUTER_KEY="$TOKEN" python3 "$ROOT/bench/nuri/eval_model.py" --all-enabled \
+  --url "$BASE_URL/v1/chat/completions" --config "$WORK/measure.yaml" \
+  --update-config "$WORK/measure.yaml" --output "$WORK/measure.json" \
+  --limit "$MEASURE_LIMIT" --concurrency "$MEASURE_CONCURRENCY" --timeout 120 \
+  >"$WORK/measure.log" 2>&1
+MEASURE_CODE=$?
+
+python3 - "$WORK" "$CONFIG" "$MIN_MEASURE_SAMPLES" "$ROOT" "$MEASURE_CODE" \
+  > "$WORK/measure_result.json" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+work, config_path, min_samples, root, exit_code = (
+    pathlib.Path(sys.argv[1]),
+    sys.argv[2],
+    int(sys.argv[3]),
+    pathlib.Path(sys.argv[4]),
+    int(sys.argv[5]),
+)
+before = na.load_config(config_path)
+try:
+    measured = na.load_config(work / "measure.yaml")
+    report = json.loads((work / "measure.json").read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(json.dumps({"line": "measurement unusable (%s); pool config unchanged" % exc, "applied": False}))
+    raise SystemExit(0)
+
+summaries = report.get("models") or {}
+accepted, reverted, measured_rows = [], [], []
+for model, entry in measured["models"].items():
+    summary = summaries.get(model) if isinstance(summaries.get(model), dict) else {}
+    before_entry = before["models"].get(model)
+    # A refusal-only model answers generic holdout prompts with a refusal, and a
+    # model measured at zero quality is dropped from the pool by the scorer, so
+    # both keep their previous entry instead of a misleading measurement.
+    unmeasurable = (
+        not isinstance(before_entry, dict)
+        or before_entry.get("refusal_only") is True
+        or int(summary.get("succeeded") or 0) < min_samples
+        or float(summary.get("mean_quality") or 0.0) <= 0.0
+    )
+    if unmeasurable:
+        if isinstance(before_entry, dict):
+            measured["models"][model] = before_entry
+            reverted.append(model)
+        continue
+    measured_rows.append((model, entry, summary))
+    accepted.append(model)
+
+p50 = {
+    model: float(summary["latency_ms"]["p50_ms"])
+    for model, _entry, summary in measured_rows
+    if isinstance(summary.get("latency_ms"), dict)
+    and summary["latency_ms"].get("p50_ms") is not None
+}
+fastest = min(p50.values()) if p50 else None
+# Speed is relative, so it is only rewritten when at least half of the enabled
+# pool was measured; otherwise a two-model sample would distort every score.
+enabled_before = sum(
+    1 for entry in before["models"].values() if isinstance(entry, dict) and entry.get("enabled") is True
+)
+low_coverage = len(accepted) * 2 < max(1, enabled_before)
+for model, entry, summary in measured_rows:
+    if fastest and p50.get(model) and not low_coverage:
+        entry["speed_score"] = round(min(1.0, max(0.05, fastest / p50[model])), 4)
+    entry["measured"] = {
+        "quality": round(float(summary.get("mean_quality") or 0.0), 4),
+        "p50_ms": round(p50.get(model) or 0.0, 1),
+        "cost_usd": round(float(summary.get("total_cost_usd") or 0.0), 6),
+        "samples": int(summary.get("succeeded") or 0),
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+
+if not accepted:
+    print(json.dumps({"line": "no model reached %d samples; pool config unchanged" % min_samples, "applied": False}))
+    raise SystemExit(0)
+
+candidate = work / "measure-validated.yaml"
+na.write_config(candidate, measured)
+try:
+    sys.path.insert(0, str(root / "sidecars" / "nuri-scorer"))
+    import capability_table  # noqa: E402
+
+    table = capability_table.load_capability_table(candidate)
+except Exception as exc:  # noqa: BLE001 - any loader failure must fail closed
+    print(json.dumps({"line": "measured pool failed the scorer loader (%s); unchanged" % exc, "applied": False}))
+    raise SystemExit(0)
+if not table:
+    print(json.dumps({"line": "measured pool has no enabled model; unchanged", "applied": False}))
+    raise SystemExit(0)
+
+na.write_config(config_path, measured)
+line = "updated %d model(s)" % len(accepted)
+if reverted:
+    line += "; kept %d unmeasured model(s)" % len(reverted)
+if low_coverage:
+    line += "; speed kept, coverage too low"
+if exit_code != 0:
+    line += "; partial run"
+print(json.dumps({"line": line, "applied": True, "accepted": accepted, "reverted": reverted}))
+PY
+MEASURE_LINE="$(field measure_result.json line)"
+[ -f "$WORK/measure.json" ] && cp -p "$WORK/measure.json" "$REPORTS/measure-$DATE.json"
+[ -f "$WORK/measure.log" ] && cp -p "$WORK/measure.log" "$REPORTS/measure-$DATE.log"
+
+# --- 3. retrain into a new immutable artifact version ------------------------
+python3 - "$WORK" "$TRAINING" "$STATE" > "$WORK/retrain_plan.json" <<'PY'
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+training, state_path = pathlib.Path(sys.argv[2]), sys.argv[3]
+state = na.load_state(state_path)
+fresh = []
+for path in sorted((training / "labelled").glob("*.jsonl")):
+    digest = na.sha256_file(path)
+    if digest in state["consumed_labelled"]:
+        continue
+    with path.open("r", encoding="utf-8") as handle:
+        rows = sum(1 for line in handle if line.strip())
+    if rows:
+        fresh.append({"path": str(path), "sha256": digest, "rows": rows})
+print(
+    json.dumps(
+        {
+            "corpus": (training / "corpus.jsonl").is_file(),
+            "files": fresh,
+            "rows": sum(item["rows"] for item in fresh),
+        }
+    )
+)
+PY
+RETRAIN_ROWS="$(field retrain_plan.json rows)"
+RETRAIN_CORPUS="$(field retrain_plan.json corpus)"
+
+if [ "$RETRAIN_ROWS" = "0" ]; then
+  RETRAIN_LINE="skipped, no new labelled rows"
+elif [ "$RETRAIN_CORPUS" != "True" ]; then
+  RETRAIN_LINE="skipped, $TRAINING/corpus.jsonl is missing"
+elif docker run --rm --user root --network none \
+    -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -w /app "$SCORER_IMAGE" \
+    python - >"$WORK/retrain.json" 2>"$WORK/retrain.err" <<'PY'
+import json
+import os
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, "/app")
+sys.path.insert(0, "/app/training")
+import train_xgboost as tx  # noqa: E402
+
+corpus = tx.read_jsonl("/training/corpus.jsonl")
+labelled = []
+for path in sorted(pathlib.Path("/training/labelled").glob("*.jsonl")):
+    labelled.extend(tx.read_jsonl(path))
+rows = corpus + labelled
+root = pathlib.Path("/app/artifacts")
+pattern = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+versions = [
+    tuple(int(part) for part in match.groups())
+    for entry in root.iterdir()
+    if entry.is_dir() and (match := pattern.fullmatch(entry.name))
+]
+if not versions:
+    raise SystemExit("no existing artifact versions")
+major, minor, patch = max(versions)
+version = "v%d.%d.%d" % (major, minor, patch + 1)
+matrix, targets = tx.feature_matrix(rows, embedding_dropout=0.10)
+model = tx.train(matrix, targets)
+destination = tx.write_artifact(
+    model, output_root=root, version=version, training_rows=len(rows), bootstrap=False
+)
+os.chmod(destination, 0o755)
+for item in destination.iterdir():
+    os.chmod(item, 0o644)
+print(
+    json.dumps(
+        {
+            "version": version,
+            "rows": len(rows),
+            "corpus_rows": len(corpus),
+            "labelled_rows": len(labelled),
+        }
+    )
+)
+PY
+then
+  python3 - "$WORK" "$STATE" "$WORK/retrain_plan.json" "$WORK/retrain.json" <<'PY'
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state = na.load_state(sys.argv[2])
+plan = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))
+trained = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+for item in plan["files"]:
+    state["consumed_labelled"][item["sha256"]] = {
+        "path": item["path"],
+        "rows": item["rows"],
+        "used_in": trained["version"],
+    }
+state["candidate_version"] = trained["version"]
+na.save_state(sys.argv[2], state)
+PY
+  RETRAIN_LINE="trained $(field retrain.json version) on $(field retrain.json rows) rows"
+else
+  RETRAIN_LINE="retrain failed, kept current artifact ($(tail -1 "$WORK/retrain.err" | cut -c1-120))"
+fi
+
+# --- 4. promote the candidate only when the gate passes ----------------------
+CURRENT_VERSION="$(python3 - "$WORK" "$COMPOSE" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+print(na.compose_version(sys.argv[2]))
+PY
+)"
+CANDIDATE_VERSION="$(field retrain.json version)"
+[ -n "$CANDIDATE_VERSION" ] || CANDIDATE_VERSION="$(python3 - "$WORK" "$STATE" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+print(na.load_state(sys.argv[2]).get("candidate_version") or "")
+PY
+)"
+
+P95_ROUTE_MS="$(docker exec "$PG_CONTAINER" psql -q -U router -d router -tAc \
+  "BEGIN READ ONLY; SELECT coalesce(percentile_cont(0.95) WITHIN GROUP (ORDER BY route_latency_ms), -1) FROM router.model_router_request_telemetry WHERE span_type='router.upstream' AND timestamp >= now() - interval '24 hours' AND route_latency_ms IS NOT NULL; COMMIT;" \
+  2>/dev/null | tr -d '[:space:]')"
+
+if [ -z "$CANDIDATE_VERSION" ] || [ "$CANDIDATE_VERSION" = "$CURRENT_VERSION" ]; then
+  PROMOTE_LINE="kept $CURRENT_VERSION, no new candidate"
+elif [ ! -f "$TRAINING/holdout.jsonl" ] || [ ! -f "$TRAINING/baseline-metrics.json" ]; then
+  PROMOTE_LINE="kept $CURRENT_VERSION, holdout or baseline metrics missing"
+elif ! printf '%s' "$P95_ROUTE_MS" | python3 -c 'import math,sys
+try:
+    value = float(sys.stdin.read().strip())
+except ValueError:
+    raise SystemExit(1)
+raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)'; then
+  PROMOTE_LINE="kept $CURRENT_VERSION, no route-latency sample"
+elif docker run --rm --user root --network none \
+    -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -v "$ROOT/bench/nuri:/bench:ro" \
+    -w /app "$SCORER_IMAGE" python - "$CANDIDATE_VERSION" "$CURRENT_VERSION" "$P95_ROUTE_MS" \
+    "$MAX_P95_MS" "$MIN_HOLDOUT_ROWS" >"$WORK/gate.json" 2>"$WORK/gate.err" <<'PY'
+import json
+import pathlib
+import sys
+
+import numpy as np
+
+sys.path.insert(0, "/app")
+sys.path.insert(0, "/app/training")
+sys.path.insert(0, "/bench")
+import gates  # noqa: E402
+from artifacts import load_artifact  # noqa: E402
+from train_xgboost import feature_matrix, read_jsonl  # noqa: E402
+
+candidate, current = sys.argv[1], sys.argv[2]
+p95, max_p95, min_rows = float(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5])
+rows = read_jsonl("/training/holdout.jsonl")
+matrix, targets = feature_matrix(rows)
+targets = np.asarray(targets, dtype=float).reshape(-1)
+
+
+def holdout_mae(version):
+    artifact = load_artifact("/app/artifacts", version)
+    raw = artifact.model.predict(matrix)
+    predictions = np.clip(np.asarray(raw, dtype=float).reshape(-1), 0.0, 1.0)
+    return float(np.mean(np.abs(predictions - targets)))
+
+
+def metrics(mae, latency=None):
+    payload = {"quality_cost_score": 1.0 - mae}
+    if latency is not None:
+        payload["p95_ms"] = latency
+    return payload
+
+
+baseline = json.loads(pathlib.Path("/training/baseline-metrics.json").read_text(encoding="utf-8"))
+baseline_mae = float(baseline["holdout_mae"])
+candidate_mae, current_mae = holdout_mae(candidate), holdout_mae(current)
+allowed = len(rows) >= min_rows and gates.promotion_gate(
+    metrics(candidate_mae, p95), metrics(current_mae), metrics(baseline_mae), max_p95
+)
+print(
+    json.dumps(
+        {
+            "allowed": bool(allowed),
+            "rows": len(rows),
+            "candidate_mae": candidate_mae,
+            "current_mae": current_mae,
+            "baseline_mae": baseline_mae,
+            "p95_route_ms": p95,
+        }
+    )
+)
+PY
+then
+  if [ "$(field gate.json allowed)" = "True" ]; then
+    chmod -R a+rX "$ARTIFACTS" 2>/dev/null || true
+    if python3 - "$WORK" "$COMPOSE" "$CANDIDATE_VERSION" <<'PY'
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+compose, new = pathlib.Path(sys.argv[2]), sys.argv[3]
+text = compose.read_text(encoding="utf-8")
+lines = text.splitlines(keepends=True)
+version_pattern = re.compile(r"^(\s*)NURI_ARTIFACT_VERSION:\s*\"?[^\"\s]+\"?\s*$")
+mount = "../../sidecars/nuri-scorer/artifacts:/app/artifacts:ro"
+index = next((i for i, line in enumerate(lines) if version_pattern.match(line.rstrip("\n"))), None)
+if index is None:
+    raise SystemExit("compose file does not set NURI_ARTIFACT_VERSION")
+indent = version_pattern.match(lines[index].rstrip("\n")).group(1)
+lines[index] = "%sNURI_ARTIFACT_VERSION: %s\n" % (indent, new)
+if mount not in text:
+    anchor = re.compile(r"^(\s*)-\s*\.\./\.\./config:/config:ro\s*$")
+    target = next(
+        (i for i in range(index, len(lines)) if anchor.match(lines[i].rstrip("\n"))), None
+    )
+    if target is None:
+        raise SystemExit("compose file does not mount ../../config into the scorer")
+    mount_indent = anchor.match(lines[target].rstrip("\n")).group(1)
+    lines.insert(target + 1, "%s- %s\n" % (mount_indent, mount))
+na.write_atomic_text(compose, "".join(lines), compose.stat().st_mode & 0o777)
+PY
+    then
+      if recreate_scorer && wait_for_version "$CANDIDATE_VERSION"; then
+        python3 - "$WORK" "$STATE" "$CANDIDATE_VERSION" "$CURRENT_VERSION" "$SNAP" <<'PY'
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state = na.load_state(sys.argv[2])
+state["last_promote"] = {
+    "version": sys.argv[3],
+    "previous": sys.argv[4],
+    "snapshot": sys.argv[5].rsplit("/", 1)[-1],
+    "at": datetime.now(timezone.utc).isoformat(),
+}
+state["candidate_version"] = None
+na.save_state(sys.argv[2], state)
+PY
+        PROMOTE_LINE="promoted $CANDIDATE_VERSION (was $CURRENT_VERSION), gate passed"
+      else
+        PROMOTE_LINE="promote of $CANDIDATE_VERSION failed to come up; rolled back"
+        rollback_to "$SNAP" "scorer did not serve $CANDIDATE_VERSION"
+      fi
+    else
+      PROMOTE_LINE="kept $CURRENT_VERSION, compose rewrite refused"
+    fi
+  else
+    PROMOTE_LINE="kept $CURRENT_VERSION, gate rejected $CANDIDATE_VERSION (p95 ${P95_ROUTE_MS}ms)"
+  fi
+else
+  PROMOTE_LINE="kept $CURRENT_VERSION, gate could not run ($(tail -1 "$WORK/gate.err" | cut -c1-100))"
+fi
+
+# --- 5. health check and automatic rollback ---------------------------------
+LATEST_REPORT="$(ls -1 "$REPORTS"/[0-9]*.json 2>/dev/null | sort | tail -1)"
+READY_NOW="$(scorer_ready)"
+COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
+python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import date
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state_path, report_path, collapse_now, today = sys.argv[2], sys.argv[3], sys.argv[4] == "True", sys.argv[5]
+state = na.load_state(state_path)
+daily = {}
+if report_path and pathlib.Path(report_path).is_file():
+    try:
+        payload = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
+        daily = {
+            "date": payload.get("date") or "",
+            "status": payload.get("status") or "",
+            "collapse": bool((payload.get("collapse") or {}).get("warning")),
+        }
+    except (OSError, ValueError):
+        daily = {}
+
+days = [day for day in state.get("collapse_days", []) if isinstance(day, str)]
+if collapse_now:
+    if today not in days:
+        days.append(today)
+else:
+    days = []
+days = sorted(set(days))[-14:]
+state["collapse_days"] = days
+
+reasons = []
+promote = state.get("last_promote") or {}
+if promote:
+    if daily.get("date") and daily["date"] >= str(promote.get("at", ""))[:10] and daily.get("status") == "fail":
+        reasons.append("daily health test failed after the promote")
+    if len(days) >= 2 and (date.fromisoformat(days[-1]) - date.fromisoformat(days[-2])).days == 1:
+        reasons.append("collapse_warning true two days in a row")
+na.save_state(state_path, state)
+
+line = "daily %s %s; collapse now %s" % (
+    daily.get("date") or "none",
+    daily.get("status") or "unknown",
+    "true" if collapse_now else "false",
+)
+print(
+    json.dumps(
+        {
+            "line": line,
+            "rollback": bool(reasons),
+            "reason": "; ".join(reasons),
+            "snapshot": promote.get("snapshot") or "",
+        }
+    )
+)
+PY
+HEALTH_LINE="$(field health.json line)"
+if [ "$(field health.json rollback)" = "True" ]; then
+  SNAPSHOT_PATH="$HISTORY/$(field health.json snapshot)"
+  if [ -d "$SNAPSHOT_PATH" ]; then
+    rollback_to "$SNAPSHOT_PATH" "$(field health.json reason)"
+  else
+    STATUS="rollback skipped"
+    ROLLBACK_LINE="no snapshot left for $(field health.json reason)"
+  fi
+fi
+
+report
