@@ -1,0 +1,195 @@
+name: nuri-router
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.75
+    logging: *logging
+    environment:
+      POSTGRES_USER: router
+      POSTGRES_PASSWORD: ${ROUTER_POSTGRES_PASSWORD:?set ROUTER_POSTGRES_PASSWORD}
+      POSTGRES_DB: router
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../../db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U router -d router"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 0.50
+    logging: *logging
+    entrypoint: ["/entrypoint.sh"]
+    environment:
+      PUBSUB_PROJECT_ID: nuri-prod
+      PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate
+    volumes:
+      - ../../db/pubsub/entrypoint.sh:/entrypoint.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8085 >/dev/null || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  migrate:
+    image: migrate/migrate:v4.17.1
+    restart: "no"
+    mem_limit: 128m
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../../db/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://router:${ROUTER_POSTGRES_PASSWORD}@postgres:5432/router?sslmode=disable&search_path=router"
+      - "up"
+    networks: [backend]
+
+  nuri-embedder:
+    build:
+      context: ../..
+      dockerfile: sidecars/nuri-embedder/Dockerfile
+    image: nuri-embedder:embeddinggemma-2
+    restart: unless-stopped
+    mem_limit: 2560m
+    cpus: 2.00
+    logging: *logging
+    environment:
+      PORT: "8091"
+      NURI_EMBEDDER_MODE: onnx
+      NURI_EMBED_DIM: "512"
+      NURI_EMBED_THREADS: "2"
+      NURI_EMBED_ONNX_SHA256: d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953
+    volumes:
+      - embedder_models:/models
+    expose: ["8091"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/readyz', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 90
+      start_period: 30s
+    networks: [backend]
+
+  nuri-scorer:
+    build:
+      context: ../../sidecars/nuri-scorer
+    image: nuri-scorer:v0.2.0
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 0.50
+    logging: *logging
+    depends_on:
+      nuri-embedder:
+        condition: service_healthy
+    environment:
+      PORT: "8090"
+      NURI_ARTIFACT_VERSION: v0.2.0
+      NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
+      NURI_EMBED_TIMEOUT_MS: "35"
+      NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
+    volumes:
+      - ../../config:/config:ro
+    expose: ["8090"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  server:
+    build:
+      context: ../..
+    image: nuri-router-server:local
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: 2.00
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      pubsub:
+        condition: service_healthy
+      nuri-scorer:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://router:${ROUTER_POSTGRES_PASSWORD}@postgres:5432/router?sslmode=disable
+      PORT: "8080"
+      ROUTER_DEPLOYMENT_MODE: selfhosted
+      ROUTER_UI_ENABLED: "false"
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+      PUBSUB_PROJECT_ID: nuri-prod
+      PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate
+      PUBSUB_SUBSCRIPTION_ROUTER_INVALIDATION: router-installation-invalidate
+      ROUTER_DEFAULT_STRATEGY: nuri
+      ROUTER_POLICY_SIDECARS: '{"nuri":"http://nuri-scorer:8090"}'
+      ROUTER_POLICY_SIDECAR_AUTH: '{"nuri":"none"}'
+      ROUTER_POLICY_SIDECAR_TIMEOUT_MS: "50"
+      ROUTER_POLICY_DEADLINE_FALLBACK: "true"
+      ROUTER_POLICY_DEADLINE_DEFAULT_MODEL: minimax/minimax-m4
+      ROUTER_DEFAULT_BASELINE_MODEL: minimax/minimax-m4
+      ROUTER_SESSION_PIN_ENABLED: "true"
+      ROUTER_PAYMENT_EDGE_ENABLED: "true"
+      ROUTER_X402_PAY_TO: ${ROUTER_X402_PAY_TO:?set ROUTER_X402_PAY_TO}
+      ROUTER_X402_AMOUNT: ${ROUTER_X402_AMOUNT:-1000}
+      ROUTER_X402_FACILITATOR_URL: ${ROUTER_X402_FACILITATOR_URL:-https://facilitator.payai.network}
+      ROUTER_L402_ENABLED: ${ROUTER_L402_ENABLED:-true}
+      ROUTER_L402_MACAROON_SECRET: ${ROUTER_L402_MACAROON_SECRET:?set ROUTER_L402_MACAROON_SECRET}
+      ROUTER_INTERNAL_BEARER: ${ROUTER_INTERNAL_BEARER:?set ROUTER_INTERNAL_BEARER}
+      # Empty only during the one-shot bootstrap; the server refuses to boot empty.
+      ROUTER_INTERNAL_ROUTER_KEY: ${ROUTER_INTERNAL_ROUTER_KEY:-}
+      EXTERNAL_KEY_ENCRYPTION_KEY: ${EXTERNAL_KEY_ENCRYPTION_KEY:?set EXTERNAL_KEY_ENCRYPTION_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_GATEWAY_BASE_URL: ${OPENAI_GATEWAY_BASE_URL:-}
+      OPENAI_GATEWAY_TOKEN: ${OPENAI_GATEWAY_TOKEN:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
+      TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
+    ports:
+      - "127.0.0.1:${NURI_PORT:-8080}:8080"
+    networks: [backend]
+
+  seed:
+    build:
+      context: ../..
+      target: seed-runtime
+    image: nuri-router-seed:local
+    profiles: [bootstrap]
+    restart: "no"
+    mem_limit: 128m
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://router:${ROUTER_POSTGRES_PASSWORD}@postgres:5432/router?sslmode=disable
+    networks: [backend]
+
+volumes:
+  postgres_data:
+  embedder_models:
+
+networks:
+  backend:

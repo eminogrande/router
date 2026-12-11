@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -48,6 +49,8 @@ type Config struct {
 	X402MaxTimeoutSeconds int
 	L402Enabled           bool
 	Verifier              Verifier
+	TokenStore            TokenStore
+	InternalRouterKey     string
 }
 
 func Middleware(cfg Config) gin.HandlerFunc {
@@ -58,17 +61,42 @@ func Middleware(cfg Config) gin.HandlerFunc {
 		}
 
 		c.Request.Header.Del(PaymentRailHeader)
+		if token, presented := nuriTokenFromRequest(c.Request); presented {
+			if cfg.TokenStore == nil || token == "" {
+				writeUnauthorized(c)
+				return
+			}
+			if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
+				if errors.Is(err, ErrInvalidToken) {
+					writeUnauthorized(c)
+				} else {
+					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "token_store_unavailable"})
+				}
+				return
+			}
+			injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
+			c.Next()
+			return
+		}
 		if hasRouterAuth(c) {
 			c.Next()
 			return
 		}
 
 		for _, payment := range paymentsFromRequest(c.Request) {
-			if cfg.Verifier == nil || cfg.Verifier.VerifyPayment(c.Request.Context(), payment) != nil {
+			if cfg.Verifier == nil || (payment.Rail == RailL402 && !cfg.L402Enabled) {
 				continue
 			}
+			receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
+			if err != nil {
+				continue
+			}
+			injectInternalRouterKey(c.Request, "", cfg.InternalRouterKey)
 			c.Request.Header.Set(PaymentRailHeader, payment.Rail)
 			c.Header(PaymentRailHeader, payment.Rail)
+			if receipt != "" {
+				c.Header(PaymentResponseHeader, receipt)
+			}
 			c.Next()
 			return
 		}
@@ -99,15 +127,63 @@ func hasRouterAuth(c *gin.Context) bool {
 }
 
 func isRouterCredential(credential string) bool {
-	if credential == "" || strings.ContainsAny(credential, " \t\r\n") {
-		return false
+	return strings.HasPrefix(credential, "rk_") && len(credential) > len("rk_") &&
+		!strings.ContainsAny(credential, " \t\r\n")
+}
+
+// nuriTokenFromRequest deliberately inspects every supported credential slot.
+// A valid rk_ key must not hide an invalid nuri_sk_* presented beside it.
+func nuriTokenFromRequest(req *http.Request) (string, bool) {
+	credentials := []string{
+		strings.TrimSpace(req.Header.Get("X-Weave-Router-Key")),
+		strings.TrimSpace(req.Header.Get("x-api-key")),
 	}
-	for _, prefix := range []string{"rk_", "nuri_sk_"} {
-		if strings.HasPrefix(credential, prefix) && len(credential) > len(prefix) {
-			return true
+	if scheme, credential := authorizationParts(req.Header.Get("Authorization")); strings.EqualFold(scheme, "Bearer") {
+		credentials = append(credentials, credential)
+	}
+	found := ""
+	for _, credential := range credentials {
+		if !strings.HasPrefix(credential, NuriTokenPrefix) {
+			continue
+		}
+		if found != "" && found != credential {
+			return "", true
+		}
+		found = credential
+	}
+	return found, found != ""
+}
+
+func injectInternalRouterKey(req *http.Request, nuriToken, internalKey string) {
+	if internalKey == "" {
+		return
+	}
+	if nuriToken != "" {
+		if _, bearer := authorizationParts(req.Header.Get("Authorization")); bearer == nuriToken {
+			req.Header.Del("Authorization")
+		}
+		if strings.TrimSpace(req.Header.Get("x-api-key")) == nuriToken {
+			req.Header.Del("x-api-key")
 		}
 	}
-	return false
+	if scheme, _ := authorizationParts(req.Header.Get("Authorization")); strings.EqualFold(scheme, "L402") || strings.EqualFold(scheme, "Payment") {
+		req.Header.Del("Authorization")
+	}
+	req.Header.Set("X-Weave-Router-Key", internalKey)
+}
+
+func verifyWithReceipt(ctx context.Context, verifier Verifier, payment Payment) (string, error) {
+	if receiptVerifier, ok := verifier.(interface {
+		VerifyPaymentWithReceipt(context.Context, Payment) (string, error)
+	}); ok {
+		return receiptVerifier.VerifyPaymentWithReceipt(ctx, payment)
+	}
+	return "", verifier.VerifyPayment(ctx, payment)
+}
+
+func writeUnauthorized(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 }
 
 func hasRouterBearer(header string) bool {
