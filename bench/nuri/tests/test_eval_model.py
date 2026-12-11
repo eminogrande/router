@@ -49,8 +49,8 @@ class EvalModelTests(unittest.TestCase):
             self.assertEqual(result, 0)
             report = json.loads(stdout.getvalue())
             self.assertEqual(report, json.loads(output.read_text(encoding="utf-8")))
-            self.assertEqual(len(report["models"]), 9)
-            self.assertEqual(len(report["results"]), 54)
+            self.assertEqual(len(report["models"]), 6)
+            self.assertEqual(len(report["results"]), 36)
             self.assertEqual(
                 report["judge_models"], list(eval_model.DEFAULT_JUDGE_MODELS)
             )
@@ -233,6 +233,34 @@ class EvalModelTests(unittest.TestCase):
                 "beats_every_single_model"
             ]
         )
+
+    def test_failed_requests_count_as_zero_quality_in_win_rates(self):
+        rows = [
+            {
+                "model": "a",
+                "domain": "coding",
+                "quality": 1.0,
+                "error": None,
+                "latency_ms": 1.0,
+            }
+        ] + [
+            {
+                "model": "a",
+                "domain": "coding",
+                "quality": 0.0,
+                "error": "request failed",
+                "latency_ms": 1.0,
+            }
+            for _ in range(3)
+        ]
+        summary = eval_model.summarize_results(rows, ["a"])["a"]
+        self.assertEqual(summary["overall_win_rate"], 0.25)
+        self.assertEqual(summary["skill_win_rates"], {"coding": 0.25})
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
+        self.assertEqual(config["models"]["a"]["capability"], 0.25)
+        self.assertEqual(config["models"]["a"]["skills"]["coding"], 0.25)
+        self.assertEqual(config["models"]["a"]["skills"]["overall_win_rate"], 0.25)
 
     def test_zero_judged_quality_is_calibrated_as_zero_winner(self):
         config = {"models": {"a": self.entry(0.8, 1.0)}}
