@@ -122,7 +122,8 @@ jobs:
             else
               echo 'No changed Go packages; go test skipped.'
             fi
-          } 2>&1 | tee "$RUNNER_TEMP/nuri-go-tests.txt"
+          } >"$RUNNER_TEMP/nuri-go-tests.txt" 2>&1
+          cat "$RUNNER_TEMP/nuri-go-tests.txt"
           exit "$status"
 
       - name: Test Nuri scorer when Python is available
@@ -149,7 +150,8 @@ jobs:
             else
               echo 'Python is unavailable; scorer tests skipped.'
             fi
-          } 2>&1 | tee "$RUNNER_TEMP/nuri-python-tests.txt"
+          } >"$RUNNER_TEMP/nuri-python-tests.txt" 2>&1
+          cat "$RUNNER_TEMP/nuri-python-tests.txt"
           exit "$status"
 
       - name: Check architecture ratchet
@@ -161,7 +163,8 @@ jobs:
           {
             echo '=== architecture ratchet ==='
             make arch-ratchet BASE=origin/main || status=$?
-          } 2>&1 | tee "$RUNNER_TEMP/nuri-ratchet.txt"
+          } >"$RUNNER_TEMP/nuri-ratchet.txt" 2>&1
+          cat "$RUNNER_TEMP/nuri-ratchet.txt"
           exit "$status"
 
       - name: Commit and push the tested merge
