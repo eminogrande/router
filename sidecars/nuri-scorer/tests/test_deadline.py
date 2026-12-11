@@ -6,7 +6,7 @@ import time
 import httpx
 
 from artifacts import load_artifact
-from scorer import REASON_FALLBACK, NuriScorer
+from scorer import REASON_FALLBACK, REASON_STAGE2, NuriScorer
 
 
 def request() -> dict[str, object]:
@@ -23,7 +23,7 @@ def request() -> dict[str, object]:
     }
 
 
-def test_slow_embedder_returns_within_50_ms() -> None:
+def test_slow_embedder_uses_feature_only_xgboost() -> None:
     async def scenario() -> tuple[float, object]:
         async def slow_embed(_: httpx.Request) -> httpx.Response:
             await asyncio.sleep(0.2)
@@ -42,9 +42,10 @@ def test_slow_embedder_returns_within_50_ms() -> None:
                 service.close()
 
     elapsed, outcome = asyncio.run(scenario())
-    assert elapsed < 0.050
-    assert outcome.route_ms < 50
+    assert elapsed < 0.240
+    assert outcome.route_ms < 240
     assert outcome.embedder_status == "unavailable"
+    assert outcome.decision.reason == REASON_STAGE2
     assert outcome.decision.model in {"minimax/minimax-m4", "z-ai/glm-5.4"}
 
 
@@ -85,15 +86,28 @@ def test_malformed_embedding_uses_feature_only_xgboost() -> None:
                 service.close()
 
     outcome = asyncio.run(scenario())
-    assert outcome.route_ms < 50
+    assert outcome.route_ms < 240
     assert outcome.embedder_status == "unavailable"
-    assert outcome.decision.reason in {"nuri_stage2_xgb", REASON_FALLBACK}
+    assert outcome.decision.reason == REASON_STAGE2
 
 
-def test_total_deadline_is_capped_below_50_ms() -> None:
-    service = NuriScorer(load_artifact(), route_deadline_ms=500, embed_timeout_ms=500)
+def test_route_budget_and_embed_timeout_are_configurable(monkeypatch) -> None:
+    monkeypatch.setenv("NURI_ROUTE_BUDGET_MS", "260")
+    monkeypatch.setenv("NURI_EMBED_TIMEOUT_MS", "190")
+    service = NuriScorer(load_artifact())
     try:
-        assert service.route_deadline_ms == 49
-        assert service.embed_timeout_ms == 35
+        assert service.route_deadline_ms == 260
+        assert service.embed_timeout_ms == 190
+    finally:
+        service.close()
+
+
+def test_default_route_budget_and_embed_timeout(monkeypatch) -> None:
+    monkeypatch.delenv("NURI_ROUTE_BUDGET_MS", raising=False)
+    monkeypatch.delenv("NURI_EMBED_TIMEOUT_MS", raising=False)
+    service = NuriScorer(load_artifact())
+    try:
+        assert service.route_deadline_ms == 240
+        assert service.embed_timeout_ms == 180
     finally:
         service.close()

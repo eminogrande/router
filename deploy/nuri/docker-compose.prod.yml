@@ -103,7 +103,8 @@ services:
       PORT: "8090"
       NURI_ARTIFACT_VERSION: v0.2.0
       NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
-      NURI_EMBED_TIMEOUT_MS: "35"
+      NURI_EMBED_TIMEOUT_MS: "${NURI_EMBED_TIMEOUT_MS:-180}"
+      NURI_ROUTE_BUDGET_MS: "${NURI_ROUTE_BUDGET_MS:-240}"
       NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
     volumes:
       - ../../config:/config:ro
@@ -144,7 +145,7 @@ services:
       ROUTER_DEFAULT_STRATEGY: nuri
       ROUTER_POLICY_SIDECARS: '{"nuri":"http://nuri-scorer:8090"}'
       ROUTER_POLICY_SIDECAR_AUTH: '{"nuri":"none"}'
-      ROUTER_POLICY_SIDECAR_TIMEOUT_MS: "50"
+      ROUTER_POLICY_SIDECAR_TIMEOUT_MS: "${ROUTER_POLICY_SIDECAR_TIMEOUT_MS:-300}"
       ROUTER_POLICY_DEADLINE_FALLBACK: "true"
       ROUTER_POLICY_DEADLINE_DEFAULT_MODEL: minimax/minimax-m4
       ROUTER_DEFAULT_BASELINE_MODEL: minimax/minimax-m4
