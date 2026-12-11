@@ -372,9 +372,7 @@ func main() {
 			})
 	}
 
-	registerWaferAnthropicProvider(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
-
-	registerConcentrateProviders(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
+	registerExtraProviders(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
 
 	{
 		bedrockRegion := config.GetOr("AWS_REGION", "us-east-1")

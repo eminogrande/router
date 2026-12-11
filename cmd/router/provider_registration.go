@@ -70,6 +70,24 @@ func registerConcentrateProviders(
 	}
 }
 
+func registerExtraProviders(
+	providerMap map[string]providers.Client,
+	envKeyedProviders map[string]struct{},
+	logger *slog.Logger,
+	byokOnly bool,
+	discoveryHTTPClient *http.Client,
+) {
+	registerWaferAnthropicProvider(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
+	registerConcentrateProviders(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
+	registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
+		providers.ProviderAllModels, "AllModels", "ALLMODELS_API_KEY",
+		config.GetOr("ALLMODELS_BASE_URL", openaiCompatProvider.AllModelsBaseURL), byokOnly,
+		func(key, baseURL string) providers.Client {
+			return openaiCompatProvider.NewClientWithModelIDMap(key, baseURL, upstreamIDsForProvider(providers.ProviderAllModels), openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient)).
+				WithProtectedHeaders(http.Header{"User-Agent": []string{openaiCompatProvider.AllModelsUserAgent}})
+		})
+}
+
 func registerWaferAnthropicProvider(
 	providerMap map[string]providers.Client,
 	envKeyedProviders map[string]struct{},

@@ -32,6 +32,8 @@ const (
 	MetaBaseURL          = "https://api.meta.ai/v1"
 	WaferBaseURL         = "https://pass.wafer.ai/v1"
 	ConcentrateBaseURL   = "https://api.concentrate.ai/v1"
+	AllModelsBaseURL     = "https://api.allmodels.io/oai"
+	AllModelsUserAgent   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 func MiniMaxBaseURL(region string) string {
