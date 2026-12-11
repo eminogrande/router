@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from artifacts import load_artifact
-from capability_table import load_capability_table
+from capability_table import load_capability_table, load_exception_path_config
 from scorer import NuriScorer
 
 CAPABILITIES = {
@@ -48,7 +48,13 @@ def create_app(
             artifact = load_artifact(artifact_root, artifact_version)
             cap_file = capability_path or os.environ.get("NURI_CAPABILITY_TABLE") or None
             table = load_capability_table(cap_file)
-            service = NuriScorer(artifact, table=table, http_client=client)
+            exception_path = load_exception_path_config(cap_file)
+            service = NuriScorer(
+                artifact,
+                table=table,
+                http_client=client,
+                exception_path=exception_path,
+            )
             application.state.scorer = service
             application.state.capability_path = cap_file
             application.state.capability_mtime = os.path.getmtime(cap_file) if cap_file and os.path.exists(cap_file) else None
@@ -79,7 +85,10 @@ def create_app(
         try:
             mtime = os.path.getmtime(cap_file)
             if mtime != getattr(application.state, "capability_mtime", None):
-                service.table = load_capability_table(cap_file)
+                table = load_capability_table(cap_file)
+                exception_path = load_exception_path_config(cap_file)
+                service.table = table
+                service.exception_path = exception_path
                 application.state.capability_mtime = mtime
         except Exception:
             pass  # Keep last known-good pool on transient edit or typo.

@@ -29,6 +29,20 @@ class ModelCapability:
     # Abliterated / uncensored models serve refusal turns only. The scorer
     # excludes them from every request that carries no refusal signal.
     refusal_only: bool = False
+    # Exception-only models stay out of ordinary routing and need an explicit
+    # exception signal before they can be selected.
+    exception_only: bool = False
+
+
+@dataclass(frozen=True)
+class PaceGuardConfig:
+    enabled: bool = False
+
+
+@dataclass(frozen=True)
+class ExceptionPathConfig:
+    pace_guard: PaceGuardConfig = field(default_factory=PaceGuardConfig)
+    min_failures: int = 3
 
 
 _DEFAULTS = (
@@ -83,15 +97,45 @@ def _skills(raw: Mapping[str, Any], model: str) -> tuple[dict[str, float], float
     return skills, overall
 
 
-def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapability]:
-    if path is None:
-        return default_capability_table()
+def _read_payload(path: str | Path) -> Any:
     source = Path(path)
     with source.open("r", encoding="utf-8") as handle:
         if source.suffix.lower() == ".json":
-            payload = json.load(handle)
-        else:
-            payload = yaml.safe_load(handle)
+            return json.load(handle)
+        return yaml.safe_load(handle)
+
+
+def load_exception_path_config(path: str | Path | None = None) -> ExceptionPathConfig:
+    if path is None:
+        return ExceptionPathConfig()
+    payload = _read_payload(path)
+    raw = payload.get("exception_path") if isinstance(payload, Mapping) else None
+    if raw is None:
+        return ExceptionPathConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError("exception_path must be a mapping")
+    raw_pace = raw.get("pace_guard") or {}
+    if not isinstance(raw_pace, Mapping):
+        raise ValueError("exception_path.pace_guard must be a mapping")
+    pace_guard = PaceGuardConfig(
+        enabled=_boolean(raw_pace.get("enabled", False), "exception_path.pace_guard.enabled")
+    )
+    raw_failures = raw.get("min_failures", 3)
+    if isinstance(raw_failures, bool):
+        raise ValueError("exception_path.min_failures must be an integer")
+    try:
+        min_failures = int(raw_failures)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("exception_path.min_failures must be an integer") from exc
+    if min_failures < 1:
+        raise ValueError("exception_path.min_failures must be at least 1")
+    return ExceptionPathConfig(pace_guard=pace_guard, min_failures=min_failures)
+
+
+def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapability]:
+    if path is None:
+        return default_capability_table()
+    payload = _read_payload(path)
     raw_models = payload.get("models") if isinstance(payload, Mapping) else payload
     if isinstance(raw_models, list):
         raw_models = {entry.get("model"): entry for entry in raw_models if isinstance(entry, Mapping)}
@@ -117,6 +161,7 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             overall_win_rate=overall,
             speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
             refusal_only=_boolean(raw.get("refusal_only", False), f"{model}.refusal_only"),
+            exception_only=_boolean(raw.get("exception_only", False), f"{model}.exception_only"),
         )
         table[model] = entry
     if not table:
@@ -136,6 +181,7 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "difficulty_center": entry.difficulty_center,
             "speed_score": entry.speed_score,
             "refusal_only": entry.refusal_only,
+            "exception_only": entry.exception_only,
         }
         if entry.skills or entry.overall_win_rate is not None:
             payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}

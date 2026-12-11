@@ -18,7 +18,12 @@ import numpy as np
 import xgboost as xgb
 
 from artifacts import LoadedArtifact
-from capability_table import DEFAULT_MODEL, ModelCapability, default_capability_table
+from capability_table import (
+    DEFAULT_MODEL,
+    ExceptionPathConfig,
+    ModelCapability,
+    default_capability_table,
+)
 from stage1 import (
     EMBEDDING_DIM,
     FEATURE_NAMES,
@@ -82,6 +87,7 @@ def refusal_signal(request: Mapping[str, Any]) -> bool:
 EFFORT_LOW = "low"
 EFFORT_MEDIUM = "medium"
 EFFORT_HIGH = "high"
+EFFORT_XHIGH = "xhigh"
 
 
 @dataclass(frozen=True)
@@ -149,21 +155,122 @@ def policy_label(difficulty: float) -> str:
     return "high"
 
 
-def thinking_effort(difficulty: float, stage1: Stage1Features) -> str:
-    """Map predicted difficulty and Stage 1 signals to a thinking-effort level."""
-    if stage1.consecutive_tool_errors >= 2:
-        return EFFORT_HIGH
+def _flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on", "active", "triggered"}
+    return False
+
+
+def _reaches_failure_threshold(value: Any, minimum: int) -> bool:
+    if isinstance(value, bool) or value is None:
+        return False
+    try:
+        count = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(count) and count >= minimum
+
+
+def exception_path_signal(
+    request: Mapping[str, Any], stage1: Stage1Features, min_failures: int = 3
+) -> bool:
+    try:
+        threshold = max(1, int(min_failures))
+    except (TypeError, ValueError, OverflowError):
+        threshold = 3
+    for key in (
+        "exception_path",
+        "exception",
+        "exception_signal",
+        "is_exception",
+        "exception_triggered",
+        "exception_path_triggered",
+    ):
+        value = request.get(key)
+        if _flag(value):
+            return True
+        if not isinstance(value, Mapping):
+            continue
+        if key == "exception":
+            if value.get("stuck") is True and _reaches_failure_threshold(
+                value.get("consecutive_failures"), threshold
+            ):
+                return True
+            continue
+        if any(_flag(value.get(name)) for name in ("active", "triggered", "signal")):
+            return True
+        if key == "exception_path":
+            for count_key in ("failure_count", "consecutive_failures", "failures", "count"):
+                if count_key in value and _reaches_failure_threshold(value[count_key], threshold):
+                    return True
+    for key in (
+        "failure_count",
+        "consecutive_failures",
+        "failed_turns",
+        "exception_failures",
+        "previous_failures",
+        "previous_attempts_failed",
+    ):
+        if key in request and _reaches_failure_threshold(request[key], threshold):
+            return True
+    return stage1.consecutive_tool_errors >= threshold
+
+
+def exception_min_failures() -> int:
+    try:
+        configured = int(os.environ.get("NURI_EXCEPTION_MIN_FAILURES", "3"))
+    except (TypeError, ValueError, OverflowError):
+        configured = 3
+    return max(1, configured)
+
+
+def exception_signal(
+    request: Mapping[str, Any], min_failures: int | None = None
+) -> bool:
+    threshold = exception_min_failures() if min_failures is None else max(1, int(min_failures))
+    payload = request.get("exception")
+    if isinstance(payload, Mapping) and payload.get("stuck") is True:
+        return _reaches_failure_threshold(
+            payload.get("consecutive_failures"), threshold
+        )
+    return _reaches_failure_threshold(
+        request.get("previous_attempts_failed"), threshold
+    )
+
+
+def thinking_effort(
+    difficulty: float,
+    stage1: Stage1Features,
+    exception_only: bool = False,
+) -> str:
+    """Map predicted difficulty and exception evidence to a thinking-effort level."""
     try:
         level = float(difficulty)
     except (TypeError, ValueError, OverflowError):
         level = 0.0
     if not math.isfinite(level):
         level = 0.0
+    if exception_only:
+        if level >= 0.70 or stage1.consecutive_tool_errors >= 2:
+            return EFFORT_XHIGH
+        return EFFORT_MEDIUM
+    if stage1.consecutive_tool_errors >= 2:
+        return EFFORT_HIGH
     if level < 0.35:
         return EFFORT_LOW
     if level < 0.70:
         return EFFORT_MEDIUM
     return EFFORT_HIGH
+
+
+def exception_thinking_effort(
+    difficulty: float, stage1: Stage1Features, exception_signal: bool = True
+) -> str:
+    return thinking_effort(difficulty, stage1, exception_only=exception_signal)
 
 
 def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
@@ -173,11 +280,27 @@ def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _candidate_exception_only(
+    candidate: Mapping[str, Any], default: bool = False
+) -> bool:
+    value = candidate.get("exception_only")
+    if value is None:
+        capabilities = candidate.get("capabilities")
+        if isinstance(capabilities, Mapping):
+            value = capabilities.get("exception_only")
+    if value is None:
+        return default
+    return _flag(value)
+
+
 def _canonical_name(names: Sequence[str], table: Mapping[str, ModelCapability]) -> str:
     """Resolve a candidate id to its configured pool entry, ignoring variant suffixes."""
     for name in names:
         if name in table:
             return name
+    for name in names:
+        if name.startswith("openai/") and name.removeprefix("openai/") in table:
+            return name.removeprefix("openai/")
     for name in names:
         base = name.split(":", 1)[0]
         if base in table:
@@ -240,6 +363,7 @@ def _candidate_capability(
             overall_win_rate=known.overall_win_rate,
             speed_score=known.speed_score,
             refusal_only=known.refusal_only,
+            exception_only=_candidate_exception_only(candidate, known.exception_only),
         ),
         canonical or identity,
     )
@@ -322,9 +446,17 @@ def score_candidates(
     route_share: Mapping[str, float] | None = None,
     route_count: int = 0,
     refusal_detected: bool = False,
+    exception_signal: bool = False,
+    exception_path: bool | None = None,
+    exception_detected: bool | None = None,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
     table = table or default_capability_table()
+    if exception_path is not None:
+        exception_signal = _flag(exception_path)
+    if exception_detected is not None:
+        exception_signal = _flag(exception_detected)
+    exception_signal = _flag(exception_signal)
     normalized = normalize_candidates(candidates, table=table)
     normalized = [
         candidate
@@ -344,6 +476,16 @@ def score_candidates(
         if not normalized:
             raise ValueError(
                 "no eligible candidates: refusal-only models need a refusal signal"
+            )
+    if not exception_signal:
+        normalized = [
+            candidate
+            for candidate in normalized
+            if not _candidate_capability(candidate, table)[0].exception_only
+        ]
+        if not normalized:
+            raise ValueError(
+                "no eligible candidates: exception-only models need an exception signal"
             )
     preferred = {model for model in (preferred_models or []) if model}
     if preferred:
@@ -513,7 +655,11 @@ def score_candidates(
         domain=domain,
         quality_score=quality,
         estimated_cost_usd=estimated_cost,
-        effort=thinking_effort(difficulty, stage1),
+        effort=thinking_effort(
+            difficulty,
+            stage1,
+            exception_only=capability.exception_only and exception_signal,
+        ),
     )
 
 
@@ -557,8 +703,10 @@ class NuriScorer:
         embedder_url: str | None = None,
         embed_timeout_ms: float | None = None,
         route_deadline_ms: float | None = None,
+        exception_path: ExceptionPathConfig | None = None,
     ):
         self.xgb = XGBoostScorer(artifact)
+        self.exception_path = exception_path or ExceptionPathConfig()
         self.artifact = artifact
         self.table = table or default_capability_table()
         self.http_client = http_client
@@ -634,6 +782,14 @@ class NuriScorer:
             self.table,
         )
         routing = self.routing_stats()
+        threshold = (
+            exception_min_failures()
+            if os.environ.get("NURI_EXCEPTION_MIN_FAILURES") is not None
+            else self.exception_path.min_failures
+        )
+        exception_active = exception_path_signal(
+            request, features, threshold
+        ) or exception_signal(request, threshold)
         return score_candidates(
             difficulty,
             features,
@@ -647,6 +803,7 @@ class NuriScorer:
             route_share=routing["route_share"],
             route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
+            exception_signal=exception_active,
         )
 
     def _fallback(

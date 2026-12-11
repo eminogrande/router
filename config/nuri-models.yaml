@@ -10,7 +10,129 @@
 # or {"previous_refusal": true}).
 schema_version: nuri_live_pool_v1
 
+exception_path:
+  pace_guard:
+    enabled: false
+  min_failures: 3
+
 models:
+  gpt-6.3-astra:
+    enabled: true
+    exception_only: true
+    provider: openai
+    tier: frontier/hard
+    capability: 0.99
+    difficulty_center: 0.90
+    speed_score: 0.45
+    skills:
+      coding: 0.99
+      reasoning: 0.99
+      tools: 0.99
+      general: 0.99
+      overall_win_rate: 0.99
+    input_usd: 8.00
+    output_usd: 40.00
+
+  gpt-6.2-astra:
+    enabled: false
+    provider: openai
+    tier: frontier/hard
+    capability: 0.97
+    difficulty_center: 0.88
+    speed_score: 0.45
+    input_usd: 8.00
+    output_usd: 40.00
+
+  gpt-6.2-sol:
+    enabled: false
+    provider: openai
+    tier: frontier/hard
+    capability: 0.94
+    difficulty_center: 0.84
+    speed_score: 0.55
+    input_usd: 2.00
+    output_usd: 10.00
+
+  gpt-6.1-sol:
+    enabled: false
+    provider: openai
+    tier: frontier/hard
+    capability: 0.92
+    difficulty_center: 0.82
+    speed_score: 0.55
+    input_usd: 2.00
+    output_usd: 10.00
+
+  gpt-6-sol:
+    enabled: false
+    provider: openai
+    tier: frontier/hard
+    capability: 0.90
+    difficulty_center: 0.80
+    speed_score: 0.55
+    input_usd: 2.00
+    output_usd: 10.00
+
+  gpt-6-astra:
+    enabled: false
+    provider: openai
+    tier: frontier/hard
+    capability: 0.96
+    difficulty_center: 0.87
+    speed_score: 0.40
+    input_usd: 10.00
+    output_usd: 50.00
+
+  gpt-6.1-terra:
+    enabled: false
+    provider: openai
+    tier: mid
+    capability: 0.80
+    difficulty_center: 0.60
+    speed_score: 0.70
+    input_usd: 1.00
+    output_usd: 5.00
+
+  gpt-6-luna:
+    enabled: false
+    provider: openai
+    tier: mid
+    capability: 0.70
+    difficulty_center: 0.45
+    speed_score: 0.85
+    input_usd: 0.10
+    output_usd: 0.50
+
+  gpt-5.6-sol:
+    enabled: false
+    provider: openai
+    tier: high
+    capability: 0.88
+    difficulty_center: 0.78
+    speed_score: 0.55
+    input_usd: 4.00
+    output_usd: 20.00
+
+  gpt-5.6-terra:
+    enabled: false
+    provider: openai
+    tier: high
+    capability: 0.84
+    difficulty_center: 0.72
+    speed_score: 0.65
+    input_usd: 2.00
+    output_usd: 12.00
+
+  gpt-5.6-luna:
+    enabled: false
+    provider: openai
+    tier: mid
+    capability: 0.68
+    difficulty_center: 0.42
+    speed_score: 0.85
+    input_usd: 0.20
+    output_usd: 1.20
+
   minimax/minimax-m4:
     enabled: true
     provider: minimax

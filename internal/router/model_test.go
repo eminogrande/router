@@ -93,6 +93,13 @@ func TestLookup_GPT62RequiresReasoning(t *testing.T) {
 	}
 }
 
+func TestLookup_GPT63AstraSupportsXhigh(t *testing.T) {
+	spec := router.Lookup("gpt-6.3-astra")
+	assert.True(t, spec.Supports(router.CapReasoning))
+	assert.True(t, spec.Supports(router.CapXhighEffort))
+	assert.Contains(t, spec.Reasoning().Levels, "xhigh")
+}
+
 func TestLookup_ThinkingOffSwitch(t *testing.T) {
 	for model, want := range map[string]router.ThinkingOff{
 		"claude-sonnet-5-5": router.ThinkingOffBetweenTools,

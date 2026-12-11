@@ -114,6 +114,7 @@ func TestCodexSubscriptionCoverageComesFromCatalog(t *testing.T) {
 		"gpt-6.1-sol",
 		"gpt-6.1-terra",
 		"gpt-6.2-sol",
+		"gpt-6.3-astra",
 	}, CodexSubscriptionModels())
 	assert.True(t, CodexSubscriptionCoversModel("gpt-6-luna"))
 	assert.False(t, CodexSubscriptionCoversModel("gpt-5.4-nano"))
@@ -383,6 +384,7 @@ func TestResolveBinding_MiniMaxUsesNativeModelIDs(t *testing.T) {
 	}{
 		{"gpt-6.2-sol", 2, 10, 4, 15, 4, 20, 8, 30},
 		{"gpt-6.2-astra", 8, 40, 16, 60, 16, 80, 32, 120},
+		{"gpt-6.3-astra", 8, 40, 16, 60, 16, 80, 32, 120},
 	}
 	for _, tc := range cases {
 		m, ok := ByID(tc.model)
@@ -408,8 +410,21 @@ func TestResolveBinding_MiniMaxUsesNativeModelIDs(t *testing.T) {
 
 	assert.True(t, SupportsFastMode("gpt-6.2-sol"))
 	assert.True(t, SupportsFastMode("gpt-6.2-astra"))
+	assert.True(t, SupportsFastMode("gpt-6.3-astra"))
 	assert.True(t, CodexSubscriptionCoversModel("gpt-6.2-sol"))
 	assert.False(t, CodexSubscriptionCoversModel("gpt-6.2-astra"))
+	assert.True(t, CodexSubscriptionCoversModel("gpt-6.3-astra"))
+}
+
+func TestGPT63AstraCatalogIdentity(t *testing.T) {
+	model, ok := ByID("gpt-6.3-astra")
+	require.True(t, ok)
+	assert.Equal(t, TierHigh, model.Tier)
+	assert.Zero(t, model.AdvisorRank)
+	assert.Equal(t, 1_050_000, model.ContextWindow)
+	assert.True(t, model.CodexSubscription)
+	require.Len(t, model.Providers, 1)
+	assert.Equal(t, providers.ProviderOpenAI, model.Providers[0].Provider)
 }
 
 func TestValidateDeployed_FlagsMissingAndUntiered(t *testing.T) {
