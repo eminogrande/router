@@ -31,18 +31,23 @@ jobs:
           git remote add upstream https://github.com/weave-os/router.git
           git fetch --no-tags upstream main
 
-          # This workflow is the only fork-only file. Preserve it across the
-          # reset, otherwise syncing main to upstream would delete the job
-          # that performs the sync.
-          workflow=.github/workflows/sync-upstream.yml
-          cp "$workflow" /tmp/sync-upstream.yml
+          # These workflows are the only fork-only files. Preserve them across
+          # the reset, otherwise syncing main to upstream would delete the
+          # jobs that keep the fork in sync. GitHub runs schedules from the
+          # default branch, so the daily paymentrequired sync lives here too.
+          workflows="sync-upstream.yml nuri-daily-upstream-sync.yml"
+          for workflow in $workflows; do
+            cp ".github/workflows/$workflow" "/tmp/$workflow"
+          done
 
           git checkout main
           git reset --hard upstream/main
 
           mkdir -p .github/workflows
-          cp /tmp/sync-upstream.yml "$workflow"
-          git add "$workflow"
+          for workflow in $workflows; do
+            cp "/tmp/$workflow" ".github/workflows/$workflow"
+            git add ".github/workflows/$workflow"
+          done
 
           if git diff --cached --quiet; then
             echo "main already matches upstream; nothing to push"

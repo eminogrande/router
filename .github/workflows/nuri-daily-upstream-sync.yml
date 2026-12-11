@@ -1,0 +1,246 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Nuri daily upstream sync
+
+# Merge upstream main into paymentrequired only after every gate passes.
+# Any conflict or failure leaves the pushed branch untouched and records the
+# details in one reusable issue.
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: nuri-daily-upstream-sync-paymentrequired
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Test and sync paymentrequired
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout paymentrequired
+        uses: actions/checkout@v4
+        with:
+          ref: paymentrequired
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure remotes
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Match the documented local convention: origin is upstream and
+          # fork is the repository this workflow pushes.
+          git remote rename origin fork
+          git remote add origin https://github.com/weave-os/router.git
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags fork +refs/heads/paymentrequired:refs/remotes/fork/paymentrequired
+          test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/fork/paymentrequired)"
+
+      - name: Run report mode
+        id: preview
+        run: |
+          set -uo pipefail
+          set +e
+          scripts/nuri-sync-upstream.sh --dry-run >"$RUNNER_TEMP/nuri-sync-report.txt" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/nuri-sync-report.txt"
+          incoming=$(git rev-list --count HEAD..origin/main)
+          echo "status=$status" >>"$GITHUB_OUTPUT"
+          echo "incoming=$incoming" >>"$GITHUB_OUTPUT"
+          if [ "$status" -ne 0 ]; then
+            echo 'Merge preview found conflicts; no push.' >&2
+            exit "$status"
+          fi
+          if [ "$incoming" -eq 0 ]; then
+            echo 'paymentrequired already contains upstream main.'
+          fi
+
+      - name: Merge upstream without committing
+        id: merge
+        if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0'
+        run: |
+          set -euo pipefail
+          git merge --no-ff --no-commit origin/main
+          git diff --check
+          git diff --name-only HEAD >"$RUNNER_TEMP/nuri-changed-files.txt"
+          protected=(
+            internal/paymentedge sidecars/nuri-embedder sidecars/nuri-scorer
+            bench/nuri clients/x402-pi-router config/nuri-models.yaml
+            deploy/nuri docker-compose.nuri.yml README.nuri.md 'docs/NURI-*.md'
+          )
+          changed=$(git diff --name-only HEAD -- "${protected[@]}")
+          if [ -n "$changed" ]; then
+            printf 'Nuri-owned paths changed by the merge:\n%s\n' "$changed" \
+              | tee "$RUNNER_TEMP/nuri-guard.txt"
+            exit 1
+          fi
+
+      - name: Test changed Go packages
+        id: go-tests
+        if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0'
+        run: |
+          set -uo pipefail
+          status=0
+          {
+            echo '=== go test changed packages ==='
+            module_changed=false
+            declare -A package_set=()
+            while IFS= read -r file; do
+              case "$file" in
+                go.mod|go.sum|go.work*) module_changed=true ;;
+                *.go)
+                  dir=$(dirname "$file")
+                  if [ -d "$dir" ]; then
+                    package_set["./$dir"]=1
+                  fi
+                  ;;
+              esac
+            done <"$RUNNER_TEMP/nuri-changed-files.txt"
+            if [ "$module_changed" = true ]; then
+              go test ./... || status=$?
+            elif [ "${#package_set[@]}" -gt 0 ]; then
+              go test "${!package_set[@]}" || status=$?
+            else
+              echo 'No changed Go packages; go test skipped.'
+            fi
+          } 2>&1 | tee "$RUNNER_TEMP/nuri-go-tests.txt"
+          exit "$status"
+
+      - name: Test Nuri scorer when Python is available
+        id: python-tests
+        if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0'
+        run: |
+          set -uo pipefail
+          status=0
+          {
+            echo '=== Nuri scorer tests ==='
+            if command -v python3 >/dev/null 2>&1; then
+              if [ ! -x /tmp/nuri-embed-bench/bin/pytest ]; then
+                python3 -m venv /tmp/nuri-embed-bench || status=$?
+                if [ "$status" -eq 0 ]; then
+                  /tmp/nuri-embed-bench/bin/python -m pip install \
+                    --disable-pip-version-check -e 'sidecars/nuri-scorer[dev]' \
+                    || status=$?
+                fi
+              fi
+              if [ "$status" -eq 0 ]; then
+                /tmp/nuri-embed-bench/bin/pytest -q sidecars/nuri-scorer/tests/ \
+                  || status=$?
+              fi
+            else
+              echo 'Python is unavailable; scorer tests skipped.'
+            fi
+          } 2>&1 | tee "$RUNNER_TEMP/nuri-python-tests.txt"
+          exit "$status"
+
+      - name: Check architecture ratchet
+        id: ratchet
+        if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0'
+        run: |
+          set -uo pipefail
+          status=0
+          {
+            echo '=== architecture ratchet ==='
+            make arch-ratchet BASE=origin/main || status=$?
+          } 2>&1 | tee "$RUNNER_TEMP/nuri-ratchet.txt"
+          exit "$status"
+
+      - name: Commit and push the tested merge
+        if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0' && steps.go-tests.outcome == 'success' && steps.python-tests.outcome == 'success' && steps.ratchet.outcome == 'success'
+        run: |
+          set -euo pipefail
+          git -c commit.gpgsign=false commit --no-edit
+          git push fork HEAD:paymentrequired
+
+      - name: Build failure details
+        if: failure()
+        run: |
+          {
+            echo "Date (UTC): $(date -u +%F)"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo 'Branch: paymentrequired (not pushed)'
+            echo
+            echo '## Conflicts'
+            echo
+            if [ "${{ steps.preview.outputs.status }}" = '0' ]; then
+              echo 'None in the read-only merge preview.'
+            else
+              echo 'The read-only report found these conflicting paths:'
+            fi
+            echo
+            echo '```text'
+            sed -n '/CONFLICTS/,/^$/p' "$RUNNER_TEMP/nuri-sync-report.txt" 2>/dev/null || true
+            echo '```'
+            echo
+            echo '## Failing checks'
+            echo
+            echo "- report preview: ${{ steps.preview.outcome || 'not run' }}"
+            echo "- merge: ${{ steps.merge.outcome || 'not run' }}"
+            echo "- changed Go packages: ${{ steps.go-tests.outcome || 'not run' }}"
+            echo "- scorer tests: ${{ steps.python-tests.outcome || 'not run' }}"
+            echo "- architecture ratchet: ${{ steps.ratchet.outcome || 'not run' }}"
+            echo
+            echo '## Check output'
+            echo
+            for file in \
+              "$RUNNER_TEMP/nuri-guard.txt" \
+              "$RUNNER_TEMP/nuri-go-tests.txt" \
+              "$RUNNER_TEMP/nuri-python-tests.txt" \
+              "$RUNNER_TEMP/nuri-ratchet.txt"; do
+              if [ -f "$file" ]; then
+                echo "### $(basename "$file")"
+                echo '```text'
+                tail -n 80 "$file"
+                echo '```'
+              fi
+            done
+          } >"$RUNNER_TEMP/nuri-sync-issue.md"
+
+      - name: Open or update the human-review issue
+        if: failure()
+        uses: actions/github-script@v7
+        env:
+          DETAILS_PATH: ${{ runner.temp }}/nuri-sync-issue.md
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'Upstream sync needs a human';
+            const body = fs.readFileSync(process.env.DETAILS_PATH, 'utf8');
+            const owner = 'eminogrande';
+            const repo = 'router';
+            const open = await github.rest.issues.listForRepo({
+              owner, repo, state: 'open', per_page: 100,
+            });
+            const existing = open.data.find(
+              (issue) => !issue.pull_request && issue.title === title,
+            );
+            if (existing) {
+              await github.rest.issues.update({
+                owner, repo, issue_number: existing.number, title, body,
+              });
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: existing.number,
+                body: `Daily sync still needs review: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              });
+            } else {
+              await github.rest.issues.create({owner, repo, title, body});
+            }
