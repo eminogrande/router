@@ -325,3 +325,29 @@ def test_route_response_reports_high_effort_after_tool_errors() -> None:
             },
         ).json()
     assert body["effort"] == "high"
+
+
+def test_over_cap_model_yields_to_healthy_peer() -> None:
+    table = {
+        "dominant": capability("dominant", skill=0.95),
+        "second": capability("second", skill=0.80),
+        "third": capability("third", skill=0.70),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    merits = score_candidates(
+        0.5, features, candidates(table), table=table, task_domain="general"
+    )
+    assert merits.model == "dominant"
+
+    decision = score_candidates(
+        0.5,
+        features,
+        candidates(table),
+        table=table,
+        task_domain="general",
+        route_share={"dominant": 0.70, "second": 0.20, "third": 0.10},
+        route_count=100,
+    )
+    assert decision.model != "dominant"
+    # The dampened model stays visible so operators can still see why it lost.
+    assert decision.candidate_scores["dominant"] > 0.0

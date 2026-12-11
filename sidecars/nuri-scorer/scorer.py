@@ -31,6 +31,14 @@ REASON_STAGE1 = "nuri_stage1_rule"
 REASON_STAGE2 = "nuri_stage2_xgb"
 REASON_FALLBACK = "nuri_fallback_minimax"
 
+# Anti-collapse dampener. The soft penalty below only bends scores, so a model
+# whose utility leads by more than the penalty keeps winning and the pool
+# collapses onto it. Past this share a model yields to a healthy peer outright,
+# but only when the pool is wide enough that yielding cannot empty it.
+COLLAPSE_SHARE_CAP = 0.60
+COLLAPSE_CAP_MIN_POOL = 3
+COLLAPSE_MIN_ROUTES = 10
+
 EFFORT_LOW = "low"
 EFFORT_MEDIUM = "medium"
 EFFORT_HIGH = "high"
@@ -314,6 +322,7 @@ def score_candidates(
     )
     scores: dict[str, float] = {}
     ranking_quality: list[float] = []
+    over_cap: list[bool] = []
     utilities: list[
         tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
     ] = []
@@ -354,7 +363,12 @@ def score_candidates(
             share = 0.0
         share = min(1.0, max(0.0, share)) if math.isfinite(share) else 0.0
         collapse_penalty = (
-            0.08 * max(0.0, share - 0.65) if route_count >= 10 else 0.0
+            0.08 * max(0.0, share - 0.65) if route_count >= COLLAPSE_MIN_ROUTES else 0.0
+        )
+        over_cap.append(
+            route_count >= COLLAPSE_MIN_ROUTES
+            and len(normalized) >= COLLAPSE_CAP_MIN_POOL
+            and share > COLLAPSE_SHARE_CAP
         )
         utility = min(
             1.0,
@@ -372,13 +386,20 @@ def score_candidates(
             (utility, quality, estimated_cost, index, candidate, capability, canonical)
         )
 
+    # An over-cap model stays scored for observability but must yield selection.
+    selectable = utilities
+    if any(over_cap):
+        under_cap = [item for item in utilities if not over_cap[item[3]]]
+        if under_cap:
+            selectable = under_cap
+
     chosen = None
     if stage1.consecutive_tool_errors >= 2 and any(
         item[5].skills.get("coding") is not None or item[5].skills.get("tools") is not None
-        for item in utilities
+        for item in selectable
     ):
         chosen = max(
-            utilities,
+            selectable,
             key=lambda item: (
                 max(item[5].skills.get("coding", 0.0), item[5].skills.get("tools", 0.0)),
                 item[1],
@@ -395,10 +416,10 @@ def score_candidates(
         if forced:
             chosen = forced[0]
     if chosen is None:
-        top_rank = max(ranking_quality)
+        top_rank = max(ranking_quality[item[3]] for item in selectable)
         near_ties = [
             item
-            for item in utilities
+            for item in selectable
             if ranking_quality[item[3]] >= top_rank - 0.02 - 1e-12
         ]
         chosen = min(
