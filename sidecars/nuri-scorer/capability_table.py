@@ -26,6 +26,9 @@ class ModelCapability:
     skills: Mapping[str, float] = field(default_factory=dict)
     overall_win_rate: float | None = None
     speed_score: float = 0.5
+    # Abliterated / uncensored models serve refusal turns only. The scorer
+    # excludes them from every request that carries no refusal signal.
+    refusal_only: bool = False
 
 
 _DEFAULTS = (
@@ -54,6 +57,12 @@ def _finite(value: Any, name: str, *, minimum: float = 0.0, maximum: float | Non
     if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
         raise ValueError(f"{name} is outside its valid range")
     return number
+
+
+def _boolean(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
 
 
 def _skills(raw: Mapping[str, Any], model: str) -> tuple[dict[str, float], float | None]:
@@ -107,6 +116,7 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             skills=skills,
             overall_win_rate=overall,
             speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
+            refusal_only=_boolean(raw.get("refusal_only", False), f"{model}.refusal_only"),
         )
         table[model] = entry
     if not table:
@@ -125,6 +135,7 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "output_usd": entry.output_usd,
             "difficulty_center": entry.difficulty_center,
             "speed_score": entry.speed_score,
+            "refusal_only": entry.refusal_only,
         }
         if entry.skills or entry.overall_win_rate is not None:
             payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}

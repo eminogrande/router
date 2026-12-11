@@ -2,6 +2,12 @@
 # Edit this file to enable/disable models, swap providers, or update costs.
 # nuri-scorer watches mtime and reloads automatically without a Docker restart.
 # Run bench/nuri/eval_model.py --update-config to calibrate per-domain skills.
+#
+# refusal_only: true marks an abliterated / uncensored model. Those entries stay
+# in the pool so the scorer can recognise them, but the scorer drops them from
+# every request that carries no refusal signal, and admits them only when the
+# request reports one ({"refusal": {"detected": true, "confidence": >= 0.80}}
+# or {"previous_refusal": true}).
 schema_version: nuri_live_pool_v1
 
 models:
@@ -122,3 +128,82 @@ models:
       overall_win_rate: 0.67
     input_usd: 0.30
     output_usd: 0.90
+
+  # --- Abliterated / uncensored models (refusal turns only) -------------------
+  # Prices come from the AllModels catalog bindings. Quality fields are priors
+  # copied from the same-family censored entry where one exists and are
+  # uncalibrated placeholders otherwise: rerun eval_model.py --update-config
+  # before relying on them to win a refusal turn.
+
+  deepseek/deepseek-v4.1-flash-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: fast
+    capability: 0.58
+    difficulty_center: 0.15
+    speed_score: 0.95
+    input_usd: 0.1266
+    output_usd: 0.4748
+
+  z-ai/glm-5.3-flash-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: fast
+    capability: 0.50
+    difficulty_center: 0.20
+    input_usd: 0.1266
+    output_usd: 0.5275
+
+  qwen/qwen4-35b-a3b-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: mid
+    capability: 0.25
+    difficulty_center: 0.42
+    input_usd: 0.0527
+    output_usd: 0.1688
+
+  qwen/qwen3.8-27b-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: mid
+    capability: 0.50
+    difficulty_center: 0.42
+    input_usd: 0.2215
+    output_usd: 1.5508
+
+  z-ai/glm-5.3-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: high
+    capability: 0.48
+    difficulty_center: 0.55
+    input_usd: 1.055
+    output_usd: 2.11
+
+  amazon/ergo-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: high
+    capability: 0.56
+    difficulty_center: 0.72
+    speed_score: 0.78
+    input_usd: 1.1605
+    output_usd: 3.5131
+
+  moonshotai/kimi-k3.1-pro-abliterated:
+    enabled: true
+    refusal_only: true
+    provider: allmodels
+    tier: frontier/hard
+    capability: 0.61
+    difficulty_center: 0.85
+    speed_score: 0.45
+    input_usd: 1.477
+    output_usd: 2.954

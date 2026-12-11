@@ -43,6 +43,42 @@ COLLAPSE_MIN_ROUTES = 10
 # for the excess over an even split so the next healthy peer can win the turn.
 COLLAPSE_FAIR_SLOPE = 0.50
 
+# Abliterated / uncensored models are gated: they never compete unless the
+# request carries a refusal signal. On a refusal turn they get a small edge
+# proportional to their own measured quality, so the preference stays data-driven.
+REFUSAL_ONLY_QUALITY_EDGE = 0.05
+REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
+
+
+def refusal_min_confidence() -> float:
+    try:
+        configured = float(
+            os.environ.get(
+                "NURI_REFUSAL_MIN_CONFIDENCE", str(REFUSAL_MIN_CONFIDENCE_DEFAULT)
+            )
+        )
+    except (TypeError, ValueError, OverflowError):
+        configured = REFUSAL_MIN_CONFIDENCE_DEFAULT
+    if not math.isfinite(configured):
+        configured = REFUSAL_MIN_CONFIDENCE_DEFAULT
+    return min(1.0, max(0.0, configured))
+
+
+def refusal_signal(request: Mapping[str, Any]) -> bool:
+    """True when this turn carries a usable refusal signal. Fails closed."""
+    if request.get("previous_refusal") is True:
+        return True
+    payload = request.get("refusal")
+    if not isinstance(payload, Mapping) or payload.get("detected") is not True:
+        return False
+    try:
+        confidence = float(payload.get("confidence"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not math.isfinite(confidence):
+        return False
+    return confidence >= refusal_min_confidence()
+
 EFFORT_LOW = "low"
 EFFORT_MEDIUM = "medium"
 EFFORT_HIGH = "high"
@@ -137,11 +173,23 @@ def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _canonical_name(names: Sequence[str], table: Mapping[str, ModelCapability]) -> str:
+    """Resolve a candidate id to its configured pool entry, ignoring variant suffixes."""
+    for name in names:
+        if name in table:
+            return name
+    for name in names:
+        base = name.split(":", 1)[0]
+        if base in table:
+            return base
+    return ""
+
+
 def _candidate_capability(
     candidate: Mapping[str, Any], table: Mapping[str, ModelCapability]
 ) -> tuple[ModelCapability, str]:
     names = _candidate_names(candidate)
-    canonical = next((name for name in names if name in table), "")
+    canonical = _canonical_name(names, table)
     known = table.get(canonical)
     identity = next((name for name in names if name), "")
     provider = str(candidate.get("provider") or (known.provider if known else "openrouter"))
@@ -191,6 +239,7 @@ def _candidate_capability(
             skills=known.skills,
             overall_win_rate=known.overall_win_rate,
             speed_score=known.speed_score,
+            refusal_only=known.refusal_only,
         ),
         canonical or identity,
     )
@@ -272,6 +321,7 @@ def score_candidates(
     task_domain: str | None = None,
     route_share: Mapping[str, float] | None = None,
     route_count: int = 0,
+    refusal_detected: bool = False,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
     table = table or default_capability_table()
@@ -283,6 +333,18 @@ def score_candidates(
     ]
     if not normalized:
         raise ValueError("no eligible candidates after dropping zero-win models")
+    if not refusal_detected:
+        # Abliterated models must never win ordinary traffic, even when forced
+        # or preferred: an explicit refusal signal is the only way in.
+        normalized = [
+            candidate
+            for candidate in normalized
+            if not _candidate_capability(candidate, table)[0].refusal_only
+        ]
+        if not normalized:
+            raise ValueError(
+                "no eligible candidates: refusal-only models need a refusal signal"
+            )
     preferred = {model for model in (preferred_models or []) if model}
     if preferred:
         preferred_candidates = [
@@ -298,14 +360,14 @@ def score_candidates(
         pool_candidates = [
             candidate
             for candidate in normalized
-            if any(name in table for name in _candidate_names(candidate))
+            if _canonical_name(_candidate_names(candidate), table)
         ]
         if pool_candidates:
             # Prefer the exact provider configured in nuri-models.yaml (e.g. CodeFast
             # subscription or MiniMax M Plan) over pay-per-token OpenRouter fallbacks.
             preferred_provider_candidates = []
             for candidate in pool_candidates:
-                canonical = next((n for n in _candidate_names(candidate) if n in table), "")
+                canonical = _canonical_name(_candidate_names(candidate), table)
                 want_provider = table[canonical].provider if canonical else ""
                 if not want_provider or str(candidate.get("provider") or "") == want_provider:
                     preferred_provider_candidates.append(candidate)
@@ -348,6 +410,8 @@ def score_candidates(
             quality = 0.35 * learned_quality + 0.65 * capability.speed_score
         else:
             quality = 0.55 * learned_quality + 0.45 * fit
+        if refusal_detected and capability.refusal_only:
+            quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
         estimated_output_tokens = 512
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
@@ -582,6 +646,7 @@ class NuriScorer:
             task_domain=classify_task_domain(request, features),
             route_share=routing["route_share"],
             route_count=routing["route_count"],
+            refusal_detected=refusal_signal(request),
         )
 
     def _fallback(
