@@ -31,6 +31,10 @@ REASON_STAGE1 = "nuri_stage1_rule"
 REASON_STAGE2 = "nuri_stage2_xgb"
 REASON_FALLBACK = "nuri_fallback_minimax"
 
+EFFORT_LOW = "low"
+EFFORT_MEDIUM = "medium"
+EFFORT_HIGH = "high"
+
 
 @dataclass(frozen=True)
 class ScoreDecision:
@@ -46,6 +50,7 @@ class ScoreDecision:
     domain: str = "general"
     quality_score: float = 0.0
     estimated_cost_usd: float = 0.0
+    effort: str = EFFORT_MEDIUM
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,23 @@ def policy_label(difficulty: float) -> str:
     if difficulty < 0.67:
         return "medium"
     return "high"
+
+
+def thinking_effort(difficulty: float, stage1: Stage1Features) -> str:
+    """Map predicted difficulty and Stage 1 signals to a thinking-effort level."""
+    if stage1.consecutive_tool_errors >= 2:
+        return EFFORT_HIGH
+    try:
+        level = float(difficulty)
+    except (TypeError, ValueError, OverflowError):
+        level = 0.0
+    if not math.isfinite(level):
+        level = 0.0
+    if level < 0.35:
+        return EFFORT_LOW
+    if level < 0.70:
+        return EFFORT_MEDIUM
+    return EFFORT_HIGH
 
 
 def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
@@ -398,6 +420,7 @@ def score_candidates(
         domain=domain,
         quality_score=quality,
         estimated_cost_usd=estimated_cost,
+        effort=thinking_effort(difficulty, stage1),
     )
 
 

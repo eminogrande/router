@@ -41,6 +41,7 @@ type routeResponse struct {
 	PolicyArtifactSHA256 string                 `json:"policy_artifact_sha256"`
 	PolicySHA256         string                 `json:"policy_sha256"`
 	RosterVersion        string                 `json:"roster_version"`
+	Effort               string                 `json:"effort"`
 	DebugRef             string                 `json:"debug_ref"`
 	Debug                map[string]interface{} `json:"debug"`
 	RankedFallback       []policy.PreviewGroup  `json:"ranked_fallback"`
@@ -49,6 +50,14 @@ type routeResponse struct {
 	ClassProbabilities   map[string]float64     `json:"class_probabilities"`
 	Timings              *routeTimings          `json:"timings"`
 	Error                string                 `json:"error"`
+}
+
+func sidecarEffort(level string) string {
+	canonical := router.CanonicalizeEffort(level)
+	if router.IsValidEffort(canonical) {
+		return canonical
+	}
+	return ""
 }
 
 func WithExpectedPolicySHA256(digest string) Option {
@@ -123,6 +132,7 @@ func decodeRouteResponse(query policy.Query, status int, payload []byte, expecte
 		RouteID:              parsed.RouteID,
 		ArmID:                parsed.SelectedArmID,
 		Model:                selectedModel,
+		Effort:               sidecarEffort(parsed.Effort),
 		Provider:             parsed.SelectedProvider,
 		Score:                score,
 		CandidateScores:      parsed.CandidateScores,

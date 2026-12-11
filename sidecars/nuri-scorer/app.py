@@ -146,6 +146,7 @@ def create_app(
             "selected_roster_id": decision.selected_roster_id,
             "selected_provider": decision.provider,
             "model": decision.model,
+            "effort": decision.effort,
             "score": decision.score,
             "chosen_score": decision.score,
             "candidate_scores": decision.candidate_scores,
