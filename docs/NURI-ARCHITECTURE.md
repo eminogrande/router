@@ -286,18 +286,21 @@ these safeguards:
 1. Filter out candidates whose measured overall win rate is zero.
 2. Respect Go's eligible candidates and preferred models.
 3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
-4. On repeated tool errors, favor measured coding/tool recovery skill.
-5. Find the best quality estimate, treat everything within **0.02** as a near tie, and choose the cheapest near-tie.
+4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
+5. On repeated tool errors, favor measured coding/tool recovery skill when
+   `routing.tool_error_escalation` is enabled.
+6. Find the best quality estimate, treat everything within `routing.near_tie_band.width` as a near tie, and choose the
+   cheapest near-tie.
 
 Prices must describe the actual funding lane. A fixed subscription's effective accounting can differ from public PAYG
 prices, so operators should review configured numbers rather than treating them as live provider quotes.
 
 ### Hot reload
 
-The scorer checks the YAML mtime during route and readiness requests. A changed valid file replaces the table without
-a container restart. An unreadable or invalid file is ignored and the previous valid table remains active. Disabling a
-model is therefore an operational configuration change; changing XGBoost behavior still requires a new immutable
-artifact.
+The scorer checks the YAML mtime during route and readiness requests. A changed valid file replaces the capability
+table and the `routing:` preferences without a container restart. An unreadable or invalid file is ignored and the
+previous valid table and preferences remain active. Disabling a model or switching a routing preference is therefore
+an operational configuration change; changing XGBoost behavior still requires a new immutable artifact.
 
 ### Anti-collapse accounting
 
@@ -305,8 +308,84 @@ The scorer records selected model identities in an in-memory deque of at most 20
 greater than 80%** sets `collapse_warning` in readiness output. The evaluation runner performs the same check over the
 last up-to-200 auto-routed results and includes it in promotion proof.
 
-The warning is observability and a promotion guard, not an automatic load-balancing promise. Zero-winner filtering is
-the separate eligibility mechanism. A 12-request run with no warning is evidence only about that run.
+The warning is observability and a promotion guard. The dampener that acts on it is `routing.anti_collapse`:
+`penalty` charges a model for share above an even split, and a model above `max_share` yields to a healthy peer while
+the pool is at least three models wide. It is off only if the operator disables it. Zero-winner filtering is the
+separate eligibility mechanism. A 12-request run with no warning is evidence only about that run.
+
+### Routing preferences (measured defaults)
+
+The four routing behaviours are configuration, not constants. `config/nuri-models.yaml` carries a `routing:` block;
+the scorer reloads it on the same mtime check as the model table, so each preference can be switched off or retuned
+without a restart. A preference that is disabled leaves the decision untouched.
+
+| Flag | Keys | Effect when enabled |
+| --- | --- | --- |
+| `speed_bonus` | `enabled`, `weight`, `easy_quality` | Adds `(1 - difficulty) * weight * speed_score` to an easy turn's ranking score. `easy_quality` is how much of that turn's quality score is throughput rather than measured skill. |
+| `near_tie_band` | `enabled`, `width` | Picks the cheapest candidate whose ranking score is within `width` of the best one. |
+| `tool_error_escalation` | `enabled`, `threshold` | After `threshold` consecutive tool errors, picks the eligible model with the strongest measured coding/tools skill. |
+| `anti_collapse` | `enabled`, `max_share`, `penalty` | Charges `penalty` for share above an even split and yields a model above `max_share` to a healthy peer. |
+
+`bench/nuri/pref_ab.py` measures them. It replays the 300 frozen holdout prompts and 8 synthetic Go coding tasks
+through the real Stage-1, deterministic-rule and XGBoost decision path, in order, with no upstream calls; the
+`expected_tier` and `target_difficulty` labels never reach the scorer. It sweeps an all-off baseline, each flag alone,
+all four together, and a grid over the numeric values. The metrics are:
+
+- **quality proxy** — the routed model's calibrated skill for the prompt's domain, falling back to measured overall
+  capability. The router's difficulty-fit term is deliberately excluded so the evaluation does not reuse the ranking
+  objective as its own target.
+- **cost** — the scorer's estimated USD for the turn.
+- **latency proxy** — `400 + 2600 * (1 - speed_score)` ms. It is a proxy, not a wall-clock measurement.
+- **diversity** — distinct models and maximum rolling share. A share above 0.80 is a collapse.
+
+A configuration is kept only if it improves at least one of quality, cost, latency or maximum share and does not lower
+the quality proxy by more than 1% relative to the baseline. The defaults are the per-flag decisions: keep the historical
+value when it clears the rule, use the best grid keeper when it does not, and switch the flag off when no configuration
+clears it. The combined defaults must themselves clear the rule. Re-run and rewrite the defaults with:
+
+```bash
+/tmp/nuri-embed-bench/bin/python bench/nuri/pref_ab.py --write-evidence
+```
+
+The current defaults select `speed_bonus` with `easy_quality: 0.0`, the 0.02 near-tie band, `tool_error_escalation`
+off, and `anti_collapse` at 0.60/0.50. The historical 0.65 throughput blend cost 2.15% quality proxy; the additive
+speed bonus alone improved quality, cost, latency and share at once. Escalation changed no decision: the Stage-1
+deterministic rule already sends repeated tool errors to the frontier model on this pool. Anti-collapse removes the
+collapse but buys diversity with more expensive turns. The table is committed verbatim in
+`bench/nuri/evidence/pref_table.md` and checked against the YAML by the scorer tests.
+
+| configuration | quality proxy | Δ quality | cost/turn | latency proxy | models | max share | collapse | keep | improves |
+|---|---:|---:|---:|---:|---:|---:|:---:|:---|
+| baseline (all off) | 0.8494 | +0.00% | $0.000031 | 1593 ms | 2 | 0.912 | yes | reference | — |
+| speed bonus only | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| near-tie band only | 0.8493 | -0.01% | $0.000030 | 1552 ms | 3 | 0.873 | yes | keep | cost, latency, max_share |
+| tool-error escalation only | 0.8494 | +0.00% | $0.000031 | 1593 ms | 2 | 0.912 | yes | drop | — |
+| anti-collapse only | 0.8478 | -0.19% | $0.000185 | 1196 ms | 4 | 0.442 | no | keep | latency, max_share |
+| all four on | 0.8562 | +0.80% | $0.000143 | 1253 ms | 4 | 0.318 | no | keep | quality, latency, max_share |
+| speed weight 0.04 | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| speed weight 0.08 | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| speed weight 0.20 | 0.8447 | -0.55% | $0.000072 | 678 ms | 3 | 0.834 | yes | keep | latency, max_share |
+| speed weight 0.30 | 0.8447 | -0.55% | $0.000072 | 678 ms | 3 | 0.834 | yes | keep | latency, max_share |
+| speed easy-quality 0.00 | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| speed easy-quality 0.35 | 0.8447 | -0.55% | $0.000072 | 678 ms | 3 | 0.834 | yes | keep | latency, max_share |
+| speed additive weight 0.04 | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| speed additive weight 0.08 | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| speed additive weight 0.20 | 0.8447 | -0.55% | $0.000072 | 678 ms | 3 | 0.834 | yes | keep | latency, max_share |
+| speed additive weight 0.30 | 0.8447 | -0.55% | $0.000072 | 678 ms | 3 | 0.834 | yes | keep | latency, max_share |
+| speed additive only | 0.8602 | +1.27% | $0.000029 | 1147 ms | 3 | 0.510 | no | keep | quality, cost, latency, max_share |
+| near-tie width 0.005 | 0.8494 | +0.00% | $0.000031 | 1593 ms | 2 | 0.912 | yes | drop | — |
+| near-tie width 0.010 | 0.8494 | +0.00% | $0.000030 | 1566 ms | 3 | 0.886 | yes | keep | cost, latency, max_share |
+| near-tie width 0.030 | 0.8493 | -0.01% | $0.000030 | 1552 ms | 3 | 0.873 | yes | keep | cost, latency, max_share |
+| near-tie width 0.050 | 0.8492 | -0.02% | $0.000028 | 1437 ms | 3 | 0.763 | no | keep | cost, latency, max_share |
+| near-tie width 0.080 | 0.8485 | -0.10% | $0.000023 | 1181 ms | 3 | 0.516 | no | keep | cost, latency, max_share |
+| escalation threshold 1 | 0.8494 | +0.00% | $0.000031 | 1593 ms | 2 | 0.912 | yes | drop | — |
+| escalation threshold 3 | 0.8494 | +0.00% | $0.000031 | 1593 ms | 2 | 0.912 | yes | drop | — |
+| collapse cap 0.45 | 0.8476 | -0.21% | $0.000191 | 1200 ms | 4 | 0.422 | no | keep | latency, max_share |
+| collapse cap 0.55 | 0.8478 | -0.19% | $0.000185 | 1196 ms | 4 | 0.442 | no | keep | latency, max_share |
+| collapse cap 0.70 | 0.8478 | -0.19% | $0.000185 | 1196 ms | 4 | 0.442 | no | keep | latency, max_share |
+| collapse penalty 0.25 | 0.8476 | -0.21% | $0.000097 | 1263 ms | 4 | 0.555 | no | keep | latency, max_share |
+| collapse penalty 0.75 | 0.8477 | -0.19% | $0.000212 | 1169 ms | 4 | 0.396 | no | keep | latency, max_share |
+| selected defaults | 0.8562 | +0.80% | $0.000143 | 1253 ms | 4 | 0.318 | no | keep | — |
 
 ## Calibration and promotion are different gates
 

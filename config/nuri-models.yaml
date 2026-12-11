@@ -10,6 +10,41 @@
 # or {"previous_refusal": true}).
 schema_version: nuri_live_pool_v1
 
+# Routing preferences. The scorer reloads this block on mtime change, so an
+# operator can switch a preference off without a restart. bench/nuri/pref_ab.py
+# measures each one against an all-off baseline over the 300 frozen holdout
+# prompts plus 8 Go coding tasks; docs/NURI-ARCHITECTURE.md carries the evidence
+# table. These are the measured defaults.
+routing:
+  # Prefer faster models on easy turns. `weight` is the additive bonus
+  # (1 - difficulty) * weight * speed_score. `easy_quality` is how much of an
+  # easy turn's quality score is throughput instead of measured skill: the
+  # measured table rejected the historical 0.65 blend (-2.15% quality proxy),
+  # the additive bonus alone improves all four metrics, so it is 0.0.
+  speed_bonus:
+    enabled: true
+    weight: 0.12
+    easy_quality: 0.0
+  # Save cost inside near-ties: when another model's ranking score is within
+  # `width` of the best one, the cheapest of them serves the turn.
+  near_tie_band:
+    enabled: true
+    width: 0.02
+  # Escalate repeated tool errors to the strongest calibrated coding/tools
+  # model once `threshold` consecutive tool errors have been observed. Off by
+  # default: on this pool the Stage-1 deterministic rule already routes those
+  # turns to the frontier model, so the flag changed no decision in the sweep.
+  # Enable it when a specialist outranks the frontier model on coding/tools.
+  tool_error_escalation:
+    enabled: false
+    threshold: 2
+  # Anti-collapse dampener: charge `penalty` per point of share above an even
+  # split, and let a model above `max_share` yield to a healthy peer.
+  anti_collapse:
+    enabled: true
+    max_share: 0.60
+    penalty: 0.50
+
 models:
   minimax/minimax-m4:
     enabled: true
