@@ -452,16 +452,16 @@ class NuriScorer:
         self.embed_timeout_ms = (
             float(embed_timeout_ms)
             if embed_timeout_ms is not None
-            else float(os.environ.get("NURI_EMBED_TIMEOUT_MS", "35"))
+            else float(os.environ.get("NURI_EMBED_TIMEOUT_MS", "180"))
         )
         configured_deadline = (
             float(route_deadline_ms)
             if route_deadline_ms is not None
-            else float(os.environ.get("NURI_ROUTE_DEADLINE_MS", "45"))
+            else float(os.environ.get("NURI_ROUTE_BUDGET_MS", "240"))
         )
-        # Reserve time for serialization and Go's own fallback below the 50 ms contract.
-        self.route_deadline_ms = min(49.0, max(5.0, configured_deadline))
-        self.embed_timeout_ms = min(35.0, max(1.0, self.embed_timeout_ms))
+        # Reserve time for serialization and Go's own fallback within its sidecar deadline.
+        self.route_deadline_ms = max(5.0, configured_deadline)
+        self.embed_timeout_ms = max(1.0, self.embed_timeout_ms)
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="nuri-xgb"
         )
@@ -599,19 +599,19 @@ class NuriScorer:
 
         select_started = time.perf_counter()
         remaining = self._remaining_s(started)
-        if remaining <= 0.004:
-            decision = self._fallback(request, features)
-            return self._outcome(
-                decision, features, started, select_started, embed_ms, embedder_status
-            )
         try:
-            loop = asyncio.get_running_loop()
-            difficulty = await asyncio.wait_for(
-                loop.run_in_executor(
-                    self._executor, self.xgb.predict_difficulty, embedding, features
-                ),
-                timeout=remaining - 0.003,
-            )
+            if embedder_status == "unavailable":
+                # An embedder failure must not force MiniMax: feature-only inference
+                # preserves skill-, speed-, and cost-aware candidate selection.
+                difficulty = self.xgb.predict_difficulty(None, features)
+            else:
+                loop = asyncio.get_running_loop()
+                difficulty = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        self._executor, self.xgb.predict_difficulty, embedding, features
+                    ),
+                    timeout=remaining - 0.003,
+                )
             decision = self._decision(request, features, difficulty, REASON_STAGE2)
         except Exception:
             # XGBoost or feature failures degrade to the bounded deterministic policy.
