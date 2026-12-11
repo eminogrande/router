@@ -504,13 +504,16 @@ def summarize_results(
         rows = [row for row in results if row["model"] == model]
         successful = [row for row in rows if not row.get("error")]
         total_cost = sum(float(row.get("cost_usd") or 0.0) for row in rows)
-        mean_quality = statistics.fmean(float(row.get("quality") or 0.0) for row in rows) if rows else 0.0
+        qualities = [
+            0.0 if row.get("error") else float(row.get("quality") or 0.0) for row in rows
+        ]
+        mean_quality = statistics.fmean(qualities) if qualities else 0.0
         domain_scores = {}
         for domain in DOMAINS:
             values = [
-                float(row["quality"])
-                for row in successful
-                if row["domain"] == domain and math.isfinite(float(row["quality"]))
+                quality
+                for row, quality in zip(rows, qualities)
+                if row["domain"] == domain and math.isfinite(quality)
             ]
             if values:
                 domain_scores[domain] = statistics.fmean(values)
@@ -520,9 +523,7 @@ def summarize_results(
             "errors": len(rows) - len(successful),
             "mean_quality": mean_quality,
             "skill_win_rates": domain_scores,
-            "overall_win_rate": (
-                statistics.fmean(float(row["quality"]) for row in successful) if successful else None
-            ),
+            "overall_win_rate": mean_quality if rows else None,
             "total_cost_usd": total_cost,
             "quality_cost_score": quality_cost_score(mean_quality, total_cost, len(rows)),
             "latency_ms": summarize_latencies([float(row["latency_ms"]) for row in rows]),
@@ -590,8 +591,8 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        if row["model"] not in AUTO_MODELS and not row.get("error"):
-            quality = float(row.get("quality") or 0.0)
+        if row["model"] not in AUTO_MODELS:
+            quality = 0.0 if row.get("error") else float(row.get("quality") or 0.0)
             if math.isfinite(quality) and 0 <= quality <= 1:
                 grouped[str(row["model"])].append(row)
     updated = []

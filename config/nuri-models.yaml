@@ -9,8 +9,13 @@ models:
     enabled: true
     provider: minimax
     tier: balanced/coding
-    capability: 0.78
+    capability: 0.65
     difficulty_center: 0.48
+    skills:
+      coding: 0.8333333333333334
+      reasoning: 0.2
+      general: 1.0
+      overall_win_rate: 0.65
     input_usd: 0.05
     output_usd: 0.05
 
@@ -18,17 +23,27 @@ models:
     enabled: true
     provider: openai_gateway
     tier: frontier/hard
-    capability: 0.94
+    capability: 0.61
     difficulty_center: 0.85
+    skills:
+      coding: 0.8666666666666667
+      reasoning: 0.025
+      general: 1.0
+      overall_win_rate: 0.61
     input_usd: 0.10
     output_usd: 0.10
 
   z-ai/glm-5.4:
-    enabled: true
+    enabled: false
     provider: openrouter
     tier: balanced/coding
-    capability: 0.80
+    capability: 0.48
     difficulty_center: 0.55
+    skills:
+      coding: 0.6466666666666666
+      reasoning: 0.2325
+      general: 0.5
+      overall_win_rate: 0.48
     input_usd: 1.00
     output_usd: 3.20
 
@@ -38,6 +53,11 @@ models:
     tier: fast
     capability: 0.58
     difficulty_center: 0.15
+    skills:
+      coding: 0.825
+      reasoning: 0.0
+      general: 1.0
+      overall_win_rate: 0.58
     input_usd: 0.01
     output_usd: 0.01
 
@@ -45,26 +65,41 @@ models:
     enabled: true
     provider: openrouter
     tier: high
-    capability: 0.86
+    capability: 0.56
     difficulty_center: 0.72
+    skills:
+      coding: 0.6666666666666666
+      reasoning: 0.175
+      general: 1.0
+      overall_win_rate: 0.56
     input_usd: 0.50
     output_usd: 1.50
 
   tencent/hy4:
-    enabled: true
+    enabled: false
     provider: openrouter
     tier: high
-    capability: 0.84
+    capability: 0.39
     difficulty_center: 0.68
+    skills:
+      coding: 0.5
+      reasoning: 0.025
+      general: 0.8
+      overall_win_rate: 0.39
     input_usd: 0.40
     output_usd: 1.20
 
   qwen/qwen4-35b-a3b:
-    enabled: true
+    enabled: false
     provider: openrouter
     tier: mid
-    capability: 0.70
+    capability: 0.25
     difficulty_center: 0.42
+    skills:
+      coding: 0.32666666666666666
+      reasoning: 0.0
+      general: 0.5
+      overall_win_rate: 0.25
     input_usd: 0.15
     output_usd: 0.60
 
@@ -72,7 +107,12 @@ models:
     enabled: true
     provider: openrouter
     tier: mid
-    capability: 0.68
+    capability: 0.67
     difficulty_center: 0.38
+    skills:
+      coding: 1.0
+      reasoning: 0.0
+      general: 1.0
+      overall_win_rate: 0.67
     input_usd: 0.30
     output_usd: 0.90
