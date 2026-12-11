@@ -11,6 +11,7 @@ models:
     tier: balanced/coding
     capability: 0.65
     difficulty_center: 0.48
+    speed_score: 0.55
     skills:
       coding: 0.8333333333333334
       reasoning: 0.2
@@ -25,6 +26,7 @@ models:
     tier: frontier/hard
     capability: 0.61
     difficulty_center: 0.85
+    speed_score: 0.45
     skills:
       coding: 0.8666666666666667
       reasoning: 0.025
@@ -53,6 +55,7 @@ models:
     tier: fast
     capability: 0.58
     difficulty_center: 0.15
+    speed_score: 0.95
     skills:
       coding: 0.825
       reasoning: 0.0
@@ -67,6 +70,7 @@ models:
     tier: high
     capability: 0.56
     difficulty_center: 0.72
+    speed_score: 0.78
     skills:
       coding: 0.6666666666666666
       reasoning: 0.175
@@ -109,6 +113,7 @@ models:
     tier: mid
     capability: 0.67
     difficulty_center: 0.38
+    speed_score: 0.80
     skills:
       coding: 1.0
       reasoning: 0.0

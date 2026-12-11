@@ -156,6 +156,7 @@ def _candidate_capability(
             difficulty_center=known.difficulty_center,
             skills=known.skills,
             overall_win_rate=known.overall_win_rate,
+            speed_score=known.speed_score,
         ),
         canonical or identity,
     )
@@ -235,8 +236,10 @@ def score_candidates(
     forced_model: str | None = None,
     preferred_models: Sequence[str] | None = None,
     task_domain: str | None = None,
+    route_share: Mapping[str, float] | None = None,
+    route_count: int = 0,
 ) -> ScoreDecision:
-    """Rank by learned skill, then save cost within two quality points."""
+    """Rank by difficulty-fit skill and speed, then save cost inside near-ties."""
     table = table or default_capability_table()
     normalized = normalize_candidates(candidates, table=table)
     normalized = [
@@ -288,29 +291,61 @@ def score_candidates(
         else "general"
     )
     scores: dict[str, float] = {}
+    ranking_quality: list[float] = []
     utilities: list[
         tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
     ] = []
+    hard_turn = difficulty >= 0.70 or stage1.consecutive_tool_errors >= 2
     for index, candidate in enumerate(normalized):
         capability, canonical = _candidate_capability(candidate, table)
         identity = capability.model
         fit = max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
         skill = capability.skills.get(domain)
-        quality = (
-            0.55 * skill + 0.45 * fit
-            if skill is not None
-            else 0.55 * capability.capability + 0.45 * fit
-        )
+        learned_quality = skill if skill is not None else capability.capability
+        if hard_turn:
+            # On hard turns, a high center marks frontier suitability; closeness
+            # would incorrectly favor mid-tier models at the high-band boundary.
+            quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
+        elif difficulty < 0.45:
+            # Straightforward turns value throughput over frontier headroom.
+            quality = 0.35 * learned_quality + 0.65 * capability.speed_score
+        else:
+            quality = 0.55 * learned_quality + 0.45 * fit
         estimated_output_tokens = 512
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
             + estimated_output_tokens * capability.output_usd
         ) / 1_000_000
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
+        speed_bonus = (
+            (1.0 - difficulty) * 0.12 * capability.speed_score
+            if not hard_turn
+            else 0.0
+        )
+        try:
+            share = float(
+                (route_share or {}).get(
+                    canonical, (route_share or {}).get(identity, 0.0)
+                )
+            )
+        except (TypeError, ValueError, OverflowError):
+            share = 0.0
+        share = min(1.0, max(0.0, share)) if math.isfinite(share) else 0.0
+        collapse_penalty = (
+            0.08 * max(0.0, share - 0.65) if route_count >= 10 else 0.0
+        )
         utility = min(
-            1.0, max(0.0, quality_weight * quality - (1.0 - quality_weight) * cost)
+            1.0,
+            max(
+                0.0,
+                quality_weight * quality
+                - (1.0 - quality_weight) * cost
+                + speed_bonus
+                - collapse_penalty,
+            ),
         )
         scores[identity] = utility
+        ranking_quality.append(quality + speed_bonus - collapse_penalty)
         utilities.append(
             (utility, quality, estimated_cost, index, candidate, capability, canonical)
         )
@@ -338,9 +373,16 @@ def score_candidates(
         if forced:
             chosen = forced[0]
     if chosen is None:
-        top_quality = max(item[1] for item in utilities)
-        near_ties = [item for item in utilities if item[1] >= top_quality - 0.02 - 1e-12]
-        chosen = min(near_ties, key=lambda item: (item[2], -item[1], item[3]))
+        top_rank = max(ranking_quality)
+        near_ties = [
+            item
+            for item in utilities
+            if ranking_quality[item[3]] >= top_rank - 0.02 - 1e-12
+        ]
+        chosen = min(
+            near_ties,
+            key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+        )
 
     utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
     return ScoreDecision(
@@ -475,6 +517,7 @@ class NuriScorer:
             request.get("candidate_providers") or {},
             self.table,
         )
+        routing = self.routing_stats()
         return score_candidates(
             difficulty,
             features,
@@ -485,6 +528,8 @@ class NuriScorer:
             forced_model=forced_model,
             preferred_models=request.get("preferred_models") or [],
             task_domain=classify_task_domain(request, features),
+            route_share=routing["route_share"],
+            route_count=routing["route_count"],
         )
 
     def _fallback(

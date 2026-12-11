@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,8 +41,12 @@ def capability(
 
 def candidates(table: dict[str, ModelCapability]) -> list[dict[str, str]]:
     return [
-        {"roster_id": model, "catalog_id": model, "provider": "openrouter"}
-        for model in table
+        {
+            "roster_id": model,
+            "catalog_id": model,
+            "provider": capability.provider,
+        }
+        for model, capability in table.items()
     ]
 
 
@@ -186,3 +191,60 @@ def test_yaml_loads_calibrated_skills(tmp_path) -> None:
     entry = load_capability_table(path)["test/model"]
     assert entry.skills["coding"] == 0.9
     assert entry.overall_win_rate == 0.75
+    assert entry.speed_score == 0.5
+
+
+def configured_table() -> dict[str, ModelCapability]:
+    path = Path(__file__).resolve().parents[3] / "config" / "nuri-models.yaml"
+    return load_capability_table(path)
+
+
+def test_low_difficulty_coding_prefers_deepseek_flash() -> None:
+    table = configured_table()
+    request = {"latest_user_text": "Add a Go test for this simple function"}
+    features = extract_stage1(request)
+    decision = score_candidates(
+        0.30,
+        features,
+        candidates(table),
+        table=table,
+        task_domain=classify_task_domain(request, features),
+    )
+    assert decision.model == "deepseek/deepseek-v4.1-flash"
+
+
+def test_high_difficulty_architecture_prefers_frontier_model() -> None:
+    table = configured_table()
+    request = {
+        "latest_user_text": "Design a distributed architecture and analyze its consistency tradeoffs"
+    }
+    features = extract_stage1(request)
+    decision = score_candidates(
+        0.85,
+        features,
+        candidates(table),
+        table=table,
+        task_domain=classify_task_domain(request, features),
+    )
+    assert decision.model in {"moonshotai/kimi-k3.1", "minimax/minimax-m4"}
+
+
+def test_rolling_share_dampens_dominant_model() -> None:
+    table = {
+        "dominant": capability("dominant"),
+        "alternative": capability("alternative"),
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    decision = score_candidates(
+        0.5,
+        features,
+        candidates(table),
+        table=table,
+        task_domain="general",
+        route_share={"dominant": 0.72, "alternative": 0.28},
+        route_count=100,
+    )
+    assert decision.model == "alternative"
+    assert decision.candidate_scores["dominant"] == pytest.approx(
+        decision.candidate_scores["alternative"] - 0.08 * (0.72 - 0.65)
+    )
