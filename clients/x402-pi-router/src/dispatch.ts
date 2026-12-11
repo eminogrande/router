@@ -1,0 +1,367 @@
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+/**
+ * `dispatch` — parallel, context-isolated subagents.
+ *
+ * pi has no native subagents. The canonical pattern (examples/extensions/
+ * subagent) is to spawn a fresh `pi --print --mode json --no-session` process
+ * per task: true context isolation, reuses pi's own agent loop, and an
+ * independent router session. We layer X402 routing on top by loading this
+ * same extension in each child (`-e <self>`) with X402_PI_SUBAGENT=1, so the
+ * child registers the `x402-router` provider and a
+ * "subagent:" session id. Only the final assistant text comes back to the
+ * parent — intermediate tool output stays in the child, keeping the main
+ * context tiny.
+ */
+
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Message } from "@earendil-works/pi-ai";
+import { Text } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
+import {
+	DANGEROUS_SUBAGENT_TOOLS,
+	DEFAULT_READONLY_TOOLS,
+	DISPATCH_CONCURRENCY,
+	getRouterBaseUrl,
+	LSP_BROKER_ENV,
+	LSP_BROKER_TOKEN_ENV,
+	MAX_SUBAGENTS,
+	PROVIDER_NAME,
+	resolveRouterKey,
+	ROUTED_MODEL_STDERR_PREFIX,
+	SUBAGENT_TIMEOUT_MS,
+	AUTO_MODEL_ID,
+} from "./config.js";
+
+/**
+ * The slice of the LSP subsystem dispatch depends on: hand me the env a child
+ * needs to reach a warm server pool. Declared here, by the consumer, so
+ * dispatch and lsp stay unaware of each other and index.ts does the wiring.
+ */
+export interface SubagentEnvProvider {
+	ensure(): Promise<Record<string, string>>;
+}
+
+const SIGKILL_GRACE_MS = 5000;
+
+const TaskItem = Type.Object({
+	prompt: Type.String({ description: "The full instruction for this subagent." }),
+	tools: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "Tool names this subagent may use (e.g. read, grep). Overrides readOnly for this task. Dangerous tools (bash, write, edit) are ignored unless X402_PI_ALLOW_SUBAGENT_TOOLS=1.",
+		}),
+	),
+	cwd: Type.Optional(Type.String({ description: "Working directory for this subagent. Defaults to the parent cwd." })),
+});
+
+const DispatchParams = Type.Object({
+	tasks: Type.Array(TaskItem, {
+		minItems: 1,
+		maxItems: MAX_SUBAGENTS,
+		description: "Tasks to run as parallel, context-isolated subagents.",
+	}),
+	readOnly: Type.Optional(
+		Type.Boolean({
+			default: true,
+			description: "When true (default), subagents get read-only tools (read, grep, find, ls). Per-task `tools` overrides this. Without X402_PI_ALLOW_SUBAGENT_TOOLS=1, readOnly:false still yields read-only tools (no silent bash/write).",
+		}),
+	),
+});
+
+interface ChildResult {
+	index: number;
+	finalText: string;
+	routedModel?: string;
+	exitCode: number;
+	error?: string;
+}
+
+/** Resolve how to launch a nested pi (node/bun script, compiled binary, or `pi` on PATH). */
+function getPiInvocation(args: string[]): { command: string; args: string[] } {
+	const currentScript = process.argv[1];
+	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
+	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
+		return { command: process.execPath, args: [currentScript, ...args] };
+	}
+	const execName = path.basename(process.execPath).toLowerCase();
+	const isGenericRuntime = /^(node|bun)(\.exe)?$/.test(execName);
+	if (!isGenericRuntime) return { command: process.execPath, args };
+	return { command: "pi", args };
+}
+
+async function mapWithConcurrencyLimit<TIn, TOut>(
+	items: TIn[],
+	concurrency: number,
+	fn: (item: TIn, index: number) => Promise<TOut>,
+): Promise<TOut[]> {
+	if (items.length === 0) return [];
+	const limit = Math.max(1, Math.min(concurrency, items.length));
+	const results: TOut[] = new Array(items.length);
+	let nextIndex = 0;
+	const workers = new Array(limit).fill(null).map(async () => {
+		while (true) {
+			const current = nextIndex++;
+			if (current >= items.length) return;
+			results[current] = await fn(items[current], current);
+		}
+	});
+	await Promise.all(workers);
+	return results;
+}
+
+/** Full text of the child's last assistant message (all text blocks joined). */
+function finalAssistantText(messages: Message[]): string {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i];
+		if (msg.role !== "assistant") continue;
+		const texts: string[] = [];
+		for (const part of msg.content ?? []) {
+			if (part.type === "text") texts.push(part.text);
+		}
+		if (texts.length > 0) return texts.join("");
+	}
+	return "";
+}
+
+/** Secure-by-default tool selection, exported for direct capability tests. */
+export function resolveSubagentTools(
+	taskTools: string[] | undefined,
+	readOnly: boolean,
+	allowDangerousTools: boolean,
+	lspAvailable: boolean,
+): string[] | undefined {
+	let tools: string[] | undefined;
+	if (taskTools && taskTools.length > 0) tools = taskTools;
+	else if (readOnly || !allowDangerousTools) tools = DEFAULT_READONLY_TOOLS;
+	else return undefined; // readOnly:false + explicit opt-in => full toolset
+
+	if (!allowDangerousTools) {
+		// Trim before filtering because Pi's --tools parser trims downstream.
+		tools = tools.map((tool) => tool.trim()).filter((tool) => tool !== "" && !DANGEROUS_SUBAGENT_TOOLS.has(tool.toLowerCase()));
+		if (tools.length === 0) tools = DEFAULT_READONLY_TOOLS;
+	}
+	if (lspAvailable && !tools.includes("lsp")) tools = [...tools, "lsp"];
+	return tools;
+}
+
+function runChild(
+	selfPath: string,
+	task: { prompt: string; tools?: string[]; cwd?: string },
+	readOnly: boolean,
+	defaultCwd: string,
+	key: string,
+	signal: AbortSignal | undefined,
+	index: number,
+	lspEnv: Record<string, string> | undefined,
+): Promise<ChildResult> {
+	const args = ["--print", "--mode", "json", "--no-session", "-e", selfPath, "--model", `${PROVIDER_NAME}/${AUTO_MODEL_ID}`];
+	const tools = resolveSubagentTools(
+		task.tools,
+		readOnly,
+		process.env.X402_PI_ALLOW_SUBAGENT_TOOLS === "1",
+		lspEnv !== undefined,
+	);
+	if (tools) args.push("--tools", tools.join(","));
+	args.push(task.prompt);
+
+	const env: NodeJS.ProcessEnv = {
+		...process.env,
+		...lspEnv,
+		X402_PI_SUBAGENT: "1",
+		X402_PI_SUBAGENT_ID: randomUUID(),
+		X402_ROUTER_KEY: key,
+		X402_ROUTER_URL: getRouterBaseUrl(),
+	};
+	// With no broker there must be no broker env at all, so a child never tries
+	// to dial a socket that isn't there.
+	if (!lspEnv) {
+		delete env[LSP_BROKER_ENV];
+		delete env[LSP_BROKER_TOKEN_ENV];
+	}
+	const result: ChildResult = { index, finalText: "", exitCode: 0 };
+	const messages: Message[] = [];
+
+	return new Promise<ChildResult>((resolve) => {
+		const invocation = getPiInvocation(args);
+		const proc = spawn(invocation.command, invocation.args, {
+			cwd: task.cwd ?? defaultCwd,
+			shell: false,
+			stdio: ["ignore", "pipe", "pipe"],
+			env,
+		});
+
+		let stdoutBuf = "";
+		let stderrBuf = "";
+		let settled = false;
+		let timedOut = false;
+
+		const processLine = (line: string) => {
+			if (!line.trim()) return;
+			let event: { type?: string; message?: Message };
+			try {
+				event = JSON.parse(line);
+			} catch {
+				return;
+			}
+			if ((event.type === "message_end" || event.type === "tool_result_end") && event.message) {
+				messages.push(event.message);
+			}
+		};
+
+		proc.stdout.on("data", (data) => {
+			stdoutBuf += data.toString();
+			const lines = stdoutBuf.split("\n");
+			stdoutBuf = lines.pop() ?? "";
+			for (const line of lines) processLine(line);
+		});
+		proc.stderr.on("data", (data) => {
+			stderrBuf += data.toString();
+		});
+
+		const timer = setTimeout(() => {
+			timedOut = true;
+			proc.kill("SIGTERM");
+			// proc.killed flips true the instant SIGTERM is *sent*, so escalate based
+			// on whether the process actually exited (settled), not proc.killed.
+			setTimeout(() => {
+				if (!settled) proc.kill("SIGKILL");
+			}, SIGKILL_GRACE_MS);
+		}, SUBAGENT_TIMEOUT_MS);
+
+		const onAbort = () => {
+			proc.kill("SIGTERM");
+			setTimeout(() => {
+				if (!settled) proc.kill("SIGKILL");
+			}, SIGKILL_GRACE_MS);
+		};
+		if (signal) {
+			if (signal.aborted) onAbort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		}
+
+		const settle = (exitCode: number) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+			result.exitCode = exitCode;
+			// resolve() must always run — a parse error here would otherwise strand
+			// this promise and block the whole dispatch via mapWithConcurrencyLimit.
+			try {
+				if (stdoutBuf.trim()) processLine(stdoutBuf);
+				result.finalText = finalAssistantText(messages);
+				result.routedModel = lastRoutedModel(stderrBuf);
+				if (exitCode !== 0 && !result.finalText) {
+					result.error = timedOut
+						? `timed out after ${Math.round(SUBAGENT_TIMEOUT_MS / 1000)}s`
+						: signal?.aborted
+							? "aborted"
+							: lastStderrLine(stderrBuf) || `exited with code ${exitCode}`;
+				}
+			} catch (err) {
+				if (!result.error) result.error = `failed to read subagent output: ${(err as Error).message}`;
+			}
+			resolve(result);
+		};
+
+		// A null exit code means the child was killed by a signal (timeout / abort /
+		// crash) — settle as failure (1), not success (0), so a killed subagent with
+		// no output can't be counted as succeeded.
+		proc.on("close", (code) => settle(code ?? 1));
+		proc.on("error", (err) => {
+			stderrBuf += `${err.message}\n`;
+			settle(1);
+		});
+	});
+}
+
+function lastRoutedModel(stderr: string): string | undefined {
+	let found: string | undefined;
+	for (const line of stderr.split("\n")) {
+		const idx = line.indexOf(ROUTED_MODEL_STDERR_PREFIX);
+		if (idx !== -1) found = line.slice(idx + ROUTED_MODEL_STDERR_PREFIX.length).trim();
+	}
+	return found || undefined;
+}
+
+function lastStderrLine(stderr: string): string {
+	const lines = stderr
+		.split("\n")
+		.map((l) => l.trim())
+		.filter(Boolean);
+	return lines.length > 0 ? lines[lines.length - 1] : "";
+}
+
+export function registerDispatch(pi: ExtensionAPI, selfPath: string, lspBroker?: SubagentEnvProvider): void {
+	pi.registerTool({
+		name: "dispatch",
+		label: "Dispatch",
+		description: [
+			"Run tasks as parallel, context-isolated subagents (separate pi processes).",
+			"Each subagent has its own context window and routes through X402 Router;",
+			"only its final answer returns here, so intermediate work never bloats this context.",
+			"Subagents are read-only by default (read, grep, find, ls); pass per-task `tools` to widen.",
+			"Use for fan-out investigation/search across independent questions.",
+		].join(" "),
+		parameters: DispatchParams,
+		executionMode: "parallel",
+
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const key = resolveRouterKey();
+			if (!key) {
+				return {
+					content: [
+						{ type: "text", text: "X402 Router dispatch unavailable: no key (set X402_ROUTER_KEY or use ~/.pi/agent/.auto_router_key)." },
+					],
+					details: { results: [] as ChildResult[] },
+					isError: true,
+				};
+			}
+
+			// Start the broker before fan-out so N children share the parent's warm
+			// language servers instead of each cold-starting its own. A broker that
+			// will not start is not fatal: children just run without the lsp tool.
+			let lspEnv: Record<string, string> | undefined;
+			try {
+				lspEnv = await lspBroker?.ensure();
+			} catch {
+				lspEnv = undefined;
+			}
+
+			const readOnly = params.readOnly ?? true;
+			const results = await mapWithConcurrencyLimit(params.tasks, DISPATCH_CONCURRENCY, (task, index) =>
+				runChild(selfPath, task, readOnly, ctx.cwd, key, signal, index, lspEnv),
+			);
+
+			const succeeded = results.filter((r) => r.exitCode === 0 && !r.error).length;
+			const blocks = results.map((r) => {
+				const tags = [r.routedModel ? `routed: ${r.routedModel}` : null, r.exitCode === 0 && !r.error ? null : "FAILED"]
+					.filter(Boolean)
+					.join(" · ");
+				const header = `## Subagent ${r.index + 1}${tags ? ` (${tags})` : ""}`;
+				const body = r.error ? `Error: ${r.error}` : r.finalText || "(no output)";
+				return `${header}\n${body}`;
+			});
+
+			return {
+				content: [{ type: "text", text: `${succeeded}/${results.length} subagents succeeded\n\n${blocks.join("\n\n")}` }],
+				details: { results },
+				isError: succeeded === 0,
+			};
+		},
+
+		renderCall(args, theme) {
+			const tasks = args.tasks ?? [];
+			let text = `${theme.fg("toolTitle", theme.bold("dispatch "))}${theme.fg("accent", `${tasks.length} subagent${tasks.length === 1 ? "" : "s"}`)}`;
+			for (const t of tasks.slice(0, 3)) {
+				const preview = t.prompt.length > 60 ? `${t.prompt.slice(0, 60)}...` : t.prompt;
+				text += `\n  ${theme.fg("dim", preview)}`;
+			}
+			if (tasks.length > 3) text += `\n  ${theme.fg("muted", `… +${tasks.length - 3} more`)}`;
+			return new Text(text, 0, 0);
+		},
+	});
+}

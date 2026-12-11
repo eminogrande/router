@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import {
+	AUTO_MODEL_ID,
+	DEFAULT_ROUTER_BASE_URL,
+	DISPLAY_NAME,
+	getKeyFilePath,
+	getRouterBaseUrl,
+	PROVIDER_NAME,
+	providerHeaders,
+	resolveRouterKey,
+	X402_MODELS,
+} from "../src/config.js";
+
+const ENV_NAMES = ["X402_ROUTER_URL", "X402_ROUTER_KEY", "X402_ROUTER_KEY_FILE", "PI_CODING_AGENT_DIR"] as const;
+
+function preserveEnv() {
+	const saved = new Map<string, string | undefined>(ENV_NAMES.map((name) => [name, process.env[name]]));
+	for (const name of ENV_NAMES) delete process.env[name];
+	return () => {
+		for (const name of ENV_NAMES) {
+			const value = saved.get(name);
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+}
+
+test("uses the hosted X402 endpoint and normalizes URL overrides", () => {
+	const restore = preserveEnv();
+	try {
+		assert.equal(PROVIDER_NAME, "x402-router");
+		assert.equal(DISPLAY_NAME, "X402 Router");
+		assert.equal(getRouterBaseUrl(), DEFAULT_ROUTER_BASE_URL);
+		process.env.X402_ROUTER_URL = " https://router.example.test/v1/ ";
+		assert.equal(getRouterBaseUrl(), "https://router.example.test");
+		process.env.X402_ROUTER_URL = "https://router.example.test/root///";
+		assert.equal(getRouterBaseUrl(), "https://router.example.test/root");
+	} finally {
+		restore();
+	}
+});
+
+test("loads either supported key prefix from the environment", () => {
+	const restore = preserveEnv();
+	try {
+		for (const key of ["nuri_sk_unit_test", "rk_unit_test"]) {
+			process.env.X402_ROUTER_KEY = `  ${key}\n`;
+			assert.equal(resolveRouterKey(), key);
+		}
+	} finally {
+		restore();
+	}
+});
+
+test("prefers the environment and tightens a fallback key file to 0600", (t) => {
+	const restore = preserveEnv();
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-config-test-"));
+	t.after(() => {
+		restore();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const keyFile = path.join(dir, ".auto_router_key");
+	fs.writeFileSync(keyFile, "nuri_sk_file_test\n", { mode: 0o644 });
+	process.env.X402_ROUTER_KEY_FILE = keyFile;
+	process.env.X402_ROUTER_KEY = "rk_environment_test";
+	assert.equal(resolveRouterKey(), "rk_environment_test");
+
+	delete process.env.X402_ROUTER_KEY;
+	assert.equal(resolveRouterKey(), "nuri_sk_file_test");
+	if (process.platform !== "win32") assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+});
+
+test("rejects malformed or missing keys without creating a key file", (t) => {
+	const restore = preserveEnv();
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-config-test-"));
+	t.after(() => {
+		restore();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const keyFile = path.join(dir, "missing-key");
+	process.env.X402_ROUTER_KEY_FILE = keyFile;
+	assert.equal(resolveRouterKey(), undefined);
+	process.env.X402_ROUTER_KEY = "not a valid single token";
+	assert.equal(resolveRouterKey(), undefined);
+	assert.equal(fs.existsSync(keyFile), false);
+});
+
+test("honors the agent directory and an explicit key-file override", () => {
+	const restore = preserveEnv();
+	try {
+		process.env.PI_CODING_AGENT_DIR = "/tmp/x402-agent";
+		assert.equal(getKeyFilePath(), "/tmp/x402-agent/.auto_router_key");
+		process.env.X402_ROUTER_KEY_FILE = "/tmp/custom-router-key";
+		assert.equal(getKeyFilePath(), "/tmp/custom-router-key");
+	} finally {
+		restore();
+	}
+});
+
+test("registers auto plus the complete open-model pool", () => {
+	assert.equal(X402_MODELS[0]?.id, AUTO_MODEL_ID);
+	assert.equal(X402_MODELS[0]?.name, DISPLAY_NAME);
+	assert.deepEqual(
+		X402_MODELS.slice(1).map((model) => model.id),
+		[
+			"minimax/minimax-m4",
+			"moonshotai/kimi-k3.1",
+			"deepseek/deepseek-v4.1-flash",
+			"thinkingmachines/inkling-2-small",
+			"amazon/ergo-1.0",
+			"z-ai/glm-5.4",
+			"tencent/hy4",
+			"qwen/qwen4-35b-a3b",
+		],
+	);
+});
+
+test("static provider headers contain no credential material", () => {
+	const headers = providerHeaders("main");
+	assert.equal(headers["X-App"], "pi");
+	assert.equal(providerHeaders("subagent")["X-App"], "pi-subagent");
+	assert.equal(Object.keys(headers).some((name) => name.toLowerCase() === "authorization"), false);
+	assert.equal(JSON.stringify(headers).includes("nuri_sk_"), false);
+});

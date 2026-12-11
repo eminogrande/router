@@ -1,0 +1,15 @@
+X402 Router Pi extension
+Copyright 2026 Nuri / PaymentRequired contributors
+
+This product is adapted from the Weave Router Pi extension:
+Copyright 2025-2026 Workweave, Inc.
+https://github.com/weave-os/router
+
+The original and derived works are licensed under the Apache License,
+Version 2.0. See LICENSE.
+
+Modifications by Nuri / PaymentRequired include X402 Router branding,
+https://auto.paymentrequired.com defaults, bearer-token key loading, the
+open-model catalog, route status attribution, and X402_PI_* configuration.
+The language-server pool, dispatch isolation, sticky-session metadata, and
+compaction safeguard preserve Workweave's Apache-2.0 implementation.
