@@ -231,23 +231,35 @@ The training target is model-agnostic:
 difficulty(prompt) = 1 - mean(available model scores for that prompt)
 ```
 
-The source is all **27,203 real prompts** in the MIT-licensed `NPULH/LLMRouterBench`. Records with unavailable scores
-are skipped during aggregation, and disjoint benchmark model pools are handled by averaging the scores that exist.
-None of Nuri's current live models needs to appear in that benchmark.
+The source is **28,403 prompts**: all **27,203 real prompts** in the MIT-licensed `NPULH/LLMRouterBench` plus **1,200
+casual/short-chat rows** authored in this repository (difficulty labels 0.02–0.15) so the regressor learns the
+low-difficulty manifold. Records with unavailable scores are skipped during aggregation, and disjoint benchmark model
+pools are handled by averaging the scores that exist. None of Nuri's current live models needs to appear in that
+benchmark.
 
-| Split | Prompts |
+| Dataset | Prompts |
 | --- | ---: |
-| Train | 21,739 |
-| Validation | 2,679 |
-| Test | 2,785 |
-| **Total** | **27,203** |
+| `NPULH/LLMRouterBench` | 27,203 |
+| `nuri_casual_chat` | 1,200 |
+| **Total** | **28,403** |
 
-The regressor consumes 512 embedding values followed by the manifest's 11 Stage-1 features. Training uses embedding
-dropout so the feature-only degradation path remains meaningful. XGBoost reached best iteration 399; the recorded fit
-took **7.15 seconds after dataset embeddings had been generated**. That number does not include downloading the benchmark,
-running EmbeddingGemma over the corpus or packaging the release.
+The `v0.3.0` manifest records the total row count and best boosting iteration, not the train/validation/test split
+sizes. The `v0.2.0` manifest (27,203 rows) recorded 21,739 / 2,679 / 2,785.
 
-| Test metric | Stage 1 only | Embeddings + Stage 1 |
+The regressor consumes 512 embedding values followed by the manifest's 11 Stage-1 features. `v0.3.0` fits 400 boosting
+rounds with early stopping at best iteration 399, `subsample 0.8` and `colsample_bytree 0.5`. Its manifest records no
+fit time; the **7.15 seconds** figure belongs to `v0.2.0` and excludes downloading the benchmark, running EmbeddingGemma
+over the corpus and packaging the release.
+
+| `v0.3.0` test metric | Embeddings + Stage 1 |
+| --- | ---: |
+| MAE | **0.1983** |
+| Casual-prompt predicted difficulty, test slice mean | **0.0501** |
+
+`v0.3.0` records no Spearman, RMSE, Stage-1-only or mean-baseline metric. The last recorded values for those come from
+`v0.2.0` and must not be quoted as `v0.3.0` measurements:
+
+| `v0.2.0` test metric | Stage 1 only | Embeddings + Stage 1 |
 | --- | ---: | ---: |
 | Spearman ρ | 0.2183 | **0.6764** |
 | MAE | 0.2915 | **0.2054** |
@@ -319,6 +331,21 @@ Our reported eight-model calibration run produced:
 This is explicitly a **12-request live calibration result**. It is not a 300-request result, an independent benchmark,
 or proof of future cost/quality. The YAML now enables five of those eight models by default; the other three require
 explicit enablement and provider funding.
+
+### Live 8-task A/B against hosted Weave
+
+The same eight tasks were run through Nuri and through hosted Weave:
+
+| Measurement | Nuri (self-trained router) | Hosted Weave |
+| --- | ---: | ---: |
+| Tasks passed | **7/8** | 8/8 |
+| Total wall clock | **2,128 s** | 4,538 s |
+| Speed | **2.1x faster** | 1.0x baseline |
+| Anti-collapse guard | No collapse warning | Not measured |
+| Observed route latency | ~21 ms | Not measured |
+
+Nuri was 2.1x faster and passed one task fewer, so this is a latency result, not a quality win, and eight tasks is far
+below the 300-prompt promotion gate.
 
 To calibrate one newly added model and atomically write its measured skills:
 

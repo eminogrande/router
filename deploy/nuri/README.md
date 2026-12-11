@@ -4,6 +4,21 @@ Runs the open-model router, EmbeddingGemma 2, scorer v0.3.0, PostgreSQL and the 
 
 Read [the four-pillar overview](../../README.nuri.md) and [architecture guide](../../docs/NURI-ARCHITECTURE.md) before deploying. This runbook is the operational source of truth; the calibration and latency numbers in the overview are small measurements, not production guarantees.
 
+## Measured numbers for this bundle
+
+| Measurement | Value |
+| --- | ---: |
+| Scorer artifact | `v0.3.0` — 28,403 rows (27,203 LLMRouterBench + 1,200 casual/short-chat) |
+| Test MAE | 0.1983 |
+| Casual-prompt predicted difficulty | 0.0501 |
+| Last recorded Spearman ρ (`v0.2.0`, not `v0.3.0`) | 0.6764 |
+| 8-task A/B | 7/8 PASS in 2,128 s versus hosted Weave 8/8 in 4,538 s (2.1x faster) |
+| Anti-collapse guard | No collapse warning |
+| Observed route latency | ~21 ms |
+
+These are small operator measurements, not production guarantees: the A/B is a latency comparison with one task fewer
+passed, the Spearman figure predates `v0.3.0`, and 21 ms is a point observation rather than a p95.
+
 ## Prepare secrets
 
 Install Docker with the Compose plugin and Go 1.26. Create the Git-ignored `.env.production` in the repository root with mode `0600`:

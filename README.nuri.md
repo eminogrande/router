@@ -90,6 +90,21 @@ Failed requests count as zero quality in the runner. “Zero collapse” means n
 run's routed calls; a small run cannot prove long-run diversity. The current default enables five models, so a new
 `--all-enabled` run compares those five unless you explicitly enable and fund the optional three.
 
+### Measured 8-task A/B against hosted Weave
+
+We ran the same eight tasks through Nuri and through hosted Weave:
+
+| Measurement | Nuri (self-trained router) | Hosted Weave |
+| --- | ---: | ---: |
+| Tasks passed | **7/8** | 8/8 |
+| Total wall clock | **2,128 s** | 4,538 s |
+| Speed | **2.1x faster** | 1.0x baseline |
+| Anti-collapse guard | No collapse warning | Not measured |
+| Observed route latency | ~21 ms | Not measured |
+
+Nuri was 2.1x faster and passed one task fewer, so this is a latency result, not a quality win. Eight tasks is a small
+sample; rerun on your own workload before making capacity decisions.
+
 Measure the currently enabled pool yourself (provider and judge calls cost money):
 
 ```sh
@@ -130,19 +145,27 @@ The scorer combines the 512 embedding values with 11 deterministic Stage-1 featu
 **model-agnostic prompt difficulty**, defined as `1 − mean(available benchmark model scores)`. A separate live-pool
 table maps that difficulty, task-domain skills and token prices to an eligible model.
 
-Training used **all 27,203 real prompts** from
-[`NPULH/LLMRouterBench`](https://huggingface.co/datasets/NPULH/LLMRouterBench), not traffic from the live router:
+Training used **28,403 prompts**: all **27,203 real prompts** from
+[`NPULH/LLMRouterBench`](https://huggingface.co/datasets/NPULH/LLMRouterBench) plus **1,200 casual/short-chat** rows
+authored in this repository so the regressor learns the low-difficulty manifold. No live-router traffic is used.
 
-| Artifact fact | Value |
+| `v0.3.0` artifact fact | Value |
 | --- | ---: |
-| Train / validation / test rows | 21,739 / 2,679 / 2,785 |
+| Training rows | **28,403** (27,203 LLMRouterBench + 1,200 casual/short-chat) |
 | Best boosting iteration | 399 |
-| Local XGBoost training time, after embedding generation | 7.15 s |
-| Test Spearman ρ, Stage-1 features only | 0.2183 |
-| Test Spearman ρ, embeddings + Stage 1 | **0.6764** |
-| Test MAE, Stage-1 features only | 0.2915 |
-| Test MAE, embeddings + Stage 1 | **0.2054** |
-| Test RMSE, embeddings + Stage 1 | 0.2526 |
+| Test MAE, embeddings + Stage 1 | **0.1983** |
+| Casual-prompt predicted difficulty, test slice mean | **0.0501** |
+
+The `v0.3.0` manifest records those two metrics only. The last recorded rank-correlation, ablation and split numbers
+come from the `v0.2.0` manifest (27,203 rows; 21,739 / 2,679 / 2,785 train/validation/test):
+
+| `v0.2.0` comparison metric | Stage-1 only | Embeddings + Stage 1 |
+| --- | ---: | ---: |
+| Spearman ρ | 0.2183 | **0.6764** |
+| MAE | 0.2915 | **0.2054** |
+| RMSE | — | 0.2526 |
+
+Mean-baseline MAE for that `v0.2.0` run was 0.3052. Do not read the `v0.2.0` Spearman as a `v0.3.0` measurement.
 
 The immutable artifact and its manifest live in `sidecars/nuri-scorer/artifacts/v0.3.0/`; the loader verifies the
 model SHA-256. Difficulty transfer matters because the benchmark's 33 models do not include Nuri's live models.
@@ -269,7 +292,10 @@ credentials and ordinary router authentication before sending inference. Do not 
   evaluation or a 300-request result. Rerun it on your workload before making capacity or savings decisions.
 - The **21 ms** route observation is not a cold-cache or p95 guarantee. The embedder README publishes slower uncached
   CPU measurements; timeout fallbacks are part of the design.
+- The **8-task A/B** is a latency comparison — 7/8 passed in 2,128 s against hosted Weave's 8/8 in 4,538 s. It is not a
+  quality win and not a 300-task result.
 - `v0.3.0` predicts difficulty, not a per-model winner. New live models need measured skills and current prices.
+- `v0.3.0` publishes MAE and the casual-slice prediction only; the Spearman figure above is the `v0.2.0` measurement.
 - Subscription prices and the ~$150 versus ~$350–430 comparison are approximate examples, not commitments.
 - Open-weight availability and provider terms can change. Keep optional models disabled until you validate them.
 

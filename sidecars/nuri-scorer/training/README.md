@@ -18,7 +18,7 @@ Synthetic wiring checks need no dataset or credentials:
 ```sh
 python training/build_dataset.py --bootstrap --output /tmp/nuri/bootstrap.jsonl
 python training/train_xgboost.py --dataset /tmp/nuri/bootstrap.jsonl \
-  --output-root /tmp/nuri/artifacts --version v0.2.0
+  --output-root /tmp/nuri/artifacts --version v0.3.0
 ```
 
 To rebuild the committed bootstrap artifact into an empty directory:
@@ -33,13 +33,16 @@ Training uses 512 embedding values followed by the fixed Stage 1 numeric feature
 
 ```sh
 python training/evaluate.py --dataset /tmp/nuri/holdout.jsonl \
-  --artifact-root /tmp/nuri/artifacts --version v0.2.0
+  --artifact-root /tmp/nuri/artifacts --version v0.3.0
 python training/promote.py --candidate-metrics candidate.json \
   --current-metrics current.json --default-metrics default.json \
-  --source-root /tmp/nuri/artifacts --destination-root artifacts --version v0.2.0
+  --source-root /tmp/nuri/artifacts --destination-root artifacts --version v0.3.0
 ```
 
 Promotion requires strictly higher 300-prompt `holdout_accuracy` than both the current Nuri policy and Weave's default cluster scorer, plus `p95_route_ms < 50`. Metrics files are reviewed offline evaluation outputs; promotion copies and re-verifies the immutable artifact.
+
+The committed `artifacts/v0.3.0` release was trained on 28,403 rows (27,203 `NPULH/LLMRouterBench` plus 1,200
+`nuri_casual_chat` rows) and its manifest records test MAE 0.1983 and casual-prompt predicted difficulty 0.0501.
 
 ## Live-pool calibration and judging
 
