@@ -168,6 +168,7 @@ services:
       MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:-}
       TOGETHER_API_KEY: ${TOGETHER_API_KEY:-}
+      ALLMODELS_API_KEY: ${ALLMODELS_API_KEY:-}
     ports:
       - "127.0.0.1:${NURI_PORT:-8080}:8080"
     networks: [backend]
