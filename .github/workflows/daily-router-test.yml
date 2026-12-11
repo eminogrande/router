@@ -1,0 +1,436 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Daily router test
+
+# External twin of the server-side /opt/nuri-router/daily-test.sh cron. It runs
+# the same checks from a GitHub runner against the public endpoint: a forced
+# completion per enabled model in config/nuri-models.yaml, 20 varied
+# POST /v1/route decisions, and 10 real POST /v1/chat/completions with
+# model "auto". The server cron reads the scorer's own collapse_warning; from
+# outside the same ">80% of routes" rule is applied to the decisions this run
+# made. A failed run opens (or comments on) one open issue.
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: daily-router-test
+  cancel-in-progress: false
+
+jobs:
+  daily-router-test:
+    name: Probe live router
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run daily router test
+        id: test
+        env:
+          NURI_BASE_URL: https://auto.paymentrequired.com
+          NURI_OPERATOR_TOKEN: ${{ secrets.NURI_OPERATOR_TOKEN }}
+          NURI_CONFIG: config/nuri-models.yaml
+          NURI_ROUTE_P95_LIMIT_MS: '300'
+        run: |
+          set -uo pipefail
+
+          base_url="${NURI_BASE_URL:-https://auto.paymentrequired.com}"
+          token="${NURI_OPERATOR_TOKEN:-}"
+          if [ -z "$token" ]; then
+            echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2
+            exit 2
+          fi
+          auth="Authorization: Bearer $token"
+          work="$RUNNER_TEMP/nuri-daily"
+          rm -rf "$work"
+          mkdir -p "$work"
+          date_utc="$(date -u +%F)"
+          route_calls=20
+          chat_calls=10
+          limit_ms="${NURI_ROUTE_P95_LIMIT_MS:-300}"
+
+          curl -s -m 30 -o "$work/readyz.out" -w '%{http_code}' "$base_url/readyz" > "$work/readyz.meta"
+
+          python3 - "$NURI_CONFIG" "$work" "$route_calls" "$chat_calls" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          config_path = pathlib.Path(sys.argv[1])
+          work = pathlib.Path(sys.argv[2])
+          route_calls = int(sys.argv[3])
+          chat_calls = int(sys.argv[4])
+
+
+          def enabled_models(path):
+              text = path.read_text()
+              try:
+                  import yaml
+
+                  table = yaml.safe_load(text) or {}
+                  return [
+                      name
+                      for name, config in (table.get("models") or {}).items()
+                      if isinstance(config, dict) and config.get("enabled") is True
+                  ]
+              except ImportError:
+                  models, current = [], None
+                  for line in text.splitlines():
+                      header = re.match(r"^  (\S[^:]*):\s*$", line)
+                      if header:
+                          current = header.group(1).strip()
+                          continue
+                      if current and re.match(r"^    enabled:\s*true\s*$", line):
+                          models.append(current)
+                  return models
+
+
+          route_prompts = [
+              "What is the capital of France?",
+              "Write a Python function that reverses a singly linked list in place.",
+              "Prove that the square root of 2 is irrational.",
+              "Translate 'the payment settled after three retries' into German.",
+              "Summarize the tradeoffs between optimistic and pessimistic locking.",
+              "Debug this SQL: SELECT * FROM orders WHERE created_at > NOW() - 7 GROUP BY customer_id;",
+              "Explain why a TCP handshake needs three steps and not two.",
+              "Give me a three-line bash snippet that counts lines in a file.",
+              "Design a rate limiter for 10k requests per second across 20 nodes.",
+              "What does the acronym L402 stand for in Lightning payments?",
+              "Refactor this loop to a list comprehension: out = []\nfor x in rows:\n    if x > 3:\n        out.append(x * 2)",
+              "A train leaves at 60 km/h and another at 90 km/h two hours later; when do they meet?",
+              "Write a haiku about a router that never drops a request.",
+              "Compare SQLite and PostgreSQL for a small embedded analytics workload.",
+              "Explain the difference between authentication and authorization to a new engineer.",
+              "Find the bug: function sum(a, b) { return a + b; } called with sum('1', 2).",
+              "Draft a short incident update for a 20 minute routing degradation.",
+              "What is the time complexity of quicksort in the worst case, and why?",
+              "Convert 0.001 USDC on Base into atomic units and show the arithmetic.",
+              "Plan a migration that adds a non-null column to a 200M row table without downtime.",
+          ]
+          chat_prompts = [
+              "Reply with the single word OK.",
+              "What is 17 plus 25? Answer with the number only.",
+              "Name the capital of Japan in one word.",
+              "Give one sentence explaining what a reverse proxy does.",
+              "What is the HTTP status code for payment required? Number only.",
+              "Write a one-line Python expression that squares a list of numbers.",
+              "Say whether the following is true or false: TCP is connectionless.",
+              "List two prime numbers greater than 50, comma separated.",
+              "In one short sentence, what does p95 latency mean?",
+              "Reply with the word READY and nothing else.",
+          ]
+          tools = [
+              {
+                  "type": "function",
+                  "function": {
+                      "name": "search_docs",
+                      "description": "Search the product documentation.",
+                      "parameters": {
+                          "type": "object",
+                          "properties": {"query": {"type": "string"}},
+                          "required": ["query"],
+                      },
+                  },
+              }
+          ]
+
+          models = enabled_models(config_path)
+          (work / "models.txt").write_text("\n".join(models) + "\n")
+
+          for index in range(route_calls):
+              body = {
+                  "model": "auto",
+                  "messages": [{"role": "user", "content": route_prompts[index % len(route_prompts)]}],
+              }
+              if index % 5 == 4:
+                  body["tools"] = tools
+              (work / f"route_{index}.json").write_text(json.dumps(body))
+
+          for index in range(chat_calls):
+              body = {
+                  "model": "auto",
+                  "max_tokens": 200,
+                  "messages": [{"role": "user", "content": chat_prompts[index % len(chat_prompts)]}],
+              }
+              (work / f"chat_{index}.json").write_text(json.dumps(body))
+
+          for index, model in enumerate(models):
+              body = {
+                  "model": model,
+                  "max_tokens": 160,
+                  "messages": [{"role": "user", "content": "Reply with the single word OK."}],
+              }
+              (work / f"probe_{index}.json").write_text(json.dumps(body))
+          PY
+
+          models_count=$(wc -l < "$work/models.txt")
+          if [ "$models_count" -eq 0 ]; then
+            echo "no enabled models in $NURI_CONFIG" >&2
+            exit 2
+          fi
+
+          index=0
+          while [ "$index" -lt "$models_count" ]; do
+            curl -s -m 120 -o "$work/probe_$index.out" -w '%{http_code} %{time_total}' \
+              -X POST "$base_url/v1/chat/completions" -H "$auth" -H 'content-type: application/json' \
+              --data-binary "@$work/probe_$index.json" > "$work/probe_$index.meta"
+            index=$((index + 1))
+          done
+
+          index=0
+          while [ "$index" -lt "$route_calls" ]; do
+            curl -s -m 60 -o "$work/route_$index.out" -w '%{http_code} %{time_total}' \
+              -X POST "$base_url/v1/route" -H "$auth" -H 'content-type: application/json' \
+              --data-binary "@$work/route_$index.json" > "$work/route_$index.meta"
+            index=$((index + 1))
+          done
+
+          index=0
+          while [ "$index" -lt "$chat_calls" ]; do
+            curl -s -m 180 -o "$work/chat_$index.out" -w '%{http_code} %{time_total}' \
+              -X POST "$base_url/v1/chat/completions" -H "$auth" -H 'content-type: application/json' \
+              --data-binary "@$work/chat_$index.json" > "$work/chat_$index.meta"
+            index=$((index + 1))
+          done
+
+          python3 - "$work" "$date_utc" "$limit_ms" "$route_calls" "$chat_calls" "$base_url" <<'PY'
+          import json
+          import os
+          import pathlib
+          import statistics
+          import sys
+          from datetime import date, timedelta
+
+          work = pathlib.Path(sys.argv[1])
+          report_date = sys.argv[2]
+          p95_limit = float(sys.argv[3])
+          route_calls = int(sys.argv[4])
+          chat_calls = int(sys.argv[5])
+          base_url = sys.argv[6]
+
+
+          def load(path):
+              try:
+                  return json.loads(path.read_text())
+              except Exception:
+                  return {}
+
+
+          def meta(path):
+              parts = path.read_text().split()
+              if len(parts) != 2:
+                  return 0, 0.0
+              try:
+                  return int(parts[0]), float(parts[1]) * 1000.0
+              except ValueError:
+                  return 0, 0.0
+
+
+          def answer(payload):
+              choices = payload.get("choices") or []
+              message = (choices[0].get("message") or {}) if choices else {}
+              return (message.get("content") or "").strip(), (message.get("reasoning") or "").strip()
+
+
+          def p95(values):
+              ordered = sorted(values)
+              if not ordered:
+                  return 0.0
+              rank = max(1, -(-int(0.95 * len(ordered) * 1000) // 1000))
+              return ordered[min(rank, len(ordered)) - 1]
+
+
+          models = (work / "models.txt").read_text().split()
+          model_rows = []
+          for index, model in enumerate(models):
+              code, latency = meta(work / f"probe_{index}.meta")
+              payload = load(work / f"probe_{index}.out")
+              content, reasoning = answer(payload)
+              model_rows.append(
+                  {
+                      "model": model,
+                      "http": code,
+                      "ms": round(latency),
+                      "served": payload.get("model") or "",
+                      "answer_chars": len(content) or len(reasoning),
+                      "callable": code == 200 and bool(content or reasoning),
+                  }
+              )
+
+          route_rows = []
+          for index in range(route_calls):
+              code, latency = meta(work / f"route_{index}.meta")
+              payload = load(work / f"route_{index}.out")
+              route_rows.append(
+                  {
+                      "http": code,
+                      "route_ms": round(latency),
+                      "model": payload.get("model") or "",
+                      "effort": payload.get("effort") or "",
+                  }
+              )
+          route_ok = [row for row in route_rows if row["http"] == 200 and row["model"]]
+          route_ms = [row["route_ms"] for row in route_ok]
+
+          chat_rows = []
+          for index in range(chat_calls):
+              code, latency = meta(work / f"chat_{index}.meta")
+              payload = load(work / f"chat_{index}.out")
+              content, reasoning = answer(payload)
+              chat_rows.append(
+                  {
+                      "http": code,
+                      "ms": round(latency),
+                      "model": payload.get("model") or "",
+                      "answer_chars": len(content),
+                      "reasoning_chars": len(reasoning),
+                      "answered": code == 200 and bool(content),
+                  }
+              )
+
+          readyz_code = int((work / "readyz.meta").read_text().strip() or 0)
+          mix = {}
+          for row in route_ok:
+              mix[row["model"]] = mix.get(row["model"], 0) + 1
+          effort_mix = {}
+          for row in route_ok:
+              effort = row["effort"] or "unset"
+              effort_mix[effort] = effort_mix.get(effort, 0) + 1
+
+          top_model, top_share = ("", 0.0)
+          if mix:
+              top_model, top_count = max(mix.items(), key=lambda item: item[1])
+              top_share = top_count / len(route_ok)
+          collapse_warning = any(count / len(route_ok) > 0.80 for count in mix.values()) if route_ok else False
+
+          uncallable = [row["model"] for row in model_rows if not row["callable"]]
+          route_failures = len(route_rows) - len(route_ok)
+          empty_answers = sum(1 for row in chat_rows if not row["answered"])
+          route_p95 = p95(route_ms)
+          route_median = round(statistics.median(route_ms)) if route_ms else 0
+
+          gates = {
+              "models_callable": not uncallable,
+              "collapse_warning_clear": not collapse_warning,
+              "route_p95_within_limit": bool(route_ms) and route_p95 <= p95_limit,
+              "routes_resolved": route_failures == 0,
+              "answers_non_empty": empty_answers == 0,
+          }
+          passed = all(gates.values())
+
+          report = {
+              "date": report_date,
+              "status": "pass" if passed else "fail",
+              "base_url": base_url,
+              "readyz_http": readyz_code,
+              "gates": gates,
+              "models": model_rows,
+              "routes": {
+                  "calls": route_calls,
+                  "resolved": len(route_ok),
+                  "p95_ms": route_p95,
+                  "median_ms": route_median,
+                  "limit_ms": p95_limit,
+                  "mix": mix,
+                  "effort_mix": effort_mix,
+                  "samples": route_rows,
+              },
+              "chats": {"calls": chat_calls, "answered": chat_calls - empty_answers, "samples": chat_rows},
+              "collapse": {
+                  "warning": collapse_warning,
+                  "window": len(route_ok),
+                  "top_model": top_model,
+                  "top_share": round(top_share, 4),
+              },
+          }
+          (work / "report.json").write_text(json.dumps(report, separators=(",", ":")) + "\n")
+
+          model_summary = ", ".join(f"{row['model']} {row['http']}/{row['ms']}ms" for row in model_rows)
+          mix_summary = ", ".join(f"{name} {count}" for name, count in sorted(mix.items(), key=lambda item: -item[1])) or "none"
+          effort_summary = ", ".join(f"{name} {count}" for name, count in sorted(effort_mix.items(), key=lambda item: -item[1])) or "none"
+          failed_gates = ", ".join(name for name, ok in gates.items() if not ok) or "none"
+          next_day = (date.fromisoformat(report_date) + timedelta(days=1)).isoformat()
+
+          lines = [
+              f"# Nuri daily test {report_date} — {'PASS' if passed else 'FAIL'}",
+              f"Models callable: {len(models) - len(uncallable)}/{len(models)} ({model_summary})",
+              f"Routes: {len(route_ok)}/{route_calls} resolved, p95 {route_p95}ms, median {route_median}ms (limit {int(p95_limit)}ms)",
+              f"Route mix: {mix_summary}",
+              f"Effort mix: {effort_summary}",
+              f"Auto answers: {chat_calls - empty_answers}/{chat_calls} non-empty",
+              f"Collapse warning: {str(collapse_warning).lower()} (top share {top_share:.2f} {top_model})",
+              f"Failed gates: {failed_gates}",
+              f"Endpoint: {base_url} (readyz {readyz_code})",
+              f"Next run: {next_day} 06:00 UTC",
+          ]
+          markdown = "\n".join(lines) + "\n"
+          (work / "summary.md").write_text(markdown)
+          print(markdown, end="")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write(markdown)
+          sys.exit(0 if passed else 1)
+          PY
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuri-daily-router-test
+          path: ${{ runner.temp }}/nuri-daily
+          if-no-files-found: ignore
+
+      - name: Open or update the failure issue
+        if: failure()
+        uses: actions/github-script@v7
+        env:
+          SUMMARY_PATH: ${{ runner.temp }}/nuri-daily/summary.md
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = 'Daily router test failed';
+            let summary = 'The daily router test did not produce a summary.';
+            try {
+              summary = fs.readFileSync(process.env.SUMMARY_PATH, 'utf8');
+            } catch (error) {
+              console.log(`no summary file: ${error.message}`);
+            }
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              `Run: ${runUrl}`,
+              `Date (UTC): ${new Date().toISOString().slice(0, 10)}`,
+              '',
+              '```',
+              summary.trimEnd(),
+              '```',
+            ].join('\n');
+            const open = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            const existing = open.data.find((issue) => !issue.pull_request && issue.title.startsWith(marker));
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `${marker} (${new Date().toISOString().slice(0, 10)})`,
+                body,
+              });
+            }
