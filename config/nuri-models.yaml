@@ -67,15 +67,15 @@ models:
     enabled: true
     provider: openai_gateway
     tier: frontier/hard
-    capability: 0.61
+    capability: 0.6558333333333334
     difficulty_center: 0.85
     # Measured p50 6.62s / p95 16.23s over 12 forced calls: slowest in the pool.
     speed_score: 0.45
     skills:
-      coding: 0.8666666666666667
-      reasoning: 0.025
+      coding: 0.9783333333333334
+      reasoning: 0.0
       general: 1.0
-      overall_win_rate: 0.61
+      overall_win_rate: 0.6558333333333334
     input_usd: 0.01
     output_usd: 0.01
 
@@ -107,15 +107,15 @@ models:
     enabled: true
     provider: openai_gateway
     tier: fast
-    capability: 0.58
+    capability: 0.6666666666666666
     difficulty_center: 0.15
     # Measured p50 1.14s / p95 1.48s: fastest in the pool.
     speed_score: 0.95
     skills:
-      coding: 0.825
+      coding: 1.0
       reasoning: 0.0
       general: 1.0
-      overall_win_rate: 0.58
+      overall_win_rate: 0.6666666666666666
     input_usd: 0.01
     output_usd: 0.01
 
