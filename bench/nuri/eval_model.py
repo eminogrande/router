@@ -16,8 +16,11 @@ import math
 import os
 import re
 import statistics
+import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -32,7 +35,6 @@ try:
         RequestError,
         balanced_sample,
         load_prompts,
-        post_json,
         summarize_latencies,
     )
 except ImportError:  # Direct execution: python3 bench/nuri/eval_model.py
@@ -40,11 +42,11 @@ except ImportError:  # Direct execution: python3 bench/nuri/eval_model.py
         RequestError,
         balanced_sample,
         load_prompts,
-        post_json,
         summarize_latencies,
     )
 
 AUTO_MODEL = "weave-auto"
+AUTO_MODELS = frozenset((AUTO_MODEL, "auto"))
 DEFAULT_URL = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "config" / "nuri-models.yaml"
 DEFAULT_PROMPTS = Path(__file__).resolve().parent / "holdout" / "prompts.jsonl"
@@ -271,18 +273,59 @@ def _judge_score(content: str) -> float:
     return score
 
 
+def post_json(
+    url: str,
+    payload: Mapping[str, Any],
+    api_key: Optional[str],
+    timeout: float,
+    request_headers: Optional[Mapping[str, str]] = None,
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """POST JSON synchronously and retain routing response headers."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["X-Weave-Router-Key"] = api_key
+    headers.update(request_headers or {})
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
+            status = response.status
+            response_headers = dict(response.headers.items())
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise RequestError("HTTP %d" % exc.code, exc.code) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise RequestError("request failed: %s" % str(reason)[:160]) from None
+    try:
+        decoded = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RequestError("response was not valid JSON", status) from None
+    if not isinstance(decoded, dict):
+        raise RequestError("response JSON was not an object", status)
+    return status, decoded, response_headers
+
+
 async def _post(
     semaphore: asyncio.Semaphore,
     url: str,
     payload: Mapping[str, Any],
     api_key: Optional[str],
     timeout: float,
-) -> tuple[int, dict[str, Any]]:
+    request_headers: Optional[Mapping[str, str]] = None,
+) -> tuple[int, dict[str, Any], dict[str, str]]:
     async with semaphore:
-        status, response = await asyncio.to_thread(post_json, url, payload, api_key, timeout)
+        status, response, response_headers = await asyncio.to_thread(
+            post_json, url, payload, api_key, timeout, request_headers
+        )
     if response.get("error"):
         raise RequestError("endpoint returned an error", status)
-    return status, response
+    return status, response, response_headers
 
 
 async def evaluate_one(
@@ -311,7 +354,7 @@ async def evaluate_one(
     if args.dry_run:
         selected = (
             choose_dry_run_model(config, prompt)
-            if requested_model == AUTO_MODEL
+            if requested_model in AUTO_MODELS
             else requested_model
         )
         raw = (config.get("models") or {}).get(selected) or {}
@@ -343,14 +386,36 @@ async def evaluate_one(
             "messages": list(prompt["messages"]),
             "metadata": {"user_id": "nuri-eval-" + str(uuid.uuid4())},
         }
-        status, response = await _post(
-            semaphore, args.url, payload, api_key, args.timeout
+        request_headers = (
+            None
+            if requested_model in AUTO_MODELS
+            else {"x-weave-force-model": requested_model}
+        )
+        status, response, response_headers = await _post(
+            semaphore, args.url, payload, api_key, args.timeout, request_headers
         )
         answer = _message_content(response)
-        if requested_model == AUTO_MODEL:
-            routed = response.get("selected_roster_id") or response.get("model")
-            selected = routed if isinstance(routed, str) and routed else AUTO_MODEL
+        routed = next(
+            (
+                value.strip()
+                for key, value in response_headers.items()
+                if key.lower() == "x-router-model"
+                and isinstance(value, str)
+                and value.strip()
+            ),
+            None,
+        )
+        if requested_model in AUTO_MODELS and not routed:
+            fallback = response.get("selected_roster_id") or response.get("model")
+            routed = fallback if isinstance(fallback, str) and fallback else requested_model
+        if routed:
+            selected = routed
         base["selected_model"] = selected
+        if requested_model not in AUTO_MODELS and routed and routed != requested_model:
+            raise RequestError(
+                "router served %s instead of requested %s" % (routed, requested_model),
+                status,
+            )
         input_tokens, output_tokens = _usage(response, prompt, answer)
         raw = (config.get("models") or {}).get(selected) or (
             (config.get("models") or {}).get(requested_model) or {}
@@ -371,8 +436,13 @@ async def evaluate_one(
                 "messages": _judge_messages(prompt, answer),
                 "metadata": {"user_id": "nuri-judge-" + str(uuid.uuid4())},
             }
-            _, judged = await _post(
-                semaphore, args.url, judge_payload, api_key, args.timeout
+            _, judged, _ = await _post(
+                semaphore,
+                args.url,
+                judge_payload,
+                api_key,
+                args.timeout,
+                {"x-weave-force-model": model},
             )
             return _judge_score(_message_content(judged))
 
@@ -382,7 +452,7 @@ async def evaluate_one(
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
     base["selected_model"] = base["selected_model"] or (
-        selected if requested_model == AUTO_MODEL and status is not None else None
+        selected if requested_model in AUTO_MODELS and status is not None else None
     )
     base["status"] = status
     base["latency_ms"] = (time.perf_counter() - started) * 1000
@@ -399,11 +469,24 @@ async def run_evaluation(
     semaphore = asyncio.Semaphore(args.concurrency)
     results = []
     for model in models:
-        results.extend(
-            await asyncio.gather(
-                *(evaluate_one(prompt, model, config, args, api_key, semaphore) for prompt in prompts)
-            )
+        model_results = await asyncio.gather(
+            *(evaluate_one(prompt, model, config, args, api_key, semaphore) for prompt in prompts)
         )
+        results.extend(model_results)
+        if not args.dry_run:
+            summary = summarize_results(model_results, [model])[model]
+            print(
+                "[eval] %s: ok=%d/%d qual=%.2f cost=$%.4f"
+                % (
+                    model,
+                    summary["succeeded"],
+                    summary["requests"],
+                    summary["mean_quality"],
+                    summary["total_cost_usd"],
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
     return results
 
 
@@ -453,7 +536,7 @@ def anti_collapse_check(
     routed = [
         str(row["selected_model"])
         for row in results
-        if row["model"] == AUTO_MODEL and row.get("selected_model")
+        if row["model"] in AUTO_MODELS and row.get("selected_model")
     ][-200:]
     counts = Counter(routed)
     total = len(routed)
@@ -507,7 +590,7 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        if row["model"] != AUTO_MODEL and not row.get("error"):
+        if row["model"] not in AUTO_MODELS and not row.get("error"):
             quality = float(row.get("quality") or 0.0)
             if math.isfinite(quality) and 0 <= quality <= 1:
                 grouped[str(row["model"])].append(row)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -7,8 +8,9 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 NURI_ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +63,119 @@ class EvalModelTests(unittest.TestCase):
                 skills = calibrated["models"][model]["skills"]
                 self.assertIn("overall_win_rate", skills)
                 self.assertTrue(0 <= skills["overall_win_rate"] <= 1)
+
+    def test_live_requests_force_single_models_and_read_router_model_header(self):
+        calls = []
+
+        class Response:
+            status = 200
+
+            def __init__(self, payload, served_model):
+                self.body = json.dumps(payload).encode("utf-8")
+                self.headers = {"X-RoUtEr-MoDel": served_model}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return None
+
+            def read(self):
+                return self.body
+
+        def urlopen(request, timeout):
+            payload = json.loads(request.data.decode("utf-8"))
+            model = payload["model"]
+            headers = {key.lower(): value for key, value in request.header_items()}
+            calls.append((payload, headers))
+            served = "a" if model in ("a", "auto", eval_model.AUTO_MODEL) else model
+            content = '{"score": 0.8}' if payload["max_tokens"] == 512 else "answer"
+            response = {
+                "model": model if model in ("auto", eval_model.AUTO_MODEL) else served,
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            }
+            return Response(response, served)
+
+        async def evaluate(model):
+            return await eval_model.evaluate_one(
+                self.prompt(),
+                model,
+                {"models": {"a": self.entry(0.8, 1.0)}},
+                self.live_args(),
+                "secret",
+                asyncio.Semaphore(1),
+            )
+
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        results = []
+        with patch("urllib.request.urlopen", side_effect=urlopen):
+            for model in ("a", eval_model.AUTO_MODEL, "auto"):
+                with self.subTest(model=model):
+                    results.append(asyncio.run(evaluate(model)))
+
+        for result in results:
+            self.assertIsNone(result["error"])
+            self.assertEqual(result["selected_model"], "a")
+        self.assertEqual(len(calls), 12)
+        for payload, headers in calls:
+            if payload["model"] in ("auto", eval_model.AUTO_MODEL):
+                self.assertNotIn("x-weave-force-model", headers)
+            else:
+                self.assertEqual(headers.get("x-weave-force-model"), payload["model"])
+        self.assertEqual(
+            eval_model.anti_collapse_check(results, config)["route_share"], {"a": 1.0}
+        )
+
+    def test_single_model_rejects_mismatched_router_model_header(self):
+        async def mismatched_post(*args, **kwargs):
+            response = {
+                "choices": [{"message": {"content": "answer"}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            }
+            return 200, response, {"X-ROUTER-MODEL": "b"}
+
+        async def evaluate():
+            return await eval_model.evaluate_one(
+                self.prompt(),
+                "a",
+                {"models": {"a": self.entry(0.8, 1.0)}},
+                self.live_args(),
+                "secret",
+                asyncio.Semaphore(1),
+            )
+
+        with patch.object(eval_model, "_post", new=mismatched_post):
+            result = asyncio.run(evaluate())
+        self.assertEqual(result["selected_model"], "b")
+        self.assertIn("served b instead of requested a", result["error"])
+
+    def test_run_evaluation_prints_progress_to_stderr(self):
+        async def evaluate(prompt, model, config, args, api_key, semaphore):
+            return {
+                "model": model,
+                "domain": "general",
+                "quality": 0.81,
+                "cost_usd": 0.0012,
+                "latency_ms": 1.0,
+                "error": None,
+            }
+
+        stderr = io.StringIO()
+        with patch.object(eval_model, "evaluate_one", new=evaluate):
+            with redirect_stderr(stderr):
+                asyncio.run(
+                    eval_model.run_evaluation(
+                        [self.prompt()],
+                        ["a"],
+                        {"models": {"a": self.entry(0.8, 1.0)}},
+                        self.live_args(),
+                        "secret",
+                    )
+                )
+        self.assertEqual(
+            stderr.getvalue(), "[eval] a: ok=1/1 qual=0.81 cost=$0.0012\n"
+        )
 
     def test_near_tie_mock_router_uses_cheapest_model_inside_band(self):
         config = {
@@ -146,6 +261,24 @@ class EvalModelTests(unittest.TestCase):
         self.assertEqual(
             eval_model._safe_url("https://user:secret@example.test/v1/chat?key=secret"),
             "https://example.test/v1/chat",
+        )
+
+    @staticmethod
+    def prompt() -> dict:
+        return {
+            "id": "p1",
+            "category": "simple_qa",
+            "messages": [{"role": "user", "content": "Explain a fact."}],
+        }
+
+    @staticmethod
+    def live_args() -> SimpleNamespace:
+        return SimpleNamespace(
+            dry_run=False,
+            url="https://example.test/v1/chat/completions",
+            timeout=1.0,
+            concurrency=1,
+            judge_models=["judge-a", "judge-b", "judge-c"],
         )
 
     @staticmethod
