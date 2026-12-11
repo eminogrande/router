@@ -360,6 +360,18 @@ var Models = withConcentrateBindings(append([]Model{
 			Price: Pricing{InputUSDPer1M: 0.2266, OutputUSDPer1M: 0.9064}},
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.071, OutputUSDPer1M: 0.463}},
 	}},
+	{ID: "qwen/qwen4-35b-a3b", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 262_144, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "qwen/qwen4-35b-a3b", Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.600}},
+	}},
+	{ID: "thinkingmachines/inkling-2-small", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 262_144, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "thinkingmachines/inkling-2-small", Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 0.900}},
+	}},
+	{ID: "amazon/ergo-1.0", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "amazon/ergo-1.0", Price: Pricing{InputUSDPer1M: 0.500, OutputUSDPer1M: 1.500}},
+	}},
+	{ID: "tencent/hy4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "tencent/hy4", Price: Pricing{InputUSDPer1M: 0.400, OutputUSDPer1M: 1.200}},
+	}},
 	{ID: "qwen/qwen3-coder-next", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 262_144, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderBedrock, UpstreamID: "qwen.qwen3-coder-next",
 			Price: Pricing{InputUSDPer1M: 0.500, OutputUSDPer1M: 1.200}},
@@ -384,7 +396,7 @@ var Models = withConcentrateBindings(append([]Model{
 			Price: Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}},
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/deepseek-v4p1-flash",
 			Price: Pricing{InputUSDPer1M: 0.220, OutputUSDPer1M: 0.660, CacheReadMultiplier: 0.007 / 0.220}},
-		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.100, OutputUSDPer1M: 0.500, CacheReadMultiplier: 0.10}},
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "deepseek/deepseek-v4.1-flash-1017", Price: Pricing{InputUSDPer1M: 0.100, OutputUSDPer1M: 0.500, CacheReadMultiplier: 0.10}},
 	}},
 	{ID: "inclusionai/ling-3.2-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 262_144, MaxOutputTokens: 32_768, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "inclusionAI/Ling-3.2-flash",
