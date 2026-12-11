@@ -62,8 +62,32 @@ printf 'Incoming commits: %s\nNuri commits: %s\n' \
 
 # --write-tree is a read-only merge simulation: no index or worktree changes.
 set +e
-merge_report=$(git merge-tree --write-tree --name-only "$upstream_ref" "$branch" 2>&1)
-merge_status=$?
+merge_tree_help=$(git merge-tree -h 2>&1 || true)
+if [[ $merge_tree_help == *--write-tree* ]]; then
+    merge_report=$(git merge-tree --write-tree --name-only "$upstream_ref" "$branch" 2>&1)
+    merge_status=$?
+else
+    # Git before 2.38 cannot merge in memory. Merge inside a throwaway clone so
+    # the checkout still stays untouched; the result has the same shape.
+    scratch=$(mktemp -d /tmp/nuri-sync-preview.XXXXXX)
+    upstream_url=$(git remote get-url "$upstream_remote")
+    if git clone --shared --quiet --no-checkout . "$scratch/repo" &&
+        git -C "$scratch/repo" fetch --no-tags "$upstream_url" \
+            +refs/heads/main:refs/remotes/"$upstream_remote"/main &&
+        git -C "$scratch/repo" checkout --quiet "$branch" &&
+        git -C "$scratch/repo" -c user.name=nuri-sync-preview \
+            -c user.email=nuri-sync-preview@localhost \
+            merge --no-commit --no-ff "$upstream_ref" >"$scratch/merge.log" 2>&1; then
+        merge_status=0
+        merge_report='scratch-merge'
+    else
+        merge_status=$?
+        merge_report=$(printf 'scratch-merge\n%s\n' \
+            "$(git -C "$scratch/repo" diff --name-only --diff-filter=U 2>/dev/null)")
+    fi
+    cat "$scratch/merge.log" 2>/dev/null
+    rm -rf "$scratch"
+fi
 set -e
 printf '%s\n' "$merge_report" > /tmp/nuri-sync-merge-report.txt
 conflicts=$(printf '%s\n' "$merge_report" | sed -n '2,/^$/p' | sed '/^$/d')

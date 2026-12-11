@@ -22,7 +22,9 @@ scripts/nuri-sync-upstream.sh
 
 The dry run is report mode: it fetches upstream, inspects the merge with
 `git merge-tree`, and reports incoming changes and conflicts. It does not
-change the checkout, run tests, create commits, or push. The normal run
+change the checkout, run tests, create commits, or push. On Git older than
+2.38, which has no in-memory merge, it merges inside a throwaway clone
+instead. The normal run
 merges, tests, and commits; it does not push. Review and push separately
 with `git push fork paymentrequired`.
 
