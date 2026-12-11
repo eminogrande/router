@@ -1,0 +1,45 @@
+# Hot-swappable open-model pool for the Nuri Auto Router.
+# Edit this file to enable/disable models, swap providers, or update costs.
+# nuri-scorer watches mtime and reloads automatically without a Docker restart.
+schema_version: nuri_live_pool_v1
+
+models:
+  # Fast / cheap tier — CodeFast unlimited subscription ($0 marginal token cost, 5 concurrent max)
+  deepseek/deepseek-v4.1-flash:
+    enabled: true
+    provider: openai_gateway
+    tier: fast
+    capability: 0.58
+    difficulty_center: 0.15
+    input_usd: 0.01
+    output_usd: 0.01
+
+  # Balanced / coding tier — MiniMax M Plan subscription ($0 marginal token cost)
+  minimax/minimax-m4:
+    enabled: true
+    provider: minimax
+    tier: balanced/coding
+    capability: 0.78
+    difficulty_center: 0.48
+    input_usd: 0.05
+    output_usd: 0.05
+
+  # Frontier / hard / escalation tier — CodeFast unlimited subscription ($0 marginal token cost)
+  moonshotai/kimi-k3.1:
+    enabled: true
+    provider: openai_gateway
+    tier: frontier/hard
+    capability: 0.94
+    difficulty_center: 0.85
+    input_usd: 0.10
+    output_usd: 0.10
+
+  # Optional pay-per-token overflow via OpenRouter — flip enabled: true whenever you want GLM-5.4 in rotation
+  z-ai/glm-5.4:
+    enabled: false
+    provider: openrouter
+    tier: balanced/coding
+    capability: 0.80
+    difficulty_center: 0.55
+    input_usd: 1.00
+    output_usd: 3.20

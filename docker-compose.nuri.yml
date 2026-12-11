@@ -75,6 +75,9 @@ services:
       PORT: "8090"
       NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
       NURI_EMBED_TIMEOUT_MS: "${NURI_EMBED_TIMEOUT_MS:-35}"
+      NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
+    volumes:
+      - ./config/nuri-models.yaml:/config/nuri-models.yaml:ro
     expose:
       - "8090"
     healthcheck:

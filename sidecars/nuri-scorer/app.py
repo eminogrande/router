@@ -46,11 +46,12 @@ def create_app(
         service = None
         try:
             artifact = load_artifact(artifact_root, artifact_version)
-            table = load_capability_table(
-                capability_path or os.environ.get("NURI_CAPABILITY_TABLE") or None
-            )
+            cap_file = capability_path or os.environ.get("NURI_CAPABILITY_TABLE") or None
+            table = load_capability_table(cap_file)
             service = NuriScorer(artifact, table=table, http_client=client)
             application.state.scorer = service
+            application.state.capability_path = cap_file
+            application.state.capability_mtime = os.path.getmtime(cap_file) if cap_file and os.path.exists(cap_file) else None
             application.state.startup_error = None
         except Exception as exc:
             application.state.scorer = None
@@ -71,6 +72,18 @@ def create_app(
     async def livez() -> dict[str, str]:
         return {"status": "ok"}
 
+    def maybe_reload_table(service: NuriScorer) -> None:
+        cap_file = getattr(application.state, "capability_path", None)
+        if not cap_file:
+            return
+        try:
+            mtime = os.path.getmtime(cap_file)
+            if mtime != getattr(application.state, "capability_mtime", None):
+                service.table = load_capability_table(cap_file)
+                application.state.capability_mtime = mtime
+        except Exception:
+            pass  # Keep last known-good pool on transient edit or typo.
+
     @application.get("/readyz")
     async def readyz() -> JSONResponse:
         service = scorer()
@@ -82,11 +95,13 @@ def create_app(
                 },
                 status_code=503,
             )
+        maybe_reload_table(service)
         return JSONResponse(
             {
                 "status": "ok",
                 "artifact_id": service.artifact.artifact_id,
                 "policy_sha256": service.artifact.policy_sha256,
+                "active_models": sorted(service.table.keys()),
             }
         )
 
@@ -99,6 +114,7 @@ def create_app(
         service = scorer()
         if service is None:
             return JSONResponse({"error": "policy artifact not loaded"}, status_code=503)
+        maybe_reload_table(service)
         try:
             payload = await request.json()
         except Exception:

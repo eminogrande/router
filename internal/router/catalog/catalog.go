@@ -378,6 +378,8 @@ var Models = withConcentrateBindings(append([]Model{
 			Price: Pricing{InputUSDPer1M: 0.280, OutputUSDPer1M: 0.560, CacheReadMultiplier: 0.07 / 0.280}},
 	}},
 	{ID: "deepseek/deepseek-v4.1-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenAIGateway, UpstreamID: "deepseek-v4.1-flash-1017",
+			Price: Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}},
 		{Provider: providers.ProviderMakora, UpstreamID: "deepseek-ai/DeepSeek-V4.1-Flash",
 			Price: Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 0.990, CacheReadMultiplier: 0.006 / 0.200}},
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/deepseek-v4p1-flash",
@@ -436,6 +438,8 @@ var Models = withConcentrateBindings(append([]Model{
 			Price: Pricing{InputUSDPer1M: 3.000, OutputUSDPer1M: 15.000, CacheReadMultiplier: 0.10}},
 	}},
 	{ID: "moonshotai/kimi-k3.1", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+		{Provider: providers.ProviderOpenAIGateway, UpstreamID: "kimi-k3.1-pro",
+			Price: Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}},
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/kimi-k3p1-pro",
 			Price: Pricing{InputUSDPer1M: 2.000, OutputUSDPer1M: 10.000, CacheReadMultiplier: 0.10}},
 		{Provider: providers.ProviderTogether, UpstreamID: "moonshotai/Kimi-K3.1-Pro",
@@ -468,10 +472,10 @@ var Models = withConcentrateBindings(append([]Model{
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.10}},
 	}},
 	{ID: "minimax/minimax-m4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_000_000, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
-		{Provider: providers.ProviderOpenRouter, UpstreamID: "minimax/minimax-m4",
-			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100}},
 		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M4",
 			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100, CacheReadMultiplier: 0.05 / 0.800}},
+		{Provider: providers.ProviderOpenRouter, UpstreamID: "minimax/minimax-m4",
+			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100}},
 	}},
 	{ID: "minimax/minimax-m3", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 512_000, AgenticUse: AgenticLow, Providers: []ProviderBinding{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/minimax-m3",

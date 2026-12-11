@@ -411,7 +411,7 @@ func main() {
 		if !byokOnly && gatewayBaseURL != "" {
 			gatewayToken = config.GetOr(providers.APIKeyEnvVar(providers.ProviderOpenAIGateway), "")
 		}
-		providerMap[providers.ProviderOpenAIGateway] = openaiCompatProvider.NewGatewayClient(gatewayToken, gatewayBaseURL, openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient))
+		providerMap[providers.ProviderOpenAIGateway] = openaiCompatProvider.NewClientWithModelIDMap(gatewayToken, gatewayBaseURL, upstreamIDsForProvider(providers.ProviderOpenAIGateway), openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient))
 		if gatewayToken != "" {
 			envKeyedProviders[providers.ProviderOpenAIGateway] = struct{}{}
 			logger.Info("OpenAI gateway provider enabled", "base_url", gatewayBaseURL)

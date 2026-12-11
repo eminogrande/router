@@ -65,6 +65,8 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
     for model, raw in raw_models.items():
         if not isinstance(model, str) or not model or not isinstance(raw, Mapping):
             raise ValueError("invalid capability table entry")
+        if raw.get("enabled") is False:
+            continue
         center_default = next((entry.difficulty_center for entry in _DEFAULTS if entry.model == model), 0.55)
         entry = ModelCapability(
             model=model,
@@ -76,6 +78,8 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             difficulty_center=_finite(raw.get("difficulty_center", center_default), f"{model}.difficulty_center", maximum=1.0),
         )
         table[model] = entry
+    if not table:
+        raise ValueError("capability table must have at least one enabled model")
     return table
 
 

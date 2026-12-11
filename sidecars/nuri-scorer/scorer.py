@@ -219,7 +219,15 @@ def score_candidates(
             if any(name in table for name in _candidate_names(candidate))
         ]
         if pool_candidates:
-            normalized = pool_candidates
+            # Prefer the exact provider configured in nuri-models.yaml (e.g. CodeFast
+            # subscription or MiniMax M Plan) over pay-per-token OpenRouter fallbacks.
+            preferred_provider_candidates = []
+            for candidate in pool_candidates:
+                canonical = next((n for n in _candidate_names(candidate) if n in table), "")
+                want_provider = table[canonical].provider if canonical else ""
+                if not want_provider or str(candidate.get("provider") or "") == want_provider:
+                    preferred_provider_candidates.append(candidate)
+            normalized = preferred_provider_candidates or pool_candidates
     difficulty = min(1.0, max(0.0, float(difficulty)))
     try:
         bias = float(quality_price_bias)
