@@ -38,6 +38,10 @@ REASON_FALLBACK = "nuri_fallback_minimax"
 COLLAPSE_SHARE_CAP = 0.60
 COLLAPSE_CAP_MIN_POOL = 3
 COLLAPSE_MIN_ROUTES = 10
+# Wide pools also starve: a model can sit far above its fair share without ever
+# reaching the cap, and its peers then get no traffic at all. This slope charges
+# for the excess over an even split so the next healthy peer can win the turn.
+COLLAPSE_FAIR_SLOPE = 0.50
 
 EFFORT_LOW = "low"
 EFFORT_MEDIUM = "medium"
@@ -323,6 +327,8 @@ def score_candidates(
     scores: dict[str, float] = {}
     ranking_quality: list[float] = []
     over_cap: list[bool] = []
+    pool_wide = len(normalized) >= COLLAPSE_CAP_MIN_POOL
+    fair_share = 1.0 / len(normalized) if pool_wide else 0.0
     utilities: list[
         tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
     ] = []
@@ -365,9 +371,11 @@ def score_candidates(
         collapse_penalty = (
             0.08 * max(0.0, share - 0.65) if route_count >= COLLAPSE_MIN_ROUTES else 0.0
         )
+        if route_count >= COLLAPSE_MIN_ROUTES and pool_wide:
+            collapse_penalty += COLLAPSE_FAIR_SLOPE * max(0.0, share - fair_share)
         over_cap.append(
             route_count >= COLLAPSE_MIN_ROUTES
-            and len(normalized) >= COLLAPSE_CAP_MIN_POOL
+            and pool_wide
             and share > COLLAPSE_SHARE_CAP
         )
         utility = min(
