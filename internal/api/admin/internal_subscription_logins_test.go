@@ -60,7 +60,23 @@ func (f *fakeLoginFlow) StartLogin(_ context.Context, provider subscriptions.Pro
 	return subscriptions.StartedLogin{
 		Pending:         subscriptions.PendingLogin{Provider: provider, Verifier: "secret-verifier", State: "state-1", ExpiresAt: time.Now().Add(time.Minute), LongLived: options.LongLived},
 		VerificationURL: "https://provider.example/authorize",
+		UserCode:        "ABCD-1234",
+		PollInterval:    7 * time.Second,
 	}, nil
+}
+
+type fakeCodexEnrollmentVerifier struct{}
+
+func (fakeCodexEnrollmentVerifier) VerifyCodexEnrollment(_ context.Context, _ string, refreshToken []byte) (auth.VerifiedCodexEnrollment, error) {
+	return auth.VerifiedCodexEnrollment{ProviderUserID: "provider-user-1", RefreshToken: refreshToken}, nil
+}
+
+type adminOwnerResolver struct {
+	owner auth.SubscriptionOwner
+}
+
+func (r adminOwnerResolver) ResolveAdminSubscriptionOwner(context.Context, string) (auth.SubscriptionOwner, error) {
+	return r.owner, nil
 }
 
 func (f *fakeLoginFlow) CompleteLogin(_ context.Context, pending subscriptions.PendingLogin, code string) (subscriptions.CompletedLogin, error) {
@@ -100,12 +116,20 @@ func loginTestEngineWithVerifier(t *testing.T, repo *loginAccountRepo, flow *fak
 	require.NoError(t, err)
 	gin.SetMode(gin.TestMode)
 	authSvc := auth.NewService(nil, nil, nil, nil, auth.NoOpAPIKeyCache{}, nil, time.Now).
-		WithSubscriptionAccounts(repo).WithEncryptor(encryptor).WithSubscriptionAccessTokenVerifier(verifier)
+		WithSubscriptionAccounts(repo).WithEncryptor(encryptor).WithSubscriptionAccessTokenVerifier(verifier).WithCodexEnrollmentVerifier(fakeCodexEnrollmentVerifier{})
 	engine := gin.New()
 	group := engine.Group("/internal/v1", middleware.WithInternalServiceAuth(internalAccountsToken))
 	group.POST("/subscription-logins/:subscriberID", admin.InternalStartSubscriptionLoginHandler(authSvc, flow))
 	group.POST("/subscription-logins/:subscriberID/complete", admin.InternalCompleteSubscriptionLoginHandler(authSvc, flow))
 	group.POST("/subscription-access-tokens/:subscriberID", admin.InternalAddSubscriptionAccessTokenHandler(authSvc))
+
+	adminGroup := engine.Group("/admin/v1", func(c *gin.Context) {
+		c.Set("router_installation", &auth.Installation{ID: testEnrollmentInstallationID})
+		c.Next()
+	})
+	owners := adminOwnerResolver{owner: auth.SubscriptionOwner{SubscriberID: testSubscriberID, InstallationID: testEnrollmentInstallationID}}
+	adminGroup.POST("/subscription-logins/start", admin.AdminStartSubscriptionLoginHandler(authSvc, flow, owners))
+	adminGroup.POST("/subscription-logins/complete", admin.AdminCompleteSubscriptionLoginHandler(authSvc, flow, owners))
 	return engine
 }
 
@@ -133,6 +157,34 @@ func startLogin(t *testing.T, engine *gin.Engine) string {
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &started))
 	require.Equal(t, "https://provider.example/authorize", started.VerificationURL)
 	return started.LoginToken
+}
+
+func TestAdminCodexLoginUsesDashboardRoutes(t *testing.T) {
+	repo := &loginAccountRepo{}
+	engine := loginTestEngine(t, repo, &fakeLoginFlow{})
+
+	start := postLogin(t, engine, "/admin/v1/subscription-logins/start", map[string]string{"provider": "codex"})
+	require.Equal(t, http.StatusOK, start.Code, start.Body.String())
+	var started struct {
+		LoginToken          string `json:"login_token"`
+		VerificationURL     string `json:"verification_url"`
+		UserCode            string `json:"user_code"`
+		PollIntervalSeconds int    `json:"poll_interval_seconds"`
+	}
+	require.NoError(t, json.Unmarshal(start.Body.Bytes(), &started))
+	require.NotEmpty(t, started.LoginToken)
+	require.Equal(t, "https://provider.example/authorize", started.VerificationURL)
+	require.Equal(t, "ABCD-1234", started.UserCode)
+	require.Equal(t, 7, started.PollIntervalSeconds)
+	require.NotContains(t, start.Body.String(), "secret-verifier")
+
+	complete := postLogin(t, engine, "/admin/v1/subscription-logins/complete", map[string]string{
+		"login_token": started.LoginToken,
+	})
+	require.Equal(t, http.StatusCreated, complete.Code, complete.Body.String())
+	require.NotNil(t, repo.enrolled)
+	require.Equal(t, auth.SubscriptionProviderCodex, repo.enrolled.Provider)
+	require.Equal(t, auth.SubscriptionOwner{SubscriberID: testSubscriberID, InstallationID: testEnrollmentInstallationID}, repo.enrolled.Owner)
 }
 
 func TestBrowserLoginEnrollsTheSubscriberThatStartedIt(t *testing.T) {

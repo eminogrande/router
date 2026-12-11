@@ -1117,6 +1117,7 @@ func main() {
 	serverFeatures := withContentCaptureMode(withRepositoryQueries(withVersionDetails(withCredentialPorts(withEnvServerConfig(withHMMAdminPorts(server.Features{
 		SeatUsage:                seatUsage,
 		SubscriptionLogins:       subscriptionLogins,
+		SubscriptionLoginOwners:  postgres.NewCredentialSubjectRepo(pool),
 		SubscriptionRefresh:      subscriptionRuntime,
 		StartupDatabasePing:      pool.Ping,
 		TestPlans:                testPlans,

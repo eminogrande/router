@@ -1,10 +1,11 @@
 "use client";
 
 import { ConfigPanel } from "@/components/settings/ConfigPanel";
+import { ConnectChatGptPanel } from "@/components/settings/ConnectChatGptPanel";
 import { RouterKeysPanel } from "@/components/settings/RouterKeysPanel";
 import { SettingsPage, SettingsSection } from "@/components/settings/SettingsPage";
 
-import { KeyRound, Settings as SettingsIcon } from "lucide-react";
+import { Bot, KeyRound, Settings as SettingsIcon } from "lucide-react";
 
 export default function GeneralSettingsPage() {
   return (
@@ -15,6 +16,14 @@ export default function GeneralSettingsPage() {
         description="Keys used to authenticate requests to this router."
       >
         <RouterKeysPanel />
+      </SettingsSection>
+
+      <SettingsSection
+        icon={<Bot className="size-4" />}
+        title="Connect ChatGPT (Codex)"
+        description="Use your ChatGPT subscription for Codex requests through this router."
+      >
+        <ConnectChatGptPanel />
       </SettingsSection>
 
       <SettingsSection

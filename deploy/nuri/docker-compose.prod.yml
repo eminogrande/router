@@ -140,6 +140,9 @@ services:
       # /ui/ dashboard; needs ROUTER_ADMIN_PASSWORD to log in and manage keys.
       ROUTER_UI_ENABLED: "true"
       ROUTER_ADMIN_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-}
+      # Dashboard ChatGPT/Codex enrollment and optional provider overage.
+      ROUTER_SUBSCRIPTION_POOLS_ENABLED: ${ROUTER_SUBSCRIPTION_POOLS_ENABLED:-false}
+      ROUTER_CODEX_ALLOW_EXTRA_CREDITS: ${ROUTER_CODEX_ALLOW_EXTRA_CREDITS:-false}
       PUBSUB_EMULATOR_HOST: pubsub:8085
       PUBSUB_PROJECT_ID: nuri-prod
       PUBSUB_TOPIC_ROUTER_INVALIDATION: router-installation-invalidate

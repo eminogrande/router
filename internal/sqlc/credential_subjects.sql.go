@@ -12,6 +12,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getActiveCredentialSubjectForInstallation = `-- name: GetActiveCredentialSubjectForInstallation :one
+SELECT subject.id
+FROM router.credential_subjects AS subject
+JOIN router.credential_subject_installations AS access ON access.subject_id = subject.id
+WHERE access.installation_id = $1::uuid
+  AND access.access_enabled
+  AND subject.projection_complete
+  AND subject.revoked_at IS NULL
+ORDER BY subject.created_at, subject.id
+LIMIT 1
+`
+
+// GetActiveCredentialSubjectForInstallation
+//
+//	SELECT subject.id
+//	FROM router.credential_subjects AS subject
+//	JOIN router.credential_subject_installations AS access ON access.subject_id = subject.id
+//	WHERE access.installation_id = $1::uuid
+//	  AND access.access_enabled
+//	  AND subject.projection_complete
+//	  AND subject.revoked_at IS NULL
+//	ORDER BY subject.created_at, subject.id
+//	LIMIT 1
+func (q *Queries) GetActiveCredentialSubjectForInstallation(ctx context.Context, installationID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getActiveCredentialSubjectForInstallation, installationID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getServingInstallationsForProjection = `-- name: GetServingInstallationsForProjection :many
 SELECT id FROM router.model_router_installations
 WHERE id = ANY($1::uuid[]) AND external_id = $2::varchar AND deleted_at IS NULL
@@ -149,6 +179,26 @@ func (q *Queries) InsertPersonalRoutingKey(ctx context.Context, arg InsertPerson
 		&i.RetiredCredentialSubjectID,
 	)
 	return i, err
+}
+
+const lockSubscriptionOwnerInstallation = `-- name: LockSubscriptionOwnerInstallation :one
+SELECT id FROM router.model_router_installations
+WHERE id = $1::uuid AND deleted_at IS NULL
+FOR UPDATE
+`
+
+// Browser subscription enrollment is installation-scoped in self-hosted mode.
+// Serialize owner resolution so concurrent dashboard tabs cannot create two
+// synthetic subscribers for the same installation.
+//
+//	SELECT id FROM router.model_router_installations
+//	WHERE id = $1::uuid AND deleted_at IS NULL
+//	FOR UPDATE
+func (q *Queries) LockSubscriptionOwnerInstallation(ctx context.Context, installationID uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockSubscriptionOwnerInstallation, installationID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const updateCredentialSubjectEnrollment = `-- name: UpdateCredentialSubjectEnrollment :execrows

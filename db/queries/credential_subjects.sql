@@ -40,6 +40,25 @@ UPDATE router.credential_subjects
 SET revoked_at = clock_timestamp(), internal_enrolled = false, enrollment_generation = enrollment_generation + 1
 WHERE id = @subject_id::uuid AND revoked_at IS NULL;
 
+-- Browser subscription enrollment is installation-scoped in self-hosted mode.
+-- Serialize owner resolution so concurrent dashboard tabs cannot create two
+-- synthetic subscribers for the same installation.
+-- name: LockSubscriptionOwnerInstallation :one
+SELECT id FROM router.model_router_installations
+WHERE id = @installation_id::uuid AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: GetActiveCredentialSubjectForInstallation :one
+SELECT subject.id
+FROM router.credential_subjects AS subject
+JOIN router.credential_subject_installations AS access ON access.subject_id = subject.id
+WHERE access.installation_id = @installation_id::uuid
+  AND access.access_enabled
+  AND subject.projection_complete
+  AND subject.revoked_at IS NULL
+ORDER BY subject.created_at, subject.id
+LIMIT 1;
+
 -- Lock all affected installations in deterministic order before profile/access projection.
 -- name: GetServingInstallationsForProjection :many
 SELECT id FROM router.model_router_installations

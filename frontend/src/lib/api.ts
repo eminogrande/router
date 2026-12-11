@@ -118,6 +118,18 @@ export const api = {
     },
   },
   subscriptionPool: () => request<SubscriptionPoolResponse>("/subscription-pool"),
+  subscriptionLogins: {
+    start: () =>
+      request<SubscriptionLoginStartResponse>("/subscription-logins/start", {
+        method: "POST",
+        body: JSON.stringify({ provider: "codex" }),
+      }),
+    complete: (loginToken: string, code: string) =>
+      request<SubscriptionLoginCompleteResponse>("/subscription-logins/complete", {
+        method: "POST",
+        body: JSON.stringify({ login_token: loginToken, code }),
+      }),
+  },
   keys: {
     list: () => request<{ keys: APIKey[] }>("/keys"),
     issue: (name?: string, scope: APIKeyScope = "routing") =>
@@ -277,6 +289,21 @@ export interface DrillDownResponse {
       started_at: string;
     }[];
   }[];
+}
+
+export interface SubscriptionLoginStartResponse {
+  login_token: string;
+  verification_url: string;
+  user_code?: string;
+  poll_interval_seconds?: number;
+  expires_at: string;
+}
+
+export interface SubscriptionLoginCompleteResponse {
+  status?: "pending";
+  id?: string;
+  provider?: RouterSubscriptionProvider;
+  display_name?: string;
 }
 
 export interface SubscriptionPoolResponse {
