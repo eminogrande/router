@@ -79,21 +79,26 @@ will answer a question. Decide, act within these rules, write the report, stop.
 
 Purpose: turn the router's recent errors into a short grouped list and keep one issue per group current.
 
-Window: the 24 hours ending now, always. Read
-`router.model_router_request_telemetry` (`error_class`, `upstream_status_code`, `decision_model`, `decision_provider`,
-`failover_used`, `fallback_reason`, `session_key`, `timestamp`, `total_latency_ms`) and scan
-`docker logs --since 24h nuri-router-server-1` for error lines, stripping anything that looks like a key or a body.
-State: `/opt/nuri-chores/state/error-digest.json` maps each group title to its issue number, the count at the last
+Window: the 24 hours ending now, always. The durable error journal is authoritative: read
+`router.nuri_error_events` (`occurred_at`, `request_id`, `session_key`, `ingress`, `requested_model`, `routed_model`,
+`provider`, `error_class`, `failure_owner`, `upstream_status`, `client_saw`, `duration_ms`, `message`, `signature`,
+`origin`) in a read-only transaction. Also run the existing journal renderer inside the server container for a
+cross-check, with GitHub writes disabled: `docker exec nuri-router-server-1 /nuri-error-digest --since <start> --until
+<end> --out - --github-repo ''`. Scan `docker logs --since 24h nuri-router-server-1` only for journal/render failures,
+stripping anything that looks like a key or a body. Never use telemetry as the primary error source.
+State: `/opt/nuri-chores/state/error-digest.json` maps each journal signature to its issue number, the count at the last
 comment, and the time of that comment.
 
-1. Group by error class, provider, model and status. Drop groups with fewer than 3 events unless the class is
-   `upstream_5xx`, `rate_limited`, `timeout`, or an `upstream_4xx` with status 402.
-2. Per group give: count, share of all turns in the window, first and last seen, and the most likely cause read from
-   the decision and fallback columns. Write "unknown" when the data does not support a cause.
-3. Keep issues current: one issue per group in `eminogrande/router`, label `error-digest`, title
-   `Error digest: <class> on <provider>/<model>`. Open one when no open issue with that title exists. When one exists,
-   comment only if the count is at least 1.25 times the count at the last comment, or the last comment is older than 7
-   days; otherwise write nothing. Record issue number, count and comment time in state.
+1. Group by the journal's `signature`; describe each group by class, provider, routed model and status. Drop groups with
+   fewer than 3 events unless the class is `upstream_5xx`, `rate_limited`, `timeout`, or an `upstream_4xx` with status
+   402. Use `origin` and the renderer output to include JSONL-fallback events without double-counting signatures.
+2. Per group give: count, client-visible count, first and last seen, affected sessions, and the most likely cause from
+   `failure_owner`, status and the safe journal message. Write "unknown" when the data does not support a cause.
+3. Keep issues current: one issue per signature in `eminogrande/router`, label `error-digest`, title
+   `Error digest: <class> on <provider>/<model> [<first 8 signature characters>]`. Open one when no open issue with
+   that signature marker exists. When one exists, comment only if the count is at least 1.25 times the count at the
+   last comment, or the last comment is older than 7 days; otherwise write nothing. Record issue number, count and
+   comment time in state.
 4. Write the report and save the state.
 
 Done: every group has counts and either a linked issue or ready-to-post text; a rerun with the same data opens no
@@ -477,5 +482,9 @@ The shell loops these chores replace were moved to `/etc/cron.d.disabled/` and a
   measurement and retraining are now separate agent chores with their own gates and reports.
 - `nuri-upstream-sync` — the read-only merge preview. The upstream sync chore reports the same preview and also
   resolves, tests and commits the merge.
+- `nuri-error-digest` — a shell wrapper that runs the container's digest binary directly. The error digest chore reads
+  the same journal, so a scheduled shell digest would only duplicate it.
 
-`nuri-daily-test` stays scheduled: it is the external health test whose reports the weekly summary reads.
+`nuri-daily-test` stays scheduled: it is the external health test whose reports the weekly summary reads. The hourly
+Pi-corpus backfill also stays: it is data preparation for the next retraining, not routing. The retraining chore reads
+the growing row file through a whole-line snapshot and trains only when its digest changed.
