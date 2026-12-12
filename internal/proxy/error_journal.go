@@ -11,7 +11,7 @@ import (
 )
 
 var journalSkippedClasses = map[turnrecord.TurnErrorClass]bool{
-	turnrecord.TurnErrorMaxTokens:     true,
+	turnrecord.TurnErrorMaxTokens:      true,
 	turnrecord.TurnErrorClientCanceled: true,
 }
 

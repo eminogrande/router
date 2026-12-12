@@ -113,6 +113,9 @@ func Origin(event Event) string {
 	if strings.EqualFold(event.FailureOwner, "router") {
 		return OriginUpstream
 	}
+	if strings.EqualFold(event.FailureOwner, "provider") || strings.EqualFold(event.FailureOwner, "client") {
+		return OriginExternal
+	}
 	if upstreamClasses[normalizeToken(event.ErrorClass)] {
 		return OriginUpstream
 	}

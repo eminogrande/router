@@ -39,7 +39,7 @@ func Middleware(writer Writer) gin.HandlerFunc {
 		}
 		class := facts.ErrorClass
 		if class == "" {
-			class = ClassFromStatus(status, message)
+			class = ClassForResponse(status, c.Request.URL.Path, message)
 		}
 		header := captured.Header()
 		event := Event{
@@ -93,20 +93,52 @@ func messageFromBody(body []byte) string {
 		return ""
 	}
 	var payload struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-		Message string `json:"message"`
-		Detail  string `json:"detail"`
+		Error            json.RawMessage `json:"error"`
+		Message          string          `json:"message"`
+		Detail           string          `json:"detail"`
+		ErrorDescription string          `json:"error_description"`
 	}
 	if json.Unmarshal(body, &payload) == nil {
-		for _, candidate := range []string{payload.Error.Message, payload.Message, payload.Detail} {
+		if text := errorText(payload.Error); text != "" {
+			return text
+		}
+		for _, candidate := range []string{payload.Message, payload.Detail, payload.ErrorDescription} {
 			if strings.TrimSpace(candidate) != "" {
 				return candidate
 			}
 		}
 	}
 	return string(body)
+}
+
+func errorText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text
+	}
+	var object struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+	}
+	if json.Unmarshal(raw, &object) == nil {
+		for _, candidate := range []string{object.Message, object.Type, object.Code} {
+			if strings.TrimSpace(candidate) != "" {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+func ClassForResponse(status int, path, message string) string {
+	if status == http.StatusNotFound && !strings.Contains(path, "/models/") {
+		return ClassNotFound
+	}
+	return ClassFromStatus(status, message)
 }
 
 func IngressForPath(path string) string {

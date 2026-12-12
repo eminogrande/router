@@ -11,6 +11,7 @@ const (
 	ClassAuthRejected       = "auth_rejected"
 	ClassPaymentRequired    = "payment_required"
 	ClassModelNotFound      = "model_not_found"
+	ClassNotFound           = "not_found"
 	ClassInvalidRequest     = "invalid_request"
 	ClassCapabilityMismatch = "capability_mismatch"
 	ClassUpstream4xx        = "upstream_4xx"

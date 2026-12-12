@@ -78,7 +78,9 @@ func TestOriginTagsOurComponentsUpstreamAndExternal(t *testing.T) {
 		{"scorer", Event{Provider: "nuri-scorer", ErrorClass: ClassTimeout, Message: "nuri-scorer timed out"}, OriginOurs},
 		{"catalog", Event{ErrorClass: ClassRoutingRefused, Message: "nuri-models capability table has no eligible model"}, OriginOurs},
 		{"router fault", Event{ErrorClass: ClassStreamCut, Provider: "openrouter", FailureOwner: "router", Message: "stream terminal missing"}, OriginUpstream},
+		{"provider stream cut", Event{ErrorClass: ClassStreamCut, Provider: "openrouter", FailureOwner: "provider", Message: "stream error: INTERNAL_ERROR"}, OriginExternal},
 		{"translation", Event{ErrorClass: ClassCapabilityMismatch, Provider: "anthropic", Message: "routed model cannot serve this request's shape"}, OriginUpstream},
+		{"unknown route", Event{ErrorClass: ClassNotFound, Message: "404 page not found"}, OriginExternal},
 		{"provider fault", Event{ErrorClass: ClassRateLimited, Provider: "openrouter", UpstreamStatus: 429, Message: "rate limited"}, OriginExternal},
 	}
 	for _, testCase := range cases {
@@ -102,5 +104,33 @@ func TestClassFromStatusAndRefineClass(t *testing.T) {
 	}
 	if got := RefineClass(ClassInvalidRequest, "The routed model cannot serve this request's shape"); got != ClassCapabilityMismatch {
 		t.Fatalf("capability class = %q", got)
+	}
+}
+
+func TestClassForResponseSeparatesUnknownRoutesFromMissingModels(t *testing.T) {
+	if got := ClassForResponse(404, "/v1/unknown", "404 page not found"); got != ClassNotFound {
+		t.Fatalf("unknown route class = %q", got)
+	}
+	if got := ClassForResponse(404, "/v1/models/gpt-9", "model not found"); got != ClassModelNotFound {
+		t.Fatalf("model route class = %q", got)
+	}
+}
+
+func TestMessageFromBodyReadsStringAndObjectErrors(t *testing.T) {
+	cases := map[string]string{
+		`{"error":"payment_required"}`:               "payment_required",
+		`{"error":{"message":"upstream failed"}}`:    "upstream failed",
+		`{"error":{"type":"invalid_request_error"}}`: "invalid_request_error",
+		`{"message":"plain message"}`:                "plain message",
+		`{"detail":"detail text"}`:                   "detail text",
+		`not json at all`:                            "not json at all",
+	}
+	for body, want := range cases {
+		if got := messageFromBody([]byte(body)); got != want {
+			t.Fatalf("messageFromBody(%s) = %q, want %q", body, got, want)
+		}
+	}
+	if got := messageFromBody(nil); got != "" {
+		t.Fatalf("empty body message = %q", got)
 	}
 }
