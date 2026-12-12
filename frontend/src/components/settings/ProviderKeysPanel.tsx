@@ -273,6 +273,7 @@ function ModelAliasEditor({
 export function ProviderKeysPanel() {
   const [keys, setKeys] = useState<ExternalKey[]>([]);
   const [envKeyed, setEnvKeyed] = useState<Provider[]>([]);
+  const [deploymentHosts, setDeploymentHosts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [pickedProvider, setPickedProvider] = useState<Provider | null>(null);
   const [keyValue, setKeyValue] = useState("");
@@ -322,11 +323,18 @@ export function ProviderKeysPanel() {
           (PROVIDERS as readonly string[]).includes(p),
         );
         setEnvKeyed(set);
+        const hosts: Record<string, string> = {};
+        for (const d of cfg.deployment_providers ?? []) {
+          if (d.base_url_host != null && d.base_url_host !== "")
+            hosts[d.provider] = d.base_url_host;
+        }
+        setDeploymentHosts(hosts);
       })
       .catch(() => {
         // Non-fatal: the panel still works, env-keyed providers just won't
         // be flagged as read-only.
         setEnvKeyed([]);
+        setDeploymentHosts({});
       });
   }, []);
 
@@ -761,6 +769,7 @@ export function ProviderKeysPanel() {
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-medium text-foreground">
                         {PROVIDER_LABEL[p]}
+                        {deploymentHosts[p] != null && ` · ${deploymentHosts[p]}`}
                       </span>
                       <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                         env

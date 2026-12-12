@@ -38,6 +38,15 @@ func TestAdminConfigFromEnvParsing(t *testing.T) {
 	assert.True(t, cfg.HasDeploymentProviderKey(providers.ProviderAnthropic))
 }
 
+func TestDeploymentProviderBaseURLFromEnvReadsGatewayEndpoints(t *testing.T) {
+	t.Setenv("OPENAI_GATEWAY_BASE_URL", "https://gateway.example.com/v1")
+	t.Setenv("ANTHROPIC_GATEWAY_BASE_URL", "")
+
+	assert.Equal(t, "https://gateway.example.com/v1", deploymentProviderBaseURLFromEnv(providers.ProviderOpenAIGateway))
+	assert.Empty(t, deploymentProviderBaseURLFromEnv(providers.ProviderAnthropicGateway))
+	assert.Empty(t, deploymentProviderBaseURLFromEnv(providers.ProviderOpenAI), "a vendor provider has no deployment gateway endpoint")
+}
+
 func TestInternalServiceTokenFromEnvTrims(t *testing.T) {
 	t.Setenv("ROUTER_INTERNAL_SERVICE_TOKEN", "  synthetic-token \n")
 	assert.Equal(t, "synthetic-token", internalServiceTokenFromEnv())

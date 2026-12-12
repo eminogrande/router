@@ -34,15 +34,29 @@ func internalServiceTokenFromEnv() string {
 
 func adminConfigFromEnv() admin.Config {
 	return admin.Config{
-		CookieInsecure:           os.Getenv("ROUTER_COOKIE_INSECURE") == "true",
-		StickyDecisionTTL:        config.GetOr("ROUTER_STICKY_DECISION_TTL_MS", "0"),
-		OtelEnabled:              config.GetOr("OTEL_EXPORTER_OTLP_ENDPOINT", "") != "",
-		HasDeploymentProviderKey: deploymentProviderKeyFromEnv,
+		CookieInsecure:            os.Getenv("ROUTER_COOKIE_INSECURE") == "true",
+		StickyDecisionTTL:         config.GetOr("ROUTER_STICKY_DECISION_TTL_MS", "0"),
+		OtelEnabled:               config.GetOr("OTEL_EXPORTER_OTLP_ENDPOINT", "") != "",
+		HasDeploymentProviderKey:  deploymentProviderKeyFromEnv,
+		DeploymentProviderBaseURL: deploymentProviderBaseURLFromEnv,
 	}
 }
 
 func deploymentProviderKeyFromEnv(provider string) bool {
 	return config.GetOr(providers.APIKeyEnvVar(provider), "") != ""
+}
+
+var gatewayBaseURLEnvVars = map[string]string{
+	providers.ProviderAnthropicGateway: "ANTHROPIC_GATEWAY_BASE_URL",
+	providers.ProviderOpenAIGateway:    "OPENAI_GATEWAY_BASE_URL",
+}
+
+func deploymentProviderBaseURLFromEnv(provider string) string {
+	envVar, ok := gatewayBaseURLEnvVars[provider]
+	if !ok {
+		return ""
+	}
+	return config.GetOr(envVar, "")
 }
 
 func middlewareConfigFromEnv() middleware.Config {

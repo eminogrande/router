@@ -89,6 +89,21 @@ func TestNewModelListingListsFallbackOnlyProviders(t *testing.T) {
 	assert.Contains(t, row.Providers, providers.ProviderConcentrate)
 }
 
+func TestModelsForGatewayListsEveryModelTheGatewayCanServe(t *testing.T) {
+	t.Parallel()
+	models := ModelsForGateway(providers.ProviderOpenAIGateway)
+	for _, id := range []string{
+		"deepseek/deepseek-v4.1-flash",
+		"moonshotai/kimi-k3.1",
+		"qwen/qwen4-max",
+		"z-ai/glm-5.4",
+	} {
+		assert.Contains(t, models, id)
+	}
+	assert.IsIncreasing(t, models, "the dashboard renders the list in this order")
+	assert.Empty(t, ModelsForGateway("not-a-provider"))
+}
+
 func TestNewModelListingKeepsTheListedProviderForUnknownModels(t *testing.T) {
 	t.Parallel()
 	row := NewModelListing("not-a-catalog-model", providers.ProviderAnthropic)

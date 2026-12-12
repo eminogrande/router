@@ -1,16 +1,18 @@
 "use client";
 
-import { api } from "@/lib/api";
+import { api, type DeploymentProvider } from "@/lib/api";
 import { Button } from "@/shared/components/molecules/Button";
 import { Card } from "@/shared/components/molecules/Card";
 import { Appearance, Intent } from "@/shared/components/types";
 
 import { useEffect, useState } from "react";
 
+import { deploymentProviderLabel } from "./deploymentProviders";
 import { EmptyHint, ErrorBanner } from "./shared";
 
 export function ProviderSelectionPanel() {
   const [available, setAvailable] = useState<string[] | null>(null);
+  const [deployment, setDeployment] = useState<DeploymentProvider[]>([]);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [savedExcluded, setSavedExcluded] = useState<Set<string>>(new Set());
   const [envOverrideActive, setEnvOverrideActive] = useState(false);
@@ -30,6 +32,14 @@ export function ProviderSelectionPanel() {
       .catch((err: unknown) =>
         setError(err instanceof Error ? err.message : "Failed to load providers."),
       );
+  }, []);
+
+  useEffect(() => {
+    // Non-fatal: the excludable providers still render without the gateways.
+    api.config
+      .get()
+      .then(cfg => setDeployment(cfg.deployment_providers ?? []))
+      .catch(() => setDeployment([]));
   }, []);
 
   const dirty =
@@ -83,7 +93,7 @@ export function ProviderSelectionPanel() {
       )}
       <Card className="p-0">
         <Card.Content>
-          {available.length === 0 ? (
+          {available.length === 0 && deployment.length === 0 ? (
             <EmptyHint>
               No deployed providers. Check the routing policy and provider keys.
             </EmptyHint>
@@ -110,6 +120,28 @@ export function ProviderSelectionPanel() {
                   </li>
                 );
               })}
+              {/* Routing never subtracts a gateway, so deployment gateways are
+                  listed read-only, named by their upstream host. */}
+              {deployment.map(d => (
+                <li key={`deployment-${d.provider}`} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id={`deployment-provider-${d.provider}`}
+                    checked
+                    disabled
+                    className="size-3.5"
+                  />
+                  <label
+                    htmlFor={`deployment-provider-${d.provider}`}
+                    className="font-mono text-xs text-foreground"
+                  >
+                    {deploymentProviderLabel(d.provider, d.base_url_host)}
+                  </label>
+                  <span className="text-2xs text-muted-foreground">
+                    Deployment provider · not excludable
+                  </span>
+                </li>
+              ))}
             </ul>
           )}
         </Card.Content>

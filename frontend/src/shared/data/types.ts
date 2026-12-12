@@ -127,11 +127,22 @@ export interface ExternalKey {
   created_at: string;
 }
 
+/**
+ * A gateway the deployment itself funds. Named by its upstream host only — the
+ * credential and the endpoint path never leave the router.
+ */
+export interface DeploymentProvider {
+  provider: string;
+  base_url_host?: string;
+  models: string[];
+}
+
 export interface RouterConfig {
   sticky_decision_ttl_ms: string;
   otel_enabled: boolean;
   dev_mode: boolean;
   env_provider_keys: string[];
+  deployment_providers?: DeploymentProvider[];
 }
 
 // Whether this installation has ever served a routed request. Set once and

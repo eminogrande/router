@@ -34,6 +34,20 @@ func NewModelListing(model, provider string) ModelListing {
 	}
 }
 
+func ModelsForGateway(provider string) []string {
+	out := make([]string, 0)
+	for _, m := range Models {
+		for _, binding := range RoutableBindings(m) {
+			if binding.Provider == provider {
+				out = append(out, m.ID)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func ServingProviders(model, provider string) []string {
 	out := []string{provider}
 	m, _ := ByID(model)

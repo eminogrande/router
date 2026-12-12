@@ -1,16 +1,18 @@
 "use client";
 
-import { api, type DeployedModel } from "@/lib/api";
+import { api, type DeployedModel, type DeploymentProvider } from "@/lib/api";
 import { Button } from "@/shared/components/molecules/Button";
 import { Card } from "@/shared/components/molecules/Card";
 import { Appearance, Intent } from "@/shared/components/types";
 
 import { useEffect, useState } from "react";
 
+import { deploymentProviderLabel } from "./deploymentProviders";
 import { EmptyHint, ErrorBanner } from "./shared";
 
 export function ModelSelectionPanel() {
   const [available, setAvailable] = useState<DeployedModel[] | null>(null);
+  const [deployment, setDeployment] = useState<DeploymentProvider[]>([]);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [savedExcluded, setSavedExcluded] = useState<Set<string>>(new Set());
   const [envOverrideActive, setEnvOverrideActive] = useState(false);
@@ -30,6 +32,14 @@ export function ModelSelectionPanel() {
       .catch((err: unknown) =>
         setError(err instanceof Error ? err.message : "Failed to load models."),
       );
+  }, []);
+
+  useEffect(() => {
+    // Non-fatal: the catalog groups still render without the deployment gateways.
+    api.config
+      .get()
+      .then(cfg => setDeployment(cfg.deployment_providers ?? []))
+      .catch(() => setDeployment([]));
   }, []);
 
   const dirty =
@@ -72,11 +82,19 @@ export function ModelSelectionPanel() {
     );
   }
 
-  const grouped = new Map<string, DeployedModel[]>();
+  const grouped = new Map<string, { label: string; models: string[] }>();
   for (const m of available) {
-    const arr = grouped.get(m.provider) ?? [];
-    arr.push(m);
-    grouped.set(m.provider, arr);
+    const group = grouped.get(m.provider) ?? { label: m.provider, models: [] };
+    group.models.push(m.model);
+    grouped.set(m.provider, group);
+  }
+  // A deployment-funded gateway is never the primary provider of a catalog
+  // row, so its models get their own group named after the upstream host.
+  for (const d of deployment) {
+    grouped.set(d.provider, {
+      label: deploymentProviderLabel(d.provider, d.base_url_host),
+      models: d.models,
+    });
   }
 
   return (
@@ -90,33 +108,33 @@ export function ModelSelectionPanel() {
       )}
       <Card className="p-0">
         <Card.Content>
-          {available.length === 0 ? (
+          {grouped.size === 0 ? (
             <EmptyHint>No deployed models. Check the routing policy and provider keys.</EmptyHint>
           ) : (
             <div className="divide-y divide-border">
-              {Array.from(grouped.entries()).map(([provider, models]) => (
+              {Array.from(grouped.entries()).map(([provider, group]) => (
                 <div key={provider} className="px-5 py-3">
                   <p className="mb-2 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-                    {provider}
+                    {group.label}
                   </p>
                   <ul className="space-y-1">
-                    {models.map(m => {
-                      const isExcluded = excluded.has(m.model);
+                    {group.models.map(model => {
+                      const isExcluded = excluded.has(model);
                       return (
-                        <li key={m.model} className="flex items-center gap-2">
+                        <li key={model} className="flex items-center gap-2">
                           <input
                             type="checkbox"
-                            id={`model-${m.model}`}
+                            id={`model-${provider}-${model}`}
                             checked={!isExcluded}
-                            onChange={() => toggle(m.model)}
+                            onChange={() => toggle(model)}
                             disabled={envOverrideActive}
                             className="size-3.5"
                           />
                           <label
-                            htmlFor={`model-${m.model}`}
+                            htmlFor={`model-${provider}-${model}`}
                             className="cursor-pointer font-mono text-xs text-foreground"
                           >
-                            {m.model}
+                            {model}
                           </label>
                         </li>
                       );
