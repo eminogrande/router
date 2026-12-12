@@ -27,6 +27,7 @@ import (
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/credentials/usage"
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/errorjournal"
 	"weave-os/router/internal/entra"
 	"weave-os/router/internal/escalationmodal"
 	"weave-os/router/internal/flags"
@@ -922,6 +923,7 @@ func main() {
 	ingressFormats.CCOrchToolsCrossVendor, ingressFormats.CCTaskToolsCrossVendor = ccOrchToolsCrossVendor, ccTaskToolsCrossVendor
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
 	seatUsage := postgres.NewSeatUsageRepo(pool)
+	errorJournal := newErrorJournalStore(pool, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)
 	if subscriptionRuntime != nil {
 		subscriptionRuntime.WithCandidateSignal(func(accountID string, _ subscriptions.Provider, now time.Time) subscriptions.CandidateSignal {
@@ -933,6 +935,7 @@ func main() {
 		})
 	}
 	proxySvc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(providerMap), telemetryEmitter, pinStore, hardPinExplore, hardPinProvider, hardPinModel, repo.Telemetry), hmm.ServingPorts()), proxy.Deps{
+		ErrorJournal: errorJournal,
 		Telemetry: proxy.TelemetryDeps{Clock: time.Now, SessionTurnClock: sessionTurnClock, ContentCapture: captureMode, ContentCaptureMaxBytes: captureMaxBytes, Billing: billingSvc, Flags: &proxy.TelemetryFlags{
 			TurnSignalCapture: turnSignalCaptureEnabled, NativeAnthropicResponseSignals: nativeAnthropicResponseSignals, NativeOpenAIResponseSignals: nativeOpenAIResponseSignals}},
 		Conversation: conversation.Config{Summarizer: summarizer, RouterFeedbackStore: repo.Telemetry,
@@ -1006,6 +1009,7 @@ func main() {
 		apm.Middleware(),
 		observability.Middleware(),
 		observability.AccessLog(),
+		errorjournal.Middleware(errorJournal),
 	)
 	if strings.EqualFold(config.GetOr("ROUTER_PAYMENT_EDGE_ENABLED", "false"), "true") {
 		payTo := strings.TrimSpace(config.GetOr("ROUTER_X402_PAY_TO", ""))

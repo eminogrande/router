@@ -1,0 +1,106 @@
+package errorjournal
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSignatureIsStableAcrossVolatileMessageParts(t *testing.T) {
+	base := Event{
+		ErrorClass:     ClassUpstream5xx,
+		Provider:       "openrouter",
+		UpstreamStatus: 502,
+		Message:        "upstream failed for request 3f1c2b4a-9c1d-4f2e-8a7b-6d5c4b3a2f10 after 12 retries",
+	}
+	other := base
+	other.Message = "upstream failed for request 9a8b7c6d-5e4f-3a2b-1c0d-9e8f7a6b5c4d after 44 retries"
+	other.RequestID = "different-request"
+	other.Timestamp = base.Timestamp.Add(time.Hour)
+
+	if Signature(base) != Signature(other) {
+		t.Fatalf("signature must ignore volatile identifiers: %q vs %q", Signature(base), Signature(other))
+	}
+	if Signature(base) != Signature(base) {
+		t.Fatal("signature must be deterministic")
+	}
+	if !strings.HasPrefix(Signature(base), "err-") {
+		t.Fatalf("signature must be prefixed: %q", Signature(base))
+	}
+}
+
+func TestSignatureSeparatesClassProviderStatusAndMessage(t *testing.T) {
+	base := Event{ErrorClass: ClassUpstream5xx, Provider: "openrouter", UpstreamStatus: 502, Message: "upstream call failed"}
+
+	variants := map[string]Event{
+		"class":    {ErrorClass: ClassRateLimited, Provider: "openrouter", UpstreamStatus: 502, Message: "upstream call failed"},
+		"provider": {ErrorClass: ClassUpstream5xx, Provider: "minimax", UpstreamStatus: 502, Message: "upstream call failed"},
+		"status":   {ErrorClass: ClassUpstream5xx, Provider: "openrouter", UpstreamStatus: 429, Message: "upstream call failed"},
+		"message":  {ErrorClass: ClassUpstream5xx, Provider: "openrouter", UpstreamStatus: 502, Message: "no eligible provider"},
+	}
+	seen := map[string]string{Signature(base): "base"}
+	for name, variant := range variants {
+		signature := Signature(variant)
+		if previous, clash := seen[signature]; clash {
+			t.Fatalf("%s variant collides with %s", name, previous)
+		}
+		seen[signature] = name
+	}
+}
+
+func TestRedactRemovesSecretsAndTruncates(t *testing.T) {
+	message := Redact("auth failed for sk-live-abcdef1234567890 with Bearer abcdefghijklmnop and user@example.com")
+	for _, forbidden := range []string{"sk-live-abcdef1234567890", "abcdefghijklmnop", "user@example.com"} {
+		if strings.Contains(message, forbidden) {
+			t.Fatalf("redacted message still contains %q: %q", forbidden, message)
+		}
+	}
+	long := Redact(strings.Repeat("x", 500))
+	if len([]rune(long)) > maxMessageRunes {
+		t.Fatalf("redacted message must be truncated, got %d runes", len([]rune(long)))
+	}
+}
+
+func TestRedactDropsJSONPayloads(t *testing.T) {
+	message := Redact(`upstream rejected {"messages":[{"role":"user","content":"my private prompt"}]}`)
+	if strings.Contains(message, "private prompt") {
+		t.Fatalf("json payload must not survive redaction: %q", message)
+	}
+}
+
+func TestOriginTagsOurComponentsUpstreamAndExternal(t *testing.T) {
+	cases := []struct {
+		name  string
+		event Event
+		want  string
+	}{
+		{"paymentedge", Event{Provider: "paymentedge", ErrorClass: ClassPaymentRequired, Message: "x402 facilitator rejected payment"}, OriginOurs},
+		{"scorer", Event{Provider: "nuri-scorer", ErrorClass: ClassTimeout, Message: "nuri-scorer timed out"}, OriginOurs},
+		{"catalog", Event{ErrorClass: ClassRoutingRefused, Message: "nuri-models capability table has no eligible model"}, OriginOurs},
+		{"router fault", Event{ErrorClass: ClassStreamCut, Provider: "openrouter", FailureOwner: "router", Message: "stream terminal missing"}, OriginUpstream},
+		{"translation", Event{ErrorClass: ClassCapabilityMismatch, Provider: "anthropic", Message: "routed model cannot serve this request's shape"}, OriginUpstream},
+		{"provider fault", Event{ErrorClass: ClassRateLimited, Provider: "openrouter", UpstreamStatus: 429, Message: "rate limited"}, OriginExternal},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := Origin(testCase.event); got != testCase.want {
+				t.Fatalf("origin = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestClassFromStatusAndRefineClass(t *testing.T) {
+	if got := ClassFromStatus(429, "slow down"); got != ClassRateLimited {
+		t.Fatalf("429 class = %q", got)
+	}
+	if got := ClassFromStatus(502, "Upstream returned no assistant output."); got != ClassEmptyAnswer {
+		t.Fatalf("empty answer class = %q", got)
+	}
+	if got := RefineClass(ClassUpstream5xx, "Upstream returned no assistant output."); got != ClassEmptyAnswer {
+		t.Fatalf("refined class = %q", got)
+	}
+	if got := RefineClass(ClassInvalidRequest, "The routed model cannot serve this request's shape"); got != ClassCapabilityMismatch {
+		t.Fatalf("capability class = %q", got)
+	}
+}

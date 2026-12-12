@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/conversation"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/errorjournal"
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/observability"
@@ -70,6 +71,8 @@ type Service struct {
 
 	billing *billing.Service
 	clock   auth.Clock
+
+	errorJournal errorjournal.Writer
 }
 
 type registeredStrategy struct {
@@ -1078,6 +1081,7 @@ func (s *Service) fireTelemetry(ctx context.Context, p turnrecord.InsertTelemetr
 	if p.UpstreamStatusCode != http.StatusOK || !conversationContextTurn(turntype.TurnType(p.TurnType)) {
 		p.ContextSnapshot = nil
 	}
+	s.recordErrorJournal(ctx, p)
 	if s.turnTelemetry.repo == nil {
 		return
 	}

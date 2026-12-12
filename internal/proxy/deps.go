@@ -9,6 +9,7 @@ import (
 	"weave-os/router/internal/conversation"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/errorjournal"
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/router/candidates"
@@ -32,6 +33,7 @@ type Deps struct {
 	DeploymentKeyedProviders map[string]struct{}
 	Credentials              *credentials.Brokerage
 	Dispatch                 *dispatch.Config
+	ErrorJournal             errorjournal.Writer
 }
 
 type TelemetryDeps struct {
@@ -80,6 +82,7 @@ type RoutingEscalation struct {
 
 func WithDeps(s *Service, deps Deps) *Service {
 	s.clock = deps.Telemetry.Clock
+	s.errorJournal = deps.ErrorJournal
 	s.turnTelemetry.turnClock = deps.Telemetry.SessionTurnClock
 	s.captureMode = deps.Telemetry.ContentCapture
 	if deps.Telemetry.ContentCaptureMaxBytes > 0 {
