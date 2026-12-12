@@ -128,6 +128,28 @@ collector writes nothing.
 
 Each run appends per-source counts to `reports/labels-YYYY-MM-DD.md`.
 
+## Operator session corpus
+
+`harvest_sessions.py` runs on the operator's machine, not the server. It opens
+the local AI coding session stores read-only, scrubs secrets and writes one
+scrubbed row per session to `/tmp/nuri-sessions/corpus.jsonl` plus an
+inventory. Nothing is uploaded by the script; the operator copies the parts to
+`/opt/nuri-router/training/pi-sessions/` on the server.
+
+`pi_corpus.py` runs nightly from `deploy/nuri/auto-improve.sh`. It turns every
+uploaded session into one training row whose outcome comes from the proxy in
+`session_labels.py`, embeds the prompt once through a one-shot embedder
+container and appends the row to `training/pi-rows.jsonl`. A `row_id` already
+present is never embedded or written again, so the file only grows and a later
+retrain runs XGBoost only. `--budget-seconds` bounds a cold start.
+
+`session_labels.py` labels operator-owned sessions conservatively: any tool-error
+loop, correction, complaint, abandonment, upstream error, refusal or
+post-failure model switch makes a session bad. The `router_session` source
+joins the operator's turns to a content-capture directory (`--capture-dir`);
+without one it reads only the Pi files under `--pi-root`. A weekly sample is
+scored by three open-model judges and the median is stored on the row.
+
 The loop's training inputs live under `/opt/nuri-router/training`:
 `corpus.jsonl` (base corpus, empty until the original LLMRouterBench extract is
 restored), `holdout.jsonl` (the frozen 300-prompt holdout with serving-shape
