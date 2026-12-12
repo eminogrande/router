@@ -12,7 +12,7 @@ export const ROUTER_METRIC_SOURCE_MARK = (
   <div className="flex shrink-0 items-center">
     <div className="isolate flex shrink-0 items-center">
       <div className="relative -mr-1.5 flex items-center justify-center last-of-type:mr-0">
-        <Tooltip content="Weave Router" className="rounded-full">
+        <Tooltip content="402 Router" className="rounded-full">
           <Icon.Badge>
             <ExternalIcon type={ExternalIconType.WeaveRouter} className="size-4" />
           </Icon.Badge>

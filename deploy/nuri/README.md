@@ -40,7 +40,7 @@ Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres 
 
 ### Subscriptions: dashboard or environment
 
-This bundle uses environment-based provider credentials and sets `ROUTER_UI_ENABLED=false`. Weave's built-in `/ui/` BYOK and subscription dashboard is the alternative management surface for supported providers; enable it only deliberately and keep it behind TLS and normal Weave authentication. Do not expose the loopback port publicly to make the dashboard reachable.
+This bundle uses environment-based provider credentials and sets `ROUTER_UI_ENABLED=false`. The built-in `/ui/` BYOK and subscription dashboard is the alternative management surface for supported providers; enable it only deliberately and keep it behind TLS and normal router authentication. Do not expose the loopback port publicly to make the dashboard reachable.
 
 The intended spending order is MiniMax M Plan and Kimi Code included capacity first, then OpenRouter overflow. Two roughly $50 fixed plans plus roughly $50 overflow give our example **~$150/month**, compared with roughly **$350–430/month PAYG** for the same comparison workload. These are approximate budgeting figures, not a savings guarantee; included quotas, fair-use rules, overage settings and current provider prices remain authoritative. `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` configure the compatible Kimi/DeepSeek gateway used by the checked-in pool.
 
@@ -85,7 +85,7 @@ go run ./cmd/nuri-token revoke key_0123456789ab
 ```sh
 # Placeholder only: replace with the value printed once by `nuri-token add`.
 export NURI_API_KEY='nuri_sk_replace_with_your_token'
-curl https://router.example.com/v1/chat/completions \
+curl https://auto.paymentrequired.com/v1/chat/completions \
   -H "Authorization: Bearer $NURI_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
@@ -103,7 +103,7 @@ For a reusable binary, run `go build -o /usr/local/bin/nuri-token ./cmd/nuri-tok
    ```sh
    export WEAVE_ROUTER_KEY=nuri_sk_replace_me
    python3 bench/nuri/eval_model.py --model provider/model \
-     --url https://router.example.com/v1/chat/completions \
+     --url https://auto.paymentrequired.com/v1/chat/completions \
      --update-config config/nuri-models.yaml
    ```
 
@@ -115,7 +115,7 @@ An unauthenticated inference request returns HTTP 402 and a base64 `PAYMENT-REQU
 
 ```sh
 # X402_PAYMENT_SIGNATURE is produced by the wallet from PAYMENT-REQUIRED.
-curl -i https://router.example.com/v1/chat/completions \
+curl -i https://auto.paymentrequired.com/v1/chat/completions \
   -H "PAYMENT-SIGNATURE: $X402_PAYMENT_SIGNATURE" \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'

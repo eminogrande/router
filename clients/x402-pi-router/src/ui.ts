@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AUTO_MODEL_ID, DISPLAY_NAME } from "./config.js";
 

@@ -1,5 +1,5 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
-/** Shared X402 Router configuration. Secret values are never logged. */
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
+/** Shared 402 Router configuration. Secret values are never logged. */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -7,7 +7,7 @@ import * as path from "node:path";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
 export const PROVIDER_NAME = "x402-router";
-export const DISPLAY_NAME = "X402 Router";
+export const DISPLAY_NAME = "402 Router";
 export const DEFAULT_ROUTER_BASE_URL = "https://auto.paymentrequired.com";
 export const AUTO_MODEL_ID = "auto";
 

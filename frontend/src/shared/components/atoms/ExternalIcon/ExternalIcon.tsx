@@ -1,7 +1,6 @@
 "use client";
 
 import { cn } from "../../../tools/cn";
-import { ROUTER_MARK_DARK_SRC, ROUTER_MARK_LIGHT_SRC } from "./routerMarkImages";
 
 export enum ExternalIconType {
   ClaudeCode = "claude-code",
@@ -12,7 +11,7 @@ export enum ExternalIconType {
 export const EXTERNAL_ICON_NAME: Readonly<Record<ExternalIconType, string>> = {
   [ExternalIconType.ClaudeCode]: "Claude Code",
   [ExternalIconType.Codex]: "Codex",
-  [ExternalIconType.WeaveRouter]: "Weave Router",
+  [ExternalIconType.WeaveRouter]: "402 Router",
 };
 
 export interface ExternalIconProps {
@@ -53,20 +52,16 @@ export function ExternalIcon({ alt, className, type }: ExternalIconProps) {
         </svg>
       );
     case ExternalIconType.WeaveRouter:
+      // Text-only mark: this fork ships no third-party logo image.
       return (
-        <span className="relative inline-flex shrink-0">
-          {/* oxlint-disable-next-line nextjs/no-img-element -- inline data URI, nothing to optimize. */}
-          <img
-            src={ROUTER_MARK_LIGHT_SRC}
-            alt={label}
-            className={cn(iconClassName, "dark:hidden")}
-          />
-          {/* oxlint-disable-next-line nextjs/no-img-element -- inline data URI, nothing to optimize. */}
-          <img
-            src={ROUTER_MARK_DARK_SRC}
-            alt={label}
-            className={cn(iconClassName, "hidden dark:block")}
-          />
+        <span
+          className={cn(
+            iconClassName,
+            "inline-flex items-center justify-center text-[9px] font-semibold leading-none tracking-tight",
+          )}
+          {...accessibilityProps}
+        >
+          402
         </span>
       );
   }

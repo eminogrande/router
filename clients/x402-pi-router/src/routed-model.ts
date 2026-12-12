@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /** Authoritative route attribution from X-Router-* response headers. */
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
@@ -93,7 +93,7 @@ export function registerRoutedModel(pi: ExtensionAPI): void {
 		route = next;
 		refresh(ctx);
 		if (next.model !== lastNotifiedModel) {
-			ctx.ui.notify(`X402 Router routed to ${next.model}`, "info");
+			ctx.ui.notify(`402 Router routed to ${next.model}`, "info");
 			lastNotifiedModel = next.model;
 		}
 	});

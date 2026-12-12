@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /**
  * Router-served context-window parsing shared by the model registry and
  * compaction guard. The response header is the source of truth for the model

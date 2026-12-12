@@ -419,7 +419,7 @@ export function RouterCumulativeSavingsChart({ className, granularity, range }: 
       {isComparisonUnpriced(current) ? (
         <UnpricedComparisonState comparisonModel={comparisonModel} />
       ) : isEmpty(rows) ? (
-        <RouterConnectEmptyState message="Route requests through Weave Router to track cumulative savings." />
+        <RouterConnectEmptyState message="Route requests through 402 Router to track cumulative savings." />
       ) : (
         <TimeChart
           onClickDataPoint={onClickDataPoint}
@@ -512,7 +512,7 @@ export function RouterSavingsRateChart({ className, granularity, range }: SpendC
       {isComparisonUnpriced(current) ? (
         <UnpricedComparisonState comparisonModel={comparisonModel} />
       ) : isEmpty(rows) ? (
-        <RouterConnectEmptyState message="Route requests through Weave Router to track your savings rate." />
+        <RouterConnectEmptyState message="Route requests through 402 Router to track your savings rate." />
       ) : (
         <TimeChart
           onClickDataPoint={onClickDataPoint}
@@ -708,7 +708,7 @@ export function RouterCostPerRequestChart({ className, granularity, range }: Spe
       }
     >
       {isEmpty(chartRows) ? (
-        <RouterConnectEmptyState message="Route requests through Weave Router to track cost per request." />
+        <RouterConnectEmptyState message="Route requests through 402 Router to track cost per request." />
       ) : (
         <TimeChart
           onClickDataPoint={onClickDataPoint}
@@ -800,7 +800,7 @@ export function RouterSpendByMakerChart({
       >
         {totals =>
           totals.length === 0 ? (
-            <RouterConnectEmptyState message="Route requests through Weave Router to see catalog cost by model maker." />
+            <RouterConnectEmptyState message="Route requests through 402 Router to see catalog cost by model maker." />
           ) : (
             <Listogram>
               <ul className="flex flex-col gap-1">

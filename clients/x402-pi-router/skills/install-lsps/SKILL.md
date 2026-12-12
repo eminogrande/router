@@ -1,4 +1,4 @@
-<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router. -->
+<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router. -->
 ---
 name: install-lsps
 description: Install language servers (gopls, typescript-language-server, pyright, rust-analyzer) and their prerequisite toolchains (Go, Node/npm, rustup) so the lsp tool works. Use when the user asks to enable or install LSP / language-server support, when lsp_enable reports a missing toolchain, or when the lsp tool reports no language server is installed.
@@ -72,4 +72,4 @@ it and follow its printed PATH instructions afterwards.
 - `go install` drops gopls in `~/go/bin` and rustup drops rust-analyzer in
   `~/.cargo/bin`. The lsp tool finds both without PATH changes; other tools
   may still want a PATH entry.
-- X402 Router never installs language servers or toolchains silently.
+- 402 Router never installs language servers or toolchains silently.

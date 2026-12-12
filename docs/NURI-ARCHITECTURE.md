@@ -431,7 +431,7 @@ To calibrate one newly added model and atomically write its measured skills:
 ```sh
 export WEAVE_ROUTER_KEY='nuri_sk_replace_with_your_token'
 python3 bench/nuri/eval_model.py --model provider/model \
-  --url https://router.example.com/v1/chat/completions \
+  --url https://auto.paymentrequired.com/v1/chat/completions \
   --update-config config/nuri-models.yaml \
   --output bench/nuri/out/new-model.json
 ```
@@ -463,9 +463,9 @@ The default five-model pool combines fixed-plan capacity and metered overflow:
 | Kimi Code / compatible gateway | Kimi K3.1 Pro; configured DeepSeek lane | `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` |
 | OpenRouter overflow | Inkling 2 Small, Ergo 1.0 and optional models | `OPENROUTER_API_KEY` |
 
-The `/ui/` dashboard is Weave's BYOK and subscription management surface for supported providers. Environment-based
+The `/ui/` dashboard is the inherited BYOK and subscription management surface for supported providers. Environment-based
 provider keys are the direct path in the supplied production Compose deployment, which sets `ROUTER_UI_ENABLED=false`.
-Enabling the UI is a separate exposure decision; keep the service behind TLS and Weave's normal authentication.
+Enabling the UI is a separate exposure decision; keep the service behind TLS and the router's normal authentication.
 
 Our example workload budget is two approximately $50 fixed subscriptions plus approximately $50 of OpenRouter
 overflow: **~$150/month versus ~$350–430/month PAYG**. These are measured-workload budgeting assumptions, not universal

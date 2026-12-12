@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /**
  * `dispatch` — parallel, context-isolated subagents.
  *
@@ -301,7 +301,7 @@ export function registerDispatch(pi: ExtensionAPI, selfPath: string, lspBroker?:
 		label: "Dispatch",
 		description: [
 			"Run tasks as parallel, context-isolated subagents (separate pi processes).",
-			"Each subagent has its own context window and routes through X402 Router;",
+			"Each subagent has its own context window and routes through 402 Router;",
 			"only its final answer returns here, so intermediate work never bloats this context.",
 			"Subagents are read-only by default (read, grep, find, ls); pass per-task `tools` to widen.",
 			"Use for fan-out investigation/search across independent questions.",
@@ -314,7 +314,7 @@ export function registerDispatch(pi: ExtensionAPI, selfPath: string, lspBroker?:
 			if (!key) {
 				return {
 					content: [
-						{ type: "text", text: "X402 Router dispatch unavailable: no key (set X402_ROUTER_KEY or use ~/.pi/agent/.auto_router_key)." },
+						{ type: "text", text: "402 Router dispatch unavailable: no key (set X402_ROUTER_KEY or use ~/.pi/agent/.auto_router_key)." },
 					],
 					details: { results: [] as ChildResult[] },
 					isError: true,

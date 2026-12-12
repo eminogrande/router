@@ -1,5 +1,5 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
-/** Provider registration and bearer authentication for X402 Router. */
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
+/** Provider registration and bearer authentication for 402 Router. */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -29,7 +29,7 @@ export function registerX402(pi: ExtensionAPI, contextWindowOverride?: ContextWi
 	const key = resolveRouterKey();
 	if (!key) {
 		if (isSubagent()) {
-			throw new Error("X402 Router: no key found (set X402_ROUTER_KEY or use ~/.pi/agent/.auto_router_key).");
+			throw new Error("402 Router: no key found (set X402_ROUTER_KEY or use ~/.pi/agent/.auto_router_key).");
 		}
 		return false;
 	}

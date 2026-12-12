@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router tests; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router tests; modified for 402 Router.
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

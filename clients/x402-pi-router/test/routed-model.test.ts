@@ -74,10 +74,10 @@ function withRouterKey<T>(callback: () => T): T {
 }
 
 test("formats persistent X402 route status with provider and decision", () => {
-	assert.equal(formatRouterStatus(), "X402 Router · auto");
+	assert.equal(formatRouterStatus(), "402 Router · auto");
 	assert.equal(
 		formatRouterStatus({ model: "minimax/minimax-m4", provider: "minimax", decision: "auto" }),
-		"X402 Router · minimax/minimax-m4 · minimax · auto",
+		"402 Router · minimax/minimax-m4 · minimax · auto",
 	);
 });
 
@@ -86,7 +86,7 @@ test("reads all route headers, updates status, and persists branch attribution",
 		const extension = harness();
 		const ctx = context();
 		extension.emit("session_start", {}, ctx);
-		assert.equal(ctx.statuses.at(-1), "X402 Router · auto");
+		assert.equal(ctx.statuses.at(-1), "402 Router · auto");
 		extension.emit(
 			"after_provider_response",
 			{
@@ -100,8 +100,8 @@ test("reads all route headers, updates status, and persists branch attribution",
 			},
 			ctx,
 		);
-		assert.equal(ctx.statuses.at(-1), "X402 Router · qwen/qwen4-35b-a3b · openrouter · auto");
-		assert.deepEqual(ctx.notifications, ["X402 Router routed to qwen/qwen4-35b-a3b"]);
+		assert.equal(ctx.statuses.at(-1), "402 Router · qwen/qwen4-35b-a3b · openrouter · auto");
+		assert.deepEqual(ctx.notifications, ["402 Router routed to qwen/qwen4-35b-a3b"]);
 		assert.equal(extension.registrations[0]?.models?.find((model) => model.id === AUTO_MODEL_ID)?.contextWindow, 262_144);
 
 		extension.emit("turn_end", { message: { role: "assistant" } }, ctx);
@@ -114,7 +114,7 @@ test("reads all route headers, updates status, and persists branch attribution",
 
 		const restored = harness();
 		restored.emit("session_start", {}, ctx);
-		assert.equal(ctx.statuses.at(-1), "X402 Router · qwen/qwen4-35b-a3b · openrouter · auto");
+		assert.equal(ctx.statuses.at(-1), "402 Router · qwen/qwen4-35b-a3b · openrouter · auto");
 	});
 });
 
@@ -149,7 +149,7 @@ test("model changes reset stale attribution and the served context override", ()
 			ctx,
 		);
 		extension.emit("model_select", { model: { provider: PROVIDER_NAME, id: AUTO_MODEL_ID } }, ctx);
-		assert.equal(ctx.statuses.at(-1), "X402 Router · auto");
+		assert.equal(ctx.statuses.at(-1), "402 Router · auto");
 		assert.equal(extension.registrations[1]?.models?.find((model) => model.id === AUTO_MODEL_ID)?.contextWindow, 1_000_000);
 		extension.emit("session_shutdown", {}, ctx);
 		assert.equal(ctx.statuses.at(-1), undefined);

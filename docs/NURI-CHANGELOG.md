@@ -30,7 +30,7 @@ The v0.1.0 artifact was a 96-row synthetic bootstrap. It proved the serving path
 - Added a 2% near-tie rule so the cheapest candidate can win when estimated quality is effectively equal.
 - Added anti-collapse checks and the `eval_model.py` calibration runner. Failed requests count as zero quality in its skill results.
 - Trained and promoted scorer v0.2.0 on 27,203 real LLMRouterBench prompts.
-- Added the X402 Router Pi plugin.
+- Added the 402 Router Pi plugin.
 
 **Why**
 

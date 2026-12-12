@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /**
  * Compaction safeguards for Pi's routed provider.
  *

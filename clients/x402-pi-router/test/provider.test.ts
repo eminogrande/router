@@ -51,7 +51,7 @@ test("registers bearer auth and the X402 model catalog without logging keys", ()
 		assert.equal(registrations.length, 1);
 		const registration = registrations[0]!;
 		assert.equal(registration.name, PROVIDER_NAME);
-		assert.equal(registration.config.name, "X402 Router");
+		assert.equal(registration.config.name, "402 Router");
 		assert.equal(registration.config.baseUrl, "https://auto.paymentrequired.com");
 		assert.equal(registration.config.apiKey, "nuri_sk_provider_test");
 		assert.equal(registration.config.api, "anthropic-messages");
@@ -98,7 +98,7 @@ test("fails closed for a dispatched child without a key", () => {
 		process.env.X402_ROUTER_KEY_FILE = path.join(os.tmpdir(), "x402-definitely-missing-key");
 		process.env.X402_PI_SUBAGENT = "1";
 		const { pi } = harness();
-		assert.throws(() => registerX402(pi), /X402 Router: no key found/);
+		assert.throws(() => registerX402(pi), /402 Router: no key found/);
 	} finally {
 		restore();
 	}

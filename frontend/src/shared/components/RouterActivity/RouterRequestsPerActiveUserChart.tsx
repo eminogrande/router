@@ -153,7 +153,7 @@ export function RouterRequestsPerActiveUserChart({
       }
     >
       {LoadState.isLoaded(rows) && rows.value.length === 0 ? (
-        <RouterConnectEmptyState message="Route requests through Weave Router to track usage per person." />
+        <RouterConnectEmptyState message="Route requests through 402 Router to track usage per person." />
       ) : (
         <Chart
           config={{

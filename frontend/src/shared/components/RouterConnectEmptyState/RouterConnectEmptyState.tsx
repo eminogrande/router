@@ -34,7 +34,7 @@ export function RouterConnectEmptyState({ message }: RouterConnectEmptyStateProp
 
         {href != null && (
           <Button href={href} prefetch={false} appearance={Appearance.Tinted} size="sm">
-            Connect Weave Router
+            Connect 402 Router
           </Button>
         )}
       </Card>

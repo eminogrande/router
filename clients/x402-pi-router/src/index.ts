@@ -1,5 +1,5 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
-/** X402 Router: routed models, sticky sessions, subagents, LSP, and compaction. */
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
+/** 402 Router: routed models, sticky sessions, subagents, LSP, and compaction. */
 
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

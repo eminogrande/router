@@ -1,17 +1,19 @@
-# Nuri — Open-Model Auto Router
+# 402 Router — Open-Model Auto Router
 
-**Nuri** is the open-model routing fork of [Weave Router](https://github.com/weave-os/router), developed in
-[`eminogrande/router`](https://github.com/eminogrande/router) on the `paymentrequired` branch. It keeps Weave's Go
+**402 Router** (fork name Nuri) is the open-model routing fork of [weave-os/router](https://github.com/weave-os/router), developed in
+[`eminogrande/router`](https://github.com/eminogrande/router) on the `paymentrequired` branch. It keeps the upstream Go
 proxy, protocol translation, streaming, tools, BYOK dashboard and PostgreSQL core, and adds four things:
+
+402 Router is a fork of weave-os/router (Apache-2.0); Weave is a trademark of its owner and this project is not affiliated with or endorsed by Weave.
 
 | Pillar | What Nuri provides |
 | --- | --- |
 | **1. Open models only** | An automatic pool of MiniMax M4, Kimi K3.1 Pro, DeepSeek V4.1 Flash, Inkling 2 Small and Ergo 1.0, with optional GLM-5.4, HY4 and Qwen4. No closed model is required. |
 | **2. Self-trained auto router** | Apache-2.0 EmbeddingGemma 2 plus the locally trained XGBoost `v0.3.0` artifact, deterministic rules, Turn-1 session pinning, cost-aware selection and anti-collapse checks. |
-| **3. Your subscriptions and tokens** | Flat-rate MiniMax and Kimi capacity first, metered OpenRouter overflow second, configured through Weave's `/ui/` dashboard or environment variables. |
+| **3. Your subscriptions and tokens** | Flat-rate MiniMax and Kimi capacity first, metered OpenRouter overflow second, configured through the built-in `/ui/` dashboard or environment variables. |
 | **4. x402 and MPP payments** | Base USDC x402 v2, Lightning L402/MPP and durable `nuri_sk_*` bearer tokens in the isolated `internal/paymentedge/` package. |
 
-Nuri's **automatic pool** is open-model-only, with zero required lock-in to closed-model vendors. The inherited Weave
+Nuri's **automatic pool** is open-model-only, with zero required lock-in to closed-model vendors. The inherited upstream
 proxy still speaks OpenAI- and Anthropic-compatible API formats; that protocol compatibility does not make a closed
 model part of the Nuri pool.
 
@@ -26,7 +28,7 @@ flowchart LR
         Token["nuri_sk_* bearer tokens<br/>PostgreSQL · cmd/nuri-token"]
     end
 
-    Proxy["Weave Go proxy<br/>OpenAI · Anthropic · /v1/route"]
+    Proxy["Upstream Go proxy<br/>OpenAI · Anthropic · /v1/route"]
     Stage1["Stage 1 rules<br/>tokens · tools · errors · turns"]
     Pin{"Turn-1<br/>session pin?"}
     Embed["nuri-embedder<br/>EmbeddingGemma 2 · 512d ONNX"]
@@ -114,7 +116,7 @@ Measure the currently enabled pool yourself (provider and judge calls cost money
 ```sh
 export WEAVE_ROUTER_KEY='nuri_sk_replace_with_your_token'
 python3 bench/nuri/eval_model.py --all-enabled --limit 12 \
-  --url https://router.example.com/v1/chat/completions \
+  --url https://auto.paymentrequired.com/v1/chat/completions \
   --output bench/nuri/out/calibration.json
 
 # Offline contract check: no network calls and no provider spend.
@@ -200,7 +202,7 @@ Add its catalog entry and provider to `config/nuri-models.yaml`, then run one ca
 ```sh
 export WEAVE_ROUTER_KEY='nuri_sk_replace_with_your_token'
 python3 bench/nuri/eval_model.py --model provider/model \
-  --url https://router.example.com/v1/chat/completions \
+  --url https://auto.paymentrequired.com/v1/chat/completions \
   --update-config config/nuri-models.yaml \
   --output bench/nuri/out/new-model.json
 ```
@@ -226,14 +228,14 @@ your traffic mix change the result. A subscription is not unlimited API credit.
 
 There are two configuration paths:
 
-- **Dashboard:** Weave's built-in `/ui/` BYOK and subscription interface manages supported provider credentials and
+- **Dashboard:** The built-in `/ui/` BYOK and subscription interface manages supported provider credentials and
   linked accounts. The supplied production Compose file disables the UI by default; enable and protect it deliberately.
 - **Environment:** set `MINIMAX_API_KEY`, `OPENROUTER_API_KEY`, and the `OPENAI_GATEWAY_BASE_URL` /
   `OPENAI_GATEWAY_TOKEN` pair used by your Kimi/DeepSeek-compatible gateway. Use placeholders in documentation and
   real values only in your secret manager or Git-ignored env file.
 
 Subscription-aware routing ranks eligible seats by observed included headroom, in-flight work and quota reset data.
-Authorized API capacity handles overflow according to Weave's funding rules. A customer key or subscription only
+Authorized API capacity handles overflow according to the inherited funding rules. A customer key or subscription only
 funds its authorized surface; Nuri does not widen credentials across tenants. See
 [`docs/SUBSCRIPTION_ROUTING.md`](docs/SUBSCRIPTION_ROUTING.md) for the inherited funding and isolation contract.
 
@@ -250,7 +252,7 @@ It admits the first applicable method in this order:
 | Order | Method | Behavior |
 | ---: | --- | --- |
 | 1 | **`nuri_sk_*` token** | Authenticates against PostgreSQL, increments use and skips the 402 challenge. |
-| 2 | **Existing `rk_*` router auth** | Uses Weave's normal bearer, `X-Weave-Router-Key` or `x-api-key` path. |
+| 2 | **Existing `rk_*` router auth** | Uses the inherited bearer, `X-Weave-Router-Key` or `x-api-key` path. |
 | 3 | **x402 v2** | Verifies and settles exact Base USDC through PayAI before inference; returns a settlement receipt. |
 | 4 | **Lightning L402/MPP** | Verifies the macaroon HMAC chain and proves `sha256(preimage)` equals the invoice payment hash. |
 
@@ -266,7 +268,7 @@ compatibility with that legacy service.
 
 ```sh
 # Set NURI_API_KEY to the token printed by `nuri-token add`.
-curl https://router.example.com/v1/chat/completions \
+curl https://auto.paymentrequired.com/v1/chat/completions \
   -H "Authorization: Bearer $NURI_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
@@ -305,7 +307,7 @@ credentials and ordinary router authentication before sending inference. Do not 
 
 ## License and provenance
 
-The fork is Apache-2.0, like upstream Weave Router. EmbeddingGemma 2 is Apache-2.0; XGBoost is Apache-2.0;
+The fork is Apache-2.0, like upstream weave-os/router. EmbeddingGemma 2 is Apache-2.0; XGBoost is Apache-2.0;
 `NPULH/LLMRouterBench` is MIT; the 300-prompt golden holdout is Apache-2.0 synthetic data authored for this repository.
 See [`LICENSE`](LICENSE), [`NOTICE`](NOTICE) and [`THIRD_PARTY.md`](THIRD_PARTY.md). Model weights are downloaded from
 their pinned upstream release and are not vendored here.

@@ -1,7 +1,7 @@
 {
   "name": "@paymentrequired/x402-pi-router",
   "version": "0.1.0",
-  "description": "X402 Router extension for the Pi coding agent",
+  "description": "402 Router extension for the Pi coding agent",
   "type": "module",
   "license": "Apache-2.0",
   "keywords": ["pi-package", "x402", "router"],

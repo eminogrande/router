@@ -1,4 +1,4 @@
-<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router. -->
+<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router. -->
 ---
 name: lsp-guide
 description: Recipes for the lsp tool — resolving where a symbol is defined, every place it is used, type signatures and docs, file outlines, and compiler/type errors through a real language server (Go, TypeScript/JavaScript, Python, Rust). Use when navigating or explaining code by symbol, finding callers or usages, checking what broke after an edit, or deciding between lsp and text search.

@@ -1,7 +1,7 @@
-# X402 Router for Pi
+# 402 Router for Pi
 
 A [Pi](https://pi.dev) package that routes coding-agent requests through
-**X402 Router** at `https://auto.paymentrequired.com`. It includes automatic
+**402 Router** at `https://auto.paymentrequired.com`. It includes automatic
 routing, the Nuri open-model pool, sticky sessions, isolated parallel
 subagents, shared language servers, and a tool-loop compaction safeguard.
 
@@ -34,7 +34,7 @@ Pi's Anthropic transport appends `/v1/messages` itself.
 
 ## Included capabilities
 
-- **Persistent route status:** `X402 Router · <routed-model>`, augmented with
+- **Persistent route status:** `402 Router · <routed-model>`, augmented with
   `X-Router-Provider` and `X-Router-Decision` when returned. Attribution comes
   from successful `X-Router-Model` response headers and survives session resume.
 - **Sticky sessions:** every main request carries

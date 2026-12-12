@@ -147,7 +147,7 @@ export function RouterDailyRequestsHeatmap({
       >
         {dailyGrid =>
           dailyGrid == null ? (
-            <RouterConnectEmptyState message="Route requests through Weave Router to see when people use it." />
+            <RouterConnectEmptyState message="Route requests through 402 Router to see when people use it." />
           ) : (
             <Heatmap
               baseColor={HEATMAP_COLOR}

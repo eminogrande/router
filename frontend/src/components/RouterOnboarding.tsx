@@ -421,7 +421,7 @@ function InstalledCommandsCard({
           },
           {
             command: `${prefix}router-on / ${prefix}router-off`,
-            summary: "Turn Weave Router on or off (next launch)",
+            summary: "Turn 402 Router on or off (next launch)",
           },
         ]),
     {

@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /**
  * Last-resort guard against a handful of catastrophic, effectively
  * irreversible shell commands. pi already confirms normal tool calls; this

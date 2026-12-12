@@ -16,7 +16,7 @@ const geist = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Weave Router",
+  title: "402 Router",
   description: "Router dashboard and settings",
 };
 

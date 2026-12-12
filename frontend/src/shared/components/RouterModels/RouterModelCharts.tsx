@@ -213,7 +213,7 @@ export function RouterModelMixShareChart({
       }
     >
       {isEmpty ? (
-        <RouterConnectEmptyState message="Route requests through Weave Router to see your model mix." />
+        <RouterConnectEmptyState message="Route requests through 402 Router to see your model mix." />
       ) : (
         <Chart
           allowDependentTickDecimals
@@ -341,7 +341,7 @@ export function RouterModelRequestsSmallMultiples({
       >
         {({ series: models, times }) =>
           models.length === 0 ? (
-            <RouterConnectEmptyState message="Route requests through Weave Router to see requests by model." />
+            <RouterConnectEmptyState message="Route requests through 402 Router to see requests by model." />
           ) : (
             <SmallMultiples
               color={ChartColorToken.Scale2}
@@ -444,7 +444,7 @@ export function RouterModelSpendRanking({
         >
           {({ otherModels, slices, total }) =>
             slices.length === 0 ? (
-              <RouterConnectEmptyState message="Route requests through Weave Router to see catalog cost by model." />
+              <RouterConnectEmptyState message="Route requests through 402 Router to see catalog cost by model." />
             ) : (
               <BreakdownBar
                 formatAmount={formatUSD}

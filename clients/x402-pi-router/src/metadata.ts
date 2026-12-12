@@ -1,4 +1,4 @@
-// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for X402 Router.
+// Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
 /** Sticky Pi and subagent identities keep provider prompt caches warm. */
 
 import { randomUUID } from "node:crypto";

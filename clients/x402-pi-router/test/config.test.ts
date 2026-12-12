@@ -33,7 +33,7 @@ test("uses the hosted X402 endpoint and normalizes URL overrides", () => {
 	const restore = preserveEnv();
 	try {
 		assert.equal(PROVIDER_NAME, "x402-router");
-		assert.equal(DISPLAY_NAME, "X402 Router");
+		assert.equal(DISPLAY_NAME, "402 Router");
 		assert.equal(getRouterBaseUrl(), DEFAULT_ROUTER_BASE_URL);
 		process.env.X402_ROUTER_URL = " https://router.example.test/v1/ ";
 		assert.equal(getRouterBaseUrl(), "https://router.example.test");

@@ -22,9 +22,9 @@ export const COLUMN_TITLE: Readonly<Record<RouterIndividualsColumn, string>> = {
 
 export const COLUMN_INFO: Readonly<Partial<Record<RouterIndividualsColumn, string>>> = {
   [RouterIndividualsColumn.Cost]:
-    "Total spend on requests routed through Weave Router only; excludes AI usage outside the router. Requests served by a subscription, such as a Claude Code plan, count as $0. Dots on the sparkline mark periods on passthrough. Click to see their sessions.",
+    "Total spend on requests routed through 402 Router only; excludes AI usage outside the router. Requests served by a subscription, such as a Claude Code plan, count as $0. Dots on the sparkline mark periods on passthrough. Click to see their sessions.",
   [RouterIndividualsColumn.LastRequest]:
-    "When the person last sent a request through Weave Router, at any time rather than within the selected dates. Can lag by up to 10 minutes.",
+    "When the person last sent a request through 402 Router, at any time rather than within the selected dates. Can lag by up to 10 minutes.",
   [RouterIndividualsColumn.Requests]:
     "Total requests. The sparkline shows requests across the date range; dots mark periods when most of the person's requests were on passthrough rather than routed. Click to see their sessions.",
   [RouterIndividualsColumn.RoutedModels]:
