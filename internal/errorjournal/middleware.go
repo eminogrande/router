@@ -37,6 +37,9 @@ func Middleware(writer Writer) gin.HandlerFunc {
 		if message == "" {
 			message = messageFromBody(captured.body)
 		}
+		if message == "" {
+			message = http.StatusText(status)
+		}
 		class := facts.ErrorClass
 		if class == "" {
 			class = ClassForResponse(status, c.Request.URL.Path, message)

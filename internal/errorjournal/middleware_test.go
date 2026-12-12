@@ -106,6 +106,28 @@ func TestMiddlewareRecordsTurnFailuresTheClientNeverSawAsError(t *testing.T) {
 	}
 }
 
+func TestMiddlewareRecordsUnknownRoutesWithoutBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	writer := &capturedWriter{}
+	engine := gin.New()
+	engine.Use(Middleware(writer))
+
+	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/definitely-not-a-route", nil))
+
+	if len(writer.events) != 1 {
+		t.Fatalf("unknown routes must be journaled, got %d events", len(writer.events))
+	}
+	if writer.events[0].ErrorClass != ClassNotFound {
+		t.Fatalf("class = %q, want %q", writer.events[0].ErrorClass, ClassNotFound)
+	}
+	if writer.events[0].Message == "" {
+		t.Fatal("a route error with no captured body must still carry a message")
+	}
+	if Origin(writer.events[0]) != OriginExternal {
+		t.Fatalf("unknown route origin = %q", Origin(writer.events[0]))
+	}
+}
+
 func TestMiddlewareRecordsAuthRejections(t *testing.T) {
 	writer := &capturedWriter{}
 	engine := newTestEngine(writer, func(c *gin.Context) {
