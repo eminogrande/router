@@ -223,7 +223,9 @@ that clone only: `git -C /opt/nuri-chores/sync config user.name nuri-chore` and
 `git -C /opt/nuri-chores/sync config user.email nuri-chore@localhost`.
 
 1. Fetch the fork branch and `upstream/main`. If `upstream/main` is already an ancestor of `paymentrequired`, write
-   "already in sync" and stop.
+   "already in sync" and stop. If `/opt/nuri-chores/state/upstream-sync.json` records a `pending_push` entry whose
+   merge commit still contains `upstream/main` and whose fork tip is an ancestor of the fetched `paymentrequired` tip,
+   do not merge again: confirm the recorded branch exists and write the report from its recorded checks.
 2. Run `scripts/nuri-sync-upstream.sh --dry-run --upstream-remote upstream --fork-remote origin` from the clone and
    read `docs/NURI-UPSTREAM-SYNC.md`.
 3. Merge `upstream/main` into a local branch `chore/sync-<date>`. Resolve conflicts by the documented rule: fork
@@ -236,10 +238,11 @@ that clone only: `git -C /opt/nuri-chores/sync config user.name nuri-chore` and
 5. Commit with `git -c commit.gpgsign=false commit --no-edit` only after every check passed. Leave the commit on
    `chore/sync-<date>` and write its SHA in the report.
 6. Push `chore/sync-<date>` to the fork only when the configured remote has write access. Otherwise write "tested merge
-   waiting to be pushed" with the branch and SHA. Never force-push.
+   waiting to be pushed" with the branch and SHA, and record the branch, SHA, fork tip, upstream tip and every check
+   result in state under `pending_push`. Never force-push.
 
-Done: "already in sync", or a merge commit on `chore/sync-<date>` that passed all checks, or a report naming the
-conflict or the failing check.
+Done: "already in sync", or the previously recorded merge reported again, or a merge commit on `chore/sync-<date>`
+that passed all checks, or a report naming the conflict or the failing check.
 Output: `/opt/nuri-router/reports/chores/upstream-sync-<date>.md`.
 <!-- /prompt:upstream-sync -->
 
