@@ -255,9 +255,11 @@ Purpose: keep the fork's pull requests to `weave-os/router` moving and pick up u
 
 Read-only unless `gh auth status` succeeds. Upstream repository `weave-os/router`; fork `eminogrande/router`.
 
-1. List open pull requests from the fork into upstream (`gh pr list --repo weave-os/router --author emingrande --state
-   open`, or the unauthenticated API when `gh` is not authenticated). For each, list review comments and issue comments
-   newer than the `last_seen` timestamp in `/opt/nuri-chores/state/pr-watch.json`.
+1. List open pull requests from the fork into upstream: `gh pr list --repo weave-os/router --author eminogrande --state open`, or the unauthenticated API
+   (`GET /repos/weave-os/router/pulls?state=open`, keeping those whose head repository is `eminogrande/router`) when `gh`
+   is not authenticated. That API allows 60 requests per hour without a token; if it is exhausted, say so and stop
+   rather than retrying. For each pull request, list review comments and issue comments newer than the `last_seen`
+   timestamp in `/opt/nuri-chores/state/pr-watch.json`.
 2. For every unanswered review comment, decide whether it is a question, a requested change or a note. With write
    access: make the change on the pull-request branch in `/opt/nuri-chores/sync`, run `go build ./...` and the tests of
    the touched packages, push, and reply once. Without write access: write the exact reply text under "Ready to post".
