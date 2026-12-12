@@ -90,7 +90,11 @@ func (j *PostgresJournal) release(ctx context.Context, id string) {
 }
 
 func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id string, result []byte) bool {
-	sealed := req.cipher.Seal(nil, nil, result, req.binding)
+	if req.cipher.NonceSize() != 0 {
+		return false
+	}
+	nonce := make([]byte, req.cipher.NonceSize())
+	sealed := req.cipher.Seal(nil, nonce, result, req.binding)
 	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET result=$2,state='settling'
 		WHERE request_id=$1 AND state='generating'`, id, sealed)
 	return err == nil && tag.RowsAffected() == 1
