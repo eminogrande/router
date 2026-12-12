@@ -121,7 +121,7 @@ curl -i https://auto.paymentrequired.com/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash.
+Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. `scripts/nuri-pay-test.mjs` performs this exchange end to end from a throwaway test wallet (`--dry-run` stops before signing). L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash.
 
 ## TLS and operations
 
