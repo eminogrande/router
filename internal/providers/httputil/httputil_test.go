@@ -262,7 +262,17 @@ func TestDefaultConfigPinsBuiltInTimeouts(t *testing.T) {
 		MinThroughputDeltasPerWindow: 8,
 		H2ReadIdleTimeout:            15 * time.Second,
 		H2PingTimeout:                5 * time.Second,
+		ResponseHeaderTimeout:        60 * time.Second,
 	}, DefaultConfig())
+}
+
+// The slow-upstream failover threshold has to outlive the slowest healthy
+// model's time to first byte, or a slow-but-healthy turn is killed and retried.
+func TestDefaultResponseHeaderTimeoutOutlivesSlowHealthyFirstByte(t *testing.T) {
+	const slowestHealthyFirstByte = 45 * time.Second // 24h production maximum was 38.5s
+
+	assert.Greater(t, DefaultResponseHeaderTimeout, slowestHealthyFirstByte)
+	assert.Equal(t, DefaultConfig().ResponseHeaderTimeout, DefaultResponseHeaderTimeout)
 }
 
 func TestConfigureReplacesPackageDefaults(t *testing.T) {
@@ -326,7 +336,7 @@ func TestH2KeepaliveFor_BudgetFitsInsideCallerGuard(t *testing.T) {
 	}{
 		{"stock guard leaves the configured budget untouched", DefaultResponseHeaderTimeout, false},
 		{"generous guard leaves the configured budget untouched", 4 * DefaultResponseHeaderTimeout, false},
-		{"guard too short for the budget scales both halves", DefaultResponseHeaderTimeout / 3, true},
+		{"guard too short for the budget scales both halves", DefaultH2ReadIdleTimeout + DefaultH2PingTimeout - time.Second, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

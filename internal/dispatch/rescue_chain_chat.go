@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -283,7 +282,7 @@ func (o *ChatRescue) CyberRetry(ctx context.Context) {
 
 func (o *ChatRescue) Finish(ctx context.Context) {
 	o.ProxyErr = o.Overflow.AsCompactionUnservable(o.RouteRes.TurnType, o.Decision, o.ProxyErr)
-	if o.ProxyErr != nil && !o.DeferredErrFlushed && !errors.Is(o.ProxyErr, context.Canceled) && !errors.Is(o.ProxyErr, context.DeadlineExceeded) {
+	if o.ProxyErr != nil && !o.DeferredErrFlushed && !o.clientGone(o.ProxyErr) {
 		o.FlushDeferredErr()
 	}
 	o.hideExhausted(ctx)

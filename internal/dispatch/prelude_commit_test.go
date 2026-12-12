@@ -83,3 +83,77 @@ func TestPreludeBuffer_DiscardAfterCommitIsNoOp(t *testing.T) {
 	assert.Equal(t, "output", rec.Body.String())
 	assert.True(t, rec.Flushed)
 }
+
+func TestPreludeBuffer_PrimedKeepsFailoverAndWritesThrough(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("X-Initial", "kept")
+	buf := dispatch.NewPreludeBuffer(rec)
+	primed := true
+	buf.Primed = func() bool { return primed }
+
+	// A primed response already has its status on the wire.
+	assert.True(t, buf.PreludeSent())
+	assert.False(t, buf.Committed(), "priming must not block failover")
+
+	buf.Header().Set("Content-Type", "text/event-stream")
+	buf.WriteHeader(http.StatusOK)
+	_, err := buf.Write([]byte("data: {}"))
+	require.NoError(t, err)
+	assert.Equal(t, 200, rec.Code, "no second status after priming")
+	assert.Equal(t, "data: {}", rec.Body.String())
+	assert.True(t, buf.Committed())
+
+	// A later attempt can no longer rewrite headers, but the client keeps it.
+	primed = true
+	buf.Discard()
+	assert.Equal(t, "kept", rec.Header().Get("X-Initial"))
+	assert.True(t, buf.Committed())
+}
+
+func TestPreludeBuffer_PrimedWritesBufferedPreludeButNotStatus(t *testing.T) {
+	rec := httptest.NewRecorder()
+	buf := dispatch.NewPreludeBuffer(rec)
+	primed := false
+	buf.Primed = func() bool { return primed }
+
+	// A notice buffered before the keepalive commits still reaches the client.
+	buf.Header().Set("X-Initial", "kept")
+	buf.WriteHeader(http.StatusOK)
+	_, err := buf.Write([]byte("notice"))
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "prelude stays buffered until commit")
+
+	primed = true
+	buf.Seal()
+	buf.Discard()
+	assert.Empty(t, rec.Body.String(), "a discarded attempt's prelude never reaches the client")
+
+	primed = true
+	_, err = buf.Write([]byte("provider-output"))
+	require.NoError(t, err)
+	assert.Equal(t, 200, rec.Code, "no second status after priming")
+	assert.Contains(t, rec.Body.String(), "provider-output")
+	assert.NotContains(t, rec.Body.String(), "notice", "Discard drops a prelude the client cannot use")
+}
+
+func TestPreludeBuffer_PrimedDiscardKeepsHeaders(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("X-Initial", "kept")
+	buf := dispatch.NewPreludeBuffer(rec)
+	primed := true
+	buf.Primed = func() bool { return primed }
+
+	buf.Header().Set("X-Attempt", "primary")
+	buf.Header().Del("X-Initial")
+	buf.Discard()
+
+	assert.False(t, buf.Committed())
+	assert.True(t, buf.PreludeSent())
+	assert.Equal(t, "primary", rec.Header().Get("X-Attempt"), "headers already sent stay as they are")
+	assert.Empty(t, rec.Header().Get("X-Initial"))
+
+	_, err := buf.Write([]byte("sibling"))
+	require.NoError(t, err)
+	assert.Equal(t, "sibling", rec.Body.String())
+	assert.True(t, buf.Committed())
+}

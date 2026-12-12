@@ -10,6 +10,7 @@ import (
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -17,6 +18,7 @@ import (
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/subscriptions"
 	"weave-os/router/internal/telemetry"
 	"weave-os/router/internal/telemetry/capture"
@@ -104,6 +106,7 @@ type messagesTurnDispatch struct {
 	winnerIdx               int
 	finalProvider           string
 	proxyMs                 int64
+	prime                   *sse.PrimeWriter
 }
 
 func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDispatch) (context.Context, error) {
@@ -113,6 +116,11 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 	}
 	if !t.firstRouted {
 		t.firstRouted = claimFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.routeRes.TurnType, t.agentShadowMode || t.env.StructuredJSONOutput())
+	}
+	if prime := startStreamPrime(t.w, t.env.Stream() && !t.agentShadowMode, ingress.AnthropicPingFrame, t.s.ingress); prime != nil {
+		defer prime.Close()
+		t.prime = prime
+		t.w = prime
 	}
 	clientSink := t.w
 	if t.env.Stream() && !t.agentShadowMode {
@@ -125,6 +133,9 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 		clientSink, t.firstRoutedDecorator = wrapFirstRoutedResponseSink(clientSink, translate.FormatAnthropic, t.env.Stream(), t.firstRouted, "")
 	}
 	t.prepareSinks(ctx, clientSink)
+	if t.prime != nil {
+		t.preludeBuf.Primed = t.prime.Primed
+	}
 	t.proxyStart = t.s.clock.Now()
 	t.inferenceParentCtx = ctx
 	ctx, t.inferenceSpan = spans.StartInferenceSpan(ctx, t.decision, clientSessionIDForRequest(ctx, t.env))
@@ -132,7 +143,10 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 	fundingCtx := t.prepareAttempt(ctx, credentialCtx)
 	ctx, err = t.dispatchAttempts(ctx, fundingCtx)
 	t.proxyErr = finalizeFirstRoutedDecorator(t.proxyErr, t.firstRoutedDecorator)
-	releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, firstRoutedDelivered(t.env.Stream(), t.proxyErr, t.preludeBuf, t.firstRoutedDecorator))
+	noteStreamPrime(t.log, t.prime, t.s.ingress)
+	delivered := firstRoutedDelivered(t.env.Stream(), t.proxyErr, t.preludeBuf, t.firstRoutedDecorator) &&
+		!primedWithoutOutput(t.prime, t.proxyErr, t.preludeBuf)
+	releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, delivered)
 	if err != nil {
 		return ctx, err
 	}

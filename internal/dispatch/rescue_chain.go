@@ -261,6 +261,13 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 	c.SiblingFailoverUsed = c.ProxyErr == nil
 }
 
+func (c *RescueChain) clientGone(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) && (c.PreludeBuf == nil || !c.PreludeBuf.PreludeSent())
+}
+
 func (c *RescueChain) hideExhausted(ctx context.Context) {
 	if c.ProxyErr == nil || credentialFailure(ctx, c.ProxyErr) || !IsExhaustionFailure(c.ProxyErr) {
 		return

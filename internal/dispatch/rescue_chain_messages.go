@@ -2,7 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 
@@ -249,7 +248,7 @@ func (m *MessagesRescue) Finish(ctx context.Context) {
 	preludeBuf := m.PreludeBuf
 	m.ProxyErr = m.Overflow.AsCompactionUnservable(routeRes.TurnType, m.Decision, m.ProxyErr)
 	m.ProxyErr = m.Overflow.WithClientTrimCounts(ctx, m.ProxyErr, m.RescuedPrimaryErr)
-	if m.ProxyErr != nil && !m.DeferredErrFlushed && !errors.Is(m.ProxyErr, context.Canceled) && !errors.Is(m.ProxyErr, context.DeadlineExceeded) {
+	if m.ProxyErr != nil && !m.DeferredErrFlushed && !m.clientGone(m.ProxyErr) {
 		m.FlushDeferredErr()
 	}
 	m.ProxyErr = m.Overflow.AsRequestedWindowOverflow(m.ProxyErr, m.RequestedWindowPassed, preludeBuf.Committed())

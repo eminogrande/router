@@ -69,6 +69,18 @@ func (s *syncRecorder) flushCount() int {
 	return s.flushes
 }
 
+func (s *syncRecorder) statusCode() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.code
+}
+
+func (s *syncRecorder) header() http.Header {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hdr.Clone()
+}
+
 func (s *syncRecorder) setWriteErr(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
