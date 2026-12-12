@@ -584,11 +584,6 @@ func (r *SidecarRouter) Route(ctx context.Context, req router.Request) (router.D
 		return router.Decision{}, fmt.Errorf("%s: sidecar returned provider %q for %q, expected %q: %w", strategy, res.Provider, res.Model, binding.Provider, r.config.Unavailable)
 	}
 
-	effort := binding.Effort
-	if effort == "" {
-		effort = res.Effort
-	}
-
 	propensity := float32(res.Propensity)
 	if propensity <= 0 {
 		propensity = 1
@@ -662,7 +657,7 @@ func (r *SidecarRouter) Route(ctx context.Context, req router.Request) (router.D
 	return router.Decision{
 		Provider: binding.Provider,
 		Model:    binding.CatalogID,
-		Effort:   effort,
+		Effort:   armEffortOrSidecarEffort(binding.Effort, res.Effort),
 		Reason:   reason,
 		Metadata: &router.RoutingMetadata{
 			Escalation:                    escalationDecision,

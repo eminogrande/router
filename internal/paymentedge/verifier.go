@@ -311,45 +311,59 @@ func parseMacaroon(raw []byte) (parsedMacaroon, error) {
 			}
 			return result, nil
 		}
-		if len(raw) < 6 {
-			return parsedMacaroon{}, ErrInvalidPayment
+		key, value, rest, err := nextMacaroonPacket(raw)
+		if err != nil {
+			return parsedMacaroon{}, err
 		}
-		var packetLength int
-		if _, err := fmt.Sscanf(string(raw[:4]), "%04x", &packetLength); err != nil || packetLength < 6 || packetLength > len(raw) {
-			return parsedMacaroon{}, ErrInvalidPayment
-		}
-		packet := raw[4:packetLength]
-		raw = raw[packetLength:]
-		if packet[len(packet)-1] != '\n' {
-			return parsedMacaroon{}, ErrInvalidPayment
-		}
-		packet = packet[:len(packet)-1]
-		key, value, ok := bytes.Cut(packet, []byte{' '})
-		if !ok {
-			return parsedMacaroon{}, ErrInvalidPayment
-		}
-		switch string(key) {
-		case "identifier":
-			if result.identifier != nil {
-				return parsedMacaroon{}, ErrInvalidPayment
-			}
-			result.identifier = append([]byte(nil), value...)
-		case "cid":
-			result.caveats = append(result.caveats, append([]byte(nil), value...))
-		case "vid":
-			return parsedMacaroon{}, ErrInvalidPayment
-		case "signature":
-			decoded, err := hex.DecodeString(string(value))
-			if err != nil || len(decoded) != sha256.Size || result.signature != nil {
-				return parsedMacaroon{}, ErrInvalidPayment
-			}
-			result.signature = decoded
-		case "location", "cl":
-		default:
-			return parsedMacaroon{}, ErrInvalidPayment
+		raw = rest
+		if err := result.addPacket(key, value); err != nil {
+			return parsedMacaroon{}, err
 		}
 	}
 	return parsedMacaroon{}, ErrInvalidPayment
+}
+
+func nextMacaroonPacket(raw []byte) (key, value, rest []byte, err error) {
+	if len(raw) < 6 {
+		return nil, nil, nil, ErrInvalidPayment
+	}
+	var packetLength int
+	if _, err := fmt.Sscanf(string(raw[:4]), "%04x", &packetLength); err != nil || packetLength < 6 || packetLength > len(raw) {
+		return nil, nil, nil, ErrInvalidPayment
+	}
+	packet := raw[4:packetLength]
+	if packet[len(packet)-1] != '\n' {
+		return nil, nil, nil, ErrInvalidPayment
+	}
+	key, value, ok := bytes.Cut(packet[:len(packet)-1], []byte{' '})
+	if !ok {
+		return nil, nil, nil, ErrInvalidPayment
+	}
+	return key, value, raw[packetLength:], nil
+}
+
+func (m *parsedMacaroon) addPacket(key, value []byte) error {
+	switch string(key) {
+	case "identifier":
+		if m.identifier != nil {
+			return ErrInvalidPayment
+		}
+		m.identifier = append([]byte(nil), value...)
+	case "cid":
+		m.caveats = append(m.caveats, append([]byte(nil), value...))
+	case "vid":
+		return ErrInvalidPayment
+	case "signature":
+		decoded, err := hex.DecodeString(string(value))
+		if err != nil || len(decoded) != sha256.Size || m.signature != nil {
+			return ErrInvalidPayment
+		}
+		m.signature = decoded
+	case "location", "cl":
+	default:
+		return ErrInvalidPayment
+	}
+	return nil
 }
 
 func hmacSHA256(key, value []byte) []byte {

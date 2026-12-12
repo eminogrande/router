@@ -62,47 +62,57 @@ func Middleware(cfg Config) gin.HandlerFunc {
 
 		c.Request.Header.Del(PaymentRailHeader)
 		if token, presented := nuriTokenFromRequest(c.Request); presented {
-			if cfg.TokenStore == nil || token == "" {
-				writeUnauthorized(c)
-				return
-			}
-			if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
-				if errors.Is(err, ErrInvalidToken) {
-					writeUnauthorized(c)
-				} else {
-					c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "token_store_unavailable"})
-				}
-				return
-			}
-			injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
-			c.Next()
+			serveNuriToken(c, cfg, token)
 			return
 		}
 		if hasRouterAuth(c) {
 			c.Next()
 			return
 		}
-
-		for _, payment := range paymentsFromRequest(c.Request) {
-			if cfg.Verifier == nil || (payment.Rail == RailL402 && !cfg.L402Enabled) {
-				continue
-			}
-			receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
-			if err != nil {
-				continue
-			}
-			injectInternalRouterKey(c.Request, "", cfg.InternalRouterKey)
-			c.Request.Header.Set(PaymentRailHeader, payment.Rail)
-			c.Header(PaymentRailHeader, payment.Rail)
-			if receipt != "" {
-				c.Header(PaymentResponseHeader, receipt)
-			}
-			c.Next()
+		if serveVerifiedPayment(c, cfg) {
 			return
 		}
 
 		writePaymentRequired(c, cfg)
 	}
+}
+
+func serveNuriToken(c *gin.Context, cfg Config, token string) {
+	if cfg.TokenStore == nil || token == "" {
+		writeUnauthorized(c)
+		return
+	}
+	if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
+		if errors.Is(err, ErrInvalidToken) {
+			writeUnauthorized(c)
+		} else {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "token_store_unavailable"})
+		}
+		return
+	}
+	injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
+	c.Next()
+}
+
+func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
+	for _, payment := range paymentsFromRequest(c.Request) {
+		if cfg.Verifier == nil || (payment.Rail == RailL402 && !cfg.L402Enabled) {
+			continue
+		}
+		receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
+		if err != nil {
+			continue
+		}
+		injectInternalRouterKey(c.Request, "", cfg.InternalRouterKey)
+		c.Request.Header.Set(PaymentRailHeader, payment.Rail)
+		c.Header(PaymentRailHeader, payment.Rail)
+		if receipt != "" {
+			c.Header(PaymentResponseHeader, receipt)
+		}
+		c.Next()
+		return true
+	}
+	return false
 }
 
 func protectedPath(path string) bool {
