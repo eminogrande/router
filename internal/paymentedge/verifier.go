@@ -216,7 +216,7 @@ func (v *PayAIVerifier) callFacilitator(ctx context.Context, path string, body a
 	if err != nil {
 		return nil, fmt.Errorf("facilitator unavailable: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxFacilitatorBodyBytes+1))
 	if err != nil || len(responseBody) > maxFacilitatorBodyBytes || resp.StatusCode != http.StatusOK {
 		return nil, ErrInvalidPayment

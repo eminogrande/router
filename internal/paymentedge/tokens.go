@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,8 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"weave-os/router/internal/sqlc"
 )
 
 const (
@@ -202,11 +202,7 @@ func (s *MemoryTokenStore) Revoke(_ context.Context, id string) (Token, error) {
 	return record.public(), nil
 }
 
-type PostgresDB interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
-}
+type PostgresDB = sqlc.DBTX
 
 type PostgresTokenStore struct {
 	db PostgresDB
@@ -260,7 +256,7 @@ UPDATE router.nuri_api_keys
 SET request_count = request_count + 1
 WHERE key_hash = $1 AND revoked_at IS NULL
 RETURNING id, name, key_prefix, request_count, created_at, revoked_at`, hash[:]))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrInvalidToken
 	}
 	if err != nil {
@@ -298,7 +294,7 @@ UPDATE router.nuri_api_keys
 SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
 WHERE id = $1
 RETURNING id, name, key_prefix, request_count, created_at, revoked_at`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrTokenNotFound
 	}
 	if err != nil {

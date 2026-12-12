@@ -47,22 +47,22 @@ func TestMemoryTokenStoreLifecycleAndUsage(t *testing.T) {
 	assert.False(t, revoked.Active)
 	assert.NotNil(t, revoked.RevokedAt)
 	_, err = store.Authenticate(context.Background(), created.APIKey)
-	assert.ErrorIs(t, err, ErrInvalidToken)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	_, err = store.Revoke(context.Background(), created.ID)
 	require.NoError(t, err, "revocation is idempotent")
 	_, err = store.Revoke(context.Background(), "key_000000000000")
-	assert.ErrorIs(t, err, ErrTokenNotFound)
+	require.ErrorIs(t, err, ErrTokenNotFound)
 }
 
 func TestTokenValidationAndCreationNames(t *testing.T) {
 	store := NewMemoryTokenStore()
 	for _, name := range []string{"", " ", strings.Repeat("x", 129), "bad\nname"} {
 		_, err := store.Create(context.Background(), name)
-		assert.ErrorIs(t, err, ErrInvalidTokenName)
+		require.ErrorIs(t, err, ErrInvalidTokenName)
 	}
 	for _, token := range []string{"", "nuri_sk_", "nuri_sk_abc", "nuri_sk_" + strings.Repeat("z", 48)} {
 		_, err := store.Authenticate(context.Background(), token)
-		assert.ErrorIs(t, err, ErrInvalidToken)
+		require.ErrorIs(t, err, ErrInvalidToken)
 	}
 }
 
@@ -73,7 +73,7 @@ func TestNuriTokenAdminRoutes(t *testing.T) {
 	RegisterAdminRoutes(engine, store, "synthetic-admin-bearer")
 
 	request := func(method, path, body, bearer string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -114,7 +114,7 @@ func TestNuriTokenAdminRoutes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &revoked))
 	assert.False(t, revoked.Active)
 	_, err := store.Authenticate(context.Background(), created.APIKey)
-	assert.ErrorIs(t, err, ErrInvalidToken)
+	require.ErrorIs(t, err, ErrInvalidToken)
 	response = request(http.MethodDelete, "/v1/internal/nuri-keys/key_000000000000", "", "synthetic-admin-bearer")
 	assert.Equal(t, http.StatusNotFound, response.Code)
 }

@@ -30,6 +30,6 @@ func TestAllModelsAbliteratedModelsServeFromAllModels(t *testing.T) {
 		require.True(t, known, id)
 		require.Equal(t, SourceOpenSource, source, id)
 		require.Contains(t, RoutingTargetSet(available), id)
-		require.Greater(t, ContextWindowFor(id), 0, id)
+		require.Positive(t, ContextWindowFor(id), id)
 	}
 }

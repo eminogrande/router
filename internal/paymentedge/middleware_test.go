@@ -31,7 +31,7 @@ func paymentTestEngine(cfg Config, nextCalls *int) *gin.Engine {
 }
 
 func servePaymentRequest(engine *gin.Engine, path string, headers map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil)
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}

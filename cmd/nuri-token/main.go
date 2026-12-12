@@ -26,18 +26,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	switch args[0] {
 	case "add":
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
-			fmt.Fprintln(stderr, "usage: nuri-token add <name>")
+			_, _ = fmt.Fprintln(stderr, "usage: nuri-token add <name>")
 			return 2
 		}
 		nameOrID = args[1]
 	case "list":
 		if len(args) != 1 {
-			fmt.Fprintln(stderr, "usage: nuri-token list")
+			_, _ = fmt.Fprintln(stderr, "usage: nuri-token list")
 			return 2
 		}
 	case "revoke":
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
-			fmt.Fprintln(stderr, "usage: nuri-token revoke <id>")
+			_, _ = fmt.Fprintln(stderr, "usage: nuri-token revoke <id>")
 			return 2
 		}
 		nameOrID = args[1]
@@ -49,12 +49,12 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	routerURL := strings.TrimRight(strings.TrimSpace(getenv("ROUTER_URL")), "/")
 	bearer := strings.TrimSpace(getenv("ROUTER_INTERNAL_BEARER"))
 	if routerURL == "" || bearer == "" {
-		fmt.Fprintln(stderr, "ROUTER_URL and ROUTER_INTERNAL_BEARER are required")
+		_, _ = fmt.Fprintln(stderr, "ROUTER_URL and ROUTER_INTERNAL_BEARER are required")
 		return 2
 	}
 	parsedURL, err := url.Parse(routerURL + "/v1/internal/nuri-keys")
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		fmt.Fprintln(stderr, "ROUTER_URL must be an absolute HTTP(S) URL")
+		_, _ = fmt.Fprintln(stderr, "ROUTER_URL must be an absolute HTTP(S) URL")
 		return 2
 	}
 
@@ -71,13 +71,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		response, err = doRequest(ctx, client, http.MethodDelete, parsedURL.String(), bearer, nil)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "request failed: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "request failed: %v\n", err)
 		return 1
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
-		fmt.Fprintln(stderr, "could not read response")
+		_, _ = fmt.Fprintln(stderr, "could not read response")
 		return 1
 	}
 	expectedStatus := http.StatusOK
@@ -89,15 +89,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &apiError) == nil && apiError.Error != "" {
-			fmt.Fprintf(stderr, "server returned %s: %s\n", response.Status, apiError.Error)
+			_, _ = fmt.Fprintf(stderr, "server returned %s: %s\n", response.Status, apiError.Error)
 		} else {
-			fmt.Fprintf(stderr, "server returned %s\n", response.Status)
+			_, _ = fmt.Fprintf(stderr, "server returned %s\n", response.Status)
 		}
 		return 1
 	}
 	var formatted bytes.Buffer
 	if json.Indent(&formatted, body, "", "  ") != nil {
-		fmt.Fprintln(stderr, "server returned invalid JSON")
+		_, _ = fmt.Fprintln(stderr, "server returned invalid JSON")
 		return 1
 	}
 	formatted.WriteByte('\n')
