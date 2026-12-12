@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -50,4 +51,11 @@ func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) {
 		X402MaxTimeoutSeconds: parseEnvInt("ROUTER_X402_MAX_TIMEOUT_SECONDS", 60),
 		L402Enabled:           l402Enabled, Verifier: verifier, TokenStore: tokenStore, InternalRouterKey: internalRouterKey,
 	}))
+}
+
+func withFreeChat(next http.Handler) http.Handler {
+	return paymentedge.WithFreeChat(next,
+		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_KEY", "")),
+		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_MODEL", "")),
+		strings.TrimSpace(config.GetOr("ROUTER_INTERNAL_ROUTER_KEY", "")))
 }

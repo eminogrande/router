@@ -47,13 +47,19 @@ func TestPayAIVerifierX402VerifiesSettlesAndReturnsReceipt(t *testing.T) {
 	paths := make([]string, 0, 2)
 	facilitator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		var request facilitatorRequest
-		require.NoError(t, json.Unmarshal(body, &request))
+		if !assert.NoError(t, json.Unmarshal(body, &request)) {
+			return
+		}
 		assert.Equal(t, 2, request.X402Version)
 		assert.Equal(t, wantPayload.Accepted, request.PaymentRequirements)
 		var gotPayload x402PaymentPayload
-		require.NoError(t, json.Unmarshal(request.PaymentPayload, &gotPayload))
+		if !assert.NoError(t, json.Unmarshal(request.PaymentPayload, &gotPayload)) {
+			return
+		}
 		assert.Equal(t, wantPayload, gotPayload)
 		mu.Lock()
 		paths = append(paths, r.URL.Path)

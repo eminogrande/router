@@ -5,7 +5,7 @@ Nuri is the open-model auto-routing configuration and policy stack in the `emino
 edge to the Weave Go proxy. This document describes the implemented `paymentrequired` design; the older
 [Nuri implementation checklist](NURI-IMPLEMENTATION-CHECKLIST.md) is a historical plan, not the serving contract.
 
-For the short project overview and measured results, start with [`README.nuri.md`](../README.nuri.md). For commands and
+For the short project overview and measured results, start with [`README.md`](../README.md). For commands and
 secret handling, use the [production runbook](../deploy/nuri/README.md).
 
 ## Design boundaries
