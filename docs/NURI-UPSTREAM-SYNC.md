@@ -147,6 +147,8 @@ and have no upstream owner:
 - `deploy/nuri/**`
 - `docker-compose.nuri.yml`
 - `docs/NURI-*.md`
+- `docs/assets/402-router-logo.svg`
+- `frontend/public/402-router-logo.svg`
 
 Treat a deletion or unexpected edit of one of these paths during a merge as a
 conflict even if Git resolved it textually. Restore the branch version and
@@ -178,6 +180,26 @@ the current inventory is in [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTRE
 In particular, check the catalog provider files, policy sidecar contract,
 payment token CLI and telemetry queries, provider adapters, deployment files,
 and Nuri workflow files during conflict review.
+
+### The dashboard brand files carry ours
+
+The dashboard title and mark are fork branding. Upstream owns these paths, so
+review a merge that replaces them even without a conflict, keep the 402 Router
+title and the mark from `docs/assets/402-router-logo.svg`, and reapply any
+upstream layout change around them:
+
+- `frontend/src/app/layout.tsx`
+- `frontend/src/components/Logo.tsx`
+- `frontend/src/app/(auth)/login/page.tsx`
+- `frontend/src/shared/components/atoms/ExternalIcon/routerMarkImages.ts`
+- `frontend/src/shared/components/atoms/ExternalIcon/ExternalIcon.tsx`
+- `frontend/src/app/favicon.ico`
+- `frontend/public/favicon-*.png`
+- `frontend/public/android-chrome-*.png`
+
+The root `.gitignore` ignores every `assets/` directory, so the logo is tracked
+only because it was force-added. Re-add it with `git add -f` if a merge or a
+clean checkout drops it.
 
 ## Conflict-resolution rule
 

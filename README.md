@@ -1,5 +1,7 @@
 # 402 Router
 
+![402 Router](docs/assets/402-router-logo.svg)
+
 **402 Router** routes coding-agent and API traffic to a pool of open-weight models instead of one closed vendor. It
 keeps the upstream Go proxy — protocol translation, streaming, tools, BYOK, dashboard, telemetry — and adds a locally
 trained auto router, a pay-per-call payment edge, refusal and exception paths, a daily self-improvement loop and a Pi
@@ -36,9 +38,8 @@ provider stream error, and seven refusal-only models. No closed model is require
 **Refusal and exception paths.** Refusal-only models never win ordinary traffic: they need
 `{"refusal": {"detected": true, "confidence": >= 0.80}}` or `{"previous_refusal": true}`, and the check fails closed.
 Other exceptions: image turns go only to image-capable models; a model with a measured 0.0 win rate is dropped; if the
-embedder is unavailable the scorer continues with Stage-1 features alone; if the scorer fails or misses Go's 50 ms
-sidecar deadline, the configured MiniMax fallback serves the turn; a malformed config reload keeps the last valid
-pool.
+embedder is unavailable the scorer continues with Stage-1 features alone; if the scorer fails or misses Go's sidecar
+deadline, the configured MiniMax fallback serves the turn; a malformed config reload keeps the last valid pool.
 
 **Self-improvement loop.** `deploy/nuri/auto-improve.sh` runs daily: probe every enabled model (disable after three
 failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact

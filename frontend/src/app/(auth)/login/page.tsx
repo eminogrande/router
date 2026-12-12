@@ -63,6 +63,14 @@ function LoginInner() {
   return (
     <div className="w-full max-w-sm rounded-lg border border-border-darker bg-background p-6 shadow-sm">
       <div className="mb-6 flex items-center gap-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/ui/402-router-logo.svg"
+          alt=""
+          width={32}
+          height={32}
+          className="size-8 rounded-lg"
+        />
         <div>
           <h1 className="font-display text-base font-semibold text-foreground">402 Router</h1>
           <p className="text-2xs text-muted-foreground">Sign in to the dashboard</p>
