@@ -43,6 +43,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -ldflags "-X weave-os/router/internal/version.Commit=${ROUTER_SHA} -X weave-os/router/internal/version.BuildTime=${ROUTER_BUILD_TIME} -X weave-os/router/internal/version.PR=${ROUTER_PR}" \
       -o /server
 
+# The daily error digest reads the durable error journal and writes the
+# operator report; it ships in the server image so scripts/nuri-error-digest.sh
+# can run it with `docker exec` on a host without a Go toolchain.
+WORKDIR /app/cmd/nuri-error-digest
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -o /nuri-error-digest
+
 # The smoke suite's one-shot seed command is a small target in this Dockerfile
 # so CI does not start a fresh Go SDK container and run `go run` on every smoke
 # invocation.
@@ -64,6 +72,7 @@ FROM gcr.io/distroless/static-debian12 AS build-release-stage
 
 WORKDIR /
 COPY --from=build-stage /server /server
+COPY --from=build-stage /nuri-error-digest /nuri-error-digest
 # Mini UI static files served by gin at /ui; path must match the
 # gin.Static("/ui", "./assets/ui") call in internal/server/server.go.
 COPY --from=build-stage /app/assets/ui ./assets/ui

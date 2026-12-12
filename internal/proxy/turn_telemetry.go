@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/errorjournal"
 	"weave-os/router/internal/flags"
 
 	"weave-os/router/internal/telemetry"
@@ -13,11 +14,12 @@ import (
 )
 
 type turnTelemetry struct {
-	emitter   telemetry.Emitter
-	repo      turnrecord.TelemetryRepository
-	turnClock telemetry.SessionTurnClock
-	flags     TelemetryFlags
-	recipe    policyshadow.RecipeRecorder
+	emitter      telemetry.Emitter
+	repo         turnrecord.TelemetryRepository
+	turnClock    telemetry.SessionTurnClock
+	flags        TelemetryFlags
+	recipe       policyshadow.RecipeRecorder
+	errorJournal errorjournal.Writer
 }
 
 type TelemetryFlags struct {

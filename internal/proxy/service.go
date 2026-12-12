@@ -1053,6 +1053,7 @@ func (s *Service) fireTelemetry(ctx context.Context, p turnrecord.InsertTelemetr
 	if p.UpstreamStatusCode != http.StatusOK || !conversationContextTurn(turntype.TurnType(p.TurnType)) {
 		p.ContextSnapshot = nil
 	}
+	recordErrorJournal(ctx, s.turnTelemetry.errorJournal, p)
 	if s.turnTelemetry.repo == nil {
 		return
 	}
