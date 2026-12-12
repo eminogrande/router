@@ -18,6 +18,10 @@ Fork releases are cut from `paymentrequired`, use `402-v*` tags, and live in
 `NURI-CHANGELOG.md` is their single source of release notes. Upstream tags and
 releases are tracked separately and are never changed by the fork release process.
 
+Cut one from a clean `paymentrequired` checkout with `scripts/nuri-release.sh`.
+It reads the newest `402-v*` section of the changelog, tags the branch tip,
+pushes only that tag to the fork, and publishes the release.
+
 ## Automated path
 
 Run from the repository root on `paymentrequired`:

@@ -1,8 +1,21 @@
-# Nuri changelog
+# 402 Router changelog
 
-This file records what we built on the `paymentrequired` branch, round by round. Rounds are listed in build order. Each entry says what changed, why we changed it, and what we measured.
+This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
-Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
+## 402-v0.1.0 — 2026-12-12: First fork release
+
+- Built an open-model auto router with deterministic first-stage rules, learned difficulty and skill ranking, session pinning, escalation, deadline-safe fallbacks, and media-capability filtering.
+- Added the payments edge for x402/L402 requests and durable `nuri_sk_*` access tokens, with deployment and operator tooling.
+- Expanded the live model pool across CodeFast, MiniMax, OpenRouter, and AllModels, then added measured skill, speed, cost, near-tie, refusal, and anti-collapse controls.
+- Trained scorer v0.1.0 as a serving bootstrap, v0.2.0 on 27,203 real prompts, and v0.3.0 on 28,403 prompts including casual chat.
+- Enabled the token-aware dashboard and automatic thinking effort.
+- Added the 402 Router Pi plugin for daily use.
+- Added the daily measurement, retraining, promotion, and external-test loop.
+- Added a fail-closed upstream-sync procedure and daily automation while preserving fork-owned behavior.
+
+## Development rounds
+
+Rounds are listed in build order. Each entry says what changed, why we changed it, and what we measured.
 
 ## Round 1 — 2026-12-10 to 2026-12-11: A local open-model router
 
