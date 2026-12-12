@@ -79,23 +79,25 @@ will answer a question. Decide, act within these rules, write the report, stop.
 
 Purpose: turn the router's recent errors into a short grouped list and keep one issue per group current.
 
-Window: from `window_end` in `/opt/nuri-chores/state/error-digest.json` (default: 24 hours ago) to now. Read
+Window: the 24 hours ending now, always. Read
 `router.model_router_request_telemetry` (`error_class`, `upstream_status_code`, `decision_model`, `decision_provider`,
 `failover_used`, `fallback_reason`, `session_key`, `timestamp`, `total_latency_ms`) and scan
-`docker logs --since <window> nuri-router-server-1` for error lines, stripping anything that looks like a key or a body.
+`docker logs --since 24h nuri-router-server-1` for error lines, stripping anything that looks like a key or a body.
+State: `/opt/nuri-chores/state/error-digest.json` maps each group title to its issue number, the count at the last
+comment, and the time of that comment.
 
 1. Group by error class, provider, model and status. Drop groups with fewer than 3 events unless the class is
    `upstream_5xx`, `rate_limited`, `timeout`, or an `upstream_4xx` with status 402.
 2. Per group give: count, share of all turns in the window, first and last seen, and the most likely cause read from
    the decision and fallback columns. Write "unknown" when the data does not support a cause.
 3. Keep issues current: one issue per group in `eminogrande/router`, label `error-digest`, title
-   `Error digest: <class> on <provider>/<model>`. If an open issue with that title exists, comment only when the count
-   or window changed since the last comment recorded in state; otherwise open it. Record issue number, last count and
-   window end in state.
-4. Write the report, then set state `window_end` to the query time.
+   `Error digest: <class> on <provider>/<model>`. Open one when no open issue with that title exists. When one exists,
+   comment only if the count is at least 1.25 times the count at the last comment, or the last comment is older than 7
+   days; otherwise write nothing. Record issue number, count and comment time in state.
+4. Write the report and save the state.
 
-Done: every group has counts and either a linked issue or ready-to-post text; a rerun with no new rows reports
-"no new errors" and posts nothing.
+Done: every group has counts and either a linked issue or ready-to-post text; a rerun with the same data opens no
+issue, posts no comment and leaves the report unchanged apart from the window's end time.
 Output: `/opt/nuri-router/reports/chores/error-digest-<date>.md`; state `/opt/nuri-chores/state/error-digest.json`.
 <!-- /prompt:error-digest -->
 
