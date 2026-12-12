@@ -51,6 +51,7 @@ Index of Markdown documentation in the `router/` repo.
 | [PROXY_TURN_LOOP.md](PROXY_TURN_LOOP.md) | Turn-loop precedence, session-key derivation, force-model resolution and the handover credential boundary. |
 | [NURI-IMPLEMENTATION-CHECKLIST.md](NURI-IMPLEMENTATION-CHECKLIST.md) | Step-by-step plan for replacing the HMM sidecar with the Nuri stack: session pinning, Stage 1 rules, EmbeddingGemma 2 embedder, XGBoost scorer, offline training, fail-safe and eval gates. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
+| [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
 
 For engineering conventions (layer model, package layout, recipes), see the
 root [`CLAUDE.md`](../CLAUDE.md) (and its mirror [`AGENTS.md`](../AGENTS.md)).
