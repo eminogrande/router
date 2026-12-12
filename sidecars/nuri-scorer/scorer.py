@@ -253,6 +253,14 @@ def _candidate_capability(
     )
 
 
+def _reads_media(candidate: Mapping[str, Any]) -> bool:
+    """A candidate Go flags text-only cannot read images, audio or documents."""
+    capabilities = candidate.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        return True
+    return capabilities.get("supports_images") is not False
+
+
 def normalize_candidates(
     candidates: Sequence[Mapping[str, Any]] | None,
     candidate_models: Sequence[str] | None = None,
@@ -334,6 +342,9 @@ def score_candidates(
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties.
 
+    A media turn (`stage1.has_images`) drops text-only candidates and is served
+    by the cheapest healthy candidate that can read the attachment.
+
     `routing` carries the operator preferences from `config/nuri-models.yaml`.
     Each one can be switched off, in which case it leaves the decision untouched.
     """
@@ -347,6 +358,12 @@ def score_candidates(
     ]
     if not normalized:
         raise ValueError("no eligible candidates after dropping zero-win models")
+    if stage1.has_images:
+        normalized = [candidate for candidate in normalized if _reads_media(candidate)]
+        if not normalized:
+            raise ValueError(
+                "no eligible candidates: every candidate is text-only for this media turn"
+            )
     if not refusal_detected:
         # Abliterated models must never win ordinary traffic, even when forced
         # or preferred: an explicit refusal signal is the only way in.
@@ -509,6 +526,11 @@ def score_candidates(
         ]
         if forced:
             chosen = forced[0]
+    if chosen is None and stage1.has_images:
+        chosen = min(
+            selectable,
+            key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+        )
     if chosen is None:
         top_rank = max(ranking_quality[item[3]] for item in selectable)
         band = routing.near_tie_width if routing.near_tie_enabled else 0.0

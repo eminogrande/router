@@ -80,7 +80,7 @@ func requestExcludesModel(candidates router.Candidates, model string) bool {
 
 func meetsSelectedBar(req router.Request, model string, entry, selectedEntry catalog.Model) bool {
 	if entry.Tier < selectedEntry.Tier || req.HasTools && (entry.ToolUseQuality == catalog.ToolUseLow || entry.AgenticUse == catalog.AgenticLow) ||
-		req.HasImages && entry.ImageInput == catalog.ImageInputUnsupported ||
+		req.CarriesMedia() && entry.ImageInput == catalog.ImageInputUnsupported ||
 		req.ImageCount > 0 && !catalog.AcceptsImageCount(model, req.ImageCount, req.EnabledProviders) {
 		return false
 	}

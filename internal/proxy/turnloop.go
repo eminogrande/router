@@ -616,7 +616,7 @@ func modelExcludedForRecoveryProbe(req router.Request, model string) bool {
 	} else if req.EnabledProviders != nil && len(catalog.EnumerateBindingsWithCustomPreferring(model, req.EnabledProviders, req.CustomBindings, catalog.PreferredProviderFor(model, req.PreferredProvider, req.PlanProviders))) == 0 {
 		return true
 	}
-	return req.HasImages && (!catalog.AcceptsImages(model) ||
+	return req.CarriesMedia() && (!catalog.AcceptsImages(model) ||
 		req.ImageCount > 0 && !catalog.AcceptsImageCount(model, req.ImageCount, req.EnabledProviders))
 }
 

@@ -124,6 +124,69 @@ func TestResolverBuildsMappingOnlyFromFinalSoftFilteredPool(t *testing.T) {
 	assert.False(t, leaked)
 }
 
+// Regression: a media turn must never be offered a text-only model. The
+// image-capability filter used to be soft, so a pool with no image-capable
+// model still served the turn from a model that cannot read the attachment.
+func TestResolverNeverOffersTextOnlyModelForMediaTurn(t *testing.T) {
+	const (
+		imageCapable = "minimax/minimax-m4"
+		textOnly     = "deepseek/deepseek-v4-flash"
+	)
+	require.True(t, catalog.AcceptsImages(imageCapable), "test premise: %s reads media", imageCapable)
+	require.False(t, catalog.AcceptsImages(textOnly), "test premise: %s is text-only", textOnly)
+
+	mixedPool := func() *policy.Resolver {
+		return policy.NewResolver(
+			set(imageCapable, textOnly),
+			set(providers.ProviderMiniMax, providers.ProviderFireworks, providers.ProviderOpenRouter,
+				providers.ProviderWafer, providers.ProviderWaferAnthropic),
+			catalogRosterID,
+			policy.ProviderPolicy{},
+		)
+	}
+
+	t.Run("image turn keeps only the image-capable model", func(t *testing.T) {
+		resolved := mixedPool().Resolve(router.Request{HasImages: true, ImageCount: 1})
+		assert.Equal(t, []string{imageCapable}, resolved.CandidateModels())
+	})
+
+	t.Run("text turn is unaffected", func(t *testing.T) {
+		resolved := mixedPool().Resolve(router.Request{})
+		assert.ElementsMatch(t, []string{imageCapable, textOnly}, resolved.CandidateModels())
+	})
+
+	t.Run("audio turn behaves the same way", func(t *testing.T) {
+		resolved := mixedPool().Resolve(router.Request{
+			TranslationRequirements: router.TranslationRequirements{Audio: true},
+		})
+		assert.Equal(t, []string{imageCapable}, resolved.CandidateModels())
+	})
+
+	t.Run("document turn behaves the same way", func(t *testing.T) {
+		resolved := mixedPool().Resolve(router.Request{
+			TranslationRequirements: router.TranslationRequirements{Files: true},
+		})
+		assert.Equal(t, []string{imageCapable}, resolved.CandidateModels())
+	})
+
+	t.Run("an all-text-only pool fails closed for a media turn", func(t *testing.T) {
+		resolver := policy.NewResolver(
+			set(textOnly),
+			set(providers.ProviderFireworks, providers.ProviderOpenRouter,
+				providers.ProviderWafer, providers.ProviderWaferAnthropic),
+			catalogRosterID,
+			policy.ProviderPolicy{},
+		)
+		resolved := resolver.Resolve(router.Request{HasImages: true, ImageCount: 1})
+		require.Empty(t, resolved.Candidates, "a text-only model must not serve an image turn")
+		assert.Contains(t, resolved.Diagnostics, policy.Diagnostic{
+			CatalogID: textOnly,
+			RosterID:  textOnly,
+			Reason:    policy.ExclusionImageCapability,
+		})
+	})
+}
+
 func TestResolverRejectsAmbiguousRosterMappings(t *testing.T) {
 	resolver := policy.NewResolver(
 		set("claude-opus-4-8", "gpt-5.5"),

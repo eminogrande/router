@@ -17,6 +17,9 @@ func PolicyDeadlineDefault(model string, req router.Request, servedProviders []s
 	if _, excluded := req.Candidates.SafetyExcludedModels[model]; excluded {
 		return router.Decision{}, false
 	}
+	if req.CarriesMedia() && !catalog.AcceptsImages(model) {
+		return router.Decision{}, false
+	}
 
 	providerSet := make(map[string]struct{}, len(servedProviders))
 	for _, provider := range servedProviders {

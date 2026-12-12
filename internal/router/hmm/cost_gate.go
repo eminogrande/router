@@ -200,7 +200,7 @@ func (g CostGate) NormalizeStayPin(req router.Request, p sessionpin.Pin, now tim
 			return sessionpin.Pin{}, false
 		}
 	}
-	if req.HasImages && (!catalog.AcceptsImages(model) ||
+	if req.CarriesMedia() && (!catalog.AcceptsImages(model) ||
 		req.ImageCount > 0 && !catalog.AcceptsImageCount(model, req.ImageCount, req.EnabledProviders)) {
 		return sessionpin.Pin{}, false
 	}

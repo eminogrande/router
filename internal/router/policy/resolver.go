@@ -331,7 +331,7 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 		appendModel(allowedBindings)
 	}
 
-	base, diagnostics = softFilter(base, req.HasImages, r.imageLow, ExclusionImageCapability, diagnostics)
+	base, diagnostics = hardFilter(base, req.CarriesMedia(), r.imageLow, ExclusionImageCapability, diagnostics)
 	base, diagnostics = softFilter(base, req.HasTools, r.toolLow, ExclusionToolCapability, diagnostics)
 	base, diagnostics = softFilter(base, true, req.Candidates.AutomaticExcludedModels, ExclusionAutomaticDisabled, diagnostics)
 
