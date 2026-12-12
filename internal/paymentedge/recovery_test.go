@@ -191,6 +191,29 @@ func paymentDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+func TestJournalRandomNonce(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	req := bindExact(r, "/test", "synthetic", nil)
+	require.Zero(t, req.cipher.NonceSize())
+	plaintext := []byte("synthetic")
+	db := &freeDB{tag: "UPDATE 1"}
+	journal := PostgresJournal{db: db}
+	capture := func() []byte {
+		require.True(t, journal.prepare(t.Context(), req, "synthetic", plaintext))
+		result, ok := db.args[1].([]byte)
+		require.True(t, ok)
+		require.Len(t, result, len(plaintext)+28)
+		return result
+	}
+	first, second := capture(), capture()
+	require.NotEqual(t, first[:12], second[:12])
+	opened, err := req.cipher.Open(nil, nil, first, req.binding)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, opened)
+	_, err = req.cipher.Open(nil, nil, first, []byte("other"))
+	require.Error(t, err)
+}
+
 func TestExactPaymentRecovery(t *testing.T) {
 	pool := paymentDB(t)
 	var verifies, settles, generations atomic.Int32
