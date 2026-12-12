@@ -2,7 +2,7 @@
 
 This companion Python service makes the router's opt-in `hmm` strategy
 self-hostable. This is a barebones, frozen version of the policy; for the best
-experience, use the [Weave-managed router](../../README.md#get-started). It serves immutable PCA/HMM/XGBoost artifacts through the
+experience, use the [Weave-managed router](../../install/README.md#hosted-weave-router). It serves immutable PCA/HMM/XGBoost artifacts through the
 router's `policy_router_v4` HTTP contract. Training, online learning,
 WorkWeave registries, GCS, and managed-service credentials are intentionally
 outside this package.

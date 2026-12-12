@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sync"
 	"time"
@@ -66,7 +67,6 @@ func (in *chatInput) valid() bool {
 	return true
 }
 
-// One process-wide ceiling even behind a reverse proxy. Never trust forwarded IP headers.
 type chatLimit struct {
 	mu     sync.Mutex
 	until  time.Time
@@ -92,8 +92,6 @@ func (l *chatLimit) allow(addr string) bool {
 	return true
 }
 
-// WithFreeChat sponsors a small chat request through the normal metered pipeline.
-// Use a dedicated installation restricted to one model and a hard spend limit.
 func WithFreeChat(next http.Handler, key, model, paidKey string) http.Handler {
 	if key == "" && model == "" {
 		return next
@@ -131,19 +129,19 @@ func WithFreeChat(next http.Handler, key, model, paidKey string) http.Handler {
 		if in.MaxTokens == 0 || in.MaxTokens > 256 {
 			in.MaxTokens = 256
 		}
-		// Construct from scratch so client credentials, query options, trailers, routing
-		// overrides and provider-specific parameters cannot travel with the sponsor key.
 		data, err := json.Marshal(in)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, "/v1/chat/completions", bytes.NewReader(data))
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		req.RemoteAddr, req.TLS, req.Host, req.RequestURI = r.RemoteAddr, r.TLS, r.Host, req.URL.Path
+		const path = "/v1/chat/completions"
+		req := (&http.Request{
+			Method: http.MethodPost, URL: &url.URL{Path: path}, RequestURI: path,
+			Proto: r.Proto, ProtoMajor: r.ProtoMajor, ProtoMinor: r.ProtoMinor,
+			RemoteAddr: r.RemoteAddr, TLS: r.TLS, Host: r.Host, Header: make(http.Header),
+			Body: io.NopCloser(bytes.NewReader(data)), ContentLength: int64(len(data)),
+			GetBody: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
+		}).WithContext(r.Context())
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Weave-Router-Key", key)
 		req.Header.Set(requestcontext.AllowedModelsHeader, model)

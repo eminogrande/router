@@ -32,7 +32,7 @@ func TestFreeChat(t *testing.T) {
 	})
 	gateway := WithFreeChat(engine, key, model, "rk_synthetic_paid")
 	request := func(h http.Handler, path, body string) int {
-		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), "POST", path, strings.NewReader(body))
 		if strings.HasPrefix(path, freePath) {
 			for _, header := range []string{"Authorization", "X-Api-Key", "X-Weave-Router-Key", "X-Weave-Force-Model", "X-Forwarded-For", "Payment-Signature", "Cookie"} {
 				req.Header.Set(header, "ignored")
