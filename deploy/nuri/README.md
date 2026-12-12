@@ -137,3 +137,18 @@ router.example.com {
 Reload with `sudo systemctl reload caddy`. For nginx, proxy the same address with `proxy_http_version 1.1`, `proxy_set_header Host $host`, `proxy_set_header X-Forwarded-Proto $scheme`, and `proxy_buffering off`; obtain certificates with Certbot. Do not publish container port 8080 publicly or let a proxy strip `PAYMENT-SIGNATURE`, `PAYMENT-REQUIRED` or `PAYMENT-RESPONSE`.
 
 Back up the `postgres_data` volume and `.env.production`. View logs with `docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml logs --tail=200 server nuri-scorer`; logs must never contain plaintext tokens or wallet signatures.
+
+## Optional sponsored chat
+
+`POST /v1/free/chat/completions` uses a dedicated operator-funded installation. The regular `/v1/chat/completions` payment challenge stays in place. No customer key or wallet is needed for the free path.
+
+1. Provision a separate metered key with a hard spend limit. Restrict the installation to one enabled tool-capable model. Enable policy header overrides only for that installation. Verify the budget is enforced in this environment before exposure.
+2. Set `ROUTER_FREE_CHAT_KEY` in the secret store and `ROUTER_FREE_CHAT_MODEL` to its exact catalog ID. Try `minimax/minimax-m4` for short responses first. Measure latency, function calling and actual cost on staging. Leave both unset to disable.
+3. Forward the exact free path. Test a chat, a function call, then the ordinary paid path without credentials (expect 402). Verify usage against only the sponsor installation. Remove both settings and restart to roll back.
+
+```sh
+curl -i "$BASE_URL/v1/free/chat/completions" -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Say hello"}],"max_tokens":32}'
+```
+
+The endpoint allows text and up to 12 client functions, 24 KiB input and 256 output tokens. It ignores model selection and client credentials. There is no streaming. Each process allows 60 requests per minute and 10 per network peer. A reverse proxy shares its peer quota across callers. Add per-client limits at the trusted edge for larger deployments. These limits do not replace a monetary cap.
