@@ -172,7 +172,7 @@ func TestDispatchPlanned_SameBindingRetryUsesInjectedSleep(t *testing.T) {
 	assert.Equal(t, "ok", rec.Body.String())
 }
 
-func TestDispatchPlanned_ExhaustionFlushesUpstreamEnvelope(t *testing.T) {
+func TestDispatchPlanned_ExhaustionFlushesClean503(t *testing.T) {
 	only := &fakeClient{name: providers.ProviderFireworks, outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{Status: 404, Body: []byte(`nope`)}}}}
 	s := newServiceWithProviders(t, map[string]providers.Client{providers.ProviderFireworks: only})
 
@@ -181,9 +181,10 @@ func TestDispatchPlanned_ExhaustionFlushesUpstreamEnvelope(t *testing.T) {
 	_, err := fallbackFor(s).Dispatch(context.Background(), plannedInputs(t.Context(), rec, buf,
 		[]catalog.ProviderBinding{{Provider: providers.ProviderFireworks}}, nil))
 
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, 1, only.calls, "404 must not same-binding-retry")
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "nope")
 }
 
 func TestDispatchPlanned_DeferredFlushLeavesWriterUntouched(t *testing.T) {

@@ -87,6 +87,8 @@ func (e *CompactionUnservableError) Error() string {
 	return fmt.Sprintf("compaction exceeded the context window of every reachable summarizer (last %s via %s): %v", e.Model, e.Provider, e.Cause)
 }
 
+func (e *CompactionUnservableError) Unwrap() error { return e.Cause }
+
 var compactionUnservableClass = ingress.DispatchErrorClass{
 	Kind:          ingress.DispatchErrorCompactionUnservable,
 	Status:        http.StatusBadGateway,
@@ -165,7 +167,16 @@ func withClientTrimCounts(ctx context.Context, err, primaryErr error) error {
 	return err
 }
 
+func shouldFailContextOverflow(err error) bool {
+	var unservable *CompactionUnservableError
+	return isContextOverflow(err) && !errors.As(err, &unservable)
+}
+
 func asCompactionUnservable(turnType turntype.TurnType, decision router.Decision, err error) error {
+	var unservable *CompactionUnservableError
+	if errors.As(err, &unservable) {
+		return err
+	}
 	if !rescuesCompactionOverflow(turnType, err) {
 		return err
 	}

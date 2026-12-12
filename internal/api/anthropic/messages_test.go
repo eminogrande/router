@@ -272,7 +272,7 @@ func TestMessagesHandler_ProviderNotConfiguredReturns502(t *testing.T) {
 	assert.Equal(t, "Provider not configured.", errObj["message"])
 }
 
-func TestMessagesHandler_UpstreamStatusErrorPassesThroughStatus(t *testing.T) {
+func TestMessagesHandler_UpstreamStatusErrorReturnsClean503(t *testing.T) {
 	client := &fakeProviderClient{proxyErr: &providers.UpstreamStatusError{Status: http.StatusTooManyRequests}}
 	svc := newTestService(
 		&fakeRouter{decision: router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-sonnet-4-5", Reason: "test"}},
@@ -282,9 +282,10 @@ func TestMessagesHandler_UpstreamStatusErrorPassesThroughStatus(t *testing.T) {
 
 	rec := postMessages(t.Context(), engine, []byte(validAnthropicBody))
 
-	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	errObj := errorEnvelope(t, rec.Body.Bytes())
 	assert.Equal(t, "api_error", errObj["type"])
+	assert.Equal(t, "All models are busy right now — please retry in a moment.", errObj["message"])
 }
 
 func TestMessagesHandler_CrossFormatOverflowReturnsNativeError(t *testing.T) {
@@ -318,7 +319,7 @@ data: {"type":"response.failed","response":{"id":"resp_1","status":"failed","err
 	}
 }
 
-func TestMessagesHandler_UnknownErrorReturns502(t *testing.T) {
+func TestMessagesHandler_UnknownUpstreamErrorReturnsClean503(t *testing.T) {
 	client := &fakeProviderClient{proxyErr: errors.New("boom: transport exploded")}
 	svc := newTestService(
 		&fakeRouter{decision: router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-sonnet-4-5", Reason: "test"}},
@@ -328,13 +329,15 @@ func TestMessagesHandler_UnknownErrorReturns502(t *testing.T) {
 
 	rec := postMessages(t.Context(), engine, []byte(validAnthropicBody))
 
-	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	errObj := errorEnvelope(t, rec.Body.Bytes())
 	assert.Equal(t, "api_error", errObj["type"])
+	assert.Equal(t, "All models are busy right now — please retry in a moment.", errObj["message"])
+	assert.NotContains(t, rec.Body.String(), "transport exploded")
 }
 
 func TestMessagesHandler_HappyPathServesUpstreamResponse(t *testing.T) {
-	client := &fakeProviderClient{proxyStatus: http.StatusOK, proxyBody: `{"id":"msg_1","type":"message"}`}
+	client := &fakeProviderClient{proxyStatus: http.StatusOK, proxyBody: `{"id":"msg_1","type":"message","content":[{"type":"text","text":"ok"}]}`}
 	svc := newTestService(
 		&fakeRouter{decision: router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-sonnet-4-5", Reason: "test_reason"}},
 		providers.ProviderAnthropic, client,
@@ -344,7 +347,7 @@ func TestMessagesHandler_HappyPathServesUpstreamResponse(t *testing.T) {
 	rec := postMessages(t.Context(), engine, []byte(validAnthropicBody))
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, `{"id":"msg_1","type":"message"}`, rec.Body.String())
+	assert.Equal(t, `{"id":"msg_1","type":"message","content":[{"type":"text","text":"ok"}]}`, rec.Body.String())
 	assert.Equal(t, "claude-sonnet-4-5", rec.Header().Get("x-router-model"))
 	assert.Equal(t, providers.ProviderAnthropic, rec.Header().Get("x-router-provider"))
 	assert.Equal(t, "test_reason", rec.Header().Get("x-router-decision"))
@@ -659,6 +662,27 @@ func TestMessagesHandler_UnservableCompactionTellsClientNotToRetry(t *testing.T)
 }
 
 var errorVocabulary = ingress.ErrorVocabulary{Classify: proxy.ClassifyDispatchError, TerminalMessage: proxy.TerminalErrorMessage}
+
+type exhaustedMessagesProxy struct{}
+
+func (exhaustedMessagesProxy) ProxyMessages(ctx context.Context, _ []byte, _ http.ResponseWriter, _ *http.Request) error {
+	return dispatch.Exhausted(ctx, &providers.UpstreamErrorResponse{
+		Status: http.StatusTooManyRequests,
+		Body:   []byte(`{"error":{"message":"token rate limit exceeded","model":"internal-model"}}`),
+	})
+}
+
+func TestMessagesHandler_AllCandidatesFailedUsesClean503(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.POST("/v1/messages", anthropicapi.MessagesHandler(exhaustedMessagesProxy{}, nil, errorVocabulary))
+	rec := postMessages(t.Context(), engine, []byte(validAnthropicBody))
+
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token rate limit exceeded")
+	assert.NotContains(t, rec.Body.String(), "internal-model")
+}
 
 type capturingMessagesProxy struct {
 	body []byte

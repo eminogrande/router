@@ -929,6 +929,7 @@ and keeps the default.
 | `ROUTER_COMMITTED_STREAM_ARM_DEMOTION` | `false` | Session-level demotion of an arm whose stream died after commit. |
 | `ROUTER_RESCUED_FAILURE_ARM_DEMOTION` | `false` | Session-level demotion of the primary arm after a response-header timeout or another pre-commit failure that a sibling rescued. |
 | `ROUTER_TRANSIENT_RATE_LIMIT` | `false` | Treats upstream 429s as transient throttling: cooldown demotion, fail-open rescue and `Retry-After`-aware same-binding retry. |
+| `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS` | `120`, 0 allowed | Removes a deployment provider from candidate sets after one upstream 429 or 5xx and stops same-binding retries; `0` disables provider cooldowns. |
 | `ROUTER_NATIVE_ANTHROPIC_RESPONSE_SIGNALS` | `true` | Records the stop reason and `tool_use` block count of Anthropic-native turns into telemetry. |
 | `ROUTER_NATIVE_OPENAI_RESPONSE_SIGNALS` | `true` | The same extraction for the OpenAI-native chat/completions and `/v1/responses` passthrough surfaces. |
 | `ROUTER_BAND_SWAP` | `false` | Per-turn large-vs-small action-classifier swap; enabling loads the compiled-in head. |

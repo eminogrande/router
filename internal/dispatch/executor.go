@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"weave-os/router/internal/inference"
@@ -26,6 +25,7 @@ type Transport struct {
 	Terminal    func(attempt Attempt, err error) bool
 	Bound       func(attempt Attempt, err error) bool
 	RetryDelay  func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
+	Cooling     func(provider string) bool
 	OperationID string
 	Describe    func(attempt Attempt, err error) inference.AttemptDiagnosis
 }
@@ -39,6 +39,8 @@ type AttemptSinkFunc func(ctx context.Context, event inference.AttemptEvent)
 func (f AttemptSinkFunc) RecordAttempt(ctx context.Context, event inference.AttemptEvent) {
 	f(ctx, event)
 }
+
+var ErrProviderCooling = errors.New("provider cooling after upstream failure")
 
 const (
 	MaxSameBindingRetries  = 2
@@ -58,7 +60,7 @@ const (
 	FailureReasonCanceled                            = "canceled"
 	FailureReasonCommitted                           = "committed"
 	FailureReasonPrepare                             = "prepare"
-	FailureReasonAttemptBudget                       = "attempt_budget_exhausted"
+	FailureReasonProviderCooling                     = "provider_cooling"
 	FailureReasonAuthorization         FailureReason = "funding_authorization"
 )
 
@@ -119,7 +121,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 	if transport.Attempt == nil {
 		return Result{}, errors.New("dispatch: transport has no attempt")
 	}
-	targets := append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...)
+	targets := providerDiverseTargets(append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...), transport.Cooling)
 	maxAttempts := plan.Budget().MaxAttempts
 	if maxAttempts > 0 && len(targets) > maxAttempts {
 		targets = targets[:maxAttempts]
@@ -185,9 +187,10 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 
 	var lastErr error
 	authorize := AuthorizationFromContext(ctx)
-	for i, target := range targets {
-		attempt := Attempt{Index: i, Target: target}
-		if i > 0 {
+	for position, candidate := range targets {
+		target := candidate.target
+		attempt := Attempt{Index: candidate.index, Target: target}
+		if position > 0 {
 			transport.reset()
 		}
 		if err := ctx.Err(); err != nil {
@@ -197,7 +200,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 		if err != nil {
 			record(attempt, inference.AttemptOutcomeSkipped, FailureReasonProviderNotConfigured, err, time.Time{})
 			lastErr = err
-			if i < len(targets)-1 {
+			if position < len(targets)-1 {
 				continue
 			}
 			return fail(err, FailureReasonProviderNotConfigured)
@@ -232,11 +235,11 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			if attemptErr == nil {
 				record(attempt, inference.AttemptOutcomeServed, "", nil, started)
 				result.Outcome.ServedTarget = target
-				result.Outcome.FallbackUsed = i > 0
+				result.Outcome.FallbackUsed = candidate.index > 0
 				result.Outcome.ResponseCommitted = transport.committed()
 				result.Summary.ServedTarget = target
 				result.Summary.AccountingOutcome = inference.AccountingOutcomeUsageUnknown
-				if i > 0 {
+				if position > 0 {
 					result.Summary.FallbackReason = failureReason(lastErr)
 				}
 				return result, nil
@@ -275,21 +278,43 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			}
 		}
 
-		canFailover := isRetryableDispatchFailure(attemptErr) ||
-			providers.IsUpstreamModelNotFound(attemptErr) ||
-			providers.IsUpstreamProviderBillingBlocked(attemptErr)
-		if transport.Terminal != nil && transport.Terminal(attempt, attemptErr) {
-			canFailover = false
-		}
-		if transport.Bound != nil && transport.Bound(attempt, attemptErr) {
-			canFailover = false
-		}
-		if !canFailover || i == len(targets)-1 {
+		if !canFailover(transport, attempt, attemptErr) || position == len(targets)-1 {
 			transport.reset()
 			return fail(attemptErr, failureReason(attemptErr))
 		}
 	}
-	return fail(fmt.Errorf("dispatch: %s", FailureReasonAttemptBudget), FailureReasonAttemptBudget)
+	if lastErr != nil {
+		return fail(lastErr, failureReason(lastErr))
+	}
+	return fail(ErrProviderCooling, FailureReasonProviderCooling)
+}
+
+type indexedTarget struct {
+	index  int
+	target inference.Target
+}
+
+func providerDiverseTargets(targets []inference.Target, cooling func(string) bool) []indexedTarget {
+	ordered := make([]indexedTarget, 0, len(targets))
+	if len(targets) == 0 {
+		return ordered
+	}
+	available := func(target inference.Target) bool { return cooling == nil || !cooling(target.Provider) }
+	primary := targets[0].Provider
+	if available(targets[0]) {
+		ordered = append(ordered, indexedTarget{index: 0, target: targets[0]})
+	}
+	for index := 1; index < len(targets); index++ {
+		if targets[index].Provider != primary && available(targets[index]) {
+			ordered = append(ordered, indexedTarget{index: index, target: targets[index]})
+		}
+	}
+	for index := 1; index < len(targets); index++ {
+		if targets[index].Provider == primary && available(targets[index]) {
+			ordered = append(ordered, indexedTarget{index: index, target: targets[index]})
+		}
+	}
+	return ordered
 }
 
 func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, err error, retryStart time.Time, hasAttempts bool) (time.Duration, bool) {
@@ -311,6 +336,16 @@ func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, e
 	}
 	chosen, retry := transport.RetryDelay(attempt, err, delay)
 	return chosen, retry && spent+chosen <= sameBindingRetryBudget
+}
+
+func canFailover(transport Transport, attempt Attempt, err error) bool {
+	allowed := isRetryableDispatchFailure(err) ||
+		providers.IsUpstreamModelNotFound(err) ||
+		providers.IsUpstreamProviderBillingBlocked(err)
+	if transport.Terminal != nil && transport.Terminal(attempt, err) {
+		return false
+	}
+	return allowed && (transport.Bound == nil || !transport.Bound(attempt, err))
 }
 
 func (t Transport) committed() bool {

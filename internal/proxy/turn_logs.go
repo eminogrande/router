@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/telemetry"
@@ -278,6 +279,7 @@ type permanentErrorBody struct {
 }
 
 func errorResponseFor(proxyErr error) *permanentErrorBody {
+	proxyErr = dispatch.ExhaustedCause(proxyErr)
 	var buffered *providers.UpstreamErrorResponse
 	if errors.As(proxyErr, &buffered) {
 		bodyBytes := buffered.BodyBytes
@@ -317,6 +319,7 @@ func requestSizeBucketFor(requestBytes int) requestSizeBucket {
 }
 
 func classifyPermanentError(proxyErr error, responsesSurface bool) permanentErrorClass {
+	proxyErr = dispatch.ExhaustedCause(proxyErr)
 	switch {
 	case providers.IsUpstreamOutputConfigFormatRejection(proxyErr):
 		return permanentErrorClassOutputConfigFormat

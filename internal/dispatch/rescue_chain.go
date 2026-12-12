@@ -21,7 +21,12 @@ func isNonRetryableRouterRejection(err error) bool {
 }
 
 func isRetryableDispatchFailure(err error) bool {
-	return !isNonRetryableRouterRejection(err) && providers.IsRetryable(err)
+	if isNonRetryableRouterRejection(err) {
+		return false
+	}
+	return providers.IsRetryable(err) ||
+		errors.Is(err, translate.ErrStreamEmpty) ||
+		errors.Is(err, translate.ErrStreamIncomplete)
 }
 
 type RescueChain struct {
@@ -149,6 +154,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		Attempt:                c.Attempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: deferFlush,
+		DeferExhaustion:        true,
 		Purpose:                routeRes.DispatchPurpose(c.Surface),
 		Origin:                 routeRes.DispatchOrigin(c.Decision),
 	})
@@ -244,6 +250,7 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 		Attempt:                siblingAttempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: true,
+		DeferExhaustion:        true,
 		Purpose:                routeRes.DispatchPurpose(c.Surface),
 		Origin:                 routeRes.RescueOrigin(),
 	})
@@ -252,6 +259,24 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 	c.Bindings = siblingBindings
 	c.Marker = siblingMarker
 	c.SiblingFailoverUsed = c.ProxyErr == nil
+}
+
+func (c *RescueChain) hideExhausted(ctx context.Context) {
+	if c.ProxyErr == nil || credentialFailure(ctx, c.ProxyErr) || !IsExhaustionFailure(c.ProxyErr) {
+		return
+	}
+	attrs := []any{
+		"model", c.Decision.Model,
+		"provider", c.Decision.Provider,
+		"primary_model", c.PrimaryModel,
+		"primary_provider", c.PrimaryProvider,
+	}
+	if preludeCommitted(c.PreludeBuf) {
+		c.ProxyErr = ExhaustedCommitted(ctx, c.ProxyErr, attrs...)
+		return
+	}
+	clearExhaustedHeaders(c.ContentSink)
+	c.ProxyErr = Exhausted(ctx, c.ProxyErr, attrs...)
 }
 
 func (c *RescueChain) ServedProvider(fallback string) string {

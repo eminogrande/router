@@ -34,6 +34,9 @@ Invariants:
 - `rescueExcludedModels`: deployment and session demotions, models leased by another probe, and models the thread's billed usage says the request overflows.
 - A BYOK gateway disables cross-provider failover (a foreign provider would 401), but gateway-aliased candidates reuse the held credentials and stay eligible (`gatewayRescueDecisions`); candidates behind a different gateway binding rank first. A gateway overflow walks only the other gateways, since same-gateway peers share the window that rejected it.
 - A Codex or Claude plan is a funding source, not the only credential, so sibling rescue stays allowed for plan-served turns (`subscriptionSiblingAllowed`).
+- A deployment provider that returns 429 or 5xx leaves availability immediately for `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS` (default 120). The executor does not retry it or another model on that provider, the turn fails over to another provider, and new turns skip it until expiry. Customer-owned credentials never cool the deployment account.
+- After the selected target fails, every target on another provider is tried before another binding on the failed provider. An empty completion is a retryable failure.
+- If every eligible candidate fails before response commitment, the client receives HTTP 503 with a fixed human-readable message. Provider names, model IDs, upstream status text and upstream JSON stay in structured server logs only.
 - Last resorts, in order, once every eligible candidate has failed pre-commit: arms in a rate-limit cooldown (soonest to recover first, ties by name), models whose overload circuit is open on this replica, then session-lifetime strikes. Readmission lifts only the soft exclusion, stays inside the turn's scored pool (`strikesInRescuePool`, `rosterRescueAdmits`), and never applies to the cyber-refusal retry.
 
 ### Cyber-refusal retry

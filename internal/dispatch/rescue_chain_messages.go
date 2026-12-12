@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -172,6 +173,7 @@ func (m *MessagesRescue) RedoIfStoppedEarly(ctx context.Context) {
 						Attempt:                redoAttempt,
 						FlushErr:               m.FlushErrAsAnthropic,
 						DeferFlushOnExhaustion: true,
+						DeferExhaustion:        true,
 						Purpose:                routeRes.DispatchPurpose(inference.PurposeAnthropicMessages),
 						Origin:                 routeRes.RescueOrigin(),
 					})
@@ -208,7 +210,9 @@ func (m *MessagesRescue) FlushDeferredErr() {
 		return
 	}
 	m.DeferredErrFlushed = true
+	m.ProxyErr = m.Overflow.AsCompactionUnservable(m.RouteRes.TurnType, m.Decision, m.ProxyErr)
 	m.ProxyErr = m.Overflow.AsRequestedWindowOverflow(m.ProxyErr, m.RequestedWindowPassed, preludeBuf.Committed())
+	m.hideExhausted(m.HTTPRequest.Context())
 	if preludeBuf.Committed() {
 		m.NoteStreamCut(m.ProxyErr)
 	}
@@ -219,7 +223,7 @@ func (m *MessagesRescue) FlushDeferredErr() {
 		}
 		return
 	}
-	if m.SubscriptionPoolFailure {
+	if preludeBuf.Committed() || m.SubscriptionPoolFailure {
 		return
 	}
 	m.Render.FlushAnthropicError(m.ContentSink, m.ProxyErr)
@@ -245,10 +249,11 @@ func (m *MessagesRescue) Finish(ctx context.Context) {
 	preludeBuf := m.PreludeBuf
 	m.ProxyErr = m.Overflow.AsCompactionUnservable(routeRes.TurnType, m.Decision, m.ProxyErr)
 	m.ProxyErr = m.Overflow.WithClientTrimCounts(ctx, m.ProxyErr, m.RescuedPrimaryErr)
-	if (m.SiblingRescueOwed || m.OverflowRescueOnly) && m.ProxyErr != nil && !preludeBuf.Committed() {
+	if m.ProxyErr != nil && !m.DeferredErrFlushed && !errors.Is(m.ProxyErr, context.Canceled) && !errors.Is(m.ProxyErr, context.DeadlineExceeded) {
 		m.FlushDeferredErr()
 	}
 	m.ProxyErr = m.Overflow.AsRequestedWindowOverflow(m.ProxyErr, m.RequestedWindowPassed, preludeBuf.Committed())
+	m.hideExhausted(ctx)
 
 	m.SubscriptionFailoverUsed = m.SubscriptionFailoverUsed || m.Credentials.SubscriptionCredentialFallbackUsed(ctx)
 	unservedProvider := m.PrimaryProvider
@@ -328,6 +333,7 @@ func (m *MessagesRescue) DispatchBaseline(ctx context.Context) context.Context {
 			Bindings:        baselineBindings,
 			Attempt:         baselineAttempt,
 			FlushErr:        m.FlushErrAsAnthropic,
+			DeferExhaustion: true,
 			Purpose:         routeRes.DispatchPurpose(inference.PurposeAnthropicMessages),
 			Origin:          routeRes.RescueOrigin(),
 		})
@@ -394,6 +400,7 @@ func (m *MessagesRescue) SubscriptionRetry(ctx context.Context) {
 				Attempt:                subAttempt,
 				FlushErr:               m.FlushErrAsAnthropic,
 				DeferFlushOnExhaustion: m.RescueArmed,
+				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(inference.PurposeAnthropicMessages),
 				Origin:                 routeRes.DispatchOrigin(m.Decision),
 			})
