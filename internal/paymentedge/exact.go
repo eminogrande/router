@@ -27,8 +27,6 @@ func exactError(c *gin.Context, status int, code, action string, paid any, retry
 }
 
 func exactResult(c *gin.Context, rec exactRecord) {
-	// HTTP header values cannot contain NUL. Keep the route token inside the
-	// encrypted result and the provider JSON byte-for-byte intact.
 	token, body, ok := bytes.Cut(rec.result, []byte{0})
 	if !ok {
 		exactError(c, 503, "result_unavailable", "reconcile_payment", true, false)
@@ -122,8 +120,6 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	// The public payment authorizes only this inference, never caller-supplied
-	// provider credentials, funding or routing overrides.
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
 	for _, name := range []string{"Anthropic-Version", "Anthropic-Beta"} {
@@ -134,9 +130,7 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	r.Header = headers
 	injectInternalRouterKey(r, "", cfg.InternalRouterKey)
 	r.Header.Set(PaymentRailHeader, RailX402)
-	// Inference cannot outlive the verified authorization, even if the client
-	// leaves its connection open. A canceled turn must not start settlement.
-	deadline, _ := strconv.ParseInt(auth.ValidBefore, 10, 64) // checked by validWindow
+	deadline, _ := strconv.ParseInt(auth.ValidBefore, 10, 64)
 	generation, stopGeneration := context.WithDeadline(ctx, time.Unix(deadline, 0))
 	defer stopGeneration()
 	c.Request = r.WithContext(generation)
@@ -152,8 +146,6 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
 	}
-	// The client may disappear while the facilitator is committing. Persist the
-	// outcome independently of the HTTP connection and never re-submit.
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
 	receipt, err := v.settleExact(settleCtx, req, payer)
@@ -164,8 +156,6 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	if !cfg.Journal.finish(finishCtx, id, receipt) {
-		// We already have a confirmed payment and a durable result. Deliver
-		// both while the client is connected; the fence still prevents retries.
 		c.Header("X-Payment-Recovery", "reconciliation_required")
 	}
 	exactResult(c, exactRecord{id: id, receipt: receipt, result: result})
@@ -202,8 +192,6 @@ func (a x402Authorization) validWindow(timeout, maxTimeout int) bool {
 		timeout == maxTimeout && after < now && before > now && before-now <= uint64(maxTimeout)
 }
 
-// Isolate both headers and body, including Gin's WriteString and Flush paths.
-// Only usable output for the requested endpoint can cross the settlement barrier.
 type exactWriter struct {
 	gin.ResponseWriter
 	header            http.Header
@@ -277,7 +265,6 @@ func hasExactOutput(path string, body []byte) bool {
 	nonblank := func(value gjson.Result) bool { return strings.TrimSpace(value.Str) != "" }
 	switch path {
 	case "/v1/route":
-		// Compact decisions can contain just the model, without a usage token.
 		return nonblank(reply.Get("model"))
 	case requestcontext.RoutePathChatCompletions:
 		choices := reply.Get("choices")

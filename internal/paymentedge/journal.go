@@ -11,8 +11,6 @@ import (
 	"strings"
 )
 
-// PostgresJournal uses single-statement commits. No transaction or connection is
-// held while generating a completion or calling the facilitator.
 type PostgresJournal struct{ db PostgresDB }
 
 func NewPostgresJournal(ctx context.Context, db PostgresDB) (*PostgresJournal, error) {
@@ -37,8 +35,6 @@ type exactRequest struct {
 	cipher               cipher.AEAD
 }
 
-// The proof, request body and optional idempotency key must all match, even
-// after the nonce is spent. Only a one-way binding and sealed output persist.
 func bindExact(r *http.Request, resource, proof string, body []byte) exactRequest {
 	h := sha256.New()
 	key := r.Header.Get("Idempotency-Key")
@@ -49,7 +45,7 @@ func bindExact(r *http.Request, resource, proof string, body []byte) exactReques
 	h.Write(body)
 	secret := h.Sum(nil)
 	binding := sha256.Sum256(secret)
-	block, _ := aes.NewCipher(secret) // SHA-256 always produces an AES-256 key.
+	block, _ := aes.NewCipher(secret)
 	sealed, _ := cipher.NewGCMWithRandomNonce(block)
 	req := exactRequest{binding: binding[:], cipher: sealed}
 	if key != "" {
@@ -77,8 +73,6 @@ func (j *PostgresJournal) lookup(ctx context.Context, req exactRequest) (exactRe
 	return rec, err
 }
 
-// Only a verified payer may reserve either unique key. Unfinished generation
-// can be reclaimed, fenced by a new request ID. Settling is never reclaimed.
 func (j *PostgresJournal) claim(ctx context.Context, req exactRequest, payer, nonce, id string) (bool, error) {
 	payment := sha256.Sum256([]byte(BaseNetwork + "\n" + BaseUSDCAsset + "\n" + strings.ToLower(payer) + "\n" + strings.ToLower(nonce)))
 	tag, err := j.db.Exec(ctx, `INSERT INTO router.x402_payments(payment,idempotency,binding,request_id,state)
@@ -95,8 +89,6 @@ func (j *PostgresJournal) release(ctx context.Context, id string) {
 	_, _ = j.db.Exec(ctx, `UPDATE router.x402_payments SET state='retry' WHERE request_id=$1 AND state='generating'`, id)
 }
 
-// Committing the complete result AND consuming the only permission to call
-// /settle is one atomic write. A crash from here on requires reconciliation.
 func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id string, result []byte) bool {
 	sealed := req.cipher.Seal(nil, nil, result, req.binding)
 	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET result=$2,state='settling'

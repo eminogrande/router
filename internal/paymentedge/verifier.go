@@ -178,7 +178,6 @@ func (v *PayAIVerifier) verifyExact(ctx context.Context, req facilitatorRequest)
 	return verification.Payer, nil
 }
 
-// Kept for standalone verifier clients. HTTP admission uses the durable journal.
 func (v *PayAIVerifier) verifyX402(ctx context.Context, credential string) (string, error) {
 	req, auth, err := v.parseExact(credential)
 	if err != nil {
@@ -206,7 +205,6 @@ func (v *PayAIVerifier) settleExact(ctx context.Context, requestBody facilitator
 	if err != nil || len(tx) != 32 || bytes.Equal(tx, make([]byte, 32)) {
 		return "", ErrInvalidPayment
 	}
-	// The verified authorization already binds the payer, even if a facilitator omits it.
 	if settlement.Payer == "" {
 		settlement.Payer = payer
 	}

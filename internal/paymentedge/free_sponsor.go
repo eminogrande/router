@@ -11,8 +11,6 @@ import (
 	"weave-os/router/internal/requestcontext"
 )
 
-// Check every credential, not just the first one selected by auth. The client
-// prefix handler can also turn a decoded path segment into a router key.
 func presentsSponsor(r *http.Request, key string) bool {
 	for _, header := range []string{auth.RouterKeyHeader, "Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
 		for _, value := range r.Header.Values(header) {
@@ -35,8 +33,6 @@ func presentsSponsor(r *http.Request, key string) bool {
 	return false
 }
 
-// A single autocommitted UPDATE serializes reservations across replicas. Never
-// retry or refund an ambiguous result, even if downstream inference fails.
 func reserveFreeChat(ctx context.Context, db PostgresDB, sponsorHash, paidHash, model string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
