@@ -42,6 +42,7 @@ type Config struct {
 	MinThroughputDeltasPerWindow int
 	H2ReadIdleTimeout            time.Duration
 	H2PingTimeout                time.Duration
+	ResponseHeaderTimeout        time.Duration
 	PublicDestinationsOnly       bool
 	Proxy                        func(*http.Request) (*url.URL, error)
 }
@@ -57,6 +58,7 @@ func DefaultConfig() Config {
 		MinThroughputDeltasPerWindow: 8,
 		H2ReadIdleTimeout:            15 * time.Second,
 		H2PingTimeout:                5 * time.Second,
+		ResponseHeaderTimeout:        defaultResponseHeaderBudget,
 	}
 }
 
@@ -88,6 +90,9 @@ func Configure(cfg Config) {
 	DefaultMinThroughputDeltasPerWindow = cfg.MinThroughputDeltasPerWindow
 	DefaultH2ReadIdleTimeout = cfg.H2ReadIdleTimeout
 	DefaultH2PingTimeout = cfg.H2PingTimeout
+	if cfg.ResponseHeaderTimeout > 0 {
+		DefaultResponseHeaderTimeout = cfg.ResponseHeaderTimeout
+	}
 	publicDestinationsOnly = cfg.PublicDestinationsOnly
 	upstreamProxy = cfg.Proxy
 }
@@ -114,7 +119,9 @@ func ParseTimeoutSeconds(raw string, fallback time.Duration) time.Duration {
 	return time.Duration(n) * time.Second
 }
 
-const DefaultResponseHeaderTimeout = 30 * time.Second
+const defaultResponseHeaderBudget = 60 * time.Second
+
+var DefaultResponseHeaderTimeout = defaultResponseHeaderBudget
 
 var DefaultH2ReadIdleTimeout = DefaultConfig().H2ReadIdleTimeout
 

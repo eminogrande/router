@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -181,6 +182,22 @@ func TestRunDoesNotRetrySameTargetAfterIdleWatchdog(t *testing.T) {
 	require.ErrorIs(t, err, providers.ErrUpstreamIdleTimeout)
 	assert.Equal(t, []string{primary.CatalogID}, upstream.models,
 		"a silent target has already consumed its idle budget; another identical attempt delays rescue")
+}
+
+// A target that never sent response headers inside the slow-upstream threshold
+// has already spent its budget; repeating the same call only delays the rescue.
+func TestRunDoesNotRetrySameTargetAfterResponseHeaderTimeout(t *testing.T) {
+	headerTimeout := &url.Error{Op: "Post", URL: "https://upstream.test", Err: errors.New("net/http: timeout awaiting response headers")}
+	upstream := &fakeUpstream{errs: []error{headerTimeout}}
+	exec := newExecutor(t, map[string]providers.Client{providers.ProviderFireworks: upstream}, &recorder{})
+
+	_, err := exec.Run(context.Background(), inference.InvocationRequest{},
+		fakePlan{selected: primary},
+		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
+	)
+
+	require.ErrorIs(t, err, headerTimeout)
+	assert.Equal(t, []string{primary.CatalogID}, upstream.models)
 }
 
 func TestRunFailsOverOnModelNotFoundButNotOnBadRequest(t *testing.T) {

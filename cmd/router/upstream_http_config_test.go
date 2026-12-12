@@ -19,7 +19,8 @@ var upstreamHTTPEnvNames = []string{
 	"ROUTER_RESPONSES_OUTPUT_STALL_TIMEOUT_SECONDS", "ROUTER_OUTPUT_STALL_TIMEOUT_SECONDS",
 	"ROUTER_THROUGHPUT_WINDOW_SECONDS", "ROUTER_THROUGHPUT_MIN_ELAPSED_SECONDS",
 	"ROUTER_MIN_THROUGHPUT_DELTAS_PER_WINDOW", "ROUTER_H2_READ_IDLE_TIMEOUT_SECONDS",
-	"ROUTER_H2_PING_TIMEOUT_SECONDS", "ROUTER_RESTRICT_UPSTREAM_EGRESS", "ROUTER_DEPLOYMENT_MODE",
+	"ROUTER_H2_PING_TIMEOUT_SECONDS", "ROUTER_RESPONSE_HEADER_TIMEOUT_SECONDS",
+	"ROUTER_RESTRICT_UPSTREAM_EGRESS", "ROUTER_DEPLOYMENT_MODE",
 	"ROUTER_ANTHROPIC_LARGE_PROMPT_HEADER_TIMEOUT_SECONDS", "ROUTER_GROK_HEADER_TIMEOUT_SECONDS",
 	"ROUTER_GOOGLE_RESPONSE_HEADER_TIMEOUT_SECONDS",
 }
@@ -58,6 +59,7 @@ func TestUpstreamHTTPConfigFromEnvOverrides(t *testing.T) {
 		"ROUTER_MIN_THROUGHPUT_DELTAS_PER_WINDOW":              "0",
 		"ROUTER_H2_READ_IDLE_TIMEOUT_SECONDS":                  "18",
 		"ROUTER_H2_PING_TIMEOUT_SECONDS":                       "19",
+		"ROUTER_RESPONSE_HEADER_TIMEOUT_SECONDS":               "75",
 		"ROUTER_DEPLOYMENT_MODE":                               "managed",
 		"ROUTER_ANTHROPIC_LARGE_PROMPT_HEADER_TIMEOUT_SECONDS": "200",
 		"ROUTER_GROK_HEADER_TIMEOUT_SECONDS":                   "60",
@@ -75,6 +77,7 @@ func TestUpstreamHTTPConfigFromEnvOverrides(t *testing.T) {
 		MinThroughputDeltasPerWindow: 0,
 		H2ReadIdleTimeout:            18 * time.Second,
 		H2PingTimeout:                19 * time.Second,
+		ResponseHeaderTimeout:        75 * time.Second,
 		PublicDestinationsOnly:       true,
 	}, withoutProxy(t, upstreamHTTPConfigFromEnv()))
 	assert.Equal(t, anthropic.Config{LargePromptResponseHeaderTimeout: 200 * time.Second}, anthropicConfigFromEnv())

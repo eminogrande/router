@@ -17,6 +17,7 @@ type PreludeBuffer struct {
 	preludeSent    bool
 	committed      atomic.Bool
 	OnDiscard      func()
+	Primed         func() bool
 }
 
 func NewPreludeBuffer(w http.ResponseWriter) *PreludeBuffer {
@@ -35,7 +36,7 @@ func (b *PreludeBuffer) Write(p []byte) (int, error) {
 	if b.committed.Load() {
 		return sse.WriteJSONChunk(b.inner, p)
 	}
-	if b.sealed {
+	if b.sealed || b.primed() {
 		if err := b.commit(); err != nil {
 			return 0, err
 		}
@@ -45,6 +46,9 @@ func (b *PreludeBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *PreludeBuffer) WriteHeader(status int) {
+	if b.primed() {
+		return
+	}
 	if b.committed.Load() {
 		sse.PrepareJSONResponse(b.inner)
 		b.inner.WriteHeader(status)
@@ -54,7 +58,7 @@ func (b *PreludeBuffer) WriteHeader(status int) {
 }
 
 func (b *PreludeBuffer) Flush() {
-	if !b.preludeSent && !b.committed.Load() {
+	if !b.preludeSent && !b.committed.Load() && !b.primed() {
 		return
 	}
 	if f, ok := b.inner.(http.Flusher); ok {
@@ -64,10 +68,12 @@ func (b *PreludeBuffer) Flush() {
 
 func (b *PreludeBuffer) Seal() { b.sealed = true }
 
-func (b *PreludeBuffer) PreludeSent() bool { return b.preludeSent }
+func (b *PreludeBuffer) PreludeSent() bool { return b.preludeSent || b.primed() }
+
+func (b *PreludeBuffer) primed() bool { return b.Primed != nil && b.Primed() }
 
 func (b *PreludeBuffer) CommitPrelude() error {
-	if !b.preludeSent && b.bufStatus != 0 {
+	if !b.preludeSent && !b.primed() && b.bufStatus != 0 {
 		sse.PrepareJSONResponse(b.inner)
 		b.inner.WriteHeader(b.bufStatus)
 	}
@@ -96,6 +102,10 @@ func (b *PreludeBuffer) Discard() {
 	}
 	b.bufStatus = 0
 	b.bufBody.Reset()
+	if b.primed() {
+		b.sealed = true
+		return
+	}
 	b.sealed = false
 	if b.preludeSent {
 		return
@@ -116,7 +126,7 @@ func (b *PreludeBuffer) commit() error {
 		return nil
 	}
 	if !b.preludeSent {
-		if b.bufStatus != 0 {
+		if b.bufStatus != 0 && !b.primed() {
 			sse.PrepareJSONResponse(b.inner)
 			b.inner.WriteHeader(b.bufStatus)
 		}

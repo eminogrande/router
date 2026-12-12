@@ -758,6 +758,8 @@ Every value is whole seconds (or a count); an unset, unparsable or non-positive 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ROUTER_SSE_IDLE_TIMEOUT_SECONDS` | `45` | Fails over a stream that sends no bytes for this long. Keep it below the 350s idle reaper of AWS NAT gateways, NLBs and VPC endpoints, or a stall hangs until the request deadline. |
+| `ROUTER_RESPONSE_HEADER_TIMEOUT_SECONDS` | `60` | Slow-upstream failover threshold: an upstream that sends no response headers within this budget is abandoned for the next binding or candidate instead of being retried. Keep it above the slowest healthy model's time to first byte (38s measured over 24h of production turns). |
+| `ROUTER_SSE_PRIME_DELAY_MS` | `2000`, 0 allowed | How long a streaming turn may stay silent before the router commits an SSE response with a keepalive frame, which then repeats every second until the upstream's first byte. `0` disables it. Keep it well below the client's idle timeout, which is what aborts a silent turn. |
 | `ROUTER_RESPONSES_SSE_IDLE_TIMEOUT_SECONDS` | `90` | Byte-idle budget for OpenAI Responses streams, wider because a reasoning turn can go tens of seconds between frames. |
 | `ROUTER_OUTPUT_STALL_TIMEOUT_SECONDS` | `240` | Fails over a Chat Completions stream that stays byte-alive (keepalive comments, empty or role-only deltas) without producing output or reasoning. |
 | `ROUTER_RESPONSES_OUTPUT_STALL_TIMEOUT_SECONDS` | `240` | The same output-stall budget for Responses streams; keepalives, status events and empty reasoning frames do not reset it. |
@@ -765,7 +767,7 @@ Every value is whole seconds (or a count); an unset, unparsable or non-positive 
 | `ROUTER_THROUGHPUT_WINDOW_SECONDS` | `20` | Rolling window for the throughput floor; long enough to absorb brief mid-stream pauses. |
 | `ROUTER_THROUGHPUT_MIN_ELAPSED_SECONDS` | `90` | Warmup during which the throughput watchdog never fires, covering prefill and initial reasoning. |
 | `ROUTER_H2_READ_IDLE_TIMEOUT_SECONDS` | `15` | Idle time before a pooled HTTP/2 connection is pinged, so a connection an upstream load balancer reaped is detected. |
-| `ROUTER_H2_PING_TIMEOUT_SECONDS` | `5` | Time to wait for a PING ACK before closing the connection. Read-idle plus ping may use at most two thirds of the transport's time-to-first-byte guard (30s by default); a larger pair is scaled down proportionally. |
+| `ROUTER_H2_PING_TIMEOUT_SECONDS` | `5` | Time to wait for a PING ACK before closing the connection. Read-idle plus ping may use at most two thirds of the transport's time-to-first-byte guard (60s by default); a larger pair is scaled down proportionally. |
 
 ## Managed serving (`ROUTER_SERVING_*`)
 

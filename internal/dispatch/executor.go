@@ -298,7 +298,7 @@ func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, e
 	}
 	if !hasAttempts || attempt.SameBindingRetry >= MaxSameBindingRetries || !isRetryableDispatchFailure(err) ||
 		errors.Is(err, providers.ErrUpstreamIdleTimeout) || errors.Is(err, providers.ErrUpstreamOutputStall) ||
-		errors.Is(err, providers.ErrUpstreamSlowThroughput) {
+		errors.Is(err, providers.ErrUpstreamSlowThroughput) || providers.IsResponseHeaderTimeout(err) {
 		return 0, false
 	}
 	spent := e.now().Sub(retryStart)

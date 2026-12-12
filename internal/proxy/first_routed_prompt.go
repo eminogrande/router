@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"weave-os/router/internal/router/turntype"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
 )
 
@@ -106,4 +107,8 @@ func firstRoutedDelivered(stream bool, proxyErr error, prelude *preludeBuffer, d
 		return prelude.Committed() || prelude.PreludeSent()
 	}
 	return proxyErr == nil && (dec == nil || dec.Delivered())
+}
+
+func primedWithoutOutput(prime *sse.PrimeWriter, proxyErr error, prelude *preludeBuffer) bool {
+	return prime != nil && proxyErr != nil && prime.Primed() && !prelude.Committed()
 }

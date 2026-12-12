@@ -29,6 +29,7 @@ type Formats struct {
 	OpenAIChat                  OpenAIChat
 	Responses                   Responses
 	Keepalive                   time.Duration
+	PrimeDelay                  time.Duration
 	AllowedModelsHeader         bool
 	OpenAIResponsesBroad        bool
 	EscapeNormalize             bool

@@ -9,6 +9,8 @@ import (
 
 var AnthropicPingFrame = []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n")
 
+var OpenAIPingFrame = []byte(": keepalive\n\n")
+
 type MessagesRequest struct {
 	Envelope       *translate.RequestEnvelope
 	Body           []byte
