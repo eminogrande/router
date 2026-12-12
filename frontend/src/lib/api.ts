@@ -118,6 +118,7 @@ export const api = {
     },
   },
   subscriptionPool: () => request<SubscriptionPoolResponse>("/subscription-pool"),
+  providerAccounts: () => request<ProviderAccountsResponse>("/provider-accounts"),
   keys: {
     list: () => request<{ keys: APIKey[] }>("/keys"),
     issue: (name?: string, scope: APIKeyScope = "routing") =>
@@ -277,6 +278,50 @@ export interface DrillDownResponse {
       started_at: string;
     }[];
   }[];
+}
+
+export interface ProviderAccountUsage {
+  requests: number;
+  tokens: number;
+  estimated_cost: number;
+  share_of_total: number;
+}
+
+export interface ProviderAccountHealth {
+  result: string;
+  checked_at: string | null;
+  error_class?: string;
+}
+
+export interface ProviderAccountCredits {
+  status: string;
+  remaining?: number;
+  currency?: string;
+  allowance_remaining_percent?: number;
+  error_class?: string;
+}
+
+export interface ProviderAccount {
+  provider: string;
+  base_host: string;
+  configured: boolean;
+  health: ProviderAccountHealth;
+  credits: ProviderAccountCredits;
+  usage_24h: ProviderAccountUsage;
+  usage_7d: ProviderAccountUsage;
+}
+
+export interface ProviderAccountTurn {
+  timestamp: string;
+  request_id: string;
+  requested_model: string;
+  model: string;
+  provider: string;
+}
+
+export interface ProviderAccountsResponse {
+  accounts: ProviderAccount[];
+  recent_turns: ProviderAccountTurn[];
 }
 
 export interface SubscriptionPoolResponse {

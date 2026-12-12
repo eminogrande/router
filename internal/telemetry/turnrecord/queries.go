@@ -124,3 +124,19 @@ func (q Queries) MetricsRowsAll(ctx context.Context, from, to time.Time, limit i
 	}
 	return q.Repo.GetTelemetryRowsAll(ctx, from, to, limit)
 }
+
+func (q Queries) ProviderAccountUsage(ctx context.Context, from, to time.Time) ([]ProviderUsage, error) {
+	repo, ok := q.Repo.(ProviderAccountsRepository)
+	if !ok {
+		return nil, nil
+	}
+	return repo.GetTelemetryProviderUsageAll(ctx, from, to)
+}
+
+func (q Queries) ProviderAccountRecentTurns(ctx context.Context, from, to time.Time, limit int32) ([]ProviderRecentTurn, error) {
+	repo, ok := q.Repo.(ProviderAccountsRepository)
+	if !ok {
+		return nil, nil
+	}
+	return repo.GetTelemetryProviderRecentTurnsAll(ctx, from, to, limit)
+}
