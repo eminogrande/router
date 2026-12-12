@@ -1070,7 +1070,7 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              address,
-		Handler:           withFreeChat(server.WithClientPathPrefixes(engine)),
+		Handler:           withFreeChat(server.WithClientPathPrefixes(engine), pool),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,

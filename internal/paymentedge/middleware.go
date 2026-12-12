@@ -44,11 +44,13 @@ func (f VerifierFunc) VerifyPayment(ctx context.Context, payment Payment) error 
 
 type Config struct {
 	Enabled               bool
+	PublicOrigin          string
 	X402PayTo             string
 	X402Amount            string
 	X402MaxTimeoutSeconds int
 	L402Enabled           bool
 	Verifier              Verifier
+	Journal               *PostgresJournal
 	TokenStore            TokenStore
 	InternalRouterKey     string
 }
@@ -62,10 +64,12 @@ func Middleware(cfg Config) gin.HandlerFunc {
 
 		c.Request.Header.Del(PaymentRailHeader)
 		if token, presented := nuriTokenFromRequest(c.Request); presented {
+			c.Request.Header.Del(PaymentSignatureHeader)
 			serveNuriToken(c, cfg, token)
 			return
 		}
 		if hasRouterAuth(c) {
+			c.Request.Header.Del(PaymentSignatureHeader)
 			c.Next()
 			return
 		}
@@ -73,7 +77,8 @@ func Middleware(cfg Config) gin.HandlerFunc {
 			return
 		}
 
-		writePaymentRequired(c, cfg)
+		setChallengeHeaders(c, cfg)
+		c.AbortWithStatusJSON(http.StatusPaymentRequired, gin.H{"error": "payment_required"})
 	}
 }
 
@@ -99,6 +104,11 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 		if cfg.Verifier == nil || (payment.Rail == RailL402 && !cfg.L402Enabled) {
 			continue
 		}
+		if verifier, ok := cfg.Verifier.(*PayAIVerifier); ok && payment.Rail == RailX402 {
+			serveExact(c, cfg, verifier, payment.Credential)
+			return true
+		}
+		c.Request.Header.Del(PaymentSignatureHeader)
 		receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
 		if err != nil {
 			continue
@@ -224,7 +234,7 @@ func authorizationParts(header string) (scheme, credential string) {
 	return header[:separator], strings.TrimSpace(header[separator+1:])
 }
 
-func writePaymentRequired(c *gin.Context, cfg Config) {
+func setChallengeHeaders(c *gin.Context, cfg Config) {
 	amount := strings.TrimSpace(cfg.X402Amount)
 	if amount == "" {
 		amount = DefaultX402Amount
@@ -234,6 +244,7 @@ func writePaymentRequired(c *gin.Context, cfg Config) {
 		maxTimeout = 60
 	}
 	challenge := struct {
+		Extensions  gin.H  `json:"extensions,omitempty"`
 		X402Version int    `json:"x402Version"`
 		Error       string `json:"error"`
 		Resource    struct {
@@ -254,8 +265,11 @@ func writePaymentRequired(c *gin.Context, cfg Config) {
 		X402Version: 2,
 		Error:       "payment required",
 	}
-	challenge.Resource.URL = c.Request.URL.Path
-	challenge.Resource.Description = "Nuri router inference"
+	challenge.Resource.URL = cfg.PublicOrigin + c.Request.URL.RequestURI()
+	challenge.Resource.Description = "PaymentRequired router inference (nonstreaming only)"
+	if cfg.PublicOrigin != "" {
+		challenge.Extensions = gin.H{"pr-bound-nonce": gin.H{"version": 1, "required": false, "saltHeader": "X-PR-Salt", "prefix": "pr-v1"}}
+	}
 	challenge.Resource.MimeType = "application/json"
 	challenge.Accepts = append(challenge.Accepts, struct {
 		Scheme            string            `json:"scheme"`
@@ -276,5 +290,4 @@ func writePaymentRequired(c *gin.Context, cfg Config) {
 	if cfg.L402Enabled {
 		c.Header("WWW-Authenticate", `L402 realm="nuri-router"`)
 	}
-	c.AbortWithStatusJSON(http.StatusPaymentRequired, gin.H{"error": "payment_required"})
 }

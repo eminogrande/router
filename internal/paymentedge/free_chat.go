@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+	"strings"
 	"sync"
 	"time"
 
+	"weave-os/router/internal/auth"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router/catalog"
 )
 
 const freePath = "/v1/free/chat/completions"
@@ -53,8 +55,11 @@ func (in *chatInput) valid() bool {
 		default:
 			return false
 		}
+		if (m.Content == nil && len(m.ToolCalls) == 0) || (m.Role == "tool" && m.ToolCallID == "") {
+			return false
+		}
 		for _, call := range m.ToolCalls {
-			if m.Role != "assistant" || call.Type != "function" || call.Function.Name == "" {
+			if m.Role != "assistant" || call.ID == "" || call.Type != "function" || call.Function.Name == "" {
 				return false
 			}
 		}
@@ -92,15 +97,22 @@ func (l *chatLimit) allow(addr string) bool {
 	return true
 }
 
-func WithFreeChat(next http.Handler, key, model, paidKey string) http.Handler {
+func WithFreeChat(next http.Handler, key, model, paidKey string, db PostgresDB) http.Handler {
 	if key == "" && model == "" {
 		return next
 	}
-	if !isRouterCredential(key) || key == paidKey || !regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.:-]+$`).MatchString(model) {
-		panic("free chat needs a dedicated router key and a single provider/model")
+	// ByID also resolves dated variants; sponsorship requires the exact catalog ID.
+	entry, known := catalog.ByID(model)
+	if db == nil || !isRouterCredential(key) || !isRouterCredential(paidKey) || key == paidKey || !known || entry.ID != model || !strings.Contains(model, "/") {
+		panic("free chat needs PostgreSQL, distinct sponsor and paid router keys, and an exact catalog provider/model")
 	}
+	sponsorHash, paidHash := auth.HashAPIKeySHA256(key), auth.HashAPIKeySHA256(paidKey)
 	var limit chatLimit
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if presentsSponsor(r, key) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if r.URL.Path != freePath {
 			next.ServeHTTP(w, r)
 			return
@@ -143,7 +155,11 @@ func WithFreeChat(next http.Handler, key, model, paidKey string) http.Handler {
 			GetBody: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
 		}).WithContext(r.Context())
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Weave-Router-Key", key)
+		if !reserveFreeChat(r.Context(), db, sponsorHash, paidHash, model) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		req.Header.Set(auth.RouterKeyHeader, key)
 		req.Header.Set(requestcontext.AllowedModelsHeader, model)
 		req.Header.Set(requestcontext.ForceModelHeader, model)
 		next.ServeHTTP(w, req)
