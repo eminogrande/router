@@ -3,6 +3,46 @@
 
 export type ISODateTime = string;
 
+export interface AccountModelUsage {
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  spend_usd: number;
+}
+
+export interface RouterAccount {
+  id: string;
+  kind: "wallet" | "token";
+  display_name?: string;
+  first_seen: ISODateTime;
+  last_seen: ISODateTime;
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_spend_usd: number;
+  model_usage: Record<string, AccountModelUsage>;
+}
+
+export interface RouterAccountTurn {
+  time: ISODateTime;
+  model: string;
+  provider: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  error_class?: string;
+  status: number;
+}
+
+export interface RouterAccountsResponse {
+  accounts: RouterAccount[];
+}
+
+export interface RouterAccountDetail {
+  account: RouterAccount;
+  turns: RouterAccountTurn[];
+}
+
 export interface DateRange {
   /** Inclusive start. */
   from: ISODateTime;

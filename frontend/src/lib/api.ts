@@ -9,6 +9,8 @@ import type {
   AnthropicFederationConfig,
   APIKey,
   APIKeyScope,
+  RouterAccountDetail,
+  RouterAccountsResponse,
   ExcludedModelsResponse,
   ExcludedProvidersResponse,
   ExternalKey,
@@ -71,6 +73,10 @@ export const api = {
         body: JSON.stringify({ password }),
       }),
     logout: () => request<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  },
+  accounts: {
+    list: () => request<RouterAccountsResponse>("/accounts"),
+    get: (id: string) => request<RouterAccountDetail>(`/accounts/${encodeURIComponent(id)}`),
   },
   metrics: {
     summary: (from?: string, to?: string) => {

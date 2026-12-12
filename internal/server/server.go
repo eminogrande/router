@@ -108,6 +108,7 @@ type Features struct {
 	UsageAnalytics                *analytics.UsageService
 	RouteRateLimiter              middleware.RouteRateLimiter
 	RouteDefaultRequestsPerMinute int
+	Accounts                      admin.AccountsSource
 }
 
 func registerAnalytics(engine *gin.Engine, authSvc *auth.Service, analyticsSvc *analytics.Service, features Features) {
@@ -308,6 +309,10 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt.POST("/provider-keys/discover-models", admin.DiscoverModelsHandler(services.UpstreamModels))
 		mgmt.DELETE("/provider-keys/:id", admin.DeleteExternalKeyHandler(authSvc))
 		mgmt.GET("/config", admin.ConfigHandler(features.Admin))
+		if features.Accounts != nil {
+			mgmt.GET("/accounts", admin.AccountsListHandler(features.Accounts))
+			mgmt.GET("/accounts/:id", admin.AccountDetailHandler(features.Accounts))
+		}
 		mgmt.GET("/onboarding", admin.OnboardingHandler(authSvc))
 		mgmt.GET("/routing-preferences", admin.GetRoutingPreferencesHandler(authSvc))
 		mgmt.PUT("/routing-preferences", admin.UpdateRoutingPreferencesHandler(authSvc))

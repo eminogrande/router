@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"weave-os/router/internal/analytics"
+	"weave-os/router/internal/paymentedge"
 	"weave-os/router/internal/policyregistry"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/server"
@@ -335,4 +336,30 @@ func TestParseDefaultStrategyRejectsOptInLanes(t *testing.T) {
 		require.Error(t, err, strategy)
 		assert.Contains(t, err.Error(), "not a valid deployment default")
 	}
+}
+
+type stubAccountsSource struct{}
+
+func (stubAccountsSource) ListAccounts(context.Context) ([]paymentedge.Account, error) {
+	return nil, nil
+}
+
+func (stubAccountsSource) GetAccount(context.Context, string) (paymentedge.Account, []paymentedge.AccountTurn, error) {
+	return paymentedge.Account{}, nil, paymentedge.ErrAccountNotFound
+}
+
+func TestRegisterMountsAccountRoutesOnlyWithAccountStore(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	withStore := gin.New()
+	server.RegisterWithFeatures(withStore, nil, server.Services{}, fakeHMMRosterSource{}, server.DeploymentModeSelfHosted, nil, nil, nil, nil, server.Features{Accounts: stubAccountsSource{}})
+	got := routeSet(withStore)
+	assert.Contains(t, got, "GET /admin/v1/accounts")
+	assert.Contains(t, got, "GET /admin/v1/accounts/:id")
+
+	withoutStore := gin.New()
+	server.Register(withoutStore, nil, server.Services{}, fakeHMMRosterSource{}, server.DeploymentModeSelfHosted, nil, nil, nil)
+	got = routeSet(withoutStore)
+	assert.NotContains(t, got, "GET /admin/v1/accounts")
+	assert.NotContains(t, got, "GET /admin/v1/accounts/:id")
 }

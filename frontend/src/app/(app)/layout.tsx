@@ -26,6 +26,7 @@ type AuthState = "checking" | "authed" | "anonymous";
 const NAV_ITEMS: readonly RouterSidebarNavItem[] = [
   { href: "/dashboard", icon: "Zap", label: "Dashboard" },
   { href: "/individuals", icon: "Users", label: "Individuals" },
+  { href: "/accounts", icon: "CreditCard", label: "Accounts" },
 ];
 
 const UTILITY_ITEMS: readonly RouterSidebarUtilityItem[] = [

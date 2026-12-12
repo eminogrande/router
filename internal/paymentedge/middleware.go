@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -50,6 +51,7 @@ type Config struct {
 	L402Enabled           bool
 	Verifier              Verifier
 	TokenStore            TokenStore
+	Accounts              AccountStore
 	InternalRouterKey     string
 }
 
@@ -82,7 +84,8 @@ func serveNuriToken(c *gin.Context, cfg Config, token string) {
 		writeUnauthorized(c)
 		return
 	}
-	if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
+	tokenRecord, err := cfg.TokenStore.Authenticate(c.Request.Context(), token)
+	if err != nil {
 		if errors.Is(err, ErrInvalidToken) {
 			writeUnauthorized(c)
 		} else {
@@ -91,7 +94,7 @@ func serveNuriToken(c *gin.Context, cfg Config, token string) {
 		return
 	}
 	injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
-	c.Next()
+	serveWithAccount(c, cfg, tokenAccountID(tokenRecord.ID), AccountKindToken, tokenRecord.Name)
 }
 
 func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
@@ -109,10 +112,28 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 		if receipt != "" {
 			c.Header(PaymentResponseHeader, receipt)
 		}
-		c.Next()
+		if id, kind, ok := payerAccount(payment); ok {
+			serveWithAccount(c, cfg, id, kind, "")
+		} else {
+			c.Next()
+		}
 		return true
 	}
 	return false
+}
+
+func serveWithAccount(c *gin.Context, cfg Config, id, kind, displayName string) {
+	if cfg.Accounts == nil {
+		c.Next()
+		return
+	}
+	capture := &usageWriter{ResponseWriter: c.Writer}
+	c.Writer = capture
+	c.Next()
+	turn := capture.turn(capture.Status(), capture.Header())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 3*time.Second)
+	defer cancel()
+	_ = cfg.Accounts.RecordTurn(ctx, id, kind, displayName, turn)
 }
 
 func protectedPath(path string) bool {
