@@ -199,7 +199,7 @@ def configured_table() -> dict[str, ModelCapability]:
     return load_capability_table(path)
 
 
-def test_low_difficulty_coding_prefers_deepseek_flash() -> None:
+def test_low_difficulty_coding_prefers_measured_fastest_model() -> None:
     table = configured_table()
     request = {"latest_user_text": "Add a Go test for this simple function"}
     features = extract_stage1(request)
@@ -210,7 +210,7 @@ def test_low_difficulty_coding_prefers_deepseek_flash() -> None:
         table=table,
         task_domain=classify_task_domain(request, features),
     )
-    assert decision.model == "deepseek/deepseek-v4.1-flash"
+    assert decision.model == "z-ai/glm-5.4"
 
 
 def test_high_difficulty_architecture_prefers_frontier_model() -> None:
