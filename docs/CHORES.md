@@ -1,12 +1,23 @@
 # Recurring agent chores
 
-The router routes. Everything around it — error triage, pool measurement, retraining, upstream sync, pull-request
-watching, credit watching, session forensics and reporting — is a recurring **agent** task. Each chore is a prompt that
-`pi --print` runs against our own router on the production host, on a schedule, unattended.
+This file is the complete, authoritative list of the recurring work around the router that is **not router code**, so
+anyone can run the project without the original operator. Each chore below names its purpose, cadence, exact command or
+agent prompt, definition of done and output location. A recurring task that is not listed here does not exist.
+
+The router routes. Everything around it — error triage, pool measurement, retraining, latency, upstream sync and
+contributions, comparison runs, credit and token hygiene, session forensics, release, deploy and reporting — is a
+recurring **agent** task. Each chore is a prompt that `pi --print` runs against our own router on the production host,
+unattended. There are two kinds:
+
+- **Scheduled chores** run from `/etc/cron.d/nuri-chores` on the production host.
+- **[Round chores](#round-chores)** run when a development round ends, by a person or a worker, in a fixed order:
+  changelog, README and status board, release, deploy. They have no cron entry and no timeout.
 
 Nothing in this file changes router code. The chores call the existing offline tools (`bench/nuri/eval_model.py`, the
-scorer training scripts, `scripts/nuri-sync-upstream.sh`, read-only SQL) and write reports. The only chore that may
-change a running service is **retraining**, and only to promote an artifact that passed every gate.
+scorer training scripts, `scripts/nuri-sync-upstream.sh`, `scripts/nuri-release.sh`, `docker compose`, read-only SQL)
+and write reports. Only three chores may change a running service: **pool measurement** (measured profiles, and
+`enabled` for a model that stopped answering), **retraining** (promote an artifact that passed every gate, or roll it
+back when health drops) and **deploy** (a named commit, verified).
 
 ## Where things live on the host
 
@@ -20,11 +31,21 @@ change a running service is **retraining**, and only to promote an artifact that
 | `/opt/nuri-chores/state/<chore>.json` | What a chore already did, so a rerun repeats nothing |
 | `/opt/nuri-chores/agent/` | Pi configuration for chores (points at the local router) |
 | `/opt/nuri-chores/sync/` | Throwaway clone for upstream sync and pull-request work |
+| `/opt/nuri-chores/ab/tasks/` | Comparison tasks: one prompt file per task plus the `go test` command that judges it |
+| `/opt/nuri-chores/ab/scratch/` | Throwaway clones for the comparison's own arm |
+| `/opt/nuri-router/reports/deploy-<date>-<sha>.md` | One deploy report per deploy, with the four health checks |
+| `/opt/nuri-router/reports/releases.log` | One line per fork release: date, tag, commit, release URL |
+| `/opt/nuri-router/reports/ab-<date>.json` | Raw per-task, per-arm comparison results |
+| `/opt/nuri-router/training/ab-outcomes.jsonl` | Our comparison arm's outcomes only, for calibration |
+| `/opt/nuri-router/history/` | Compose and pool snapshots; retraining rolls back to these |
+| `/var/lock/weave-ab-box.lock` | One session at a time in the hosted Weave box |
 | `/etc/cron.d/nuri-chores` | The schedule |
 
-## Schedule
+## The list
 
-All times UTC. The daily health test at 06:00 stays a plain cron job; the weekly summary reads its reports.
+All times UTC. Round chores have no cron entry and no timeout; run them in the listed order at the end of a round. The
+daily health test at 06:00 stays a plain cron job, not an agent; the weekly summary and the retraining rollback read
+its reports.
 
 | Chore | Cadence | Timeout | Output |
 | --- | --- | --- | --- |
@@ -32,10 +53,18 @@ All times UTC. The daily health test at 06:00 stays a plain cron job; the weekly
 | [Credit watch](#credit-watch) | every 6 h at :20 | 20 min | `chores/credit-watch-<date>-<HH>Z.md`, `alerts/credit-watch.md` |
 | [Pool measurement](#pool-measurement) | daily 02:15 | 60 min | `chores/pool-measure-<date>.md`, `measure-<date>.json` |
 | [Retraining](#retraining) | Sundays 03:20 | 90 min | `chores/retrain-<date>.md` |
+| [Route latency budget](#route-latency-budget) | daily 10:20 | 30 min | `chores/latency-budget-<date>.md` |
 | [Upstream sync](#upstream-sync) | daily 07:10 | 90 min | `chores/upstream-sync-<date>.md` |
-| [Upstream PR watch](#upstream-pr-watch) | daily 08:20 | 60 min | `chores/pr-watch-<date>.md` |
+| [Upstream contribution](#upstream-contribution) | daily 08:20 | 60 min | `chores/pr-watch-<date>.md` |
 | [Session forensics](#session-forensics) | daily 09:30 | 40 min | `chores/session-forensics-<date>.md` |
+| [Comparison runs](#comparison-runs) | Saturdays 05:30 | 150 min | `chores/ab-<date>.md`, `ab-<date>.json` |
+| [Account and token hygiene](#account-and-token-hygiene) | Sundays 05:30 | 30 min | `chores/hygiene-<date>.md` |
 | [Weekly summary](#weekly-summary) | Mondays 10:05 | 30 min | `chores/weekly-summary-<iso-week>.md` |
+| [Changelog](#changelog) | end of every round | — | `docs/NURI-CHANGELOG.md` |
+| [README and status board](#readme-and-status-board) | end of every round that changed something | — | `README.md`, `docs/STATUS.md` |
+| [Fork release](#fork-release) | end of every meaningful round | — | tag `402-v*`, GitHub Release, `releases.log` |
+| [Deploy and verify](#deploy-and-verify) | after a release, or a round that changed serving code or config | — | `deploy-<date>-<sha>.md` |
+| Daily health test (plain cron, not an agent) | daily 06:00 | — | `reports/<date>.md`, `reports/<date>.json` |
 
 ## Rules every chore follows
 
@@ -57,6 +86,10 @@ will answer a question. Decide, act within these rules, write the report, stop.
   Never read the `user_prompt`, `embed_input` or `context_snapshot` columns. Never write to the database.
 - Production services: never restart, redeploy, rebuild or recreate a container and never edit serving code, except
   the one step a chore prompt explicitly allows.
+- Hosted Weave box: work sent to `weave-ab-box` follows [the delegation section](#delegating-work-to-the-hosted-weave-box):
+  one session at a time behind `/var/lock/weave-ab-box.lock`, the unchanged prompt file and the same flags as our arm,
+  scratch clones only, no credentials of ours. Nothing it produces becomes a training row or a judge label, and only
+  our own arm's outcomes are kept for calibration.
 - Git: never force-push and never push to the upstream repository. Push only where the chore prompt allows it.
 - Public repository: no customer, company or person names and no private identifiers in anything you write.
 - Idempotent: a second run with the same inputs must change nothing and must not repeat an external write. Write each
@@ -64,20 +97,23 @@ will answer a question. Decide, act within these rules, write the report, stop.
 - GitHub: if `gh auth status` fails, do not guess or borrow a credential. Put the exact issue, comment or pull-request
   text you would have posted into the report under "Ready to post" and say that writes were skipped.
 - Report: the chore prompt names the file. Keep it under 40 lines: one-line result, what ran, findings with numbers,
-  follow-ups. Say plainly what did not run and why.
+  follow-ups. Say plainly what did not run and why. A round chore that names no report file reports in its final
+  message only; it is done when its named output exists (a commit, a tag, a release, a passing deploy check).
 - Your final message must be the report body.
 <!-- /prompt:_common -->
 
 ## Error digest
 
-**Purpose.** Turn the router's recent errors into a short grouped list and keep one issue per group current.
-**Done.** Every group has counts and either a linked issue or ready-to-post text; a rerun with no new rows reports
-"no new errors" and posts nothing.
+**Purpose.** Turn the router's recent errors into a short grouped list, keep one issue per group current and move the
+top signature towards a fix.
+**Done.** Every group has counts and either a linked issue or ready-to-post text, and the top signature has a branch
+with a regression test or a written fix plan; a rerun with no new rows reports "no new errors" and posts nothing.
 
 <!-- prompt:error-digest -->
 # Chore: error digest (daily)
 
-Purpose: turn the router's recent errors into a short grouped list and keep one issue per group current.
+Purpose: turn the router's recent errors into a short grouped list, keep one issue per group current and move the top
+signature towards a fix.
 
 Window: the 24 hours ending now, always. The durable error journal is authoritative: read
 `router.nuri_error_events` (`occurred_at`, `request_id`, `session_key`, `ingress`, `requested_model`, `routed_model`,
@@ -99,10 +135,19 @@ comment, and the time of that comment.
    that signature marker exists. When one exists, comment only if the count is at least 1.25 times the count at the
    last comment, or the last comment is older than 7 days; otherwise write nothing. Record issue number, count and
    comment time in state.
-4. Write the report and save the state.
+4. Fix the top signature: the group with the most client-visible events, skipping one that already has a merged fix.
+   Read its issue and the code path the journal points at (`failure_owner`, ingress, translation, dispatch). In
+   `/opt/nuri-chores/sync` on branch `fix/<first 8 signature characters>`, write a failing regression test from the
+   journal row's safe fields, make the smallest change that passes it, run the touched packages' tests and push the
+   branch with a pull request on `eminogrande/router` that names the signature, the counts and the test. Without write
+   access, put the patch and the pull-request text under "Ready to post". If the cause is unknown or the fix is not
+   small, comment the diagnosis and the next experiment on the issue instead. Record the branch in state so the next
+   run continues the same fix. Never change serving code on the host: the deploy chore ships a merged fix.
+5. Write the report and save the state.
 
-Done: every group has counts and either a linked issue or ready-to-post text; a rerun with the same data opens no
-issue, posts no comment and leaves the report unchanged apart from the window's end time.
+Done: every group has counts and either a linked issue or ready-to-post text, and the top signature has a branch with
+a regression test or a written fix plan; a rerun with the same data opens no issue, posts no comment and leaves the
+report unchanged apart from the window's end time.
 Output: `/opt/nuri-router/reports/chores/error-digest-<date>.md`; state `/opt/nuri-chores/state/error-digest.json`.
 <!-- /prompt:error-digest -->
 
@@ -141,42 +186,56 @@ Output: `/opt/nuri-router/reports/chores/credit-watch-<date>-<HH>Z.md`; alert
 
 ## Pool measurement
 
-**Purpose.** Re-measure every enabled model and refresh the measured profiles in the live pool config.
-**Done.** Every enabled model has a fresh `measured` block stamped today or is listed with the reason it kept the old
-one, and the live config still loads in the scorer.
+**Purpose.** Probe every enabled model, disable one that has stopped answering, re-measure the pool and refresh the
+measured profiles in the live pool config.
+**Done.** Every enabled model was probed, has a fresh `measured` block stamped today or a stated reason, and every
+model that failed three runs in a row is disabled; the live config still loads in the scorer.
 
 <!-- prompt:pool-measure -->
 # Chore: pool measurement (daily)
 
-Purpose: re-measure every enabled model in the live pool and refresh the measured profiles in
-`/opt/nuri-router/config/nuri-models.yaml`.
+Purpose: probe every enabled model, disable one that has stopped answering, re-measure the pool and refresh the
+measured profiles in `/opt/nuri-router/config/nuri-models.yaml`.
 
-Do what step 2 ("re-measure the pool") of `/opt/nuri-router/auto-improve.sh` does, and nothing else from that script:
+Do what steps 1 ("probe every enabled model") and 2 ("re-measure the pool") of
+`/opt/nuri-router/auto-improve.sh` do, and nothing else from that script. Keep the same
+`/opt/nuri-router/state/auto-improve.json` per-model keys (`fail_streak`, `pass_streak`, `auto_disabled`,
+`disabled_at`, `reenabled_at`) so a model is never probed or disabled twice.
 
-1. Copy the config to a scratch file. Run
+1. Probe: for every enabled model, plus every model this loop disabled, POST
+   `http://127.0.0.1:8080/v1/chat/completions` with body
+   `{"model":"<provider/model>","max_tokens":64,"messages":[{"role":"user","content":"Reply with the single word OK."}]}`,
+   the operator token from `.env.prod` in the Authorization header and never printed, at most two attempts 5 seconds
+   apart, timeout 120 seconds. A probe passes only on HTTP 200 with a non-empty answer. After three consecutive
+   failing runs set `enabled: false` and `auto_disabled`; after three passing runs on a model this loop disabled, set
+   `enabled: true` again. If the router is unreachable or every probe fails, treat it as infrastructure: change
+   nothing and report it. Never disable a model that was disabled by hand.
+2. Copy the config to a scratch file. Run
    `WEAVE_ROUTER_KEY="$NURI_OPERATOR_TOKEN" python3 /opt/nuri-router/bench/nuri/eval_model.py --all-enabled --url http://127.0.0.1:8080/v1/chat/completions --config <scratch> --update-config <scratch> --output /opt/nuri-router/reports/measure-<date>.json --limit 4 --concurrency 2 --timeout 120`
    with `.env.prod` sourced and the key never printed. Save the command's log next to the JSON.
-2. Apply the script's acceptance rules: a model needs at least 3 successful samples and a quality above zero;
+3. Apply the script's acceptance rules: a model needs at least 3 successful samples and a quality above zero;
    refusal-only and unmeasured models keep their previous entry; speed scores are rewritten only when at least half of
    the enabled pool was measured.
-3. Validate the candidate with `sidecars/nuri-scorer/capability_table.py`. Only then replace the live config
+4. Validate the candidate with `sidecars/nuri-scorer/capability_table.py`. Only then replace the live config
    atomically: write a temporary file in the same directory, keep the file mode, `mv` it into place.
-4. Never change `enabled`, prices, providers, skills or the `routing:` block. Only the `measured` block and
-   `speed_score` of a measured model may change.
-5. Report which models were measured, which kept their old profile and why, and quality, p50 and cost per measured
-   model. If fewer than half of the enabled pool was measured, say so and list the failures.
-6. Confirm the scorer still loads the pool: `docker exec nuri-router-nuri-scorer-1 python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=5).status)"`.
+5. Never change prices, providers, skills or the `routing:` block. `enabled` changes only through the probe rule of
+   step 1; otherwise only the `measured` block and `speed_score` of a measured model may change.
+6. Report which models were probed, which failed and which were disabled or re-enabled, then which models were
+   measured, which kept their old profile and why, and quality, p50 and cost per measured model. If fewer than half of
+   the enabled pool was measured, say so and list the failures.
+7. Confirm the scorer still loads the pool: `docker exec nuri-router-nuri-scorer-1 python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=5).status)"`.
 
-Done: every enabled model has a fresh `measured` block stamped today or is listed with the reason it kept the old one,
-and the scorer still serves.
+Done: every enabled model was probed and has a fresh `measured` block stamped today or is listed with the reason it
+kept the old one, every model that failed three runs in a row is disabled, and the scorer still serves.
 Output: `/opt/nuri-router/reports/chores/pool-measure-<date>.md`; raw `/opt/nuri-router/reports/measure-<date>.json`.
 <!-- /prompt:pool-measure -->
 
 ## Retraining
 
-**Purpose.** Train a new immutable artifact version, run the gate, promote only if it wins.
-**Done.** The served version is either unchanged with a stated reason, or a new version that passed every gate and is
-confirmed by the scorer's readiness output.
+**Purpose.** Train a new immutable artifact version, run the gate, promote only if it wins, roll back when health
+drops.
+**Done.** The served version is either unchanged with a stated reason, a new version that passed every gate and is
+confirmed by the scorer's readiness output, or the previous version restored because the health rule fired.
 
 <!-- prompt:retrain -->
 # Chore: retraining (weekly)
@@ -187,7 +246,7 @@ run the promotion gate, promote only if it wins.
 Do what steps 3 ("retrain into a new immutable artifact version") and 4 ("promote the candidate only when the gate
 passes") of `/opt/nuri-router/auto-improve.sh` do, using the same `/opt/nuri-router/state/auto-improve.json` keys
 (`consumed_labelled`, `pi_rows_digest`, `candidate_version`, `last_promote`) so nothing is ever trained twice. Do not
-probe, measure, label, embed or roll back.
+probe, measure, label or embed; the only rollback is the health rule below.
 
 - If `candidate_version` names an artifact newer than the served `NURI_ARTIFACT_VERSION` in
   `deploy/nuri/docker-compose.prod.yml` and no labelled or Pi row changed since it was trained, do not train again:
@@ -200,13 +259,54 @@ probe, measure, label, embed or roll back.
   `nuri-scorer` service with the same compose command the script uses, wait for the scorer to report the new artifact,
   and record `last_promote`. If it does not come up, restore the previous compose file, recreate the scorer again and
   report the rollback.
+- After a promote, and on every run while `last_promote` is set, apply the script's health rule: when the newest daily
+  health test report (`/opt/nuri-router/reports/<date>.json`) failed on or after the promote, or the scorer's
+  `collapse_warning` was true on two consecutive days (`collapse_days` in the same state file, appended daily by the
+  latency-budget chore), roll back to the snapshot `last_promote.snapshot` under `/opt/nuri-router/history/`: restore
+  its compose file and pool config, recreate only `nuri-scorer`, wait for the previous `artifact_id`, record
+  `last_rollback`. A missing snapshot is reported, not improvised around.
 - Report rows used, artifact version, candidate and current MAE, baseline MAE, route p95, and the decision with its
   reason.
 
-Done: the served version is either unchanged with a stated reason, or a new version that passed every gate and is
-confirmed by the scorer's readiness output.
+Done: the served version is either unchanged with a stated reason, a new version that passed every gate and is
+confirmed by the scorer's readiness output, or the previous version restored because the health rule fired.
 Output: `/opt/nuri-router/reports/chores/retrain-<date>.md`.
 <!-- /prompt:retrain -->
+
+## Route latency budget
+
+**Purpose.** Keep the router's own route p95 under the promotion threshold, so no retraining gate fails on latency and
+every turn keeps a fast decision.
+**Done.** "Within budget" with the numbers, or "over budget" with the top contributors and an open or updated issue.
+
+<!-- prompt:latency-budget -->
+# Chore: route latency budget (daily)
+
+Purpose: keep the router's own route p95 under the promotion threshold. Budget: `NURI_PROMOTE_MAX_P95_MS`, default
+50 ms, as `deploy/nuri/auto-improve.sh` defines it. The external daily test has a looser 300 ms limit; the budget here
+is the stricter one.
+
+1. Read-only SQL on `router.model_router_request_telemetry`, `span_type='router.upstream'`, `route_latency_ms` not
+   null: p50, p95, max and row count over the last 24 hours and over the last 7 days; p95 per hour for the last 24
+   hours; and the p95 plus the share of turns above the budget grouped by `decision_provider`, routed model and
+   ingress.
+2. Record the day's collapse flag: read the scorer's readiness
+   (`docker exec nuri-router-nuri-scorer-1 python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=5).read().decode())"`)
+   and append today to `collapse_days` in `/opt/nuri-router/state/auto-improve.json` when `collapse_warning` is true,
+   or clear the list when it is false. Write only that key; the retraining chore reads it for its rollback rule.
+3. Compare with the last report. p95 under budget, no hourly p95 above it and no rising 7-day trend: write "within
+   budget" and stop. Otherwise name the three largest contributors by share of slow turns (provider, model, ingress),
+   say whether the time is in scoring, embedding or the upstream call, and read today's error-digest and
+   session-forensics reports for a cause. Write "unknown" when the data does not support one.
+4. While the budget is exceeded, open or update one issue labelled `latency-budget` in `eminogrande/router` with the
+   numbers, the contributors and the proposed fix; close it after two consecutive runs under budget. Never change
+   serving code, config or containers here: a fix is a patch with a test on a branch, and the deploy chore ships it.
+   State `/opt/nuri-chores/state/latency-budget.json` holds the issue number, the last p95 and the last verdict.
+
+Done: "within budget" with the 24-hour and 7-day p50 and p95, or "over budget" with the top contributors, the cause
+and an open or updated issue; `collapse_days` is current.
+Output: `/opt/nuri-router/reports/chores/latency-budget-<date>.md`; state `/opt/nuri-chores/state/latency-budget.json`.
+<!-- /prompt:latency-budget -->
 
 ## Upstream sync
 
@@ -251,17 +351,18 @@ that passed all checks, or a report naming the conflict or the failing check.
 Output: `/opt/nuri-router/reports/chores/upstream-sync-<date>.md`.
 <!-- /prompt:upstream-sync -->
 
-## Upstream PR watch
+## Upstream contribution
 
-**Purpose.** Answer review comments on the fork's pull requests to upstream and open pull requests for unclaimed
-upstream issues.
-**Done.** Every new review comment is answered or has ready-to-post text, and at most two unclaimed issues have a pull
-request or a plan.
+**Purpose.** Answer review comments on the fork's pull requests to upstream until they merge, and open pull requests
+for upstream issues nobody has claimed yet.
+**Done.** Every new review comment is answered or has ready-to-post text, every open pull request has a next step, and
+at most two unclaimed issues have a pull request or a plan.
 
 <!-- prompt:pr-watch -->
-# Chore: upstream PR watch (daily)
+# Chore: upstream contribution (daily)
 
-Purpose: keep the fork's pull requests to `weave-os/router` moving and pick up upstream issues nobody is working on.
+Purpose: keep the fork's pull requests to `weave-os/router` moving until they merge, and pick up upstream issues
+nobody is working on. You run on our own router; the implementation work is done by you, here.
 
 Read-only unless `gh auth status` succeeds. Upstream repository `weave-os/router`; fork `eminogrande/router`.
 
@@ -274,15 +375,18 @@ Read-only unless `gh auth status` succeeds. Upstream repository `weave-os/router
    access: make the change on the pull-request branch in `/opt/nuri-chores/sync`, run `go build ./...` and the tests of
    the touched packages, push, and reply once. Without write access: write the exact reply text under "Ready to post".
    Never reply twice to the same comment id; record answered ids in state.
+3. For each open pull request also record its merge state: failing checks get fixed the same way, a conflict gets
+   rebased onto upstream `main`, an approved pull request with no review left is noted as "waiting for a maintainer"
+   and never re-pinged more than once every 7 days, and a merged one is removed from state and reported as merged.
 3. List upstream issues labelled `help wanted` or `good first issue` with no assignee and no linked pull request. For
    at most two per run, and only when the fix is small and understood, create branch `chore/issue-<number>` in
    `/opt/nuri-chores/sync`, implement the fix with one test, run the checks for the touched packages, and open the pull
    request from the fork when write access exists. Otherwise write a one-line plan under "Ready to post". Skip an issue
-   already recorded in state.
+   already recorded in state. Skip anything that already has an open pull request from anyone, not only from us.
 4. Report per pull request: state, checks, new comments, and what you did or drafted.
 
-Done: every new review comment is answered or has ready-to-post text, and at most two unclaimed issues have a pull
-request or a plan.
+Done: every new review comment is answered or has ready-to-post text, every open pull request has a next step, and at
+most two unclaimed issues have a pull request or a plan.
 Output: `/opt/nuri-router/reports/chores/pr-watch-<date>.md`; state `/opt/nuri-chores/state/pr-watch.json`.
 <!-- /prompt:pr-watch -->
 
@@ -316,6 +420,94 @@ Output: `/opt/nuri-router/reports/chores/session-forensics-<date>.md`; state
 `/opt/nuri-chores/state/session-forensics.json`.
 <!-- /prompt:session-forensics -->
 
+## Comparison runs
+
+**Purpose.** Run the same tasks through our router and through the hosted Weave box on the VPS, and record who won and
+why. Observational only: nothing the hosted box produces is ever trained on.
+**Done.** Every task has both arms recorded, or a stated reason an arm did not run, and the report names a winner or
+"tie" and why.
+
+<!-- prompt:ab -->
+# Chore: comparison runs (weekly)
+
+Purpose: run the same tasks through our router and through the hosted Weave box on this VPS, and record who won and
+why. Observational only: no hosted output becomes a training row or a judge label (see the standing rules in
+`docs/ONBOARDING.md`).
+
+Tasks: the fixed list in `/opt/nuri-chores/ab/tasks/`, one `<id>.md` per task holding the prompt and, in a fenced
+block, the single `go test` command that judges it. Add a task by appending a file; never edit one that has already
+run, so weeks stay comparable. Start from the eight Go engineering tasks of the last recorded A/B when the directory
+is empty.
+
+Per task, run both arms with the same prompt file, the same `pi --print` flags and tool set
+(`--no-session --no-mcp --no-skills --no-extensions --no-approve --tools read,bash,edit,write,grep,find,ls`), a
+600-second timeout and a fresh clone of the same commit of `paymentrequired`. The arms may run at the same time; each
+arm runs one session at a time.
+
+- Ours: `cd /opt/nuri-chores/ab/scratch/<id> && pi --print --agent-dir /opt/nuri-chores/agent --model nuri-router/auto <flags> @/opt/nuri-chores/ab/tasks/<id>.md`.
+- Hosted Weave: as in [the delegation section](#delegating-work-to-the-hosted-weave-box) — `docker cp` the identical
+  task file into `weave-ab-box`, then `timeout 600 flock -n /var/lock/weave-ab-box.lock docker exec weave-ab-box pi
+  --print --model weave/auto <flags> @/tmp/<id>.md` inside its own fresh clone. If the lock is taken, wait up to
+  600 seconds and retry once, then report "box busy".
+
+Per task and arm record wall-clock seconds, timeout or not, the judge's `go test` result, diff lines and the models
+served in order (ours from `router.model_router_request_telemetry` for the session, theirs from the box's session
+event file). Write the raw rows to `/opt/nuri-router/reports/ab-<date>.json`.
+
+Report: one row per task with both arms, totals, and the winner — passes first, wall clock second — plus "why": the
+routed-model mix and the first visible difference (refusal, timeout, wrong edit, slower model). Write "too few tasks
+for a quality claim" when the pass counts differ by one or fewer. Then append only our arm's outcomes to
+`/opt/nuri-router/training/ab-outcomes.jsonl` for calibration; nothing of theirs leaves the report. Update fork issue
+#17 with the round's result.
+
+Done: every task has both arms recorded, or a stated reason an arm did not run, and the report names a winner or
+"tie" and why.
+Output: `/opt/nuri-router/reports/chores/ab-<date>.md`; raw `/opt/nuri-router/reports/ab-<date>.json`; our outcomes
+`/opt/nuri-router/training/ab-outcomes.jsonl`.
+<!-- /prompt:ab -->
+
+## Account and token hygiene
+
+**Purpose.** Review every account and credential that can spend money or serve traffic in our name, and revoke what is
+leaked.
+**Done.** Every active token and account has a verdict, every leak has a revocation and an issue, and nothing dormant
+was revoked without the operator.
+
+<!-- prompt:hygiene -->
+# Chore: account and token hygiene (weekly)
+
+Purpose: review every account and credential that can spend money or serve traffic in our name, and revoke what is
+leaked. Read-only except the revocations in step 5.
+
+1. Access tokens: `router.nuri_api_keys` (`id`, `name`, `key_prefix`, `request_count`, `created_at`, `revoked_at`),
+   and `go run ./cmd/nuri-token list` from `/opt/nuri-router` with `ROUTER_URL=http://127.0.0.1:8080` and
+   `ROUTER_INTERNAL_BEARER` sourced from `.env.prod`. Flag a token that is older than 30 days and never used, unused
+   for 90 days, or named after no person or service known in state.
+2. Router keys and issuers: active rows of `router.model_router_api_keys` (including scope `session_issuer`) and
+   `router.upstream_gateway_issuers`, same flags. Report `key_prefix` only, never `key_hash`, `key_suffix` or a JWK
+   private part.
+3. Provider and subscription accounts: `router.model_router_subscription_accounts` by provider with `health_state` and
+   `credential_rejection_count`, and the credential variable names present in `.env.prod` (names only, for example
+   `grep -o '^[A-Z_]*KEY=' /opt/nuri-router/.env.prod`). Flag a rejected or unhealthy account, and a credential name
+   no enabled model uses.
+4. Leak scan: counts only, never the matched text — `docker logs --since 7d nuri-router-server-1
+   nuri-router-nuri-scorer-1 2>&1 | grep -cE 'nuri_sk_[A-Za-z0-9]{8}|rk_[A-Za-z0-9]{8}|sk-[A-Za-z0-9]{20}'`, and the
+   same patterns over the fork's issues, comments and pull-request bodies and over the last 100 commits of
+   `paymentrequired` in `/opt/nuri-chores/sync`.
+5. Act: a credential whose plaintext appears in a log, an issue or a commit is leaked. Revoke it now —
+   `go run ./cmd/nuri-token revoke <id>` for an access token, the issuer `DELETE` of
+   `docs/DELEGATED_SESSION_TOKENS.md` for a session issuer — then open one issue labelled `hygiene` saying which id
+   was revoked and where it leaked, without the value. For a leaked provider key, write the rotation steps in the same
+   issue; rotating a provider key is the operator's action. A merely dormant token is listed as "revoke?" for the
+   operator: never revoke a credential someone may still use on your own.
+6. State `/opt/nuri-chores/state/hygiene.json` holds the known token names, the flagged ids and the issues opened, so
+   a rerun repeats nothing.
+
+Done: every active token and account has a verdict (keep, flagged, revoked), every leak has a revocation and an issue,
+and nothing dormant was revoked without the operator.
+Output: `/opt/nuri-router/reports/chores/hygiene-<date>.md`; state `/opt/nuri-chores/state/hygiene.json`.
+<!-- /prompt:hygiene -->
+
 ## Weekly summary
 
 **Purpose.** One short report of what changed in the last seven days.
@@ -327,21 +519,201 @@ Output: `/opt/nuri-router/reports/chores/session-forensics-<date>.md`; state
 Purpose: one short report of what changed in the last seven days.
 
 Read: every report under `/opt/nuri-router/reports/chores/` and `/opt/nuri-router/reports/` dated in the last 7 days
-(`auto-*.md`, `training-*.md`, `sync-*.md`, `measure-*.json` summaries, the daily test reports `<date>.md`),
+(`auto-*.md`, `training-*.md`, `sync-*.md`, `measure-*.json` summaries, the daily test reports `<date>.md`,
+`latency-budget-*.md`, `ab-*.md`, `ab-*.json`, `hygiene-*.md`, `deploy-*.md`, `releases.log`),
 `git -C /opt/nuri-router log --since=7.days --oneline`, and `git -C /opt/nuri-chores/sync log --oneline` for the chore
 branches. Compare `/opt/nuri-router/config/nuri-models.yaml` with the copy committed in `/opt/nuri-chores/sync` to list
 measured-profile changes.
 
-Write, in this order: served artifact version and whether it changed; pool changes (measured, disabled, enabled); error
-groups that appeared or disappeared, with counts; credit warnings; upstream sync state; pull requests and issues
-touched; sessions that went badly and why; anything that failed or was skipped and needs a person. No table longer than
-8 rows, no raw logs, no secrets, no names.
+Write, in this order: served artifact version and whether it changed; pool changes (measured, disabled, enabled); route
+p95 against the budget; error groups that appeared or disappeared, with counts, and the fix branches opened; credit
+warnings; upstream sync state; pull requests and issues touched; the comparison result and why; sessions that went
+badly and why; what was deployed and released; token and account actions; anything that failed or was skipped and
+needs a person. No table longer than 8 rows, no raw logs, no secrets, no names.
 
 Done: a report under 30 lines that a reader can act on, with a one-line "needs attention" list at the top (write "none"
 when nothing does).
 Output: `/opt/nuri-router/reports/chores/weekly-summary-<iso-week>.md`, where `<iso-week>` is `date -u +%G-W%V`
 (overwritten within the same week).
 <!-- /prompt:weekly-summary -->
+
+## Round chores
+
+No cron entry: a person or a worker runs these when a development round ends, in this order, with the same `pi --print`
+command shape as the scheduled chores (or by hand, following the prompt). Each one is done when its named output
+exists. Run 1 and 2 in the checkout that holds the round's commits on `paymentrequired`; run 3 there too; run 4 on the
+production host.
+
+### Changelog
+
+**Purpose.** Make `docs/NURI-CHANGELOG.md` the true record of the round, written before the round is pushed.
+**Done.** One new entry with the date, what changed, why, and a measurement or "Not measured", committed on
+`paymentrequired`.
+
+<!-- prompt:changelog -->
+# Chore: changelog (after every round)
+
+Purpose: make `docs/NURI-CHANGELOG.md` the true record of the round, before the round is pushed.
+
+1. Collect what changed: `git log --oneline <previous round tag or commit>..HEAD`, the round's reports under
+   `/opt/nuri-router/reports/` (including `releases.log` and the latest `deploy-*.md`) and the chore reports since the
+   last entry. Read the file's "How to add an entry" section first; it is the format contract.
+2. Append one `## Round N — YYYY-MM-DD: Short title` entry after the latest round and before "How to add an entry",
+   with **What changed and why** and **Measured effect**. Plain English, the real dates, the exact measurement and
+   sample size or "Not measured" with the reason, and unmerged or unfinished work marked as such. Never rewrite an old
+   measurement; add a dated correction instead. No customer, company or person names, no secrets.
+3. When the round gets a release, also add the `## 402-vX.Y.Z — YYYY-MM-DD: Title` section above "Development
+   rounds" with the user-facing changes: `scripts/nuri-release.sh` reads that heading for the tag and notes, so it
+   must be the newest `402-v*` section and must not be empty.
+4. Commit only that file: `git add docs/NURI-CHANGELOG.md && git -c commit.gpgsign=false commit -m "docs: changelog round N"`.
+
+Done: the round has an entry with date, what changed, why, and a measurement or "Not measured", committed on
+`paymentrequired`; a release round also has its `402-v*` section.
+Output: `docs/NURI-CHANGELOG.md`; no report file.
+<!-- /prompt:changelog -->
+
+### README and status board
+
+**Purpose.** Keep the two entry points true: `README.md` (what the fork is, what works, how to run it) and
+`docs/STATUS.md` (live, in progress, blocked, next).
+**Done.** Every line of `STATUS.md` is true today and has an issue, and `README.md` has no stale user-facing fact.
+
+<!-- prompt:readme-status -->
+# Chore: README and status board (after every round that changed something)
+
+Purpose: keep `README.md` and `docs/STATUS.md` true after the round. Run this whenever anything changed, not only for
+releases.
+
+1. Diff the round against what the two files claim: the "Live now", "In progress", "Blocked" and "Next" sections of
+   `STATUS.md`, and the "What we changed", "What we added", "Measured results", "Run it" and "What is verified
+   today, and what is not" sections of `README.md`.
+2. Update `STATUS.md`: set the "Updated" date, move finished work to "Live now" with the measurement that proves it,
+   add new work with its fork issue, drop closed items, and rewrite "Next" as the ordered list of what a person should
+   do now. Open or close issues in `eminogrande/router` so every listed item has exactly one; without write access,
+   list the issue texts under "Ready to post".
+3. Update `README.md` only where a user-facing fact changed: an endpoint, token type, payment rail, pool member,
+   deployment or verification step, or a measured result. Replace a number only with a newer measurement and record
+   that measurement in the changelog; keep the caveat that these are small operator runs.
+4. Commit only those files: `git add README.md docs/STATUS.md && git -c commit.gpgsign=false commit -m "docs: status board and readme after round N"`.
+
+Done: every line of `STATUS.md` is true today, every item has an issue, and `README.md` has no stale fact.
+Output: `README.md`, `docs/STATUS.md`; no report file.
+<!-- /prompt:readme-status -->
+
+### Fork release
+
+**Purpose.** Tag every meaningful round as `402-vX.Y.Z` and publish its notes as a GitHub Release on the fork, so every
+deployed build has a name. Upstream tags and releases are never touched.
+**Done.** The tag is on the fork, the Release is published with the changelog section as notes, and `releases.log`
+records it.
+
+<!-- prompt:release -->
+# Chore: fork release (after every meaningful round)
+
+Purpose: cut `402-vX.Y.Z` from `paymentrequired` so every deployed build has a tag and release notes on the fork.
+
+Meaningful round: one that changed serving code, the pool config, the payment edge, the scorer artifact, the
+installer or the operator runbook. A docs-only or chore-only round needs no release: write "no release, docs only".
+
+1. The changelog chore has run and the newest `402-v*` section is above "Development rounds". Version bump: patch for
+   fixes and measurements, minor for a new capability; never reuse a number, never rewrite an old section.
+2. Preconditions in the `paymentrequired` checkout: `git status --porcelain` is empty and
+   `git ls-remote fork refs/heads/paymentrequired` equals `git rev-parse HEAD`. Push the branch first if it is ahead;
+   never pass `--allow-dirty`. The remote named `fork` must point at `eminogrande/router`.
+3. `scripts/nuri-release.sh --dry-run` and read the tag, title and notes. Then `scripts/nuri-release.sh`: it creates
+   the annotated tag on the branch tip, pushes only that tag to the fork and publishes the GitHub Release, refusing an
+   existing tag. If `gh auth status` fails, stop after the dry run and put the exact tag and notes in the final
+   message under "Ready to post".
+4. Append one line to `/opt/nuri-router/reports/releases.log`: `<date> <tag> <sha> <release-url>`.
+
+Done: the tag exists on the fork, the Release is published with the changelog section as notes, and `releases.log`
+records date, tag, commit and URL.
+Output: tag `402-vX.Y.Z` and Release on `eminogrande/router`; one line in `/opt/nuri-router/reports/releases.log`.
+<!-- /prompt:release -->
+
+### Deploy and verify
+
+**Purpose.** Put one named commit on the production host and prove it, in this order: health, 402, token call, model
+list. This is the only chore besides pool measurement and retraining that touches running containers.
+**Done.** All checks pass on the new commit, or the host is back on the previous commit with the failing check named.
+
+<!-- prompt:deploy -->
+# Chore: deploy to production (after a release, or a round that changed serving code or config)
+
+Purpose: put one named commit on the production host and prove it works: health, 402, token call, model list, in that
+order. Run on the production host as root from `/opt/nuri-router`. Source `.env.prod` where a variable is needed and
+never print it. Never run `docker compose` without `--env-file .env.prod`: a recreate without it silently drops the
+provider and subscription credentials (fork issue #9). Never run the `seed` service again (it revokes the existing
+router keys) and never `down` the stack.
+
+Compose command, used everywhere below:
+`docker compose -p nuri-router -f deploy/nuri/docker-compose.prod.yml --env-file .env.prod`
+
+1. Record the starting point: `git rev-parse HEAD`, `<compose> ps`, the scorer's `artifact_id` from its readiness
+   output, and copies of `deploy/nuri/docker-compose.prod.yml` and `config/nuri-models.yaml` under
+   `/opt/nuri-router/history/deploy-<date>/`. This is the rollback target.
+2. Check out the target: the release tag when the round has one, else the branch tip that passed the checks.
+   `git fetch <remote that points at eminogrande/router> --tags && git checkout --detach <tag-or-sha>`. Confirm
+   `git describe --tags --exact-match` when a tag was named. The checked-out pool config and `NURI_ARTIFACT_VERSION`
+   must match what retraining last promoted; if the commit would revert either, stop and write that instead of
+   deploying.
+3. Build and recreate only what serves: `<compose> up -d --build server nuri-scorer nuri-embedder`. Do not recreate
+   `postgres`, `pubsub`, `migrate` or `seed`.
+4. Verify in this order and stop at the first failure:
+   - Health: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/readyz` returns 200, and
+     `docker exec nuri-router-nuri-scorer-1 python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=5).read().decode())"`
+     reports `status: ok` with the expected `artifact_id`.
+   - 402: `curl -s -o /dev/null -D - -X POST http://127.0.0.1:8080/v1/chat/completions -H 'content-type: application/json' -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'`
+     without a key returns HTTP 402 with a `PAYMENT-REQUIRED` header.
+   - Token call: the same request plus `-H "Authorization: Bearer $NURI_OPERATOR_TOKEN"` returns 200 and a non-empty
+     completion; also run it once against `https://auto.paymentrequired.com` to prove the public path.
+   - Model list: `curl -s http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $NURI_OPERATOR_TOKEN"` returns
+     200 and lists every `enabled: true` model of the live pool config and none that is disabled.
+   - Environment survived: compare variable **names** (never values) between `<compose> config` and
+     `docker exec nuri-router-server-1 env`; every name from `.env.prod` is present.
+5. On any failure: check out the previous commit, restore the saved compose and pool files, run step 3 again, repeat
+   step 4, and write "rolled back" with the failing check. Never leave the host on a half-recreated stack; if the
+   rollback also fails, say so in the first line and open an issue labelled `deploy`.
+6. Report: previous and new commit, tag, images rebuilt, and each check with its status code and the scorer's
+   `artifact_id`.
+
+Done: all checks pass on the new commit, or the host is back on the previous commit with the failing check named.
+Output: `/opt/nuri-router/reports/deploy-<date>-<short-sha>.md`.
+<!-- /prompt:deploy -->
+
+## Delegating work to the hosted Weave box
+
+The hosted Weave box is the container `weave-ab-box` on the VPS (`ssh code.emin.de`), built from `/root/weave-ab` with
+the same agent harness inside, pointed at the hosted Weave router (model `weave/auto`). It exists so a task can run
+through hosted Weave exactly as it runs through us. Four rules:
+
+- **One session at a time.** Every session holds `flock -n /var/lock/weave-ab-box.lock` on the VPS. A busy lock means
+  the call exits at once: wait and retry, or report "box busy". Never start a second session, never run two arms of
+  two different chores in it.
+- **Same prompts as our arm.** The identical task file, the same `pi --print` flags, tool set and timeout; only the
+  model differs. Judge both arms the same way and record the difference in the result, not in the setup.
+- **Scratch only.** The box works on throwaway clones under its own `/tmp`; nothing is pushed from it, and it receives
+  no credential of ours.
+- **Never train on their outputs.** Nothing the box produces is written under `/opt/nuri-router/training/`, used as a
+  judge label or mixed into our calibration rows. Only our own arm's outcomes are kept.
+
+The call, from a developer machine (on the production host itself, drop `ssh code.emin.de`):
+
+```sh
+# Copy the prompt file in; the box has no shared volume with the host.
+scp /opt/nuri-chores/ab/tasks/<id>.md code.emin.de:/tmp/<id>.md
+ssh code.emin.de docker cp /tmp/<id>.md weave-ab-box:/tmp/<id>.md
+# One bounded session behind the lock; the output is the report.
+ssh code.emin.de "timeout 600 flock -n /var/lock/weave-ab-box.lock \
+  docker exec weave-ab-box pi --print --no-session --model weave/auto \
+  --tools read,bash,edit,write,grep,find,ls @/tmp/<id>.md" \
+  > /opt/nuri-router/reports/weave-<chore>-<date>.md
+```
+
+A session that overruns its timeout is stopped with `ssh code.emin.de docker restart weave-ab-box`; nothing else runs
+in the box, so the restart is safe. Read results with `docker exec weave-ab-box cat <path>` and copy them out with
+`docker cp` on the VPS, never by mounting a host directory. 502s and connect timeouts from the box are a finding, not
+an excuse: record them as the arm's result (fork issue #17 tracks them).
 
 ## The cron file
 
@@ -358,10 +730,13 @@ CRON_TZ=UTC
 20 */6 * * * root timeout 1200 flock -n /var/lock/nuri-chore-credit-watch.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/credit-watch.md" >> /opt/nuri-router/reports/chore-credit-watch.log 2>&1
 15 2 * * * root timeout 3600 flock -n /var/lock/nuri-chore-pool-measure.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/pool-measure.md" >> /opt/nuri-router/reports/chore-pool-measure.log 2>&1
 20 3 * * 0 root timeout 5400 flock -n /var/lock/nuri-chore-retrain.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/retrain.md" >> /opt/nuri-router/reports/chore-retrain.log 2>&1
+20 10 * * * root timeout 1800 flock -n /var/lock/nuri-chore-latency-budget.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/latency-budget.md" >> /opt/nuri-router/reports/chore-latency-budget.log 2>&1
 10 7 * * * root timeout 5400 flock -n /var/lock/nuri-chore-upstream-sync.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/upstream-sync.md" >> /opt/nuri-router/reports/chore-upstream-sync.log 2>&1
 20 8 * * * root timeout 3600 flock -n /var/lock/nuri-chore-pr-watch.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/pr-watch.md" >> /opt/nuri-router/reports/chore-pr-watch.log 2>&1
 30 9 * * * root timeout 2400 flock -n /var/lock/nuri-chore-session-forensics.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/session-forensics.md" >> /opt/nuri-router/reports/chore-session-forensics.log 2>&1
 5 10 * * 1 root timeout 1800 flock -n /var/lock/nuri-chore-weekly-summary.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/weekly-summary.md" >> /opt/nuri-router/reports/chore-weekly-summary.log 2>&1
+30 5 * * 6 root timeout 9000 flock -n /var/lock/nuri-chore-ab.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/ab.md" >> /opt/nuri-router/reports/chore-ab.log 2>&1
+30 5 * * 0 root timeout 1800 flock -n /var/lock/nuri-chore-hygiene.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/hygiene.md" >> /opt/nuri-router/reports/chore-hygiene.log 2>&1
 <!-- /cron:nuri-chores -->
 
 Run one chore by hand with the same command, for example:
