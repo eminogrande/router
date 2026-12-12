@@ -33,6 +33,9 @@ func requestEligibility(ctx context.Context, s *Service, surface string, headers
 	if err != nil {
 		return credentials.Eligibility{}, err
 	}
+	if !s.credentials.UsesNonDeploymentCreds(credentials.ExternalKeysFromContext(ctx), headers) {
+		enabled = withoutCoolingProviders(s, ctx, enabled)
+	}
 	return credentials.Eligibility{
 		EnabledProviders:  enabled,
 		CustomBindings:    s.customBindingsForRequest(ctx),

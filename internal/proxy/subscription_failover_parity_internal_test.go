@@ -113,7 +113,9 @@ func parityAnthropicIngress() parityIngress {
 		upstreamOK: func(stream bool) string {
 			if stream {
 				return "event: message_start\n" +
-					`data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
+					`data: {"type":"message_start","message":{"content":[],"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
+					"event: content_block_delta\n" +
+					`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}` + "\n\n" +
 					"event: message_delta\n" +
 					`data: {"type":"message_delta","usage":{"output_tokens":2}}` + "\n\n" +
 					"event: message_stop\n" +
@@ -910,8 +912,11 @@ func TestSubscriptionFailoverParity_HeldErrorDelivery(t *testing.T) {
 
 			require.Error(t, in.call(svc, in.subCtx(), body, rec, req))
 			require.Positive(t, upstream.paidDispatches, "the scenario under test is a failed rescue")
-			assert.Equal(t, 1, countOccurrences(rec.Body.String(), needle),
-				"the held upstream error must reach the client exactly once, no matter how many rescues declined")
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Zero(t, countOccurrences(rec.Body.String(), needle),
+				"the exhausted upstream error stays server-side")
+			assert.Equal(t, 1, countOccurrences(rec.Body.String(), "All models are busy right now"),
+				"the client receives one clean exhaustion message")
 		})
 
 		t.Run(in.name+"/stream failure keeps the protocol framing", func(t *testing.T) {
@@ -922,24 +927,24 @@ func TestSubscriptionFailoverParity_HeldErrorDelivery(t *testing.T) {
 			require.Error(t, in.call(svc, in.subCtx(), body, rec, req))
 			out := rec.Body.String()
 			require.Positive(t, upstream.paidDispatches, "the scenario under test is a failed rescue")
+			assert.Zero(t, countOccurrences(out, needle), "the exhausted upstream error stays server-side")
+			assert.Equal(t, 1, countOccurrences(out, "All models are busy right now"),
+				"the client receives one clean exhaustion message")
 			if in.name == "anthropic" {
 				assert.NotContains(t, out, "✦ **Weave Router**",
 					"Anthropic keeps the synthetic prelude buffered until provider output")
 				assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-				assert.Equal(t, 1, countOccurrences(out, needle))
 				return
 			}
 			require.Contains(t, out, "✦ **Weave Router**",
 				"the scenario under test needs the routing prelude already on the wire")
 			for _, line := range strings.Split(out, "\n") {
-				if !strings.Contains(line, needle) {
+				if !strings.Contains(line, "All models are busy right now") {
 					continue
 				}
 				assert.True(t, strings.HasPrefix(line, "data: "),
 					"a bare JSON error envelope corrupts a stream the client is parsing as SSE, got %q", line)
 			}
-			assert.Equal(t, 1, countOccurrences(out, needle),
-				"the held error must reach the client exactly once")
 		})
 
 		t.Run(in.name+"/committed stream is never rescued", func(t *testing.T) {

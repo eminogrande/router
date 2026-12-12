@@ -510,10 +510,6 @@ func sessionCooldownModelsFromContext(ctx context.Context) map[string]time.Time 
 	return out
 }
 
-func (s *Service) excludedProvidersForRequest(ctx context.Context) map[string]struct{} {
-	return s.credentials.ExcludedProviders(installationExcludedProvidersFromContext(ctx), sessionDisabledProvidersFromContext(ctx))
-}
-
 func installationPreferredModelsFromContext(ctx context.Context) []string {
 	v := ctx.Value(requestcontext.InstallationPreferredModelsContextKey{})
 	if v == nil {
@@ -875,18 +871,19 @@ func (s *Service) anthropicNativeAttempt(
 		ex, proxyWriter := s.turnTelemetry.newUsageExtractor(attemptSink, d.Provider)
 		ex.SetRequestCacheTTL1h(requestCacheTTL1h)
 		setExtractor(ex)
-		var terminal *dispatch.StreamTerminalObserver
-		if env.Stream() {
-			terminal = dispatch.NewStreamTerminalObserver(proxyWriter, dispatch.NativeStreamAnthropic)
-			proxyWriter = terminal
+		protocol := dispatch.NativeStreamAnthropic
+		if !env.Stream() {
+			protocol = dispatch.NativeNonStreamAnthropic
 		}
+		terminal := dispatch.NewStreamTerminalObserver(proxyWriter, protocol)
+		proxyWriter = terminal
 		if preludeBuf != nil {
 			preludeBuf.Seal()
 		}
 		toolNames := translate.NewAnthropicToolNameWriter(proxyWriter, prep.ResponseToolNames)
 		err := p.Proxy(actx, d, prep, streamCut.Attach(toolNames), r)
 		err = finalizeAfterProxy(err, toolNames.Finalize)
-		if err == nil && terminal != nil {
+		if err == nil {
 			err = terminal.StreamErr()
 		}
 		if err != nil && env.Stream() && preludeBuf.Committed() {
@@ -942,28 +939,6 @@ func stickyStateRole(res routingpolicy.TurnRoute) string {
 
 func isHMMTurn(ports continuity.StrategyPorts, res routingpolicy.TurnRoute) bool {
 	return isHMMDecision(ports, res.Decision) || isHMMDecision(ports, res.Fresh) || (res.PolicyFallback && ports.Ownership.Owns(res.Strategy))
-}
-
-func (s *Service) enabledProvidersForRequest(ctx context.Context, surfaceProvider string, headers http.Header) map[string]struct{} {
-	subscriptionLanes := make(map[string]struct{}, 2)
-	if credentials.SubscriptionCredsFromToken(credentials.AnthropicSubscriptionFromContext(ctx)) != nil ||
-		credentials.ManagedSubscriptionEnrolled(ctx, subscriptions.ProviderClaude) && s.supportsSubscriptionTransport(providers.ProviderAnthropic) {
-		subscriptionLanes[providers.ProviderAnthropic] = struct{}{}
-	}
-	if credentials.CodexSubscriptionFromContext(ctx) != nil ||
-		credentials.ManagedSubscriptionEnrolled(ctx, subscriptions.ProviderCodex) && !credentials.CodexChatEndpoint(ctx) && s.supportsSubscriptionTransport(providers.ProviderOpenAI) {
-		subscriptionLanes[providers.ProviderOpenAI] = struct{}{}
-	}
-	return s.credentials.EnabledProviders(credentials.EligibilityRequest{
-		Registered:                    s.engine.Clients().NameSet(),
-		SurfaceProvider:               surfaceProvider,
-		Headers:                       headers,
-		ExternalKeys:                  credentials.ExternalKeysFromContext(ctx),
-		RouterKeyAuthed:               requestcontext.InstallationIDFromContext(ctx) != (uuid.UUID{}),
-		SubscriptionLanes:             subscriptionLanes,
-		InstallationExcludedProviders: installationExcludedProvidersFromContext(ctx),
-		SessionDisabledProviders:      sessionDisabledProvidersFromContext(ctx),
-	})
 }
 
 func (s *Service) openAIPaidCredentialAvailable(ctx context.Context, headers http.Header) bool {
@@ -1169,7 +1144,7 @@ func logBillingDebitFailure(ctx context.Context, p billing.DebitInferenceParams,
 	)
 }
 
-func upstreamStatus(err error) int { return providers.UpstreamStatus(err) }
+func upstreamStatus(err error) int { return providers.UpstreamStatus(dispatch.ExhaustedCause(err)) }
 
 func finalizeAfterProxy(proxyErr error, fn func() error) error {
 	var statusErr *providers.UpstreamStatusError

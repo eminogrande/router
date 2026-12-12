@@ -111,10 +111,11 @@ func TestCodexPlanOverload_NoSiblingSurfacesUpstreamError(t *testing.T) {
 	ctx := context.WithValue(rescuedFailureCtx(), ClientIdentityContextKey{}, ClientIdentity{ClientApp: requestcontext.ClientAppCodex})
 	ctx = credentials.WithManagedSubscriptionUsage(ctx)
 	err := svc.ProxyOpenAIChatCompletion(ctx, []byte(body), rec, codexSubHTTPRequest(t.Context(), "/v1/chat/completions", body))
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, 0, sibling.calls)
-	assert.True(t, strings.Contains(rec.Body.String(), "server_is_overloaded") || strings.Contains(rec.Body.String(), "overloaded"),
-		"the upstream capacity error must reach the client when nothing can rescue it")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "server_is_overloaded")
+	assert.NotContains(t, rec.Body.String(), "overloaded")
 }
 
 const codexInStreamOverloadFailure = `{"type":"response.failed","sequence_number":2,"response":{"id":"resp_overloaded","object":"response","status":"failed","output":[],"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later."}}}`

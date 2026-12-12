@@ -180,7 +180,7 @@
               "response": {
                 "error": {
                   "code": "upstream_error",
-                  "message": "Anthropic cut the stream (provider issue)."
+                  "message": "All models are busy right now — please retry in a moment."
                 },
                 "id": "resp_\u003cid\u003e",
                 "model": "claude-haiku-4-5",

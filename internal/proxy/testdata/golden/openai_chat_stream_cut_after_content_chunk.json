@@ -109,11 +109,24 @@
                 "type": "server_error"
               }
             }
+          },
+          {
+            "data": {
+              "error": {
+                "code": "upstream_error",
+                "message": "All models are busy right now — please retry in a moment.",
+                "type": "api_error"
+              }
+            }
           }
         ]
       },
       "dispatch_error": {
-        "outcome": "error: unexpected EOF"
+        "outcome": "error: upstream returned status 503",
+        "kind": 1,
+        "status": 503,
+        "message": "All models are busy right now — please retry in a moment.",
+        "retry_after": true
       },
       "pin_events": [
         {

@@ -12,7 +12,6 @@ import (
 
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
-	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 )
@@ -99,9 +98,7 @@ func TestFallbackFlushesForcedModelWithoutBindings(t *testing.T) {
 	}
 	_, err := fallbackWith(&fakeCoverage{}, &fakeFallbackCredentials{}).Dispatch(context.Background(), in)
 
-	var upstream *providers.UpstreamErrorResponse
-	require.ErrorAs(t, err, &upstream)
-	assert.Equal(t, http.StatusServiceUnavailable, upstream.Status)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, err, flushed)
 }
 
@@ -113,10 +110,8 @@ func TestFallbackReturnsBadGatewayWithoutBindingsForRoutedModel(t *testing.T) {
 	}
 	_, err := fallbackWith(&fakeCoverage{}, &fakeFallbackCredentials{}).Dispatch(context.Background(), in)
 
-	var status *providers.UpstreamStatusError
-	require.ErrorAs(t, err, &status)
-	assert.Equal(t, http.StatusBadGateway, status.Status)
-	assert.False(t, flushed)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	assert.True(t, flushed)
 }
 
 func TestFallbackAlternativesTryEachTargetThenRefuseWhenPaidFallbackForbidden(t *testing.T) {

@@ -334,11 +334,12 @@ func TestProxyMessages_ForceModelOverloadDoesNotDegrade(t *testing.T) {
 
 	err := svc.ProxyMessages(authedCtx("11111111-1111-1111-1111-111111111111"), body, rec, req)
 
-	require.Error(t, err, "the forced model's overload surfaces instead of degrading")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed, "the forced model's overload exhausts the turn")
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Zero(t, fireworksCount, "a forced model is never swapped out")
-	assert.Contains(t, rec.Body.String(), "overloaded_error")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "overloaded_error")
 }
 
 // TestProxyMessages_OverloadWithoutCandidatesSurfacesUpstreamError: with no
@@ -375,12 +376,13 @@ func TestProxyMessages_OverloadWithoutCandidatesSurfacesUpstreamError(t *testing
 	body := []byte(`{"model":"claude-opus-4-8","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	err := svc.ProxyMessages(authedCtx("11111111-1111-1111-1111-111111111111"), body, rec, req)
-	require.Error(t, err, "no candidate to degrade to, so the overload surfaces")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed, "no candidate remains")
 
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Greater(t, anthropicCount, 1, "same-binding retries still run")
-	assert.Contains(t, rec.Body.String(), "Overloaded", "the deferred upstream error must reach the client")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "Overloaded")
 }
 
 // TestProxyMessages_SubscriptionOverloadSurfacesOnceAfterRetry: confirmed
@@ -450,13 +452,14 @@ func TestProxyMessages_SubscriptionOverloadSurfacesOnceAfterRetry(t *testing.T) 
 	body := []byte(`{"model":"claude-opus-4-8","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	err := svc.ProxyMessages(claudeCreditFallbackContext(ctx), body, rec, req)
-	require.Error(t, err, "a customer-credentialed turn has nowhere to degrade to")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed, "every candidate failed")
 
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, dispatch.MaxSameBindingRetries+1, subscriptionCount, "direct Claude retains its bounded same-binding retries")
 	assert.Greater(t, anthropicCount-subscriptionCount, 1, "the authorized API binding retries its overload")
 	assert.Positive(t, fireworksCount, "a plan credential is a funding source, not a vendor binding: the scored sibling is tried")
-	assert.Equal(t, 1, strings.Count(rec.Body.String(), "overloaded_error"),
-		"the deferred failure is flushed exactly once across the rescue chain")
+	assert.Equal(t, 1, strings.Count(rec.Body.String(), "All models are busy right now"),
+		"the clean failure is flushed exactly once across the rescue chain")
+	assert.NotContains(t, rec.Body.String(), "overloaded_error")
 }

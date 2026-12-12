@@ -132,6 +132,158 @@ func TestDispatchWithFallback_PrimarySucceedsNoRetry(t *testing.T) {
 	assert.Equal(t, "ok", rec.Body.String())
 }
 
+func TestDispatchWithFallback_429CoolsProviderAndSkipsItNextTurn(t *testing.T) {
+	gateway := &fakeClient{name: providers.ProviderOpenAIGateway, outcomes: []fakeOutcome{{
+		err: &providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests},
+	}}}
+	openRouter := &fakeClient{name: providers.ProviderOpenRouter, outcomes: []fakeOutcome{
+		{writeBytes: []byte("first")},
+		{writeBytes: []byte("second")},
+	}}
+	now := time.Date(2026, 12, 11, 22, 17, 0, 0, time.UTC)
+	s := newServiceWithProviders(t, map[string]providers.Client{
+		providers.ProviderOpenAIGateway: gateway,
+		providers.ProviderOpenRouter:    openRouter,
+	})
+	s.clock = func() time.Time { return now }
+	s.throttling.Providers = dispatch.NewProviderCooldowns(dispatch.DefaultProviderCooldownSeconds)
+
+	serve := func() (int, string) {
+		rec := httptest.NewRecorder()
+		buf := dispatch.NewPreludeBuffer(rec)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
+		winner, err := fallbackFor(s).Dispatch(context.Background(), dispatch.FailoverInputs{
+			Writer:          rec,
+			Prelude:         buf,
+			InitialDecision: router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderOpenAIGateway},
+			Purpose:         inference.PurposeAnthropicMessages,
+			Bindings: []catalog.ProviderBinding{
+				{Provider: providers.ProviderOpenAIGateway},
+				{Provider: providers.ProviderOpenRouter},
+			},
+			Attempt: func(ctx context.Context, d router.Decision, p dispatch.Upstream) error {
+				buf.Seal()
+				return p.Proxy(ctx, d, providers.PreparedRequest{}, buf, r)
+			},
+		})
+		require.NoError(t, err)
+		return winner, rec.Body.String()
+	}
+
+	winner, body := serve()
+	assert.Equal(t, 1, winner)
+	assert.Equal(t, "first", body)
+	assert.Equal(t, 1, gateway.calls, "the throttled provider is attempted once, never retried")
+	assert.True(t, s.throttling.Providers.Cooling(providers.ProviderOpenAIGateway, now))
+
+	winner, body = serve()
+	assert.Equal(t, 1, winner)
+	assert.Equal(t, "second", body)
+	assert.Equal(t, 1, gateway.calls, "the next turn skips the cooling provider")
+	assert.Equal(t, 2, openRouter.calls)
+}
+
+func TestDispatchWithFallback_5xxCoolsProviderAndSkipsItNextTurn(t *testing.T) {
+	gateway := &fakeClient{name: providers.ProviderOpenAIGateway, outcomes: []fakeOutcome{{
+		err: &providers.UpstreamErrorResponse{Status: http.StatusBadGateway},
+	}}}
+	openRouter := &fakeClient{name: providers.ProviderOpenRouter, outcomes: []fakeOutcome{
+		{writeBytes: []byte("first")},
+		{writeBytes: []byte("second")},
+	}}
+	now := time.Date(2026, 12, 11, 22, 17, 0, 0, time.UTC)
+	s := newServiceWithProviders(t, map[string]providers.Client{
+		providers.ProviderOpenAIGateway: gateway,
+		providers.ProviderOpenRouter:    openRouter,
+	})
+	s.clock = func() time.Time { return now }
+	s.throttling.Providers = dispatch.NewProviderCooldowns(dispatch.DefaultProviderCooldownSeconds)
+
+	serve := func() string {
+		rec := httptest.NewRecorder()
+		buf := dispatch.NewPreludeBuffer(rec)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
+		_, err := fallbackFor(s).Dispatch(context.Background(), dispatch.FailoverInputs{
+			Writer:          rec,
+			Prelude:         buf,
+			InitialDecision: router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderOpenAIGateway},
+			Purpose:         inference.PurposeAnthropicMessages,
+			Bindings: []catalog.ProviderBinding{
+				{Provider: providers.ProviderOpenAIGateway},
+				{Provider: providers.ProviderOpenRouter},
+			},
+			Attempt: func(ctx context.Context, d router.Decision, p dispatch.Upstream) error {
+				buf.Seal()
+				return p.Proxy(ctx, d, providers.PreparedRequest{}, buf, r)
+			},
+		})
+		require.NoError(t, err)
+		return rec.Body.String()
+	}
+
+	assert.Equal(t, "first", serve())
+	assert.True(t, s.throttling.Providers.Cooling(providers.ProviderOpenAIGateway, now))
+	assert.Equal(t, "second", serve())
+	assert.Equal(t, 1, gateway.calls, "the cooling provider is never contacted again")
+	assert.Equal(t, 2, openRouter.calls)
+}
+
+func TestDispatchWithFallback_AllProvidersFailReturnsClean503(t *testing.T) {
+	first := &fakeClient{name: "secret-provider-a", outcomes: []fakeOutcome{{
+		err: &providers.UpstreamErrorResponse{
+			Status: http.StatusTooManyRequests,
+			Body:   []byte(`{"error":{"type":"rate_limit_error","message":"token rate limit exceeded"}}`),
+		},
+	}}}
+	second := &fakeClient{name: "secret-provider-b", outcomes: []fakeOutcome{{
+		err: &providers.UpstreamErrorResponse{
+			Status: http.StatusServiceUnavailable,
+			Body:   []byte(`{"error":{"message":"provider exploded","model":"secret-model"}}`),
+		},
+	}}}
+	s := newServiceWithProviders(t, map[string]providers.Client{
+		"secret-provider-a": first,
+		"secret-provider-b": second,
+	})
+
+	rec := httptest.NewRecorder()
+	buf := dispatch.NewPreludeBuffer(rec)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
+	_, err := fallbackFor(s).Dispatch(context.Background(), dispatch.FailoverInputs{
+		Writer:          rec,
+		Prelude:         buf,
+		InitialDecision: router.Decision{Model: "secret-model", Provider: "secret-provider-a"},
+		Purpose:         inference.PurposeAnthropicMessages,
+		Bindings: []catalog.ProviderBinding{
+			{Provider: "secret-provider-a"},
+			{Provider: "secret-provider-b"},
+		},
+		Attempt: func(ctx context.Context, d router.Decision, p dispatch.Upstream) error {
+			buf.Seal()
+			return p.Proxy(ctx, d, providers.PreparedRequest{}, buf, r)
+		},
+		FlushErr: flushUpstreamErrorAsAnthropic,
+	})
+
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	assert.Equal(t, 1, first.calls)
+	assert.Equal(t, 1, second.calls)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
+	for _, header := range []string{
+		requestcontext.HeaderRouterDecision,
+		requestcontext.HeaderRouterProvider,
+		requestcontext.HeaderRouterModel,
+		requestcontext.HeaderRouterFallbackFrom,
+		requestcontext.HeaderRouterFallbackAttempt,
+	} {
+		assert.Empty(t, rec.Header().Get(header), "the final client response must not name a provider or model")
+	}
+	for _, secret := range []string{"token rate limit exceeded", "provider exploded", "secret-model", "secret-provider-a", "secret-provider-b", "rate_limit_error"} {
+		assert.NotContains(t, rec.Body.String(), secret)
+	}
+}
+
 func TestDispatchWithFallback_RejectsMissingPurposeBeforeAnyAttempt(t *testing.T) {
 	primary := &fakeClient{name: "fireworks", outcomes: []fakeOutcome{{writeBytes: []byte("ok")}}}
 	s := newServiceWithProviders(t, map[string]providers.Client{"fireworks": primary})
@@ -455,8 +607,8 @@ func TestDispatchWithFallback_ModelNotFoundFailsOverToNextBinding(t *testing.T) 
 	assert.Equal(t, "rescued", rec.Body.String())
 }
 
-func TestDispatchWithFallback_ModelNotFoundSingleBindingFlushes(t *testing.T) {
-	// 404 on the sole binding: nothing to fail over to, and 404 isn't retried in-place.
+func TestDispatchWithFallback_ModelNotFoundSingleBindingFlushesClean503(t *testing.T) {
+	// 404 on the sole binding exhausts the candidate set without a retry.
 	only := &fakeClient{
 		name:     "bedrock",
 		outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{Status: 404, Body: []byte(`nope`)}}},
@@ -481,9 +633,10 @@ func TestDispatchWithFallback_ModelNotFoundSingleBindingFlushes(t *testing.T) {
 		FlushErr: flushBufferedIfPresent,
 	})
 
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, 1, only.calls, "404 must not same-binding-retry")
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "nope")
 }
 
 func TestDispatchWithFallback_BillingBlockedFailsOverToNextBinding(t *testing.T) {
@@ -533,9 +686,8 @@ func TestDispatchWithFallback_BillingBlockedFailsOverToNextBinding(t *testing.T)
 	assert.Equal(t, "rescued", rec.Body.String())
 }
 
-func TestDispatchWithFallback_BillingBlockedSingleBindingFlushes(t *testing.T) {
-	// 402 on the sole binding: nothing to walk to, and re-hitting the same
-	// provider only re-bills the same rejection.
+func TestDispatchWithFallback_BillingBlockedSingleBindingFlushesClean503(t *testing.T) {
+	// 402 on the sole binding exhausts the candidate set without re-billing it.
 	only := &fakeClient{
 		name:     "makora",
 		outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{Status: 402, Body: []byte(`no credits`)}}},
@@ -560,10 +712,10 @@ func TestDispatchWithFallback_BillingBlockedSingleBindingFlushes(t *testing.T) {
 		FlushErr: flushBufferedIfPresent,
 	})
 
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, 1, only.calls, "402 must not same-binding-retry")
-	assert.Equal(t, http.StatusPaymentRequired, rec.Code)
-	assert.Equal(t, "no credits", rec.Body.String())
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "no credits")
 }
 
 func TestDispatchWithFallback_NoRetryAfterBytesFlushed(t *testing.T) {
@@ -644,11 +796,11 @@ func TestDispatchWithFallback_BothFailFinalBodyFlushed(t *testing.T) {
 		FlushErr: flushBufferedIfPresent,
 	})
 
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, 1, winnerIdx, "last-attempted index returned even on failure")
-	// Client sees the FINAL upstream's error envelope, not the primary's.
-	assert.Equal(t, http.StatusBadGateway, rec.Code)
-	assert.Equal(t, "fallback also down", rec.Body.String())
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "primary down")
+	assert.NotContains(t, rec.Body.String(), "fallback also down")
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 }
 

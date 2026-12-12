@@ -10,6 +10,7 @@ import (
 )
 
 func classifyTurnError(err error, stopReason string, invalidToolArgsBlocks int) turnrecord.TurnErrorClass {
+	err = dispatch.ExhaustedCause(err)
 	if err != nil {
 		if isUpstreamWatchdogError(err) {
 			return turnrecord.TurnErrorStreamStalled

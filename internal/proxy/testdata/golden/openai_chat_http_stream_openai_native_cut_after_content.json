@@ -113,6 +113,15 @@
                 "type": "server_error"
               }
             }
+          },
+          {
+            "data": {
+              "error": {
+                "code": "upstream_error",
+                "message": "All models are busy right now — please retry in a moment.",
+                "type": "api_error"
+              }
+            }
           }
         ]
       },

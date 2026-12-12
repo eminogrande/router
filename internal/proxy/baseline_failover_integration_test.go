@@ -252,9 +252,11 @@ func TestProxyMessages_ForcedModelUnavailableDoesNotSubstituteAnthropic(t *testi
 	body := []byte(`{"model":"claude-opus-4-8","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	err := svc.ProxyMessages(context.Background(), body, rec, req)
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.Contains(t, rec.Body.String(), "forced model gemini-3.1-pro-preview unavailable: provider google not configured")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "gemini-3.1-pro-preview")
+	assert.NotContains(t, rec.Body.String(), "google")
 	assert.Equal(t, 0, anthropicCount, "forced model requests must never substitute Anthropic")
 	assert.Equal(t, 0, googleCount, "unwired forced provider must not be dispatched")
 }

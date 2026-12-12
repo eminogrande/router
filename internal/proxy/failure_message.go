@@ -22,6 +22,7 @@ import (
 
 const (
 	upstreamCallFailedMessage        = "Upstream call failed."
+	allModelsBusyMessage             = "All models are busy right now — please retry in a moment."
 	subscriptionPoolThrottledMessage = "All enrolled subscription accounts are rate-limited. Retry shortly."
 	cortexDisplayName                = "Cortex"
 )
@@ -350,6 +351,13 @@ func upstreamErrorText(err error) string {
 }
 
 func TerminalErrorMessage(err error) string {
+	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		return allModelsBusyMessage
+	}
+	var unservable *CompactionUnservableError
+	if errors.As(err, &unservable) {
+		return compactionUnservableClass.Message
+	}
 	var attributed attributedError
 	if errors.As(err, &attributed) && attributed.message != "" {
 		return attributed.message

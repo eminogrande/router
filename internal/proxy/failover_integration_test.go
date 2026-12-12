@@ -258,11 +258,13 @@ func TestProxyMessages_BothBindingsFail(t *testing.T) {
 
 	_ = svc.ProxyMessages(context.Background(), body, rec, req)
 
-	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.NotContains(t, rec.Body.String(), "✦ **Weave Router**")
 	assert.NotContains(t, rec.Body.String(), "event: error")
-	assert.Contains(t, rec.Body.String(), "openrouter also down")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "fireworks down")
+	assert.NotContains(t, rec.Body.String(), "openrouter also down")
 }
 
 // TestProxyMessages_SingleBindingPreservesEagerPrelude asserts that
@@ -302,6 +304,7 @@ func TestProxyMessages_SingleBindingPreservesEagerPrelude(t *testing.T) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					w.WriteHeader(http.StatusOK)
 					_, _ = w.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-4-5\"}}\n\n"))
+					_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n"))
 					_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
 				},
 			},
@@ -338,6 +341,7 @@ func TestProxyMessages_RoutingMarkerWaitsForProviderOutput(t *testing.T) {
 				proxyResponse: func(w http.ResponseWriter) {
 					close(providerStarted)
 					<-releaseProvider
+					_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n"))
 					_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
 				},
 			},
@@ -406,7 +410,8 @@ func TestProxyMessages_SingleBindingStreamingPreCommitError(t *testing.T) {
 	respBody := rec.Body.String()
 	assert.NotContains(t, respBody, "event: message_start")
 	assert.NotContains(t, respBody, "✦ **Weave Router**")
-	assert.Contains(t, respBody, "upstream unavailable", "translated upstream message reaches the client")
+	assert.Contains(t, respBody, "All models are busy right now")
+	assert.NotContains(t, respBody, "upstream unavailable")
 }
 
 func TestProxyMessages_AnthropicSSEOverloadRetriesSameBinding(t *testing.T) {
@@ -484,16 +489,18 @@ func TestProxyMessages_AnthropicSSEOverloadExhaustionRecords529(t *testing.T) {
 	err := svc.ProxyMessages(ctx, body, rec, req)
 
 	var upstreamErr *providers.UpstreamErrorResponse
-	require.ErrorAs(t, err, &upstreamErr, "exhaustion must remain an error so router.call records is_error")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	require.ErrorAs(t, dispatch.ExhaustedCause(err), &upstreamErr, "server-side telemetry retains the upstream failure")
 	assert.Equal(t, 529, upstreamErr.Status)
 	mu.Lock()
 	assert.Equal(t, 3, calls, "initial attempt plus two same-binding retries")
 	mu.Unlock()
-	assert.Equal(t, 529, rec.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.NotContains(t, rec.Body.String(), "event: message_start")
 	assert.NotContains(t, rec.Body.String(), "event: error")
-	assert.Contains(t, rec.Body.String(), "overloaded_error")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "overloaded_error")
 	row := telemetry.firstRow(t)
 	assert.Equal(t, int32(529), row.UpstreamStatusCode)
 }
@@ -536,7 +543,8 @@ func TestProxyMessages_TwoConsecutiveOverloadExhaustionsDisableProvider(t *testi
 	req1 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(""))
 	err1 := svc.ProxyMessages(ctx, body, rec1, req1)
 	var upstreamErr *providers.UpstreamErrorResponse
-	require.ErrorAs(t, err1, &upstreamErr)
+	require.ErrorIs(t, err1, dispatch.ErrAllCandidatesFailed)
+	require.ErrorAs(t, dispatch.ExhaustedCause(err1), &upstreamErr)
 	assert.Equal(t, 529, upstreamErr.Status)
 	assert.Empty(t, store.disabledProviders, "one exhausted 529 must not yet disable the provider")
 
@@ -545,7 +553,8 @@ func TestProxyMessages_TwoConsecutiveOverloadExhaustionsDisableProvider(t *testi
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(""))
 	err2 := svc.ProxyMessages(ctx, body, rec2, req2)
-	require.ErrorAs(t, err2, &upstreamErr)
+	require.ErrorIs(t, err2, dispatch.ErrAllCandidatesFailed)
+	require.ErrorAs(t, dispatch.ExhaustedCause(err2), &upstreamErr)
 	require.Contains(t, store.disabledProviders, providers.ProviderAnthropic,
 		"second consecutive exhausted 529 must strike the provider out for the session")
 
@@ -827,6 +836,7 @@ func TestProxyMessages_GeminiNon400NotRetried(t *testing.T) {
 func TestProxyMessages_OutputConfigFormat400RetriesWithoutIt(t *testing.T) {
 	anthropicSSE := "event: message_start\n" +
 		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":0}}}` + "\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer\"}}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 
 	client := &sequencedClient{

@@ -1,11 +1,27 @@
 package proxy
 
 import (
+	"errors"
 	"net/http"
 
+	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/router/policy"
 )
+
+func classifyPreUpstreamError(err error) ingress.DispatchErrorClass {
+	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		return ingress.DispatchErrorClass{
+			Kind:       ingress.DispatchErrorUpstreamStatus,
+			Status:     http.StatusServiceUnavailable,
+			Message:    allModelsBusyMessage,
+			RetryAfter: true,
+			LogLevel:   "error",
+			LogMessage: "All inference candidates failed",
+		}
+	}
+	return ingress.DispatchErrorClass{Kind: ingress.DispatchErrorAnthropicFederationUnavailable, Status: http.StatusServiceUnavailable, Message: "Anthropic workload federation is unavailable.", RetryAfter: true}
+}
 
 func classifyResolutionError(err *policy.ResolutionError) ingress.DispatchErrorClass {
 	switch err.Code {

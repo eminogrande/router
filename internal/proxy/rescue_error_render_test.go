@@ -64,14 +64,15 @@ func TestProxyMessages_SubscriptionRescueFailurePreservesHTTPError(t *testing.T)
 	body := []byte(`{"model":"claude-opus-4-8","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
 	err := svc.ProxyMessages(claudeCreditFallbackContext(ctx), body, rec, req)
-	require.Error(t, err, "every attempt failed, so the turn surfaces the upstream error")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed, "every attempt failed")
 	assert.Equal(t, int32(dispatch.MaxSameBindingRetries+1), subscriptionAttempts.Load(), "direct Claude retains its bounded same-binding retries")
 	assert.Positive(t, paidAttempts.Load(), "confirmed exhaustion authorizes the failed API rescue under test")
 
 	respBody := rec.Body.String()
-	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.NotContains(t, respBody, "event: message_start")
 	assert.NotContains(t, respBody, "✦ **Weave Router**")
-	assert.Equal(t, 1, strings.Count(respBody, "rate_limit_error"),
-		"the upstream error reaches the client exactly once")
+	assert.Contains(t, respBody, "All models are busy right now")
+	assert.NotContains(t, respBody, "rate_limit_error")
+	assert.NotContains(t, respBody, "quota exhausted")
 }

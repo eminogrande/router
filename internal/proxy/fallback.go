@@ -67,7 +67,12 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 		req.Excluded = s.excludedProvidersForRequest(ctx)
 		req.CustomerKeyedProviders = credentials.UsableBYOKProviders(ctx)
 	}
-	return dispatch.OrderedBindings(req)
+	bindings := dispatch.OrderedBindings(req)
+	if len(bindings) == 0 && req.DeploymentKeyedProviders != nil && len(coolingProviders(s, ctx)) > 0 {
+		req.Excluded = s.credentials.ExcludedProviders(installationExcludedProvidersFromContext(ctx), sessionDisabledProvidersFromContext(ctx))
+		bindings = dispatch.OrderedBindings(req)
+	}
+	return bindings
 }
 
 func flushBufferedIfPresent(w http.ResponseWriter, err error) {
@@ -79,6 +84,20 @@ func flushUpstreamErrorAsOpenAI(w http.ResponseWriter, err error) {
 }
 
 func flushUpstreamErrorRendered(w http.ResponseWriter, err error, render func([]byte) []byte) {
+	var unservable *CompactionUnservableError
+	if errors.As(err, &unservable) {
+		return
+	}
+	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		body := fmt.Sprintf(`{"error":{"code":%d,"message":%q,"status":"UNAVAILABLE"}}`, http.StatusServiceUnavailable, allModelsBusyMessage)
+		if render != nil {
+			body = fmt.Sprintf(`{"error":{"code":"service_unavailable","message":%q,"type":"api_error"}}`, allModelsBusyMessage)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(body))
+		return
+	}
 	var resp *providers.UpstreamErrorResponse
 	if !errors.As(err, &resp) || isContextOverflow(err) {
 		return
@@ -147,7 +166,10 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 	status := http.StatusBadGateway
 	body, _ := sjson.SetBytes([]byte(frame.fallbackBody), "error.message", attributedStreamFailure(err))
 	switch cls, classified := ClassifyDispatchError(err); {
-	case classified && cls.Kind == ingress.DispatchErrorContextWindowExceeded:
+	case errors.Is(err, dispatch.ErrAllCandidatesFailed):
+		status = http.StatusServiceUnavailable
+		body = frame.classifiedBody(ingress.DispatchErrorClass{Kind: ingress.DispatchErrorUpstreamStatus, Message: allModelsBusyMessage})
+	case classified && (cls.Kind == ingress.DispatchErrorContextWindowExceeded || cls.Kind == ingress.DispatchErrorCompactionUnservable):
 		status = cls.Status
 		body = frame.classifiedBody(cls)
 	case errors.As(err, &resp):
@@ -188,6 +210,16 @@ func errorFrameType(cls ingress.DispatchErrorClass) string {
 }
 
 func flushUpstreamErrorAsAnthropic(w http.ResponseWriter, err error) {
+	var unservable *CompactionUnservableError
+	if errors.As(err, &unservable) {
+		return
+	}
+	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"api_error","message":%q}}`, allModelsBusyMessage)
+		return
+	}
 	var resp *providers.UpstreamErrorResponse
 	if !errors.As(err, &resp) || isContextOverflow(err) {
 		return

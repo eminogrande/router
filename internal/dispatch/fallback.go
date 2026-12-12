@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -61,6 +60,11 @@ type FallbackDiagnostics interface {
 	RecordOverloadOutcome(ctx context.Context, model, provider string, committed bool, err error)
 }
 
+type providerFailureDiagnostics interface {
+	RecordProviderFailure(ctx context.Context, provider string, err error) bool
+	ProviderCooling(ctx context.Context, provider string) bool
+}
+
 type Fallback struct {
 	Coverage    SubscriptionCoverage
 	Lanes       SubscriptionLanes
@@ -103,7 +107,7 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 		return -1, err
 	}
 	if len(in.Bindings) == 0 {
-		return -1, unboundDispatchError(in)
+		return -1, unboundDispatchError(ctx, in)
 	}
 	plans, err := f.Plans()
 	if err != nil {
@@ -121,16 +125,15 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 	return f.dispatchPlanned(ctx, in, plan)
 }
 
-func unboundDispatchError(in FailoverInputs) error {
-	if !in.InitialDecision.UserForcedModel() {
-		return &providers.UpstreamStatusError{Status: http.StatusBadGateway}
-	}
-	err := &providers.UpstreamErrorResponse{
-		Status: http.StatusServiceUnavailable,
-		Body: []byte(fmt.Sprintf(`{"error":{"message":%q,"type":"api_error"}}`,
-			fmt.Sprintf("forced model %s unavailable: provider %s not configured", in.InitialDecision.Model, in.InitialDecision.Provider))),
-	}
-	if in.FlushErr != nil && !in.DeferFlushOnExhaustion {
+func unboundDispatchError(ctx context.Context, in FailoverInputs) error {
+	cause := &providers.UpstreamStatusError{Status: http.StatusServiceUnavailable}
+	clearExhaustedHeaders(in.Writer)
+	err := Exhausted(ctx, cause,
+		"model", in.InitialDecision.Model,
+		"provider", in.InitialDecision.Provider,
+		"bindings", 0,
+	)
+	if in.FlushErr != nil && !in.DeferFlushOnExhaustion && !in.DeferExhaustion {
 		in.FlushErr(in.Writer, err)
 	}
 	return err
@@ -139,7 +142,7 @@ func unboundDispatchError(in FailoverInputs) error {
 func (f Fallback) dispatchAlternatives(ctx context.Context, in FailoverInputs) (int, error) {
 	selected := in.InitialDecision
 	f.Coverage.NoteIntendedModel(ctx, selected.Model)
-	targets := append([]router.Decision{selected}, in.Alternatives...)
+	targets := append([]router.Decision{selected}, decisionsDifferentProviderFirst(in.Alternatives, selected.Provider)...)
 	for index, target := range targets {
 		if ctx.Err() != nil || f.Coverage.RotationBudgetSpent(ctx) {
 			break
@@ -200,6 +203,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	lastIdx := 0
 	lastProvider := in.InitialDecision.Provider
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)
+	failures, _ := f.Diagnostics.(providerFailureDiagnostics)
 	transport := Transport{
 		OperationID: string(in.Purpose),
 		Committed:   func() bool { return preludeCommitted(in.Prelude) },
@@ -220,11 +224,25 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			var abort Abort
 			return errors.As(err, &abort)
 		},
-		Bound:      func(Attempt, error) bool { return accounts.Bound() },
-		RetryDelay: ThrottleLedgerFromContext(ctx).RetryDelay(f.Now),
+		Bound:   func(Attempt, error) bool { return accounts.Bound() },
+		Cooling: func(provider string) bool { return failures != nil && failures.ProviderCooling(ctx, provider) },
+		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
+			if failures != nil && failures.ProviderCooling(ctx, attempt.Target.Provider) {
+				return 0, false
+			}
+			delay := ThrottleLedgerFromContext(ctx).RetryDelay(f.Now)
+			if delay == nil {
+				return backoff, true
+			}
+			return delay(attempt, err, backoff)
+		},
 	}
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
-		return accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client})
+		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
+		if failures != nil && providerCooldownFailure(err) && !accounts.Bound() {
+			failures.RecordProviderFailure(attemptCtx, attempt.Target.Provider, err)
+		}
+		return err
 	}
 
 	if trace := f.Diagnostics.Trace(ctx); trace != nil {
@@ -247,8 +265,50 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	default:
 		runErr = f.Diagnostics.AttributeTerminal(f.Diagnostics.Trace(ctx), runErr)
 	}
-	if in.FlushErr != nil && !in.DeferFlushOnExhaustion && !preludeCommitted(in.Prelude) {
+	if !in.DeferFlushOnExhaustion && !in.DeferExhaustion && !preludeCommitted(in.Prelude) && !credentialFailure(ctx, runErr) && shouldHideExhausted(result, runErr) {
+		clearExhaustedHeaders(in.Writer)
+		runErr = Exhausted(ctx, runErr,
+			"model", in.InitialDecision.Model,
+			"provider", lastProvider,
+			"attempts", result.Outcome.AttemptCount,
+		)
+	}
+	if in.FlushErr != nil && !in.DeferFlushOnExhaustion && !in.DeferExhaustion && !preludeCommitted(in.Prelude) {
 		in.FlushErr(in.Writer, runErr)
 	}
 	return lastIdx, runErr
+}
+
+func providerCooldownFailure(err error) bool {
+	status := upstreamStatus(err)
+	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError && status <= 599
+}
+
+func shouldHideExhausted(result Result, err error) bool {
+	switch result.Summary.FallbackReason {
+	case FailureReasonProviderNotConfigured,
+		FailureReasonTargetMismatch,
+		FailureReasonPrepare,
+		FailureReasonCanceled,
+		FailureReasonCommitted,
+		string(FailureReasonAuthorization):
+		return false
+	default:
+		return IsExhaustionFailure(err)
+	}
+}
+
+func decisionsDifferentProviderFirst(decisions []router.Decision, provider string) []router.Decision {
+	ordered := make([]router.Decision, 0, len(decisions))
+	for _, decision := range decisions {
+		if decision.Provider != provider {
+			ordered = append(ordered, decision)
+		}
+	}
+	for _, decision := range decisions {
+		if decision.Provider == provider {
+			ordered = append(ordered, decision)
+		}
+	}
+	return ordered
 }

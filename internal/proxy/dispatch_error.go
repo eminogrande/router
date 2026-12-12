@@ -31,8 +31,8 @@ func ClassifyDispatchError(err error) (ingress.DispatchErrorClass, bool) {
 	var resolution *policy.ResolutionError
 	var compactionUnservable *CompactionUnservableError
 	switch {
-	case errors.Is(err, auth.ErrAnthropicFederationUnavailable):
-		return ingress.DispatchErrorClass{Kind: ingress.DispatchErrorAnthropicFederationUnavailable, Status: http.StatusServiceUnavailable, Message: "Anthropic workload federation is unavailable.", RetryAfter: true}, true
+	case errors.Is(err, dispatch.ErrAllCandidatesFailed), errors.Is(err, auth.ErrAnthropicFederationUnavailable):
+		return classifyPreUpstreamError(err), true
 	case errors.Is(err, policy.ErrClassifierWarming):
 		return ingress.DispatchErrorClass{Kind: ingress.DispatchErrorPolicyUnavailable, Status: http.StatusServiceUnavailable,
 			Message: policy.ClassifierWarmingMessage, RetryAfter: true, LogLevel: "warn", LogMessage: "Classifier warming"}, true

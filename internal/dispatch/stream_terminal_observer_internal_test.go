@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/translate"
 
 	"github.com/stretchr/testify/assert"
@@ -14,8 +15,9 @@ import (
 func TestStreamTerminalObserver(t *testing.T) {
 	const (
 		anthropicStart = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n"
-		anthropicDelta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\"}\n\n"
+		anthropicDelta = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n"
 		anthropicStop  = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		anthropicEmpty = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"content\":[]}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 		chatDelta      = `data: {"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}` + "\n\n"
 		chatFinish     = `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
 
@@ -29,13 +31,17 @@ func TestStreamTerminalObserver(t *testing.T) {
 		want     error
 	}{
 		{name: "anthropic complete", protocol: NativeStreamAnthropic, body: anthropicStart + anthropicDelta + anthropicStop},
-		{name: "anthropic complete with payload type only", protocol: NativeStreamAnthropic, body: anthropicStart + strings.TrimPrefix(anthropicStop, "event: message_stop\n")},
-		{name: "anthropic final frame without trailing blank line", protocol: NativeStreamAnthropic, body: anthropicStart + strings.TrimSuffix(anthropicStop, "\n\n")},
+		{name: "anthropic complete with payload type only", protocol: NativeStreamAnthropic, body: anthropicStart + anthropicDelta + strings.TrimPrefix(anthropicStop, "event: message_stop\n")},
+		{name: "anthropic final frame without trailing blank line", protocol: NativeStreamAnthropic, body: anthropicStart + anthropicDelta + strings.TrimSuffix(anthropicStop, "\n\n")},
 		{name: "anthropic cut", protocol: NativeStreamAnthropic, body: anthropicStart + anthropicDelta, want: translate.ErrStreamIncomplete},
 		{name: "anthropic never started", protocol: NativeStreamAnthropic, body: "event: ping\ndata: {\"type\":\"ping\"}\n\n", want: translate.ErrStreamEmpty},
 		{name: "anthropic empty body", protocol: NativeStreamAnthropic, want: translate.ErrStreamEmpty},
 		{name: "anthropic upstream error event", protocol: NativeStreamAnthropic, body: anthropicStart + "event: error\ndata: {\"type\":\"error\"}\n\n"},
-		{name: "unframed json body", protocol: NativeStreamAnthropic, body: `{"type":"message","content":[]}`},
+		{name: "anthropic complete empty answer", protocol: NativeStreamAnthropic, body: anthropicEmpty, want: providers.ErrUpstreamEmptyCompletion},
+		{name: "unframed json body", protocol: NativeStreamAnthropic, body: `{"type":"message","content":[]}`, want: providers.ErrUpstreamEmptyCompletion},
+		{name: "nonstream empty answer", protocol: NativeNonStreamAnthropic, body: `{"type":"message","content":[]}`, want: providers.ErrUpstreamEmptyCompletion},
+		{name: "nonstream answer", protocol: NativeNonStreamAnthropic, body: `{"type":"message","content":[{"type":"text","text":"ok"}]}`},
+		{name: "nonstream unrecognized body", protocol: NativeNonStreamAnthropic, body: `{"id":"msg_1"}`},
 		{name: "anthropic keepalives only", protocol: NativeStreamAnthropic, body: ": keepalive\n\n: keepalive\n\n", want: translate.ErrStreamEmpty},
 		{name: "anthropic truncated final frame", protocol: NativeStreamAnthropic, body: anthropicStart + "event: message_stop\ndata: {\"type\":\"mess", want: translate.ErrStreamIncomplete},
 		{name: "anthropic malformed stop with delimiter", protocol: NativeStreamAnthropic, body: anthropicStart + anthropicDelta + "event: message_stop\ndata: {\"type\":\"mess\n\n", want: translate.ErrStreamIncomplete},
@@ -46,7 +52,8 @@ func TestStreamTerminalObserver(t *testing.T) {
 		{name: "chat finish reason", protocol: NativeStreamOpenAIChat, body: chatDelta + chatFinish},
 		{name: "chat done sentinel", protocol: NativeStreamOpenAIChat, body: chatDelta + "data: [DONE]\n\n"},
 		{name: "chat cut", protocol: NativeStreamOpenAIChat, body: chatDelta, want: translate.ErrStreamIncomplete},
-		{name: "chat error object", protocol: NativeStreamOpenAIChat, body: chatDelta + `data: {"error":{"message":"overloaded"}}` + "\n\n"},
+		{name: "chat error object", protocol: NativeStreamOpenAIChat, body: `data: {"error":{"message":"overloaded"}}` + "\n\n"},
+		{name: "chat complete empty answer", protocol: NativeStreamOpenAIChat, body: `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n", want: providers.ErrUpstreamEmptyCompletion},
 		{name: "chat empty body", protocol: NativeStreamOpenAIChat, want: translate.ErrStreamEmpty},
 		{name: "chat null error field is not an end", protocol: NativeStreamOpenAIChat, body: `data: {"error":null,"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}` + "\n\n", want: translate.ErrStreamIncomplete},
 		{name: "chat keepalives only", protocol: NativeStreamOpenAIChat, body: ": OPENROUTER PROCESSING\n\n", want: translate.ErrStreamEmpty},
@@ -62,12 +69,13 @@ func TestStreamTerminalObserver(t *testing.T) {
 				_, err := o.Write([]byte{tc.body[i]})
 				require.NoError(t, err)
 			}
-			assert.Equal(t, tc.body, rec.Body.String(), "the observer tees bytes unchanged")
+			err := o.StreamErr()
 			if tc.want == nil {
-				assert.NoError(t, o.StreamErr())
+				require.NoError(t, err)
+				assert.Equal(t, tc.body, rec.Body.String(), "usable output is released unchanged")
 				return
 			}
-			assert.ErrorIs(t, o.StreamErr(), tc.want)
+			assert.ErrorIs(t, err, tc.want)
 		})
 	}
 }
@@ -75,12 +83,14 @@ func TestStreamTerminalObserver(t *testing.T) {
 // An oversized frame is dropped rather than retained, and the observer
 // resyncs on the next delimiter.
 func TestStreamTerminalObserverBoundsPartialFrame(t *testing.T) {
-	o := NewStreamTerminalObserver(httptest.NewRecorder(), NativeStreamAnthropic)
+	rec := httptest.NewRecorder()
+	o := NewStreamTerminalObserver(rec, NativeStreamAnthropic)
 	_, err := o.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: content_block_delta\ndata: " + strings.Repeat("x", streamCutCarryCap+1)))
 	require.NoError(t, err)
 	assert.LessOrEqual(t, o.buf.Len(), streamCutCarryCap)
 
 	_, err = o.Write([]byte("\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
 	require.NoError(t, err)
-	assert.NoError(t, o.StreamErr())
+	require.NoError(t, o.StreamErr())
+	assert.NotEmpty(t, rec.Body.String(), "an unrecognized partial frame keeps the legacy passthrough behavior")
 }

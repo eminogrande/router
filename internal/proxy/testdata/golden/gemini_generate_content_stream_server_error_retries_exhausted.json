@@ -136,15 +136,12 @@
           "X-Router-Context-Estimate-Tokens": "24",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
-          "X-Router-Context-Window": "1048576",
-          "X-Router-Decision": "golden_route",
-          "X-Router-Model": "gemini-2.5-flash",
-          "X-Router-Provider": "google"
+          "X-Router-Context-Window": "1048576"
         },
         "body": {
           "error": {
             "code": 503,
-            "message": "Gemini returned 503 (server error) after 2 router retries: unavailable",
+            "message": "All models are busy right now — please retry in a moment.",
             "status": "UNAVAILABLE"
           }
         }

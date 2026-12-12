@@ -555,31 +555,29 @@
         }
       ],
       "response": {
-        "status": 529,
+        "status": 503,
         "headers": {
           "Content-Type": "application/json",
           "X-Router-Context-Estimate-Kind": "approximate",
           "X-Router-Context-Estimate-Tokens": "27",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
-          "X-Router-Context-Window": "1000000",
-          "X-Router-Decision": "golden_route",
-          "X-Router-Model": "claude-opus-4-7",
-          "X-Router-Provider": "anthropic"
+          "X-Router-Context-Window": "1000000"
         },
         "body": {
           "error": {
-            "message": "Anthropic returned 529 (overloaded) after 2 router retries: Overloaded",
-            "type": "overloaded_error"
+            "message": "All models are busy right now — please retry in a moment.",
+            "type": "api_error"
           },
           "type": "error"
         }
       },
       "dispatch_error": {
-        "outcome": "upstream_status_529",
+        "outcome": "error: all inference candidates failed",
         "kind": 1,
-        "status": 529,
-        "message": "Anthropic returned 529 (overloaded) after 2 router retries: Overloaded"
+        "status": 503,
+        "message": "All models are busy right now — please retry in a moment.",
+        "retry_after": true
       },
       "pin_events": [
         {

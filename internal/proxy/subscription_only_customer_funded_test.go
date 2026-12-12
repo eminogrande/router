@@ -224,7 +224,8 @@ func TestSubscriptionOnly_OwedByokFeeSkipsLivePlan429Retry(t *testing.T) {
 				ctx:       chainCtx(unfundedCtx(0.05, event), goldenSubscriptionCtx, withBYOK(byokKey(providers.ProviderAnthropic, goldenBYOKAnthropic, auth.FundingPriorityPlanFirst))),
 			})
 			require.NotNil(t, trace.DispatchError, "an organization that cannot pay the BYOK fee is not rescued on its key")
-			assert.Equal(t, http.StatusTooManyRequests, trace.DispatchError.Status, "the plan's own refusal reaches the client")
+			assert.Equal(t, http.StatusServiceUnavailable, trace.DispatchError.Status, "exhaustion is rendered as a clean outage")
+			assert.Equal(t, "All models are busy right now — please retry in a moment.", trace.DispatchError.Message)
 			for _, attempt := range trace.Attempts {
 				assert.NotEqual(t, "byok_anthropic", attempt.Resolved.Label, "the customer's key is never called")
 			}

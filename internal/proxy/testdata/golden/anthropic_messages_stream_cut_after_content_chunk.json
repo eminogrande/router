@@ -134,7 +134,7 @@
             "event": "error",
             "data": {
               "error": {
-                "message": "Fireworks returned 502 (server error) (provider issue).",
+                "message": "All models are busy right now — please retry in a moment.",
                 "type": "api_error"
               },
               "type": "error"
@@ -143,10 +143,11 @@
         ]
       },
       "dispatch_error": {
-        "outcome": "error: upstream returned status 502",
+        "outcome": "error: upstream returned status 503",
         "kind": 1,
-        "status": 502,
-        "message": "Fireworks returned 502 (server error) (provider issue)."
+        "status": 503,
+        "message": "All models are busy right now — please retry in a moment.",
+        "retry_after": true
       },
       "pin_events": [
         {

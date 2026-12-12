@@ -203,7 +203,7 @@
               "response": {
                 "error": {
                   "code": "upstream_error",
-                  "message": "OpenAI cut the stream (provider issue)."
+                  "message": "All models are busy right now — please retry in a moment."
                 },
                 "id": "resp_\u003cid\u003e",
                 "model": "gpt-5.5",

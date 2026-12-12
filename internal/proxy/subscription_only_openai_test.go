@@ -117,8 +117,8 @@ func TestSubscriptionOnly_OpenAI_InfrastructureModelRefusesWithoutDispatch(t *te
 
 // TestSubscriptionOnly_OpenAI_SubFailure_NoPaidFailover: when the caller's own
 // subscription attempt fails (e.g. a 429 weekly-limit), paid failover is
-// disabled — the turn must dispatch exactly once (its own sub) and surface the
-// raw upstream error rather than reroute onto a paid model. The controlled 402
+// disabled — the turn must dispatch exactly once (its own sub) and return the
+// clean exhaustion response rather than reroute onto a paid model. The controlled 402
 // is reserved for turns that can't run on the sub at all (see PaidRoute test);
 // mislabeling a served-sub 429 as "credits exhausted" would be inaccurate.
 func TestSubscriptionOnly_OpenAI_SubFailure_NoPaidFailover(t *testing.T) {
@@ -131,10 +131,12 @@ func TestSubscriptionOnly_OpenAI_SubFailure_NoPaidFailover(t *testing.T) {
 
 	ctx := billing.WithSubscriptionOnly(context.Background(), billing.SubscriptionOnlyCreditsDepleted)
 	err := svc.ProxyOpenAIChatCompletion(ctx, []byte(body), rec, req)
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	var statusErr *providers.UpstreamStatusError
-	require.ErrorAs(t, err, &statusErr, "the caller's own subscription error must surface raw, not be rewritten")
+	require.ErrorAs(t, dispatch.ExhaustedCause(err), &statusErr, "server-side telemetry retains the subscription failure")
 	assert.Equal(t, http.StatusTooManyRequests, statusErr.Status)
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "429")
 	require.NotErrorIs(t, err, credentials.ErrCreditsExhaustedSubscriptionUnavailable,
 		"a served-sub runtime failure is not a credits-exhausted refusal")
 	require.NotNil(t, p.proxyCreds[0], "the dispatch must carry the caller's subscription credential")
