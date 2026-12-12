@@ -25,7 +25,7 @@ self-improvement loop and a Pi plugin.
 | Open models only | The automatic pool contains open-weight models only. API compatibility with OpenAI or Anthropic does not put a closed model in the pool. | `config/nuri-models.yaml`, `internal/router/catalog/` |
 | Self-trained router | A local embedder plus a locally trained XGBoost scorer predict prompt difficulty and map it onto measured skills and prices. No hosted embedding API, no per-request learning. | `sidecars/nuri-embedder/`, `sidecars/nuri-scorer/`, `bench/nuri/` |
 | Own subscriptions and tokens | Included subscription capacity is used before metered overflow. Access is by durable `nuri_sk_*` token, existing `rk_*` router key, or a linked subscription. A credential never funds another surface or tenant. | `internal/paymentedge/`, `cmd/nuri-token/`, `internal/credentials/` |
-| x402 / MPP payments | Without a valid credential, a protected request pays per call: x402 v2 exact Base USDC through PayAI, or Lightning L402/MPP. Otherwise it gets HTTP 402 with a challenge. | `internal/paymentedge/` |
+| x402 / MPP payments | Without a valid credential, a protected request pays per call: x402 v2 exact Base USDC through PayAI, or Lightning L402/MPP. Otherwise it gets HTTP 402 with a challenge. | `internal/paymentedge/`, [payments guide](../README.md#payments-x402-l402mpp-and-access-tokens) |
 
 ## Repository layout: ours vs upstream
 
@@ -140,6 +140,9 @@ go run ./cmd/nuri-token revoke key_0123456789ab
 PostgreSQL stores the SHA-256 hash and a safe prefix, never the plaintext. Revocation is immediate; unknown and revoked
 tokens get 401, not a payment challenge. `ROUTER_INTERNAL_BEARER` and the internal `rk_*` key are server secrets, not
 client tokens. Build a reusable binary with `go build -o /usr/local/bin/nuri-token ./cmd/nuri-token`.
+
+The rail-by-rail guide, the exact 402 challenge and what is not yet proven are in
+[Payments: x402, L402/MPP and access tokens](../README.md#payments-x402-l402mpp-and-access-tokens).
 
 ```sh
 curl https://auto.paymentrequired.com/v1/chat/completions \

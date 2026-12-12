@@ -99,7 +99,122 @@ python3 bench/nuri/eval_model.py --model provider/model \
   --update-config config/nuri-models.yaml                  # measures skills; spends provider funds
 ```
 
-## Issue access tokens
+## Payments: x402, L402/MPP and access tokens
+
+Three ways into `POST /v1/chat/completions`, `POST /v1/messages` and `POST /v1/route`. The edge tries them in this
+order and answers HTTP 402 when none succeeds: a `nuri_sk_*` access token, an existing `rk_*` router key, an x402
+payment, an L402/MPP credential.
+
+| Rail | What it is | Use it when |
+| --- | --- | --- |
+| x402 | An HTTP 402 payment challenge. The client signs an exact EIP-3009 USDC authorization on Base; the PayAI facilitator verifies and settles it before inference. | You are an agent with a funded Base wallet and no account with us. |
+| L402 / MPP | A Lightning credential: a macaroon plus the invoice preimage in the `Authorization` header. | You already hold a macaroon minted with our secret. This router verifies credentials; it does not issue invoices. |
+| Access token | A durable `nuri_sk_*` bearer stored as a hash in PostgreSQL. | You are our own tool, or a friend we issued one to. No per-call payment. |
+
+### The 402 challenge
+
+```sh
+curl -sD - -o /dev/null -X POST https://auto.paymentrequired.com/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}' \
+  | grep -i '^payment-required:' | cut -d' ' -f2 | tr -d '\r' | base64 -d | python3 -m json.tool
+```
+
+The response is HTTP 402 with `Cache-Control: no-store`, `WWW-Authenticate: L402 realm="nuri-router"`, the body
+`{"error":"payment_required"}` and a base64 `Payment-Required` header that decodes to:
+
+```json
+{
+  "x402Version": 2,
+  "error": "payment required",
+  "resource": {"url": "/v1/chat/completions", "description": "Nuri router inference", "mimeType": "application/json"},
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "amount": "1000",
+      "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+      "payTo": "0xd353663587c3eFbeF566cbA5527D755D624E0205",
+      "maxTimeoutSeconds": 60,
+      "extra": {"name": "USD Coin", "version": "2"}
+    }
+  ]
+}
+```
+
+| Field | Value in production | Meaning |
+| --- | --- | --- |
+| `x402Version` | `2` | Challenge version. |
+| `resource.url` | `/v1/chat/completions` | The path that was requested. |
+| `accepts[0].scheme` | `exact` | Pay exactly the stated amount. |
+| `accepts[0].network` | `eip155:8453` | Base. |
+| `accepts[0].amount` | `1000` | Atomic USDC units, 0.001 USDC. A minimum: paying more is accepted, less is rejected. |
+| `accepts[0].asset` | `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913` | Native USDC on Base. |
+| `accepts[0].payTo` | `0xd353663587c3eFbeF566cbA5527D755D624E0205` | The operator's Base address. |
+| `accepts[0].maxTimeoutSeconds` | `60` | Window for `validAfter` / `validBefore`. |
+| `accepts[0].extra` | `USD Coin`, version `2` | EIP-712 domain of the USDC contract; must be echoed back. |
+
+### Paying with a wallet (x402 exact on Base USDC)
+
+1. Send the request without a credential and keep the `accepts[0]` block from the 402.
+2. Sign an EIP-3009 `transferWithAuthorization` for Base USDC: `to` = `payTo`, `value` at least `amount`, `validAfter`
+   and `validBefore` inside the timeout, a fresh `nonce`. The payer needs no gas; the facilitator submits the transfer.
+3. Retry with the base64 payload in `PAYMENT-SIGNATURE`, echoing `accepted` back unchanged:
+
+```json
+{
+  "x402Version": 2,
+  "accepted": {
+    "scheme": "exact",
+    "network": "eip155:8453",
+    "amount": "1000",
+    "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    "payTo": "0xd353663587c3eFbeF566cbA5527D755D624E0205",
+    "maxTimeoutSeconds": 60,
+    "extra": {"name": "USD Coin", "version": "2"}
+  },
+  "payload": {
+    "signature": "0x…",
+    "authorization": {
+      "from": "0x…",
+      "to": "0xd353663587c3eFbeF566cbA5527D755D624E0205",
+      "value": "1000",
+      "validAfter": "…",
+      "validBefore": "…",
+      "nonce": "0x…"
+    }
+  }
+}
+```
+
+```sh
+curl -i https://auto.paymentrequired.com/v1/chat/completions \
+  -H "PAYMENT-SIGNATURE: $X402_PAYMENT_SIGNATURE" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
+```
+
+The router checks the payload locally — version, scheme, network, asset, recipient, the `extra` domain, and that both
+the accepted amount and the authorization value reach the minimum — then asks PayAI to `/verify` and `/settle`. Only a
+successful settlement with a Base transaction hash admits the request. The answer then carries `X-Payment-Rail: x402`
+and a base64 `PAYMENT-RESPONSE` header: PayAI's settlement response with `transaction`, `network` and `payer`.
+
+Everything else fails closed with another 402: malformed base64 or JSON, underpayment, wrong asset, wrong recipient, a
+facilitator error, a redirect, or a settlement without a transaction hash. This repository ships no wallet client; the
+Pi plugin authenticates with a token. Any x402 v2 client that builds the payload above works.
+
+### Paying with Lightning (L402/MPP)
+
+```http
+Authorization: L402 <base64-macaroon>:<hex-preimage>
+```
+
+The `Payment` scheme is accepted as well. The macaroon must be packet-serialized, its identifier must contain the
+invoice's 32-byte `payment_hash`, its HMAC chain must root at `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)`
+must equal that hash. Third-party caveats are rejected. The router verifies only: it mints no invoice and no macaroon,
+so a client needs one issued with our secret.
+
+### Access tokens instead
 
 ```sh
 export ROUTER_URL=http://127.0.0.1:8080
@@ -109,8 +224,9 @@ go run ./cmd/nuri-token list
 go run ./cmd/nuri-token revoke key_0123456789ab
 ```
 
-PostgreSQL stores the SHA-256 hash and a safe prefix, never the plaintext. Revocation is immediate; unknown and
-revoked tokens get 401, not a payment challenge.
+`nuri-token` wraps the admin API at `/v1/internal/nuri-keys` (`POST` to create, `GET` to list, `DELETE /:id` to
+revoke), which requires the internal bearer. PostgreSQL stores the SHA-256 hash and a safe prefix, never the plaintext.
+Revocation is immediate; unknown and revoked tokens get 401, not a payment challenge.
 
 ```sh
 curl https://auto.paymentrequired.com/v1/chat/completions \
@@ -118,6 +234,42 @@ curl https://auto.paymentrequired.com/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
+
+A valid token is exchanged for the operator's internal router key before inference, so the turn skips payment and runs
+on our own subscriptions and provider keys. It costs us, not the caller.
+
+### What is verified today, and what is not
+
+Verified on production:
+
+- an unauthenticated `POST /v1/chat/completions` returns 402 with the challenge above, field for field, plus
+  `WWW-Authenticate: L402 realm="nuri-router"` and `Cache-Control: no-store`;
+- an unknown `nuri_sk_*` token returns 401 `{"error":"unauthorized"}`, and a valid token reaches inference.
+
+Verified by tests in `internal/paymentedge/`: the exact challenge, the token lifecycle, fail-closed rejection of
+malformed, underpaid, wrong-asset and wrong-recipient payloads, and verify → settle → receipt against an in-process
+fake facilitator.
+
+Not verified:
+
+- **No real settlement has been proven end to end.** No funded wallet has paid a request on production, so the live
+  PayAI verify and settle calls, the released answer and the `PAYMENT-RESPONSE` receipt are unproven. This is
+  [#32](https://github.com/eminogrande/router/issues/32).
+- **No L402 payment has been proven**, and no invoice or macaroon issuer is deployed here.
+- Replay of a paid payload has never been exercised against the live facilitator.
+
+### Pricing and where the money goes
+
+- **Flat per call, not per token.** The challenge asks for `1000` atomic USDC units — 0.001 USDC — per request,
+  whatever model and size the router picks. Paying more is accepted; paying less is rejected.
+- **The payer pays the operator.** Settled USDC lands at `payTo` on Base, the operator's address in production. PayAI
+  is the facilitator; we have not measured its fee.
+- **Payment is not provider funding.** The selected upstream model still runs on the operator's own subscriptions or
+  provider keys.
+- **Tokens cost the caller nothing per call.** A token turn consumes our own subscription capacity and metered
+  overflow.
+- Operators set the price and the destination with `ROUTER_X402_AMOUNT`, `ROUTER_X402_PAY_TO` and
+  `ROUTER_X402_FACILITATOR_URL`, and turn Lightning off with `ROUTER_L402_ENABLED=false`.
 
 ## Relationship to upstream
 

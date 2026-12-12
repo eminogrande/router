@@ -9,7 +9,7 @@ has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/iss
 | What | State | Where |
 | --- | --- | --- |
 | Open-model auto router with scorer `v0.3.0` | Serving on `auto.paymentrequired.com`; 28,403-row training set | [Changelog round 3](NURI-CHANGELOG.md), [architecture](NURI-ARCHITECTURE.md) |
-| Payment edge: `nuri_sk_*` tokens, x402 v2, Lightning L402/MPP | Serving; no-key request returns 402 | [Operator runbook](../deploy/nuri/README.md) |
+| Payment edge: `nuri_sk_*` tokens, x402 v2, Lightning L402/MPP | Serving; no-key request returns 402 | [Operator runbook](../deploy/nuri/README.md), [payments guide](../README.md#payments-x402-l402mpp-and-access-tokens) |
 | Image-capable routing | Live; image turns go only to image-capable models, text turns unchanged | [Changelog round 5](NURI-CHANGELOG.md) |
 | Codex subscription seat enrolled | Account active; real completion returned HTTP 200 in 0.99 s before a redeploy dropped the env | [#9](https://github.com/eminogrande/router/issues/9) |
 | Dashboard: self-hosted flags route and Connect ChatGPT panel | Live; login, `/auth/me`, subscription-pool and provider-keys calls return 200 | [Operator runbook](../deploy/nuri/README.md) |
@@ -29,6 +29,7 @@ has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/iss
 | Nightly training fully on the VPS | Corpora and loop still split between Mac and server | [#5](https://github.com/eminogrande/router/issues/5) |
 | Promotion gate: labels, base corpus, 225 ms latency | `v0.3.1` rejected, `v0.3.0` stays live | [#6](https://github.com/eminogrande/router/issues/6) |
 | Token management UI and payer-account login | Backend work uncommitted in its worktree | [#7](https://github.com/eminogrande/router/issues/7) |
+| Real x402 settlement end to end | Not proven; no funded wallet has paid a request, so the live facilitator path is untested | [#32](https://github.com/eminogrande/router/issues/32) |
 | Pi session corpus upload, labels, loop wiring | Corpus and label code exist locally; not uploaded or wired | [#16](https://github.com/eminogrande/router/issues/16) |
 | Evaluate script fix, baseline and corpus documentation | Worked around, not fixed or documented | [#14](https://github.com/eminogrande/router/issues/14) |
 | Rebrand leftovers and log-budget noise | Unused asset, four old-name comments, worktree false positive | [#15](https://github.com/eminogrande/router/issues/15) |
