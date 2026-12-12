@@ -53,7 +53,7 @@ func switchHistoryRecord(res routingpolicy.TurnRoute, served sessionpin.Usage) c
 	}
 }
 
-func (s *Service) bandSwapServed(ctx context.Context, turnType turntype.TurnType, pin sessionpin.Pin, fresh router.Decision, hasImages bool, imageCount int, enabledProviders, excludedModels map[string]struct{}) router.Decision {
+func (s *Service) bandSwapServed(ctx context.Context, turnType turntype.TurnType, pin sessionpin.Pin, fresh router.Decision, carriesMedia bool, imageCount int, enabledProviders, excludedModels map[string]struct{}) router.Decision {
 	anchor := pin.Decision()
 	if s.bandSwap == nil || pin.PairedModel == "" || turnType != turntype.MainLoop {
 		return anchor
@@ -67,7 +67,7 @@ func (s *Service) bandSwapServed(ctx context.Context, turnType turntype.TurnType
 	}
 	served := candidates.BandSwapTarget(pin, band)
 	if served.Model != pin.Model {
-		eligibility := candidates.BandSwapEligibility{Available: s.routing.AvailableModels(), Excluded: excludedModels, EnabledProviders: enabledProviders, HasImages: hasImages, ImageCount: imageCount}
+		eligibility := candidates.BandSwapEligibility{Available: s.routing.AvailableModels(), Excluded: excludedModels, EnabledProviders: enabledProviders, CarriesMedia: carriesMedia, ImageCount: imageCount}
 		if !eligibility.Admits(served) {
 			return anchor
 		}

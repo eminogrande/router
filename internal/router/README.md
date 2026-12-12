@@ -28,7 +28,7 @@ dependency-free.
   An empty compatible pool must never become an incompatible fallback.
 - `Unscorable` marks a continuation without user-authored text; policies select
   from the eligible roster without classifying injected command wrappers.
-- `HasImages` drops text-only models and evicts a text-only session pin.
+- `Request.CarriesMedia` (images, audio or documents) hard-drops text-only models and evicts a text-only session pin.
 - `PolicyTurnContext` is content-free persisted turn state; nil keeps older
   policy clients wire-compatible.
 - `ClassifierPrediction` is only set after release-bound durable

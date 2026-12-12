@@ -28,6 +28,10 @@ func TestPolicyDeadlineDefault(t *testing.T) {
 		"serves the default model": {model: model, served: served, wantFound: true, want: router.Decision{
 			Provider: providers.ProviderAnthropic, Model: model, Reason: candidates.PolicyDeadlineDefaultReason,
 		}},
+		"media turn refuses a text-only default": {model: "deepseek/deepseek-v4-flash", served: []string{providers.ProviderOpenRouter}, req: router.Request{TranslationRequirements: router.TranslationRequirements{Audio: true}}},
+		"media turn serves an image-capable default": {model: model, served: served, req: router.Request{TranslationRequirements: router.TranslationRequirements{Files: true}}, wantFound: true, want: router.Decision{
+			Provider: providers.ProviderAnthropic, Model: model, Reason: candidates.PolicyDeadlineDefaultReason,
+		}},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -34,7 +34,7 @@ func JudgeReanchor(pin sessionpin.Pin, fresh router.Decision, req router.Request
 	if candidates.MaxedOutServedModel(pin) != "" {
 		return ReanchorSkipMaxedOut
 	}
-	if req.HasImages && (!catalog.AcceptsImages(pin.Model) ||
+	if req.CarriesMedia() && (!catalog.AcceptsImages(pin.Model) ||
 		req.ImageCount > 0 && !catalog.AcceptsImageCount(pin.Model, req.ImageCount, req.EnabledProviders)) {
 		return ReanchorSkipTextOnly
 	}

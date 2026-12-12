@@ -33,11 +33,11 @@ func MergeSessionStrikes(a, b []string) []string {
 }
 
 func PinServesImages(pin sessionpin.Pin, req router.Request) bool {
-	return !req.HasImages || catalog.AcceptsImages(pin.Model) && catalog.AcceptsImageCount(pin.Model, req.ImageCount, req.EnabledProviders)
+	return !req.CarriesMedia() || catalog.AcceptsImages(pin.Model) && catalog.AcceptsImageCount(pin.Model, req.ImageCount, req.EnabledProviders)
 }
 
 func ForcedPinServesImages(pin sessionpin.Pin, req router.Request) bool {
-	return !req.HasImages || catalog.AcceptsImages(pin.Model)
+	return !req.CarriesMedia() || catalog.AcceptsImages(pin.Model)
 }
 
 func ExcludingModel(excluded map[string]struct{}, model string) map[string]struct{} {

@@ -114,6 +114,10 @@ type Request struct {
 	ClusterArmOverrides   map[string][]string
 }
 
+func (r Request) CarriesMedia() bool {
+	return r.HasImages || r.TranslationRequirements.Audio || r.TranslationRequirements.Files
+}
+
 type SessionView struct {
 	PreviousPolicyGroup escalation.Group
 	PolicyTurnContext   *PolicyTurnContext

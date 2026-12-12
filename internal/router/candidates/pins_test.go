@@ -67,6 +67,23 @@ func TestForcedPinEligible_RejectsTextOnlyModelOnImageTurn(t *testing.T) {
 		"an image-capable forced pin stays eligible on an image turn")
 }
 
+func TestPinEligible_RejectsTextOnlyModelOnAudioAndDocumentTurn(t *testing.T) {
+	pin := sessionpin.Pin{Provider: providers.ProviderFireworks, Model: textOnlyForcedModel}
+	imagePin := sessionpin.Pin{Provider: providers.ProviderAnthropic, Model: "claude-sonnet-4-6"}
+
+	for name, req := range map[string]router.Request{
+		"audio":    {TranslationRequirements: router.TranslationRequirements{Audio: true}},
+		"document": {TranslationRequirements: router.TranslationRequirements{Files: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, candidates.AutomaticPinEligible(pin, req),
+				"a text-only pin must not serve a media turn")
+			assert.True(t, candidates.AutomaticPinEligible(imagePin, req),
+				"an image-capable pin still serves a media turn")
+		})
+	}
+}
+
 func TestMaxedOutServedModel_RequiresMatchingTerminalEvidence(t *testing.T) {
 	ended := time.Unix(100, 0)
 	for _, output := range []int{128, 8192, 32000, 64000} {

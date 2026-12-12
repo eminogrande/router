@@ -11,7 +11,7 @@ type BandSwapEligibility struct {
 	Available        map[string]struct{}
 	Excluded         map[string]struct{}
 	EnabledProviders map[string]struct{}
-	HasImages        bool
+	CarriesMedia     bool
 	ImageCount       int
 }
 
@@ -27,7 +27,7 @@ func (e BandSwapEligibility) Admits(served router.Decision) bool {
 	if _, available := e.Available[served.Model]; !available {
 		return false
 	}
-	if e.HasImages && (!catalog.AcceptsImages(served.Model) || e.ImageCount > 0 && !catalog.AcceptsImageCount(served.Model, e.ImageCount, e.EnabledProviders)) {
+	if e.CarriesMedia && (!catalog.AcceptsImages(served.Model) || e.ImageCount > 0 && !catalog.AcceptsImageCount(served.Model, e.ImageCount, e.EnabledProviders)) {
 		return false
 	}
 	if _, excluded := e.Excluded[served.Model]; excluded {

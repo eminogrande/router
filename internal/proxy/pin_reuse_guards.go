@@ -129,7 +129,7 @@ func screenPinForRequest(ctx context.Context, req router.Request, tp *turnPin) {
 		}
 	}
 
-	if tp.found && req.HasImages && (!catalog.AcceptsImages(tp.pin.Model) ||
+	if tp.found && req.CarriesMedia() && (!catalog.AcceptsImages(tp.pin.Model) ||
 		req.ImageCount > 0 && !catalog.AcceptsImageCount(tp.pin.Model, req.ImageCount, req.EnabledProviders)) {
 		log.Info("Session pin is text-only for image-bearing turn; falling through to scorer",
 			"pin_model", tp.pin.Model,
