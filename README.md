@@ -7,6 +7,8 @@ keeps the upstream Go proxy — protocol translation, streaming, tools, BYOK, da
 trained auto router, a pay-per-call payment edge, refusal and exception paths, a daily self-improvement loop and a Pi
 plugin.
 
+**Start here:** [onboarding](docs/ONBOARDING.md) · [status board](docs/STATUS.md) · [changelog](docs/NURI-CHANGELOG.md) · [upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [issue tracker](https://github.com/eminogrande/router/issues)
+
 ## What we changed and why
 
 | Problem we hit | What we changed |

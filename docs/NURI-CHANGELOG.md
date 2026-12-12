@@ -94,6 +94,36 @@ Regular upstream merges keep security fixes and shared proxy improvements flowin
 
 There is no routing-quality measurement for this round. The sync documentation and local script are committed. Daily sync automation, the remaining token dashboard work, and payer accounts were still work in progress in separate worktrees when this entry was written; they are not recorded as deployed or merged.
 
+## Round 5 — 2026-12-12: Media routing, subscription enrolment, pool verification and the first fork release
+
+**What changed**
+
+- Image, audio and document turns are routed only to models that can read them, with the cheapest healthy capable model preferred. Committed as `38d380a2c` and merged as `c6e8c05ee`.
+- Kimi K3.1 and DeepSeek V4.1 Flash were repointed to OpenRouter (`da81ddfb2`) after the scorer was found to drop them: their previous provider bindings were registered without a key, so they never reached candidate scoring.
+- Every model the CodeFast unlimited package serves was added to the pool (`b1209bc5b`) and re-measured (`e3f728332`, `93a6070f3`).
+- A self-hosted flags route and a Connect ChatGPT panel with admin start and complete routes were added to the dashboard, and subscription pools plus Codex extra credits were enabled in the production configuration.
+- A Codex subscription seat was enrolled through device auth: start route, browser approval, completion route.
+- The refusal-only gate for abliterated models shipped (`6f76a6fd7`).
+- User-facing surfaces were rebranded to 402 Router (`402697885`), the branch README was replaced with our own document and `README.nuri.md` removed (`b3916adad`), and the fork's default branch was set to `paymentrequired`.
+- The fork release script was added and `402-v0.1.0` was cut (`8a2775f72`).
+
+**Why**
+
+A soft capability filter let text-only models receive image turns. Keyless provider bindings silently removed two models from routing, which looked like a scoring problem. The flat-rate CodeFast package is our cheapest capacity and needed measured profiles rather than placeholders. Subscription enrolment, the dashboard panel, and the fork's own release and README make the deployment usable and the fork self-explanatory without depending on upstream's release cadence.
+
+**Measured effect**
+
+- Image routing: an image turn was served by a model that reads images, text turns scored unchanged, health returned 200, and a request without a key returned 402. Go packages, architecture ratchets and 95 scorer tests were green.
+- Pool verification: forced calls returned HTTP 200 for all four CodeFast ids (Kimi and DeepSeek through the OpenRouter fallback, GLM-5.4 and Qwen4 Max through the gateway). 20 varied routes resolved 20/20 with DeepSeek 50%, GLM 45%, Qwen 5%, Kimi 0% and no collapse warning. An earlier 12-prompt, concurrency-2 measurement recorded Kimi 0.656 and DeepSeek 0.667.
+- Codex enrolment: the account was created, enabled and active, and a real completion through the router returned HTTP 200 in 0.99 s with `credential_source: codex_subscription`. Reported quota was plan pro, primary weekly window 0% used, credits 53,486.56. A later container recreate dropped the subscription environment; that regression is tracked as fork issue #9 and is not recorded as fixed.
+- Daily external test on 2026-12-11: 4/4 models callable, 20/20 routes resolved, p95 91 ms and median 26 ms against a 300 ms limit, 10/10 auto answers non-empty, collapse warning false with a top share of 0.54.
+- Refusal-only gate: 80/80 scorer tests green. The seven abliterated entries still carry uncalibrated quality priors; that is fork issue #11.
+- Rebrand: 43 files changed (4 docs, 27 plugin, 12 dashboard). No Go file, package name, environment variable, `LICENSE` or `NOTICE` changed.
+
+**Not finished in this round**
+
+Cross-provider failover with provider cooldown, the error journal, client-timeout keepalives, the server-side training cycle, the token dashboard, payer accounts, and the architecture-ratchet fixes are open. The board is [`STATUS.md`](STATUS.md) and each item has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/issues).
+
 ## How to add an entry
 
 **Rule: every future Nuri round must append an entry here as part of that round's changes, before the round is pushed.** Put the new round after the latest round and before this section. Use plain English, include the date and reason for the work, and name the exact measurement and sample size when available. Write "Not measured" rather than inventing a result. Clearly mark unmerged or unfinished work. Do not silently rewrite an old measurement; add a dated correction instead.
