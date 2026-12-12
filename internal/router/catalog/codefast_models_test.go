@@ -1,0 +1,36 @@
+package catalog
+
+import (
+	"testing"
+
+	"weave-os/router/internal/providers"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCodeFastUnlimitedBindings(t *testing.T) {
+	t.Parallel()
+	want := map[string]string{
+		"moonshotai/kimi-k3.1":         "kimi-k3.1-pro",
+		"deepseek/deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
+		"z-ai/glm-5.4":                 "glm-5.4",
+		"qwen/qwen4-max":               "qwen4-max",
+	}
+	for id, upstream := range want {
+		model, ok := ByID(id)
+		require.True(t, ok, id)
+		require.False(t, providers.IsGateway(model.PrimaryProvider()), id)
+		var binding ProviderBinding
+		found := false
+		for _, candidate := range model.Providers {
+			if candidate.Provider == providers.ProviderOpenAIGateway {
+				binding, found = candidate, true
+			}
+		}
+		require.True(t, found, id)
+		assert.Equal(t, upstream, binding.UpstreamID, id)
+		assert.InDelta(t, 0.01, binding.Price.InputUSDPer1M, 1e-9, id)
+		assert.InDelta(t, 0.01, binding.Price.OutputUSDPer1M, 1e-9, id)
+	}
+}
