@@ -17,7 +17,7 @@ has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/iss
 | Refusal-only gate for abliterated models | Shipped, 80/80 scorer tests green; priors still uncalibrated | [#11](https://github.com/eminogrande/router/issues/11) |
 | Daily measure / retrain / promote loop and server-side external test | Running at 04:00 UTC and 06:00 UTC; last test passed 4/4 models, p95 91 ms | [#13](https://github.com/eminogrande/router/issues/13) |
 | Fail-closed daily upstream sync | Workflow and read-only server cron installed; merge still blocked by the ratchet | [#1](https://github.com/eminogrande/router/issues/1) |
-| 402 Router rebrand, branch README, fork release `402-v0.1.0` | Pushed; default branch is `paymentrequired`; no Go identifier changed | [Releases](https://github.com/eminogrande/router/releases/tag/402-v0.1.0) |
+| 402 Router rebrand, branch README, onboarding guide, issue templates, fork release `402-v0.1.0` | Pushed; default branch is `paymentrequired`; no Go identifier changed | [Releases](https://github.com/eminogrande/router/releases/tag/402-v0.1.0) |
 
 ## In progress
 
@@ -31,7 +31,6 @@ has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/iss
 | Token management UI and payer-account login | Backend work uncommitted in its worktree | [#7](https://github.com/eminogrande/router/issues/7) |
 | Pi session corpus upload, labels, loop wiring | Corpus and label code exist locally; not uploaded or wired | [#16](https://github.com/eminogrande/router/issues/16) |
 | Evaluate script fix, baseline and corpus documentation | Worked around, not fixed or documented | [#14](https://github.com/eminogrande/router/issues/14) |
-| Onboarding guide, issue templates, branch README | Files written; final commit and push pending | [#20](https://github.com/eminogrande/router/issues/20) |
 | Rebrand leftovers and log-budget noise | Unused asset, four old-name comments, worktree false positive | [#15](https://github.com/eminogrande/router/issues/15) |
 
 ## Blocked
