@@ -11,6 +11,13 @@ remote is `https://github.com/eminogrande/router.git`. Fetch with full
 history: Git's three-dot diff needs the common ancestor and cannot work in a
 shallow checkout.
 
+## Releases
+
+Fork releases are cut from `paymentrequired`, use `402-v*` tags, and live in
+[`eminogrande/router` releases](https://github.com/eminogrande/router/releases).
+`NURI-CHANGELOG.md` is their single source of release notes. Upstream tags and
+releases are tracked separately and are never changed by the fork release process.
+
 ## Automated path
 
 Run from the repository root on `paymentrequired`:
@@ -111,7 +118,7 @@ install -m 0644 deploy/nuri/upstream-sync.cron /etc/cron.d/nuri-upstream-sync
    ```
 
    Refresh [the change list](NURI-CHANGES-vs-UPSTREAM.md) when the merge
-   changes it.
+   changes it. If the merge touched `README.md`, keep the branch version.
 7. Push only the reviewed branch:
 
    ```sh
@@ -135,12 +142,21 @@ and have no upstream owner:
 - `config/nuri-models.yaml`
 - `deploy/nuri/**`
 - `docker-compose.nuri.yml`
-- `README.nuri.md`
 - `docs/NURI-*.md`
 
 Treat a deletion or unexpected edit of one of these paths during a merge as a
 conflict even if Git resolved it textually. Restore the branch version and
 review the result before continuing.
+
+### The root README is ours
+
+`README.md` on `paymentrequired` describes 402 Router, not upstream Weave
+Router. It has an upstream owner, so it is not a fork-only path above, but a
+merge conflict in `README.md` must be resolved by keeping ours: take the
+`paymentrequired` version and reapply any upstream README change as separate
+fork documentation. If a merge replaces `README.md` with upstream's version
+without a conflict, restore the branch version before pushing. There is exactly
+one README on this branch; do not recreate `README.nuri.md`.
 
 ## Shared files with Nuri edits
 
@@ -172,8 +188,9 @@ For each conflict:
 1. Identify the Nuri behavior and the upstream behavior before editing.
 2. Reapply the Nuri behavior on top of the newest upstream structure. Do not
    blindly use `--ours` or `--theirs`.
-3. For Nuri-only additions, restore the `paymentrequired` version. For shared
-   files, combine both changes and keep upstream style.
+3. For Nuri-only additions, restore the `paymentrequired` version. For
+   `README.md`, keep ours. For other shared files, combine both changes and
+   keep upstream style.
 4. Regenerate generated artifacts with their owning tool instead of editing
    conflict markers by hand where possible.
 5. Add or update a regression test when the conflict changes behavior, then

@@ -1,191 +1,131 @@
-<div align="center">
-<img width="7559" height="1200" alt="Weave Router" src="docs/router-banner.png" />
+# 402 Router
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Managed deployment](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Frouter.weaveos.com%2Fv1%2Fversion&query=%24.display&label=managed%20deployment&color=EC6341&cacheSeconds=1800)](https://github.com/weave-os/router/deployments)
+**402 Router** routes coding-agent and API traffic to a pool of open-weight models instead of one closed vendor. It
+keeps the upstream Go proxy — protocol translation, streaming, tools, BYOK, dashboard, telemetry — and adds a locally
+trained auto router, a pay-per-call payment edge, refusal and exception paths, a daily self-improvement loop and a Pi
+plugin.
 
-![Built with Weave Router](docs/badges/router-badge-dark.svg)
-</div>
+## What we changed and why
 
-# Weave Router
+| Problem we hit | What we changed |
+| --- | --- |
+| Rate limits on a single provider | The pool spans several providers; included subscription capacity is used first, metered overflow second. |
+| Refusals from aligned models | Abliterated models are in the pool but eligible only on a turn that carries a refusal signal. |
+| Routing collapsed onto one model | An anti-collapse dampener charges a model for share above an even split, and a model above 60% share yields to a healthy peer. |
+| No way to pay per call | A payment edge admits x402 v2, Lightning L402/MPP or a `nuri_sk_*` token before inference. |
 
-Weave Router is a proxy that selects a model for each API request. It works with
-Anthropic, OpenAI, and Gemini APIs, so you can use it with coding tools or your
-own application. You can use the hosted router or run it yourself with your own
-provider keys. For the best experience, use the managed router hosted by Weave.
+## What we added
 
-> [!TIP]
-> Want to use the router to get the most out of open source models for $10/month? Try [Weave Max](https://weavemax.com), first month free!
+**Auto router.** `nuri-embedder` turns the prompt into a 512-dimension EmbeddingGemma 2 vector on CPU. `nuri-scorer`
+runs an XGBoost regressor that predicts prompt difficulty, then maps difficulty, task domain, measured skills and
+prices to one eligible model. Deterministic Stage-1 rules (tokens, tools, consecutive tool errors, turn depth, pin)
+answer without an embedding call. The first turn of a session pins the model; repeated tool errors or an explicit
+override can escalate it. Measured model profiles — per-domain skills, latency, price — live in
+`config/nuri-models.yaml` and reload when the file's mtime changes.
 
-The router uses an HMM classifier policy to choose from enabled models.
-It supports streaming, tool calls, and vision.
+**Payment edge.** `internal/paymentedge/` protects `POST /v1/chat/completions`, `POST /v1/messages` and
+`POST /v1/route`. In order it admits: a `nuri_sk_*` token (PostgreSQL, hash-only storage), an existing `rk_*` router
+key, an x402 v2 exact Base USDC payment verified and settled through PayAI (0.001 USDC per call by default), or a
+Lightning L402/MPP credential. Anything else gets HTTP 402 with a base64 `PAYMENT-REQUIRED` challenge. Payment pays the
+router operator; the selected upstream model still needs its own credential.
 
-## Get started
+**Open-model pool.** `config/nuri-models.yaml` holds six enabled general models (MiniMax M4, Kimi K3.1, GLM-5.4,
+Qwen4 Max, DeepSeek V4.1 Flash, Ergo 1.0), two disabled ones (HY4, Qwen4 35B-A3B), Inkling 2 Small disabled after a
+provider stream error, and seven refusal-only models. No closed model is required.
 
-For the hosted router, run the installer and follow the setup prompts:
+**Refusal and exception paths.** Refusal-only models never win ordinary traffic: they need
+`{"refusal": {"detected": true, "confidence": >= 0.80}}` or `{"previous_refusal": true}`, and the check fails closed.
+Other exceptions: image turns go only to image-capable models; a model with a measured 0.0 win rate is dropped; if the
+embedder is unavailable the scorer continues with Stage-1 features alone; if the scorer fails or misses Go's 50 ms
+sidecar deadline, the configured MiniMax fallback serves the turn; a malformed config reload keeps the last valid
+pool.
 
-```bash
-npx @weave-os/router
+**Self-improvement loop.** `deploy/nuri/auto-improve.sh` runs daily: probe every enabled model (disable after three
+failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
+version when new labelled rows appear, promote only when the 300-prompt holdout gate and the 50 ms p95 route budget
+pass, and roll back when the daily health test fails or a collapse warning persists for two days.
+
+**Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
+sticky sessions, dispatches context-isolated subagents, shares language servers and compacts long tool loops.
+
+## What we kept from upstream
+
+The Go proxy (`cmd/router`, `internal/proxy`), OpenAI- and Anthropic-compatible protocol translation, streaming and
+tool handling, BYOK and subscription credential isolation, the `/ui/` dashboard, PostgreSQL storage and the telemetry
+pipeline. Go still owns candidate eligibility, session pins and dispatch; the Python sidecar only ranks the
+candidates it is given.
+
+## Measured results
+
+| Measurement | Result |
+| --- | --- |
+| Training corpus | 28,403 prompts (27,203 `NPULH/LLMRouterBench` + 1,200 casual/short-chat rows) |
+| Scorer version | `v0.3.0`, best boosting iteration 399, test MAE 0.1983, casual-slice mean predicted difficulty 0.0501 |
+| Earlier scorer | `v0.2.0` on 27,203 rows: Spearman 0.6764 and MAE 0.2054; Stage 1 alone: 0.2183 and 0.2915 |
+| Calibration run | 12 requests, 8 models: mean judged quality 0.702, 10/12 successful, beat all eight single-model arms on the runner's quality-cost score |
+| A/B against hosted Weave | 8 tasks: 7/8 passed in 2,128 s against 8/8 in 4,538 s (2.1x faster); an earlier run recorded 8/8 in about 2,460 s |
+| Route latency | about 21 ms observed in one serving check |
+| Collapse behaviour | No collapse warning; the check warns when one model takes over 80% of a 200-route window |
+
+These are small operator runs, not benchmarks: the calibration is 12 requests, the A/B is 8 tasks and is a latency
+result rather than a quality win, 21 ms is not a cold-cache or p95 figure, and the `v0.2.0` correlation is not a
+`v0.3.0` measurement. Rerun them on your own workload before making capacity decisions.
+
+## Run it
+
+```sh
+# Production path; deploy/nuri/README.md covers secrets and the one-time seed step.
+docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
+curl --fail http://127.0.0.1:8080/readyz
+
+# Local development without the payment edge. Do not expose this stack.
+ROUTER_PAYMENT_EDGE_ENABLED=false docker compose -f docker-compose.nuri.yml up -d --build
 ```
 
-You'll need Node 18 or later. The hosted setup page can help you get a router
-key; you can also create one in the [Weave dashboard](https://app.weaveos.com/)
-under Settings → API keys. To choose a tool directly, use one of these commands:
+## Add or remove models
 
-```bash
-npx @weave-os/router --claude
-npx @weave-os/router --codex
-npx @weave-os/router --copilot
-npx @weave-os/router --opencode
-npx @weave-os/router --pi
+Edit `config/nuri-models.yaml`: set `enabled: false` to remove a model, or copy a block and fill in catalog model ID,
+provider, tier, capability, difficulty center, skills and per-million-token prices to add one. The scorer reloads
+the file when its mtime changes and keeps the last valid pool after a malformed edit. Retraining is not required.
+
+```sh
+python3 bench/nuri/eval_model.py --all-enabled --dry-run   # offline contract check, no provider spend
+export WEAVE_ROUTER_KEY='nuri_sk_replace_with_your_token'
+python3 bench/nuri/eval_model.py --model provider/model \
+  --url https://auto.paymentrequired.com/v1/chat/completions \
+  --update-config config/nuri-models.yaml                  # measures skills; spends provider funds
 ```
 
-The installer configures your selected tool to use Weave. For Copilot, it adds
-Weave Router to the model picker; you can also start it with
-`copilot --model weave/auto`.
+## Issue access tokens
 
-For example, to switch Codex back to its previous provider, run
-`npx @weave-os/router off --codex`. Use `on --codex` to switch back to Weave,
-or `--uninstall --codex` to remove the configuration. See the [installation guide](install/README.md) for
-what changes for each tool, project-level setup, and all available options.
-
-For client-specific setup, connection checks, switching back, and uninstall, see the
-[Router quickstart](https://weaveos.com/router/quickstart), [Claude Code guide](https://weaveos.com/router/claude-code),
-and [Codex CLI guide](https://weaveos.com/router/codex).
-
-### FreeHand (bring your own harness)
-
-Set `WEAVE_ROUTER_API_KEY` to a Weave Router routing key (`rk_…`) and use
-FreeHand's OpenAI Responses provider. No separate FreeHand login is required.
-
-```bash
-freehand --provider openai-responses \
-  --api-base https://router.weaveos.com/v1 \
-  --api-key-env WEAVE_ROUTER_API_KEY \
-  --model weave-auto
+```sh
+export ROUTER_URL=http://127.0.0.1:8080
+export ROUTER_INTERNAL_BEARER='...'    # from .env.production
+go run ./cmd/nuri-token add friend      # prints the nuri_sk_* value once
+go run ./cmd/nuri-token list
+go run ./cmd/nuri-token revoke key_0123456789ab
 ```
 
-For self-hosted setups, use your router's URL ending in `/v1`. FreeHand can
-run shell commands without confirmation; use a sandbox with no unrelated
-credentials for untrusted workspaces or prompts.
+PostgreSQL stores the SHA-256 hash and a safe prefix, never the plaintext. Revocation is immediate; unknown and
+revoked tokens get 401, not a payment challenge.
 
-## Run it yourself
-
-You'll need Docker, Go 1.26 or later, a provider API key, and a local checkout.
-For example, with an OpenRouter key:
-
-```bash
-git clone https://github.com/weave-os/router.git
-cd router
-echo 'OPENROUTER_API_KEY=sk-or-v1-...' >> .env.local
-echo 'ROUTER_ADMIN_PASSWORD=replace-with-a-strong-password' >> .env.local
-make full-setup
-```
-
-This starts the router and Postgres, creates a router key, and offers to set up
-Claude Code. The router listens at <http://localhost:8080> and the dashboard is
-at <http://localhost:8080/ui/>. The router key (`rk_...`) is printed during
-setup; use it to authenticate clients. Your provider key is separate and stays in
-`.env.local`. Without an admin password, inference still works but dashboard
-administration is disabled.
-
-To connect another supported tool to the local router, add `--local` to its
-installer command, for example:
-
-```bash
-npx @weave-os/router --codex --local
-```
-
-Cursor routes its Agent and Ask chats through the router. Cursor calls the base
-URL from its own servers, not from your machine, so a `localhost` router is
-unreachable: use the hosted router or a publicly reachable self-hosted URL. In
-Cursor, open Settings → Models, turn on *OpenAI API Key* with your `rk_...`
-router key, set *Override OpenAI Base URL* to `<base-url>/v1`, and add a custom
-model named `Weave Auto` (the router also accepts `weave-auto` and rejects other
-`weave-` names). Tab
-completion and Apply stay on Cursor's own models, and BYOK needs a paid Cursor
-seat.
-
-The self-hosted router sends prompts to your configured provider. It also
-supports OpenTelemetry for tracing. For configuration, deployment details, and
-other provider options, see the [configuration reference](docs/CONFIGURATION.md).
-
-### Self-hosted HMM
-
-The optional self-hosted HMM is a barebones, frozen version of the policy. It
-doesn't include the managed service's training, online learning, or registry.
-For the best experience, use the [Weave-managed router](#get-started). The
-self-hosted stack defaults to it (`hmm_embedding`). The local compose stack
-boots on a local-dev-only stub classifier (`smoke/hmmstub`) that puts every
-turn in one routing group; `make up-hmm` (also local dev only) swaps in the
-real sidecar. See the
-[HMM guide](sidecars/hmm/README.md) for setup.
-
-### Architecture
-
-The router, HMM policy sidecar, database, and dashboard run locally. Requests go
-from the router to your configured model provider; you can also send traces to
-an OpenTelemetry collector. The HMM sidecar uses a compatible embedding
-service; its default configuration calls Google's embedding API.
-
-```mermaid
-flowchart LR
-    client["Claude Code, Codex, opencode,<br/>pi, Cursor, your own app"]
-    router["Router :8080<br/>/v1/messages · /v1/chat/completions<br/>/v1beta/models · /v1/route"]
-    hmm["HMM policy sidecar :8093<br/>local dev: stub by default, make up-hmm"]
-    pg[("Postgres<br/>installations, rk_ keys,<br/>encrypted BYOK keys, usage")]
-    ui["Dashboard /ui<br/>selfhosted mode only"]
-    providers["Anthropic · OpenAI · Gemini<br/>OpenRouter and any<br/>OpenAI-compatible endpoint"]
-    otel["Your OTLP collector<br/>Honeycomb, Datadog, Grafana"]
-
-    client -->|"rk_… bearer token,<br/>streamed response back"| router
-    router -->|"classify the turn"| hmm
-    router -->|"auth, config, usage"| pg
-    pg --> ui
-    router -->|"provider key from env or BYOK"| providers
-    router -.->|"spans and usage logs"| otel
-
-    classDef external fill:#f4f4f5,stroke:#a1a1aa,color:#3f3f46
-    class providers,otel external
-```
-
-Multi-replica deployments also need Pub/Sub for cache invalidation; Docker
-Compose runs an emulator locally.
-
-## API
-
-The router accepts Anthropic Messages (`/v1/messages`), OpenAI Chat Completions
-(`/v1/chat/completions`), OpenAI Responses (`/v1/responses`), and Gemini requests
-(`/v1beta/models/:action`). To inspect a routing decision without sending a
-request to a model, use
-`POST /v1/route`. The [endpoint reference](docs/ENDPOINTS.md) covers health
-checks, response costs, and the other endpoints.
-
-For example, using the local router:
-
-```bash
-curl http://localhost:8080/v1/chat/completions \
-  -H 'Authorization: Bearer rk_...' \
+```sh
+curl https://auto.paymentrequired.com/v1/chat/completions \
+  -H "Authorization: Bearer $NURI_API_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hi"}]}'
+  -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-See the [configuration reference](docs/CONFIGURATION.md) for router settings,
-the [analytics guide](docs/ANALYTICS_EXPORT.md) for exporting routing decisions,
-and the [session cost guide](docs/SESSION_COST.md) for usage and savings.
+## Relationship to upstream
 
-For the rest of the documentation, including routing terminology and policy
-integration, see the [documentation index](docs/README.md).
+402 Router is a fork of [weave-os/router](https://github.com/weave-os/router) (Apache-2.0), developed in
+[`eminogrande/router`](https://github.com/eminogrande/router) on the `paymentrequired` branch. We merge upstream
+updates daily and contribute pull requests back upstream; the [sync procedure](docs/NURI-UPSTREAM-SYNC.md) keeps this
+README ours while preserving upstream inheritance. Weave is a trademark of its owner; this project is not affiliated
+with or endorsed by Weave.
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and tests. The
-[architecture guide](AGENTS.md) describes the package layout and the
-[benchmark guide](bench/README.md) covers the evaluation harness.
-
-## License
-
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and
-[THIRD_PARTY.md](THIRD_PARTY.md) for attribution and third-party licenses.
-The Apache-2.0 release line begins with `router-v0.2.24`; earlier releases
-retain the licenses they shipped with.
+The fork stays Apache-2.0: see [`LICENSE`](LICENSE), [`NOTICE`](NOTICE) and [`THIRD_PARTY.md`](THIRD_PARTY.md).
+EmbeddingGemma 2 and XGBoost are Apache-2.0, `NPULH/LLMRouterBench` is MIT, and the 300-prompt holdout is Apache-2.0
+synthetic data authored for this repository. Model weights are downloaded from their pinned upstream release and are
+not vendored here. Details live in the [architecture guide](docs/NURI-ARCHITECTURE.md), the
+[operator runbook](deploy/nuri/README.md) and the [changelog](docs/NURI-CHANGELOG.md).
