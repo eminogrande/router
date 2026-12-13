@@ -113,6 +113,17 @@ func TestByID_UnknownReturnsFalse(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestIsProviderQualifiedID(t *testing.T) {
+	assert.True(t, IsProviderQualifiedID("deepseek/deepseek-v4.1-flash-abliterated"))
+	assert.False(t, IsProviderQualifiedID("gpt-5"))
+	assert.False(t, IsProviderQualifiedID(""))
+	for _, m := range Models {
+		if m.Source == SourceOpenSource {
+			assert.True(t, IsProviderQualifiedID(m.ID), m.ID)
+		}
+	}
+}
+
 func TestCodexSubscriptionCoverageComesFromCatalog(t *testing.T) {
 	assert.ElementsMatch(t, []string{
 		"gpt-5.6-luna",

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 
@@ -101,9 +100,8 @@ func WithFreeChat(next http.Handler, key, model, paidKey string, db PostgresDB) 
 	if key == "" && model == "" {
 		return next
 	}
-	// ByID also resolves dated variants; sponsorship requires the exact catalog ID.
 	entry, known := catalog.ByID(model)
-	if db == nil || !isRouterCredential(key) || !isRouterCredential(paidKey) || key == paidKey || !known || entry.ID != model || !strings.Contains(model, "/") {
+	if db == nil || !isRouterCredential(key) || !isRouterCredential(paidKey) || key == paidKey || !known || entry.ID != model || !catalog.IsProviderQualifiedID(model) {
 		panic("free chat needs PostgreSQL, distinct sponsor and paid router keys, and an exact catalog provider/model")
 	}
 	sponsorHash, paidHash := auth.HashAPIKeySHA256(key), auth.HashAPIKeySHA256(paidKey)

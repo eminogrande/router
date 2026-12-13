@@ -27,8 +27,6 @@ func exactError(c *gin.Context, status int, code, action string, paid any, retry
 }
 
 func exactResult(c *gin.Context, rec exactRecord) {
-	// HTTP header values cannot contain NUL. Keep the route token inside the
-	// encrypted result and the provider JSON byte-for-byte intact.
 	token, body, ok := bytes.Cut(rec.result, []byte{0})
 	if !ok {
 		exactError(c, 503, "result_unavailable", "reconcile_payment", true, false)
@@ -45,33 +43,13 @@ func exactResult(c *gin.Context, rec exactRecord) {
 }
 
 func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
+	body, ok := admitExactRequest(c, cfg)
+	if !ok {
+		return
+	}
 	r := c.Request
 	ctx := r.Context()
 	id := c.Writer.Header().Get("X-Request-ID")
-	if id == "" {
-		id = uuid.NewString()
-		c.Header("X-Request-ID", id)
-	}
-	c.Header("Cache-Control", "no-store")
-	if cfg.Journal == nil {
-		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, requestcontext.MaxRequestBodyBytes+1))
-	var input struct {
-		Stream bool `json:"stream"`
-	}
-	if err != nil || len(body) > requestcontext.MaxRequestBodyBytes || r.Method != http.MethodPost ||
-		len(r.Header.Values(PaymentSignatureHeader)) != 1 || len(r.Header.Values("Idempotency-Key")) > 1 ||
-		len(r.Header.Values("X-PR-Salt")) > 1 ||
-		json.Unmarshal(body, &input) != nil || !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-		exactError(c, 400, "invalid_request", "correct_request", false, false)
-		return
-	}
-	if input.Stream {
-		exactError(c, 400, "streaming_not_supported", "send_nonstreaming_request", false, false)
-		return
-	}
 	resource := cfg.PublicOrigin + r.URL.RequestURI()
 	binding := bindExact(r, resource, proof, body)
 	rec, err := cfg.Journal.lookup(ctx, binding)
@@ -88,23 +66,8 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
 		return
 	}
-	req, auth, err := v.parseExact(proof)
-	target := gjson.GetBytes(req.PaymentPayload, "resource.url").String()
-	if err != nil || (target != "" && target != resource && target != r.URL.RequestURI()) ||
-		!auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) ||
-		!validNonceExtension(r.Header, resource, body, auth.Nonce) {
-		setChallengeHeaders(c, cfg)
-		exactError(c, 402, "invalid_payment", "check_payment", false, false)
-		return
-	}
-	payer, err := v.verifyExact(ctx, req)
-	if err != nil && !errors.Is(err, ErrInvalidPayment) {
-		exactError(c, 503, "verification_unavailable", "retry_same_request", false, true)
-		return
-	}
-	if err != nil || !strings.EqualFold(payer, auth.From) {
-		setChallengeHeaders(c, cfg)
-		exactError(c, 402, "verification_declined", "check_payment", false, false)
+	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body)
+	if !ok {
 		return
 	}
 	owned, err := cfg.Journal.claim(ctx, binding, payer, auth.Nonce, id)
@@ -121,39 +84,14 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		}
 		return
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	// The public payment authorizes only this inference, never caller-supplied
-	// provider credentials, funding or routing overrides.
-	headers := make(http.Header)
-	headers.Set("Content-Type", "application/json")
-	for _, name := range []string{"Anthropic-Version", "Anthropic-Beta"} {
-		if value := r.Header.Get(name); value != "" {
-			headers.Set(name, value)
-		}
-	}
-	r.Header = headers
-	injectInternalRouterKey(r, "", cfg.InternalRouterKey)
-	r.Header.Set(PaymentRailHeader, RailX402)
-	// Inference cannot outlive the verified authorization, even if the client
-	// leaves its connection open. A canceled turn must not start settlement.
-	deadline, _ := strconv.ParseInt(auth.ValidBefore, 10, 64) // checked by validWindow
-	generation, stopGeneration := context.WithDeadline(ctx, time.Unix(deadline, 0))
-	defer stopGeneration()
-	c.Request = r.WithContext(generation)
-	result := generateExact(c)
-	if result == nil || generation.Err() != nil || !auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		cfg.Journal.release(cleanup, id)
-		exactError(c, 502, "generation_failed", "retry_same_request", false, true)
+	result, ok := generateAuthorizedExact(c, cfg, req, auth, body, id)
+	if !ok {
 		return
 	}
 	if !cfg.Journal.prepare(ctx, binding, id, result) {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
 	}
-	// The client may disappear while the facilitator is committing. Persist the
-	// outcome independently of the HTTP connection and never re-submit.
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
 	receipt, err := v.settleExact(settleCtx, req, payer)
@@ -164,11 +102,91 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
 	if !cfg.Journal.finish(finishCtx, id, receipt) {
-		// We already have a confirmed payment and a durable result. Deliver
-		// both while the client is connected; the fence still prevents retries.
 		c.Header("X-Payment-Recovery", "reconciliation_required")
 	}
 	exactResult(c, exactRecord{id: id, receipt: receipt, result: result})
+}
+
+func admitExactRequest(c *gin.Context, cfg Config) ([]byte, bool) {
+	r := c.Request
+	id := c.Writer.Header().Get("X-Request-ID")
+	if id == "" {
+		id = uuid.NewString()
+		c.Header("X-Request-ID", id)
+	}
+	c.Header("Cache-Control", "no-store")
+	if cfg.Journal == nil {
+		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, requestcontext.MaxRequestBodyBytes+1))
+	var input struct {
+		Stream bool `json:"stream"`
+	}
+	if err != nil || len(body) > requestcontext.MaxRequestBodyBytes || r.Method != http.MethodPost ||
+		len(r.Header.Values(PaymentSignatureHeader)) != 1 || len(r.Header.Values("Idempotency-Key")) > 1 ||
+		len(r.Header.Values("X-PR-Salt")) > 1 ||
+		json.Unmarshal(body, &input) != nil || !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
+		exactError(c, 400, "invalid_request", "correct_request", false, false)
+		return nil, false
+	}
+	if input.Stream {
+		exactError(c, 400, "streaming_not_supported", "send_nonstreaming_request", false, false)
+		return nil, false
+	}
+	return body, true
+}
+
+func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte) (facilitatorRequest, x402Authorization, string, bool) {
+	r := c.Request
+	req, auth, err := v.parseExact(proof)
+	target := gjson.GetBytes(req.PaymentPayload, "resource.url").String()
+	if err != nil || (target != "" && target != resource && target != r.URL.RequestURI()) ||
+		!auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) ||
+		!validNonceExtension(r.Header, resource, body, auth.Nonce) {
+		setChallengeHeaders(c, cfg)
+		exactError(c, 402, "invalid_payment", "check_payment", false, false)
+		return facilitatorRequest{}, x402Authorization{}, "", false
+	}
+	payer, err := v.verifyExact(r.Context(), req)
+	if err != nil && !errors.Is(err, ErrInvalidPayment) {
+		exactError(c, 503, "verification_unavailable", "retry_same_request", false, true)
+		return facilitatorRequest{}, x402Authorization{}, "", false
+	}
+	if err != nil || !strings.EqualFold(payer, auth.From) {
+		setChallengeHeaders(c, cfg)
+		exactError(c, 402, "verification_declined", "check_payment", false, false)
+		return facilitatorRequest{}, x402Authorization{}, "", false
+	}
+	return req, auth, payer, true
+}
+
+func generateAuthorizedExact(c *gin.Context, cfg Config, req facilitatorRequest, auth x402Authorization, body []byte, id string) ([]byte, bool) {
+	r := c.Request
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	for _, name := range []string{"Anthropic-Version", "Anthropic-Beta"} {
+		if value := r.Header.Get(name); value != "" {
+			headers.Set(name, value)
+		}
+	}
+	r.Header = headers
+	injectInternalRouterKey(r, "", cfg.InternalRouterKey)
+	r.Header.Set(PaymentRailHeader, RailX402)
+	deadline, _ := strconv.ParseInt(auth.ValidBefore, 10, 64)
+	generation, stopGeneration := context.WithDeadline(r.Context(), time.Unix(deadline, 0))
+	defer stopGeneration()
+	c.Request = r.WithContext(generation)
+	result := generateExact(c)
+	if result == nil || generation.Err() != nil || !auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+		cfg.Journal.release(cleanup, id)
+		exactError(c, 502, "generation_failed", "retry_same_request", false, true)
+		return nil, false
+	}
+	return result, true
 }
 
 func validNonceExtension(headers http.Header, resource string, body []byte, nonce string) bool {
@@ -202,8 +220,6 @@ func (a x402Authorization) validWindow(timeout, maxTimeout int) bool {
 		timeout == maxTimeout && after < now && before > now && before-now <= uint64(maxTimeout)
 }
 
-// Isolate both headers and body, including Gin's WriteString and Flush paths.
-// Only usable output for the requested endpoint can cross the settlement barrier.
 type exactWriter struct {
 	gin.ResponseWriter
 	header            http.Header
@@ -274,46 +290,55 @@ func hasExactOutput(path string, body []byte) bool {
 	if !reply.IsObject() || reply.Get("error").Exists() || reply.Get("type").Str == "error" {
 		return false
 	}
-	nonblank := func(value gjson.Result) bool { return strings.TrimSpace(value.Str) != "" }
 	switch path {
 	case "/v1/route":
-		// Compact decisions can contain just the model, without a usage token.
-		return nonblank(reply.Get("model"))
+		return strings.TrimSpace(reply.Get("model").Str) != ""
 	case requestcontext.RoutePathChatCompletions:
-		choices := reply.Get("choices")
-		if !choices.IsArray() {
-			return false
-		}
-		message := choices.Get("0.message")
-		content := message.Get("content")
-		if nonblank(content) {
-			return true
-		}
-		if content.IsArray() {
-			for _, part := range content.ForEach {
-				if nonblank(part.Get("text")) {
-					return true
-				}
-			}
-		}
-		if calls := message.Get("tool_calls"); calls.IsArray() {
-			for _, call := range calls.ForEach {
-				if nonblank(call.Get("function.name")) {
-					return true
-				}
-			}
-		}
+		return hasChatCompletionOutput(reply)
 	case requestcontext.RoutePathMessages:
-		content := reply.Get("content")
-		if !content.IsArray() {
-			return false
-		}
-		for _, block := range content.ForEach {
-			kind := block.Get("type").Str
-			if (kind == "text" && nonblank(block.Get("text"))) ||
-				(kind == "tool_use" && nonblank(block.Get("name"))) {
+		return hasMessagesOutput(reply)
+	}
+	return false
+}
+
+func hasChatCompletionOutput(reply gjson.Result) bool {
+	nonblank := func(value gjson.Result) bool { return strings.TrimSpace(value.Str) != "" }
+	choices := reply.Get("choices")
+	if !choices.IsArray() {
+		return false
+	}
+	message := choices.Get("0.message")
+	content := message.Get("content")
+	if nonblank(content) {
+		return true
+	}
+	if content.IsArray() {
+		for _, part := range content.ForEach {
+			if nonblank(part.Get("text")) {
 				return true
 			}
+		}
+	}
+	if calls := message.Get("tool_calls"); calls.IsArray() {
+		for _, call := range calls.ForEach {
+			if nonblank(call.Get("function.name")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasMessagesOutput(reply gjson.Result) bool {
+	content := reply.Get("content")
+	if !content.IsArray() {
+		return false
+	}
+	for _, block := range content.ForEach {
+		kind := block.Get("type").Str
+		if (kind == "text" && strings.TrimSpace(block.Get("text").Str) != "") ||
+			(kind == "tool_use" && strings.TrimSpace(block.Get("name").Str) != "") {
+			return true
 		}
 	}
 	return false
