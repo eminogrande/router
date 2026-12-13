@@ -1,8 +1,11 @@
 package paymentedge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"weave-os/router/internal/auth"
+	"weave-os/router/internal/observability"
 )
 
 const freeTestModel = "minimax/minimax-m4"
@@ -64,6 +68,46 @@ func TestFreeChatReservation(t *testing.T) {
 	send(http.MethodPost, valid, 503)
 	if calls != 1 || db.calls != 3 {
 		t.Fatal("reservation denial or error must stop dispatch")
+	}
+}
+
+func TestFreeChatReservationDenials(t *testing.T) {
+	var logs bytes.Buffer
+	ctx := observability.WithLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	db := &freeDB{tag: "UPDATE 1"}
+	reserve := func() bool { return reserveFreeChat(ctx, db, "sponsor-secret", "paid-secret", freeTestModel) }
+	if !reserve() || logs.Len() != 0 {
+		t.Fatal("funded reservation should succeed silently")
+	}
+	for _, tc := range []struct {
+		err    error
+		reason string
+	}{
+		{errors.New("private database error"), "database_error"},
+		{nil, "no_matching_reservation"},
+	} {
+		db.tag, db.err = "UPDATE 0", tc.err
+		var previous uint64
+		for range 2 {
+			if reserve() {
+				t.Fatal("reservation should have been denied")
+			}
+			var entry struct {
+				Reason string `json:"reason"`
+				Count  uint64 `json:"count"`
+			}
+			if json.Unmarshal(logs.Bytes(), &entry) != nil || entry.Reason != tc.reason ||
+				entry.Count == 0 || (previous != 0 && entry.Count != previous+1) {
+				t.Fatalf("missing or incorrect %s counter", tc.reason)
+			}
+			for _, private := range []string{"private database error", "sponsor-secret", "paid-secret", freeTestModel} {
+				if strings.Contains(logs.String(), private) {
+					t.Fatal("reservation log leaked private data")
+				}
+			}
+			previous = entry.Count
+			logs.Reset()
+		}
 	}
 }
 

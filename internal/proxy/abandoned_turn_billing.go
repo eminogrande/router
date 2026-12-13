@@ -17,6 +17,6 @@ func clientAbandonedTurn(ctx context.Context, err error) bool {
 	if !errors.Is(ctx.Err(), context.Canceled) || isUpstreamWatchdogError(context.Cause(ctx)) {
 		return false
 	}
-	err = dispatch.UnwrapSyntheticStatusErrors(err)
+	err = dispatch.UnwrapSyntheticStatusErrors(dispatch.ExhaustedCause(err))
 	return !isUpstreamWatchdogError(err) && upstreamStatus(err) == 0
 }

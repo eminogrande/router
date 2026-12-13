@@ -9,12 +9,14 @@ import (
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/telemetry"
 	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/telemetry/spans"
@@ -97,6 +99,8 @@ type chatTurnDispatch struct {
 	fastServed           bool
 	firstRouted          bool
 	firstRoutedDecorator *translate.NonStreamingTextDecorationWriter
+	prime                *sse.PrimeWriter
+	closeKeepalive       func()
 }
 
 func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (context.Context, error) {
@@ -104,10 +108,20 @@ func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (
 	if err != nil {
 		return ctx, err
 	}
+	if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {
+		if prime := startStreamPrime(t.w, t.env.Stream(), ingress.OpenAIPingFrame, t.s.ingress); prime != nil {
+			defer prime.Close()
+			t.prime = prime
+			t.w = prime
+		}
+	}
 	fundingCtx, err := t.prepareSinks(ctx, credentialCtx)
 	if err != nil {
 		releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, false)
 		return ctx, err
+	}
+	if t.closeKeepalive != nil {
+		defer t.closeKeepalive()
 	}
 	t.proxyStart = t.s.clock.Now()
 	t.inferenceParentCtx = ctx
@@ -115,7 +129,10 @@ func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (
 	defer t.inferenceSpan.End()
 	ctx, err = t.dispatchAttempts(ctx, fundingCtx)
 	t.proxyErr = finalizeFirstRoutedDecorator(t.proxyErr, t.firstRoutedDecorator)
-	releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, firstRoutedDelivered(t.env.Stream(), t.proxyErr, t.preludeBuf, t.firstRoutedDecorator))
+	noteStreamPrime(t.log, t.prime, t.s.ingress)
+	delivered := firstRoutedDelivered(t.env.Stream(), t.proxyErr, t.preludeBuf, t.firstRoutedDecorator) &&
+		!primedWithoutOutput(t.prime, t.proxyErr, t.preludeBuf)
+	releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, delivered)
 	if err != nil {
 		return ctx, err
 	}
@@ -147,6 +164,11 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	_, isResponses := t.w.(*translate.ResponsesWriter)
 	if !isResponses {
 		clientSink, t.firstRoutedDecorator = wrapFirstRoutedResponseSink(t.w, translate.FormatOpenAI, t.env.Stream(), t.firstRouted, t.s.feedbackFooter(ctx, requestcontext.ClientIdentityFrom(ctx).ClientApp, t.routeRes.TurnType, t.footerEchoed))
+		if t.env.Stream() && t.s.ingress.Keepalive > 0 {
+			keepalive := sse.NewKeepaliveWriter(clientSink, ingress.OpenAIPingFrame, t.s.ingress.Keepalive)
+			t.closeKeepalive = keepalive.Close
+			clientSink = keepalive
+		}
 	}
 	clientSink, *t.escalationCapture = t.s.captureEscalationResponse(clientSink, t.routeRes)
 	t.contentSink, t.contentCap = t.s.maybeCaptureResponse(ctx, clientSink)
@@ -177,6 +199,9 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	t.responsesBody, t.responsesWriter, t.isResponses, t.responseSwitch = prelude.responsesBody, prelude.responsesWriter, prelude.isResponses, prelude.responseSwitch
 	t.responsesNotices, t.responsesPreludeBuf, t.preludeBuf, t.sink, t.makeMarkerSink = prelude.responsesNotices, prelude.responsesPreludeBuf, prelude.preludeBuf, prelude.sink, prelude.makeMarkerSink
 	t.openAINotices = prelude.openAINotices
+	if t.prime != nil && t.preludeBuf != nil {
+		t.preludeBuf.Primed = t.prime.Primed
+	}
 
 	t.toolValidator = t.env.ToolValidator()
 	return fundingCtx, nil

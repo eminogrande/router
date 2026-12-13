@@ -178,10 +178,11 @@ func TestProxyGeminiGenerateContent_RetriesBuffered429WithoutMarkerLeak(t *testi
 	body := strings.Replace(geminiInjectedBody, `"stream":false`, `"stream":true`, 1)
 	err := svc.ProxyGeminiGenerateContent(authedCtx("00000000-0000-0000-0000-000000000001"), []byte(body), rec,
 		httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1beta/models/gemini-1.5-pro:streamGenerateContent", nil))
-	require.Error(t, err)
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 	assert.Len(t, googleProv.proxyBodies, 3, "single-provider 429 retries are bounded")
 	assert.NotContains(t, rec.Body.String(), "Weave Router", "a retryable upstream failure must not commit the marker")
-	assert.Contains(t, rec.Body.String(), "retry later")
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "retry later")
 }
 
 func TestProxyGeminiGenerateContent_DemotesUnrescuedResponseHeaderTimeout(t *testing.T) {

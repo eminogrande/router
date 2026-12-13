@@ -28,6 +28,7 @@ import (
 	"weave-os/router/internal/credentials/usage"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/entra"
+	"weave-os/router/internal/errorjournal"
 	"weave-os/router/internal/escalationmodal"
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/gcsregistry"
@@ -921,6 +922,7 @@ func main() {
 	ingressFormats.CCOrchToolsCrossVendor, ingressFormats.CCTaskToolsCrossVendor = ccOrchToolsCrossVendor, ccTaskToolsCrossVendor
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
 	seatUsage := postgres.NewSeatUsageRepo(pool)
+	errorJournal := newErrorJournalStore(pool, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)
 	if subscriptionRuntime != nil {
 		subscriptionRuntime.WithCandidateSignal(func(accountID string, _ subscriptions.Provider, now time.Time) subscriptions.CandidateSignal {
@@ -932,6 +934,7 @@ func main() {
 		})
 	}
 	proxySvc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(providerMap), telemetryEmitter, pinStore, hardPinExplore, hardPinProvider, hardPinModel, repo.Telemetry), hmm.ServingPorts()), proxy.Deps{
+		ErrorJournal: errorJournal,
 		Telemetry: proxy.TelemetryDeps{Clock: time.Now, SessionTurnClock: sessionTurnClock, ContentCapture: captureMode, ContentCaptureMaxBytes: captureMaxBytes, Billing: billingSvc, Flags: &proxy.TelemetryFlags{
 			TurnSignalCapture: turnSignalCaptureEnabled, NativeAnthropicResponseSignals: nativeAnthropicResponseSignals, NativeOpenAIResponseSignals: nativeOpenAIResponseSignals}},
 		Conversation: conversation.Config{Summarizer: summarizer, RouterFeedbackStore: repo.Telemetry,
@@ -956,7 +959,7 @@ func main() {
 				CyberRefusalFallbackModel: cyberRefusalFallbackModel, AnthropicServerSideFallback: anthropicServerSideFallback},
 			ArmDemotion: dispatch.ArmDemotionPolicy{CommittedStream: committedStreamArmDemotion, RescuedFailure: rescuedFailureArmDemotion},
 			Throttling: dispatch.Throttling{Overload: dispatch.NewOverloadBreaker(providerOverloaded, breaker.New(breaker.Defaults(), nil)),
-				RateLimit: dispatch.NewRateLimitPolicy(transientRateLimit, rateLimitCooldownSeconds)},
+				RateLimit: dispatch.NewRateLimitPolicy(transientRateLimit, rateLimitCooldownSeconds), Providers: providerCooldownsFromEnv()},
 			Executor: inferenceExecutor, Plans: inferencePlans, Deployment: inferenceDeployment,
 			TranslationCompatibilityMode: dispatch.TranslationCompatibilityMode(translationCompatibilityMode), TranslationMetrics: otel.NewTranslationMetrics()},
 	})
@@ -1005,6 +1008,7 @@ func main() {
 		apm.Middleware(),
 		observability.Middleware(),
 		observability.AccessLog(),
+		errorjournal.Middleware(errorJournal),
 	)
 	mustRegisterPaymentEdge(engine, pool)
 
@@ -1056,6 +1060,7 @@ func main() {
 		PolicyStatus:             policyStatus,
 		FeedbackLinks:            feedbackLinks,
 	}, servingAdmission, routingDistribution), defaultStrategy)), pool), repo), captureMode)
+	serverFeatures = withProviderAccounts(serverFeatures)
 	serverFeatures.EscalationAdmin = &floor.Admin{Dashboard: escalationDashboardStore, Sessions: llmEscalationStore, Configuration: llmEscalationStore, InvalidateSelection: authSvc.InvalidateInstallation, SwitchyardJudge: escalationJudge, QwenJudge: qwenEscalationJudge, SwitchyardActive: escalationJudgeActiveEnabled, Clock: time.Now}
 	if trafficCapture != nil {
 		serverFeatures.TrafficCapture = trafficCapture

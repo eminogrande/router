@@ -33,6 +33,9 @@ MIN_HOLDOUT_ROWS=${NURI_MIN_HOLDOUT_ROWS:-300}
 PROBE_TIMEOUT=${NURI_PROBE_TIMEOUT:-120}
 PROMOTE_WAIT_S=${NURI_PROMOTE_WAIT_S:-150}
 KEEP_HISTORY=${NURI_KEEP_HISTORY:-5}
+PI_EMBED_BUDGET_S=${NURI_PI_EMBED_BUDGET_S:-900}
+TRAIN_CPUS=${NURI_TRAIN_CPUS:-1}
+TRAIN_MEMORY=${NURI_TRAIN_MEMORY:-3g}
 
 CONFIG="$ROOT/config/nuri-models.yaml"
 COMPOSE="$ROOT/deploy/nuri/docker-compose.prod.yml"
@@ -51,10 +54,12 @@ PROBE_LINE="skipped"
 POOL_LINE="no change"
 MEASURE_LINE="skipped"
 LABEL_LINE="skipped"
+PI_LINE="skipped"
 RETRAIN_LINE="skipped"
 PROMOTE_LINE="kept current version"
 HEALTH_LINE="unknown"
 ROLLBACK_LINE="none"
+CURRENT_VERSION=""
 
 mkdir -p /var/lock "$STATE_DIR" "$HISTORY" "$REPORTS" "$TRAINING/labelled"
 chmod 700 "$TRAINING"
@@ -177,6 +182,49 @@ print(na.json_field(os.path.join(sys.argv[1], sys.argv[2]), sys.argv[3]))
 PY
 }
 
+training_report() {
+  python3 - "$WORK" "$REPORTS/training-$DATE.md" "$DATE" "$CURRENT_VERSION" "$PROMOTE_LINE" <<'PY'
+import json
+import pathlib
+import sys
+
+work = pathlib.Path(sys.argv[1])
+target, date, current, promote = pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+
+
+def load(name):
+    try:
+        return json.loads((work / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+trained, gate, corpus = load("retrain.json"), load("gate.json"), load("pi-corpus.json")
+lines = [
+    "# Nuri training %s" % date,
+    "",
+    "Rows used: %s (base corpus %s, Pi corpus %s, labelled %s)"
+    % (
+        trained.get("rows", "none"),
+        trained.get("corpus_rows", 0),
+        trained.get("pi_rows", 0),
+        trained.get("labelled_rows", 0),
+    ),
+    "Pi corpus: %s" % (corpus.get("line") or "not run"),
+    "Artifact created: %s" % (trained.get("version") or "none"),
+    "Gate: %s" % ("passed" if gate.get("allowed") else "rejected" if gate else "not run"),
+    "Holdout rows: %s" % gate.get("rows", "n/a"),
+    "Candidate holdout MAE: %s" % gate.get("candidate_mae", "n/a"),
+    "%s holdout MAE: %s" % (current, gate.get("current_mae", "n/a")),
+    "Bootstrap baseline MAE: %s" % gate.get("baseline_mae", "n/a"),
+    "Route p95: %s ms (budget 50 ms)" % gate.get("p95_route_ms", "n/a"),
+    "Promoted: %s" % promote,
+    "",
+]
+target.write_text("\n".join(lines), encoding="utf-8")
+PY
+}
+
 report() {
   {
     echo "# Nuri auto-improve $DATE — $STATUS"
@@ -184,6 +232,7 @@ report() {
     echo "Pool changes: $POOL_LINE"
     echo "Measure: $MEASURE_LINE"
     echo "Label: $LABEL_LINE"
+    echo "Pi corpus: $PI_LINE"
     echo "Retrain: $RETRAIN_LINE"
     echo "Promote: $PROMOTE_LINE"
     echo "Health: $HEALTH_LINE"
@@ -191,7 +240,8 @@ report() {
     echo "History: $(ls -1 "$HISTORY" 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
     echo "Next run: $(date -u -d '+1 day' +%F) 04:00 UTC"
   } >> "$REPORTS/auto-$DATE.md"
-  tail -10 "$REPORTS/auto-$DATE.md"
+  training_report
+  tail -12 "$REPORTS/auto-$DATE.md"
 }
 
 scorer_ready() {
@@ -592,7 +642,34 @@ else
   LABEL_LINE="collector failed, nothing labelled ($(tail -1 "$WORK/labels.err" | cut -c1-100))"
 fi
 
+# --- 2c. prepare the uploaded Pi corpus: embed every new prompt once --------
+# The corpus is uploaded once into training/pi-sessions; this host turns it into
+# rows and caches the vectors inside training/pi-rows.jsonl, so a later retrain
+# only runs XGBoost. The budget keeps a nightly run off a multi-hour cold start.
+nice -n 15 python3 "$ROOT/sidecars/nuri-scorer/training/pi_corpus.py" --root "$ROOT" \
+  --budget-seconds "$PI_EMBED_BUDGET_S" >"$WORK/pi-corpus.json" 2>"$WORK/pi-corpus.err"
+if [ -s "$WORK/pi-corpus.json" ]; then
+  PI_LINE="$(field pi-corpus.json line)"
+else
+  PI_LINE="pi corpus step failed ($(tail -1 "$WORK/pi-corpus.err" 2>/dev/null | cut -c1-120))"
+fi
+
 # --- 3. retrain into a new immutable artifact version ------------------------
+# The Pi row file grows while a backfill embeds, so the trainer reads a snapshot
+# that only carries whole lines.
+python3 - "$TRAINING/pi-rows.jsonl" "$WORK/pi-rows.jsonl" <<'PY'
+import pathlib
+import sys
+
+source, target = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+if source.is_file():
+    with source.open("r", encoding="utf-8", errors="replace") as handle, target.open(
+        "w", encoding="utf-8"
+    ) as out:
+        for line in handle:
+            if line.endswith("\n"):
+                out.write(line)
+PY
 python3 - "$WORK" "$TRAINING" "$STATE" > "$WORK/retrain_plan.json" <<'PY'
 import json
 import pathlib
@@ -612,25 +689,39 @@ for path in sorted((training / "labelled").glob("*.jsonl")):
         rows = sum(1 for line in handle if line.strip())
     if rows:
         fresh.append({"path": str(path), "sha256": digest, "rows": rows})
+pi_path = training / "pi-rows.jsonl"
+pi_digest = na.sha256_file(pi_path) if pi_path.is_file() else ""
+pi_rows = 0
+if pi_path.is_file():
+    with pi_path.open("r", encoding="utf-8") as handle:
+        pi_rows = sum(1 for line in handle if line.strip())
 print(
     json.dumps(
         {
             "corpus": (training / "corpus.jsonl").is_file(),
             "files": fresh,
             "rows": sum(item["rows"] for item in fresh),
+            "pi_rows": pi_rows,
+            "pi_digest": pi_digest,
+            "pi_new": bool(pi_digest) and pi_digest != state.get("pi_rows_digest"),
         }
     )
 )
 PY
 RETRAIN_ROWS="$(field retrain_plan.json rows)"
 RETRAIN_CORPUS="$(field retrain_plan.json corpus)"
+PI_NEW="$(field retrain_plan.json pi_new)"
 
-if [ "$RETRAIN_ROWS" = "0" ]; then
-  RETRAIN_LINE="skipped, no new labelled rows"
+if [ "$RETRAIN_ROWS" = "0" ] && [ "$PI_NEW" != "True" ]; then
+  RETRAIN_LINE="skipped, no new labelled or Pi rows"
 elif [ "$RETRAIN_CORPUS" != "True" ]; then
   RETRAIN_LINE="skipped, $TRAINING/corpus.jsonl is missing"
-elif docker run --rm -i --user root --network none \
-    -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -w /app "$SCORER_IMAGE" \
+elif nice -n 15 docker run --rm -i --user root --network none \
+    --cpus "$TRAIN_CPUS" --memory "$TRAIN_MEMORY" --memory-swap "$TRAIN_MEMORY" \
+    -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 \
+    -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" \
+    -v "$WORK/pi-rows.jsonl:/training/pi-rows.jsonl:ro" \
+    -w /app "$SCORER_IMAGE" \
     python - >"$WORK/retrain.json" 2>"$WORK/retrain.err" <<'PY'
 import json
 import os
@@ -643,10 +734,12 @@ sys.path.insert(0, "/app/training")
 import train_xgboost as tx  # noqa: E402
 
 corpus = tx.read_jsonl("/training/corpus.jsonl")
+pi_path = pathlib.Path("/training/pi-rows.jsonl")
+pi_rows = tx.read_jsonl(pi_path) if pi_path.is_file() else []
 labelled = []
 for path in sorted(pathlib.Path("/training/labelled").glob("*.jsonl")):
     labelled.extend(tx.read_jsonl(path))
-rows = corpus + labelled
+rows = corpus + pi_rows + labelled
 root = pathlib.Path("/app/artifacts")
 pattern = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 versions = [
@@ -672,6 +765,7 @@ print(
             "version": version,
             "rows": len(rows),
             "corpus_rows": len(corpus),
+            "pi_rows": len(pi_rows),
             "labelled_rows": len(labelled),
         }
     )
@@ -696,6 +790,7 @@ for item in plan["files"]:
         "used_in": trained["version"],
     }
 state["candidate_version"] = trained["version"]
+state["pi_rows_digest"] = plan.get("pi_digest") or ""
 na.save_state(sys.argv[2], state)
 PY
   RETRAIN_LINE="trained $(field retrain.json version) on $(field retrain.json rows) rows"
@@ -739,7 +834,9 @@ except ValueError:
     raise SystemExit(1)
 raise SystemExit(0 if math.isfinite(value) and value > 0 else 1)'; then
   PROMOTE_LINE="kept $CURRENT_VERSION, no route-latency sample"
-elif docker run --rm -i --user root --network none \
+elif nice -n 15 docker run --rm -i --user root --network none \
+    --cpus "$TRAIN_CPUS" --memory "$TRAIN_MEMORY" --memory-swap "$TRAIN_MEMORY" \
+    -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 \
     -v "$ROOT/sidecars/nuri-scorer:/app" -v "$TRAINING:/training:ro" -v "$ROOT/bench/nuri:/bench:ro" \
     -w /app "$SCORER_IMAGE" python - "$CANDIDATE_VERSION" "$CURRENT_VERSION" "$P95_ROUTE_MS" \
     "$MAX_P95_MS" "$MIN_HOLDOUT_ROWS" >"$WORK/gate.json" 2>"$WORK/gate.err" <<'PY'

@@ -3,9 +3,13 @@ package proxy
 import (
 	"context"
 	"net/http"
+	"time"
+
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
+	"weave-os/router/internal/observability"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/subscriptions/entitlement"
 )
@@ -129,4 +133,26 @@ func (fallbackDiagnostics) AttributeTerminal(trace *dispatch.AttemptTrace, err e
 
 func (d fallbackDiagnostics) RecordOverloadOutcome(ctx context.Context, model, provider string, committed bool, err error) {
 	d.s.throttling.Overload.RecordOutcome(ctx, overloadOrg(ctx), model, provider, committed, err)
+}
+
+func (d fallbackDiagnostics) RecordProviderFailure(ctx context.Context, provider string, err error) bool {
+	if err == nil || customerOwnedCredential(ctx) || d.s.throttling.Providers == nil {
+		return false
+	}
+	now := d.s.clock.Now()
+	if !d.s.throttling.Providers.Record(provider, now) {
+		return false
+	}
+	window := d.s.throttling.Providers.Window()
+	observability.FromContext(ctx).Info("Provider withdrawn from candidates after upstream failure",
+		"provider", provider,
+		"upstream_status", providers.UpstreamStatus(err),
+		"cooldown_seconds", int(window.Seconds()),
+		"cooldown_until", now.Add(window).UTC().Format(time.RFC3339),
+	)
+	return true
+}
+
+func (d fallbackDiagnostics) ProviderCooling(ctx context.Context, provider string) bool {
+	return d.s.throttling.Providers != nil && d.s.throttling.Providers.Cooling(provider, d.s.clock.Now())
 }

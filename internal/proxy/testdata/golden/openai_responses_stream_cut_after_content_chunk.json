@@ -175,7 +175,7 @@
               "response": {
                 "error": {
                   "code": "upstream_error",
-                  "message": "Fireworks cut the stream (provider issue)."
+                  "message": "All models are busy right now — please retry in a moment."
                 },
                 "id": "resp_\u003cid\u003e",
                 "model": "deepseek/deepseek-v4-pro",

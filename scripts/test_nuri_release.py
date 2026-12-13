@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -42,6 +44,33 @@ case "$1 $2" in
         ;;
 esac
 """
+
+
+class ComposeTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
+    def test_sponsor_settings_and_revision(self) -> None:
+        compose = REPO / "deploy/nuri/docker-compose.prod.yml"
+        env = {
+            key: f"synthetic-{key}"
+            for key in (
+                "ROUTER_POSTGRES_PASSWORD",
+                "ROUTER_X402_PAY_TO",
+                "ROUTER_L402_MACAROON_SECRET",
+                "ROUTER_INTERNAL_BEARER",
+                "EXTERNAL_KEY_ENCRYPTION_KEY",
+                "ROUTER_FREE_CHAT_KEY",
+                "ROUTER_FREE_CHAT_MODEL",
+                "ROUTER_SHA",
+            )
+        }
+        cmd = ["docker", "compose", "--env-file", os.devnull, "-f", str(compose)]
+        config = subprocess.check_output(
+            [*cmd, "config", "--format", "json"], env={"PATH": os.environ["PATH"], **env}
+        )
+        server = json.loads(config)["services"]["server"]
+        for key in ("ROUTER_FREE_CHAT_KEY", "ROUTER_FREE_CHAT_MODEL"):
+            self.assertEqual(server["environment"][key], env[key])
+        self.assertEqual(server["build"]["args"]["ROUTER_SHA"], env["ROUTER_SHA"])
 
 
 class ReleaseScriptTests(unittest.TestCase):

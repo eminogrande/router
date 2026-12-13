@@ -1,3 +1,22 @@
 {
-  "exceptions": []
+  "exceptions": [
+    {
+      "subject": "cmd/router.main.main",
+      "metric": "lines",
+      "max": 967,
+      "reason": "Composition-root wiring only: the durable error journal (store, proxy dep, middleware) and the provider-accounts feature flag. Splitting main is a separate refactor; the cap is exact so further growth still fails."
+    },
+    {
+      "subject": "cmd/router/main.go",
+      "metric": "file_lines",
+      "max": 1301,
+      "reason": "The error-journal and provider-accounts wiring lines in the composition root; their stores, adapters and handlers live in their own files. Exact cap."
+    },
+    {
+      "subject": "internal/server.RegisterWithFeatures",
+      "metric": "lines",
+      "max": 254,
+      "reason": "One admin route registration for provider accounts, next to the existing provider-key routes. Exact cap; extracting the management route group is a separate refactor."
+    }
+  ]
 }

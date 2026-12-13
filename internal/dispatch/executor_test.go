@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -139,6 +140,42 @@ func TestRunFailsOverToAlternativeAndRecordsOrderedAttempts(t *testing.T) {
 	}
 }
 
+func TestRunTriesAnotherProviderBeforeAnotherBindingOnTheFailedProvider(t *testing.T) {
+	gatewayTarget := inference.Target{CatalogID: "moonshotai/kimi-k3.1", Provider: providers.ProviderOpenAIGateway, UpstreamID: "kimi-k3.1-pro"}
+	gatewaySibling := inference.Target{CatalogID: "qwen/qwen4-max", Provider: providers.ProviderOpenAIGateway, UpstreamID: "qwen4-max"}
+	openRouterTarget := inference.Target{CatalogID: "moonshotai/kimi-k3.1", Provider: providers.ProviderOpenRouter, UpstreamID: "moonshotai/kimi-k3.1-pro"}
+
+	for name, upstreamErr := range map[string]error{
+		"429":              &providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests},
+		"5xx":              &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable},
+		"connection error": errors.New("upstream call: connection reset by peer"),
+		"empty answer": &providers.UpstreamErrorResponse{
+			Status: http.StatusBadGateway,
+			Cause:  providers.ErrUpstreamEmptyCompletion,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gateway := &fakeUpstream{name: providers.ProviderOpenAIGateway, errs: []error{upstreamErr}}
+			openRouter := &fakeUpstream{name: providers.ProviderOpenRouter}
+			exec := newExecutor(t, map[string]providers.Client{
+				providers.ProviderOpenAIGateway: gateway,
+				providers.ProviderOpenRouter:    openRouter,
+			}, &recorder{})
+
+			result, err := exec.Run(context.Background(), inference.InvocationRequest{},
+				fakePlan{selected: gatewayTarget, alternatives: []inference.Target{gatewaySibling, openRouterTarget}},
+				dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"moonshotai/kimi-k3.1"}`))},
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, openRouterTarget, result.Summary.ServedTarget)
+			assert.Equal(t, []string{"moonshotai/kimi-k3.1"}, gateway.models,
+				"the failed provider's second binding must wait until every other provider failed")
+			assert.Equal(t, []string{"moonshotai/kimi-k3.1"}, openRouter.models)
+		})
+	}
+}
+
 func TestRunRejectsWireTargetMismatchBeforeIO(t *testing.T) {
 	fw := &fakeUpstream{}
 	rec := &recorder{}
@@ -181,6 +218,22 @@ func TestRunDoesNotRetrySameTargetAfterIdleWatchdog(t *testing.T) {
 	require.ErrorIs(t, err, providers.ErrUpstreamIdleTimeout)
 	assert.Equal(t, []string{primary.CatalogID}, upstream.models,
 		"a silent target has already consumed its idle budget; another identical attempt delays rescue")
+}
+
+// A target that never sent response headers inside the slow-upstream threshold
+// has already spent its budget; repeating the same call only delays the rescue.
+func TestRunDoesNotRetrySameTargetAfterResponseHeaderTimeout(t *testing.T) {
+	headerTimeout := &url.Error{Op: "Post", URL: "https://upstream.test", Err: errors.New("net/http: timeout awaiting response headers")}
+	upstream := &fakeUpstream{errs: []error{headerTimeout}}
+	exec := newExecutor(t, map[string]providers.Client{providers.ProviderFireworks: upstream}, &recorder{})
+
+	_, err := exec.Run(context.Background(), inference.InvocationRequest{},
+		fakePlan{selected: primary},
+		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
+	)
+
+	require.ErrorIs(t, err, headerTimeout)
+	assert.Equal(t, []string{primary.CatalogID}, upstream.models)
 }
 
 func TestRunFailsOverOnModelNotFoundButNotOnBadRequest(t *testing.T) {

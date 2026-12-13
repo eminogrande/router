@@ -97,6 +97,8 @@ func (o *ChatRescue) FlushDeferredErr() {
 		return
 	}
 	o.DeferredErrFlushed = true
+	o.ProxyErr = o.Overflow.AsCompactionUnservable(o.RouteRes.TurnType, o.Decision, o.ProxyErr)
+	o.hideExhausted(o.HTTPRequest.Context())
 	if o.IsResponses && o.ResponsesPreludeBuf != nil && o.ResponsesPreludeBuf.PreludeSent() {
 		return
 	}
@@ -105,6 +107,9 @@ func (o *ChatRescue) FlushDeferredErr() {
 		if !o.SubscriptionPoolFailure {
 			o.ProxyErr = sseErr
 		}
+		return
+	}
+	if o.PreludeBuf.Committed() {
 		return
 	}
 	if o.SubscriptionPoolFailure {
@@ -154,6 +159,7 @@ func (o *ChatRescue) CodexRetry(ctx context.Context) {
 				Attempt:                subAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
 				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueArmed,
+				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.DispatchOrigin(o.Decision),
 			})
@@ -203,6 +209,7 @@ func (o *ChatRescue) ClaudeRetry(ctx context.Context) {
 				Attempt:                subAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
 				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueArmed,
+				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.DispatchOrigin(o.Decision),
 			})
@@ -258,6 +265,7 @@ func (o *ChatRescue) CyberRetry(ctx context.Context) {
 				Attempt:                retryAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
 				DeferFlushOnExhaustion: o.RescueArmed,
+				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.RescueOrigin(),
 			})
@@ -274,9 +282,10 @@ func (o *ChatRescue) CyberRetry(ctx context.Context) {
 
 func (o *ChatRescue) Finish(ctx context.Context) {
 	o.ProxyErr = o.Overflow.AsCompactionUnservable(o.RouteRes.TurnType, o.Decision, o.ProxyErr)
-	if (o.SiblingRescueOwed || o.OverflowRescueOnly) && o.ProxyErr != nil && !o.PreludeBuf.Committed() {
+	if o.ProxyErr != nil && !o.DeferredErrFlushed && !o.clientGone(o.ProxyErr) {
 		o.FlushDeferredErr()
 	}
+	o.hideExhausted(ctx)
 
 	if o.Credentials.SubscriptionCredentialFallbackUsed(ctx) {
 		switch o.Decision.Provider {

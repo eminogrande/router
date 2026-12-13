@@ -77,8 +77,8 @@ result rather than a quality win, 21 ms is not a cold-cache or p95 figure, and t
 ## Run it
 
 ```sh
-# Production path; deploy/nuri/README.md covers secrets and the one-time seed step.
-docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
+# Clean release checkout only; deploy/nuri/README.md covers secrets and the one-time seed step.
+ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
 curl --fail http://127.0.0.1:8080/readyz
 
 # Local development without the payment edge. Do not expose this stack.

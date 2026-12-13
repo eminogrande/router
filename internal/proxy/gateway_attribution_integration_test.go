@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
@@ -39,10 +40,14 @@ func TestProxyMessages_GatewayExhaustionAttributesCortexBody(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(""))
 	body := []byte(`{"model":"claude-haiku-4-5","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 
-	_ = svc.ProxyMessages(ctx, body, rec, req)
+	err := svc.ProxyMessages(ctx, body, rec, req)
 
-	assert.Equal(t, 503, rec.Code)
-	t.Log(rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "your gateway (127.0.0.1:")
-	assert.Contains(t, rec.Body.String(), ") returned 503 (server error) after 2 router retries: Service temporarily unavailable.")
+	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	var upstreamErr *providers.UpstreamErrorResponse
+	require.ErrorAs(t, dispatch.ExhaustedCause(err), &upstreamErr)
+	assert.Equal(t, http.StatusServiceUnavailable, upstreamErr.Status)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), "All models are busy right now")
+	assert.NotContains(t, rec.Body.String(), "127.0.0.1")
+	assert.NotContains(t, rec.Body.String(), "Service temporarily unavailable")
 }

@@ -65,6 +65,33 @@ func prepareResponsesTargetNotice(ctx context.Context, deps chatAttemptDeps, tar
 	return nil
 }
 
+func preCommitSyntheticStatus(err error, buffers ...*preludeBuffer) bool {
+	var statusErr *providers.UpstreamStatusError
+	if err == nil || !errors.As(err, &statusErr) {
+		return false
+	}
+	for _, buffer := range buffers {
+		if committed(buffer) {
+			return false
+		}
+	}
+	return true
+}
+
+func finalizeTranslatorAttempt(err error, toolNames *translate.ToolNameWriter, translator translate.ResponseTranslator, buffers ...*preludeBuffer) error {
+	if preCommitSyntheticStatus(err, buffers...) {
+		return err
+	}
+	return finalizeAfterProxy(finalizeAfterProxy(err, toolNames.Finalize), translator.Finalize)
+}
+
+func finalizeResponsesAttempt(err error, writer *translate.ResponsesWriter, buffers ...*preludeBuffer) error {
+	if preCommitSyntheticStatus(err, buffers...) {
+		return err
+	}
+	return finalizeAfterProxy(err, writer.Finalize)
+}
+
 func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.Decision, targetOpts translate.EmitOptions, targetMarker string, fundingCtx context.Context) (dispatch.UpstreamAttempt, error) {
 	targetNotice := routerNoticeForDecision(withOwnCodexRejectionNudge(ctx, deps.request.Header, deps.svc.credentials.UsageObserver), deps.request.Header, target, targetMarker)
 	targetNotice = withFirstRoutedPromptPrefix(addRoutingFundingSource(fundingCtx, seatAdmissionOf(deps.svc), target.Provider, target.Model, targetNotice), deps.firstRouted, deps.env.Stream(), deps.isResponses)
@@ -208,7 +235,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				_ = emitOpenAISSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
 			}
 			if translator != nil {
-				err = finalizeAfterProxy(finalizeAfterProxy(err, toolNames.Finalize), translator.Finalize)
+				err = finalizeTranslatorAttempt(err, toolNames, translator, deps.preludeBuf, deps.responsesPreludeBuf)
 				if err == nil {
 					err = translator.UpstreamError()
 				}
@@ -217,7 +244,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			} else if nativeTerminal != nil {
 				nativeTerminal.Finalize()
 				if rw, ok := deps.responseWriter.(*translate.ResponsesWriter); ok {
-					err = finalizeAfterProxy(err, rw.Finalize)
+					err = finalizeResponsesAttempt(err, rw, deps.preludeBuf, deps.responsesPreludeBuf)
 				}
 				if err == nil && deps.env.Stream() {
 					err = nativeTerminal.Err()

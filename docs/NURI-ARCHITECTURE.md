@@ -123,6 +123,38 @@ payment headers in their reverse proxy; the production runbook shows the expecte
 **Payment is not provider funding.** The settled USDC pays the Nuri API operator. The selected upstream model still
 needs an authorized subscription or provider key.
 
+### Exact-payment recovery invariants
+
+The durable journal (`internal/paymentedge/journal.go`) keeps every paid turn exactly-once across crashes and
+reconnects:
+
+- Every journal write is a single autocommitted statement. No transaction or connection is held while generating a
+  completion or calling the facilitator.
+- The binding hashes the method, resource, proof, idempotency key, salt, Anthropic version/beta headers and body.
+  Proof, body and idempotency key must all match on replay, even after the nonce is spent. Only the one-way binding
+  and the sealed output persist; the binding secret is a SHA-256 digest, which is always a valid AES-256-GCM key.
+- Only a verified payer may reserve a payment or idempotency key. Unfinished generation can be reclaimed after five
+  minutes, fenced by a new request ID; a settling payment is never reclaimed.
+- `prepare` commits the complete result and consumes the only permission to call `/settle` in one atomic write. A
+  crash from that point on requires reconciliation, never a second charge.
+- The route token travels NUL-separated inside the encrypted result because HTTP header values cannot contain NUL;
+  the provider JSON stays byte-for-byte intact.
+- Generation strips caller-supplied credentials, funding and routing overrides, injects the internal router key, and
+  cannot outlive the verified authorization deadline. A canceled turn must not start settlement.
+- Settlement runs on a detached context so the outcome persists even if the client disappears, and is never
+  re-submitted. If the final journal write fails after a confirmed payment, the edge still delivers the durable
+  result with `X-Payment-Recovery: reconciliation_required`; the fence prevents retries.
+- The settlement barrier isolates both headers and body, including Gin's `WriteString` and `Flush` paths. Only
+  usable output for the requested endpoint crosses it; a compact `/v1/route` decision may contain just the model.
+- A facilitator may omit the payer in its settlement response; the verified authorization already binds it.
+- `verifyX402` remains for standalone verifier clients; HTTP admission uses the durable journal.
+
+Free-chat sponsorship follows the same discipline: `presentsSponsor` checks every credential header, query parameter
+and decoded path segment (not just the first credential auth selects), and a single autocommitted `UPDATE` serializes
+budget reservations across replicas. An ambiguous reservation is never retried or refunded, even if downstream
+inference fails. Sponsorship requires the exact catalog provider/model ID; `catalog.ByID` also resolves dated
+variants, so the edge rejects anything but a canonical provider-qualified ID.
+
 ### Lightning L402/MPP
 
 The L402/MPP verifier requires:

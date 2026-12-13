@@ -36,6 +36,10 @@ func ByID(id string) (Model, bool) {
 	return Model{}, false
 }
 
+func IsProviderQualifiedID(id string) bool {
+	return strings.Contains(id, "/")
+}
+
 func PricedModel(id string) (Model, bool) {
 	for _, candidate := range []string{id, router.StripDateSuffix(id)} {
 		if target, ok := SpendReportingAliases[candidate]; ok {

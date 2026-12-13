@@ -108,22 +108,22 @@
           "X-Router-Context-Estimate-Tokens": "20",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
-          "X-Router-Context-Window": "1048576",
-          "X-Router-Decision": "golden_route",
-          "X-Router-Model": "deepseek/deepseek-v4-pro",
-          "X-Router-Provider": "fireworks"
+          "X-Router-Context-Window": "1048576"
         },
         "body": {
           "error": {
-            "message": "OpenRouter returned 503 (server error): unavailable"
+            "code": "service_unavailable",
+            "message": "All models are busy right now — please retry in a moment.",
+            "type": "api_error"
           }
         }
       },
       "dispatch_error": {
-        "outcome": "upstream_status_503",
+        "outcome": "error: all inference candidates failed",
         "kind": 1,
         "status": 503,
-        "message": "OpenRouter returned 503 (server error): unavailable"
+        "message": "All models are busy right now — please retry in a moment.",
+        "retry_after": true
       },
       "pin_events": [
         {

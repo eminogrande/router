@@ -160,13 +160,6 @@ linters:
       - path: _test\.go
         linters:
           - dupl
-      # NewGCMWithRandomNonce generates and prepends the nonce. The caller must pass nil.
-      # prepare rejects ciphers requiring a caller nonce. TestJournalRandomNonce checks the wire format.
-      - path: ^internal/paymentedge/journal\.go$
-        source: 'sealed := req\.cipher\.Seal\(nil, nil, result, req\.binding\)'
-        linters:
-          - gosec
-        text: G407
       # Cloud SQL certificates cannot pass hostname verification; VerifyConnection checks the CA chain and identity instead.
       - path: internal/postgres/pgtls/pgtls\.go
         linters:

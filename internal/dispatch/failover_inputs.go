@@ -20,6 +20,7 @@ type FailoverInputs struct {
 	Attempt                         UpstreamAttempt
 	FlushErr                        func(w http.ResponseWriter, err error)
 	DeferFlushOnExhaustion          bool
+	DeferExhaustion                 bool
 	Purpose                         inference.Purpose
 	Origin                          policy.OverrideSource
 	SubscriptionStateRequest        *router.Request

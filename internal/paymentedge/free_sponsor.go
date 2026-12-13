@@ -5,11 +5,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"weave-os/router/internal/auth"
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
 )
+
+var freeChatDBErrors, freeChatNoMatch atomic.Uint64
 
 func presentsSponsor(r *http.Request, key string) bool {
 	for _, header := range []string{auth.RouterKeyHeader, "Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
@@ -53,5 +57,13 @@ WHERE b.enabled AND b.installation_id = i.id AND b.key_hash = $1 AND b.model = $
   AND i.flag_overrides->'allowed_models_header' = 'true'::jsonb
   AND b.max_request_usd_micros > 0 AND b.reserved_usd_micros >= 0
   AND b.reserved_usd_micros <= b.lifetime_usd_micros - b.max_request_usd_micros`, sponsorHash, paidHash, model)
-	return err == nil && tag.RowsAffected() == 1
+	if err == nil && tag.RowsAffected() == 1 {
+		return true
+	}
+	reason, counter := "no_matching_reservation", &freeChatNoMatch
+	if err != nil {
+		reason, counter = "database_error", &freeChatDBErrors
+	}
+	observability.FromContext(ctx).Warn("Free chat reservation denied", "reason", reason, "count", counter.Add(1))
+	return false
 }

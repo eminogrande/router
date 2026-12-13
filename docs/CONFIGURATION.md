@@ -758,6 +758,8 @@ Every value is whole seconds (or a count); an unset, unparsable or non-positive 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ROUTER_SSE_IDLE_TIMEOUT_SECONDS` | `45` | Fails over a stream that sends no bytes for this long. Keep it below the 350s idle reaper of AWS NAT gateways, NLBs and VPC endpoints, or a stall hangs until the request deadline. |
+| `ROUTER_RESPONSE_HEADER_TIMEOUT_SECONDS` | `60` | Slow-upstream failover threshold: an upstream that sends no response headers within this budget is abandoned for the next binding or candidate instead of being retried. Keep it above the slowest healthy model's time to first byte (38s measured over 24h of production turns). |
+| `ROUTER_SSE_PRIME_DELAY_MS` | `2000`, 0 allowed | How long a streaming turn may stay silent before the router commits an SSE response with a keepalive frame, which then repeats every second until the upstream's first byte. `0` disables it. Keep it well below the client's idle timeout, which is what aborts a silent turn. |
 | `ROUTER_RESPONSES_SSE_IDLE_TIMEOUT_SECONDS` | `90` | Byte-idle budget for OpenAI Responses streams, wider because a reasoning turn can go tens of seconds between frames. |
 | `ROUTER_OUTPUT_STALL_TIMEOUT_SECONDS` | `240` | Fails over a Chat Completions stream that stays byte-alive (keepalive comments, empty or role-only deltas) without producing output or reasoning. |
 | `ROUTER_RESPONSES_OUTPUT_STALL_TIMEOUT_SECONDS` | `240` | The same output-stall budget for Responses streams; keepalives, status events and empty reasoning frames do not reset it. |
@@ -765,7 +767,7 @@ Every value is whole seconds (or a count); an unset, unparsable or non-positive 
 | `ROUTER_THROUGHPUT_WINDOW_SECONDS` | `20` | Rolling window for the throughput floor; long enough to absorb brief mid-stream pauses. |
 | `ROUTER_THROUGHPUT_MIN_ELAPSED_SECONDS` | `90` | Warmup during which the throughput watchdog never fires, covering prefill and initial reasoning. |
 | `ROUTER_H2_READ_IDLE_TIMEOUT_SECONDS` | `15` | Idle time before a pooled HTTP/2 connection is pinged, so a connection an upstream load balancer reaped is detected. |
-| `ROUTER_H2_PING_TIMEOUT_SECONDS` | `5` | Time to wait for a PING ACK before closing the connection. Read-idle plus ping may use at most two thirds of the transport's time-to-first-byte guard (30s by default); a larger pair is scaled down proportionally. |
+| `ROUTER_H2_PING_TIMEOUT_SECONDS` | `5` | Time to wait for a PING ACK before closing the connection. Read-idle plus ping may use at most two thirds of the transport's time-to-first-byte guard (60s by default); a larger pair is scaled down proportionally. |
 
 ## Managed serving (`ROUTER_SERVING_*`)
 
@@ -929,6 +931,7 @@ and keeps the default.
 | `ROUTER_COMMITTED_STREAM_ARM_DEMOTION` | `false` | Session-level demotion of an arm whose stream died after commit. |
 | `ROUTER_RESCUED_FAILURE_ARM_DEMOTION` | `false` | Session-level demotion of the primary arm after a response-header timeout or another pre-commit failure that a sibling rescued. |
 | `ROUTER_TRANSIENT_RATE_LIMIT` | `false` | Treats upstream 429s as transient throttling: cooldown demotion, fail-open rescue and `Retry-After`-aware same-binding retry. |
+| `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS` | `120`, 0 allowed | Removes a deployment provider from candidate sets after one upstream 429 or 5xx and stops same-binding retries; `0` disables provider cooldowns. |
 | `ROUTER_NATIVE_ANTHROPIC_RESPONSE_SIGNALS` | `true` | Records the stop reason and `tool_use` block count of Anthropic-native turns into telemetry. |
 | `ROUTER_NATIVE_OPENAI_RESPONSE_SIGNALS` | `true` | The same extraction for the OpenAI-native chat/completions and `/v1/responses` passthrough surfaces. |
 | `ROUTER_BAND_SWAP` | `false` | Per-turn large-vs-small action-classifier swap; enabling loads the compiled-in head. |

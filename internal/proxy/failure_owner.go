@@ -23,7 +23,7 @@ type failureOwnerInput struct {
 }
 
 func classifyFailureOwner(in failureOwnerInput) turnrecord.FailureOwner {
-	err := in.Err
+	err := dispatch.ExhaustedCause(in.Err)
 	if err == nil {
 		return ""
 	}
@@ -131,6 +131,7 @@ func dispatchErrorKindOwner(kind ingress.DispatchErrorKind) turnrecord.FailureOw
 }
 
 func turnFailureOwnerAfterFinish(ctx context.Context, err error, class turnrecord.TurnErrorClass, upstreamFinishReason string) turnrecord.FailureOwner {
+	err = dispatch.ExhaustedCause(err)
 	if upstreamFinishReason != "" && dispatch.IsStreamTerminalMissing(err) {
 		return turnrecord.FailureOwnerRouter
 	}
