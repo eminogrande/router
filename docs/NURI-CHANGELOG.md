@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased · 2026-12-13 · Assistant and deployment maps
+
+- Link the [assistant request paths](../README.md#what-reaches-a-model) with the [release and rollback map](NURI-ARCHITECTURE.md#release-and-rollback). Distinguish image publication, activation and successful inference.
+- Show the x402 purchase separately from credential admission. Document the timer's monitoring path for an unchanged release.
+- Confirm the serving revision against the [operator report](https://github.com/eminogrande/router/issues/54#issuecomment-7674513680). Readiness returned 200 and the public version matched 402-v0.3.5. Sponsored chat was paused at rollout.
+
 ## 402-v0.3.5 — 2026-12-13: 🧭 Compass icon for 402 Router
 
 - Use the compass in browser tabs, dashboard navigation, charts, sign-in, wallet accounts, feedback pages, the README and the Pi client’s route status.

@@ -9,6 +9,33 @@ plugin.
 
 **Start here:** [onboarding](docs/ONBOARDING.md) · [status board](docs/STATUS.md) · [changelog](docs/NURI-CHANGELOG.md) · [upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [issue tracker](https://github.com/eminogrande/router/issues)
 
+## What reaches a model?
+
+```mermaid
+flowchart TD
+    Client["Assistant or API client"] --> Free["POST /v1/free/chat/completions"]
+    Client --> Paid["POST /v1/chat/completions via x402"]
+    Free --> Check{"Sponsor configured and available?"}
+    Check -->|Yes| Pool["Included models only"]
+    Check -->|No| Stop["Return an error without charging"]
+    Paid --> Quote["HTTP 402 quotes the price"]
+    Quote --> Wallet["Client signs and resubmits"]
+    Wallet --> Verify["Verify x402 proof"]
+    Verify --> Auto["Choose eligible model and generate"]
+    Auto --> Journal["Validate and store result"]
+    Journal --> Settlement["Settle and return result with receipt"]
+    Client -.-> Tools["Separate tool service and payment"]
+```
+
+The diagram follows a fresh sponsored request and a successful first x402 purchase. A 402 response
+quotes the price. To verify inference, check for an actual answer. The client handles tool calls and
+signing separately. If sponsorship is paused, the free route returns 503 without switching to paid chat.
+
+Other [admission paths](docs/NURI-ARCHITECTURE.md#request-path) include a valid token, an existing
+router key or a supported Lightning credential. Those requests skip x402 verification and settlement.
+
+See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
+
 ## What we changed and why
 
 | Problem we hit | What we changed |
