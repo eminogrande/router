@@ -2,6 +2,14 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.0 — 2026-12-13: Included-only free chat and wallet accounts
+
+- Free Auto selects among four direct CodeFast models. It queues briefly, reports busy capacity and blocks metered fallback without changing paid Auto.
+- **Migration required:** confirm the included plan with overage disabled, pin the endpoint and credential, migrate the sponsor allowlist and run the [read-only check](https://github.com/eminogrande/router/blob/402-v0.3.0/deploy/nuri/README.md#optional-sponsored-chat). Missing approvals pause free chat. Never reset reservations.
+- The paying Base wallet can sign in to view its own confirmed payment count and latest settlement. The separate admin dashboard lists recent payers. No historical attribution, balances or automatic payments.
+- The dashboard has a yellow and black 402 tab icon.
+- Source release only. Live availability, deployment and wallet compatibility still require operator verification.
+
 ## 402-v0.2.1 — 2026-12-13: Safer payment retries and sponsor checks
 
 - Identical simultaneous payments now return a retryable in-progress response while the first request generates. A completed retry replays the original receipt and result.

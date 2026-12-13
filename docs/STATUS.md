@@ -40,7 +40,7 @@ sponsored chat recovery are still unverified. A source release does not establis
 | --- | --- | --- |
 | Nightly training fully on the VPS | Corpora and loop still split between Mac and server | [#5](https://github.com/eminogrande/router/issues/5) |
 | Promotion gate: labels, base corpus, 225 ms latency | `v0.3.1` rejected, `v0.3.0` stays live | [#6](https://github.com/eminogrande/router/issues/6) |
-| Token management UI and payer-account login | Provider accounts are not wallet login. The older draft does not prove ownership or prepaid balances. | [#7](https://github.com/eminogrande/router/issues/7) |
+| Token management UI and payer-account login | Wallet sign-in and verified payer summaries are in source. Token management and live validation remain separate. | [#7](https://github.com/eminogrande/router/issues/7) |
 | Real x402 settlement | [Funded chat and identical replay verified December 12](https://github.com/eminogrande/router/issues/37#issuecomment-7655579674); other routes not covered | [#32](https://github.com/eminogrande/router/issues/32) |
 | Provider credit exhaustion | Nightly probes stop on HTTP 402; pre-request balance checks and operator alerts remain open | [#42](https://github.com/eminogrande/router/issues/42) |
 | Pi session corpus upload, labels, loop wiring | Corpus and label code exist locally; not uploaded or wired | [#16](https://github.com/eminogrande/router/issues/16) |
@@ -52,7 +52,7 @@ sponsored chat recovery are still unverified. A source release does not establis
 | What | Blocker | Issue |
 | --- | --- | --- |
 | Credential rotation | Prevention checks passed; replacement must be confirmed privately | [#43](https://github.com/eminogrande/router/issues/43) |
-| Sponsored chat | A read-only check is available; the cause of live HTTP 503 responses is not yet confirmed | [#54](https://github.com/eminogrande/router/issues/54) |
+| Sponsored chat | Included-only Auto and queueing are in source. The serving revision and recovery still need operator verification. | [#54](https://github.com/eminogrande/router/issues/54) |
 | Nine upstream pull requests | Only maintainers can re-run stale reviews or restore dismissed approvals | [#12](https://github.com/eminogrande/router/issues/12) |
 | Subscription routing on production | Container recreated without the subscription env; the actor is unknown | [#9](https://github.com/eminogrande/router/issues/9) |
 | External router test in CI | Repository secret `NURI_OPERATOR_TOKEN` must be added by an admin | [#13](https://github.com/eminogrande/router/issues/13) |

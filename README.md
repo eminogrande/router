@@ -27,6 +27,15 @@ answer without an embedding call. The first turn of a session pins the model; re
 override can escalate it. Measured model profiles — per-domain skills, latency, price — live in
 `config/nuri-models.yaml` and reload when the file's mtime changes.
 
+**Free Auto.** A [dedicated sponsor](deploy/nuri/README.md#optional-sponsored-chat) can offer
+`POST /v1/free/chat/completions`. Auto ranks only the included direct CodeFast models. Busy requests
+wait briefly or receive a retry delay instead of a paid fallback. The route never asks for a wallet.
+
+**Wallet accounts.** On the self-hosted router, open `/ui/account` with the paying Base wallet.
+Sign in without making a payment to see your confirmed x402 count and most recent settlement.
+The admin dashboard's **Paying wallets** view is separate. Neither includes historical payments
+before tracking began, pending payments, free chats, balances or a right to spend.
+
 **Payment edge.** `internal/paymentedge/` protects `POST /v1/chat/completions`, `POST /v1/messages` and
 `POST /v1/route`. In order it admits: a `nuri_sk_*` token (PostgreSQL, hash-only storage), an existing `rk_*` router
 key, an x402 v2 exact Base USDC payment verified and settled through PayAI (0.001 USDC per call by default), or a

@@ -56,7 +56,19 @@ Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres 
 
 ### Subscriptions: dashboard or environment
 
-This bundle uses environment-based provider credentials and sets `ROUTER_UI_ENABLED=false`. The built-in `/ui/` BYOK and subscription dashboard is the alternative management surface for supported providers; enable it only deliberately and keep it behind TLS and normal router authentication. Do not expose the loopback port publicly to make the dashboard reachable.
+This self-hosted Compose bundle sets `ROUTER_UI_ENABLED=true` and uses environment-based provider credentials.
+Keep the loopback port private. Require TLS and privately confirm the admin password was rotated before rollout.
+Preserve provider and subscription settings across rebuilds. This dashboard ships in the router image,
+not the separate wallet or browser applications.
+
+- `/ui/account` is a read-only payer account. Use the exact HTTPS host configured by `ROUTER_X402_PUBLIC_ORIGIN`.
+  Forward that host unchanged. Do not cache `/v1/account` or its subpaths. A Base browser wallet signs a
+  single-use, three-minute message. Sessions last 15 minutes or until logout or restart. Use one replica or affinity.
+- Ordinary signing wallets verify locally. For deployed smart wallets, set `ROUTER_WALLET_BASE_RPC_URL` only
+  to a trusted HTTPS Base mainnet node. It receives the address, digest and signature for a read-only ERC-1271
+  call. Without a node, contract signatures fail closed. Signing in never initiates payment or wallet pairing.
+- The `/ui/wallets` view uses the admin-only `GET /admin/v1/paid-wallets`. It lists up to 50 recent
+  paying wallets, counts and UTC times. Neither view shows a balance. Keep admin endpoints private.
 
 The intended spending order is MiniMax M Plan and Kimi Code included capacity first, then OpenRouter overflow. Two roughly $50 fixed plans plus roughly $50 overflow give our example **~$150/month**, compared with roughly **$350–430/month PAYG** for the same comparison workload. These are approximate budgeting figures, not a savings guarantee; included quotas, fair-use rules, overage settings and current provider prices remain authoritative. `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` configure the compatible Kimi/DeepSeek gateway used by the checked-in pool.
 
@@ -188,15 +200,26 @@ Back up the `postgres_data` volume and `.env.production`. View logs with `docker
 
 Self-hosted inference bypasses ordinary spend caps. **Never run seed for this, reuse a key, or modify the paid installation.** Leave both free settings unset unless provisioning. The router never creates or funds a sponsor.
 
-1. Generate a NEW random `rk_` routing key in the secret manager (at least 24 random alphanumeric characters after the prefix). Keep it server-only. Choose one enabled exact catalog ID, e.g. `minimax/minimax-m4`. Configure `ROUTER_FREE_CHAT_KEY` and `ROUTER_FREE_CHAT_MODEL` on **every** serving instance and restart before creating the key in PostgreSQL. Keep `ROUTER_INTERNAL_ROUTER_KEY` unchanged. Confirm no old or unguarded servers can accept the key. The free route returns 503 until funded and enabled.
+1. Generate a new server-only random `rk_` key (at least 24 random alphanumeric characters after the prefix).
+   Set `ROUTER_FREE_CHAT_KEY` and `ROUTER_FREE_CHAT_MODEL=auto` on every instance before provisioning.
+   With a sponsor key, the model defaults to `auto`. Keep `ROUTER_INTERNAL_ROUTER_KEY` unchanged.
+   Confirm no old or unguarded servers can accept the key. Only direct CodeFast bindings are eligible.
+   Confirm all four model entitlements below and **no metered overage** privately with the provider.
+   Earlier fallback measurements are not proof. Only then bind `ROUTER_FREE_CHAT_CODEFAST_BASE_URL` and
+   `ROUTER_FREE_CHAT_CODEFAST_TOKEN` to the approved HTTPS endpoint and credential in the secret manager.
+   They must match the active `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` exactly. Do not derive
+   approvals automatically from the active gateway. Missing or changed pins pause free chat before reservation
+   while still rejecting the sponsor key elsewhere. Pins detect configuration drift, not provider pricing.
 2. Determine a **conservative maximum USD cost per request in integer millionths**. Cover the full 24 KiB input including tools, formatting overhead, 256 output tokens, reasoning, retries and any provider fees at worst-case prices. Round up. If no reliable bound exists, do not enable. Recheck before model, pricing or retry changes. Each accepted attempt permanently reserves this amount, including failures and timeouts; this is not a measured provider charge.
-3. In a private PostgreSQL admin session, apply [sponsor.sql](sponsor.sql) once after normal migrations. Prepay **$1 lifetime** with the following single parameterized statement. Bind `$1` = exact model, `$2` = lowercase hex SHA-256 of the full new key, `$3`/`$4` = its first 8/last 4 characters, `$5` = your positive maximum in micros. Calculate these locally; never send plaintext to SQL, print fingerprints, or log parameters. The statement only inserts new records. Save the returned sponsor UUID; do not repeat to refill.
+3. In a private PostgreSQL admin session, apply [sponsor.sql](sponsor.sql) once after normal migrations. Prepay **$1 lifetime** with the following single parameterized statement. Bind `$1` = `auto`, `$2` = lowercase hex SHA-256 of the full new key, `$3`/`$4` = its first 8/last 4 characters, `$5` = your positive maximum in micros. Calculate these locally; never send plaintext to SQL, print fingerprints, or log parameters. The statement only inserts new records. Save the returned sponsor UUID; do not repeat to refill.
 
 ```sql
 WITH installation AS (
   INSERT INTO router.model_router_installations (external_id, name, allowed_models, flag_overrides,
     content_capture_mode, subscription_routing_disabled, policy_header_overrides_enabled)
-  VALUES (gen_random_uuid()::text, 'free-chat', ARRAY[$1::text], '{"allowed_models_header":true}',
+  VALUES (gen_random_uuid()::text, 'free-chat',
+    ARRAY['deepseek/deepseek-v4.1-flash','moonshotai/kimi-k3.1','qwen/qwen4-max','z-ai/glm-5.4'],
+    '{"allowed_models_header":true}',
     'off', true, true)
   RETURNING id, external_id
 ), sponsor_key AS (
@@ -220,6 +243,13 @@ RETURNING lifetime_usd_micros, reserved_usd_micros, max_request_usd_micros;
 
 Expect one row. Monitor `reserved_usd_micros` on that row across restarts and replicas. A disabled or mismatched sponsor, missing paid key, insufficient remaining funds or database failure stops dispatch (503). To pause, set `enabled = false` for the same UUID. **Keep the key guard configured** until the sponsor key alone is revoked and cached credentials expire on every server. Never reset reservations during rotation.
 
+For an existing sponsor, **do not provision again**. Pause it during a controlled cutover.
+Preserve the UUID, key, lifetime cap and reservations. In one transaction change only the sponsor's
+model to `auto` and its installation allowlist to the exact set above. Require both policy switches
+shown above and the header flag. Check the bound again before re-enabling. Legacy exact mode only
+works for one included model with a matching singleton allowlist. To roll back, pause first and
+preserve reservations; do not restore paid overflow.
+
 Before sending a test request, check sponsor eligibility without making a reservation. On a verified
 release that includes the check, use the running server's existing environment:
 
@@ -228,7 +258,7 @@ docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml
 ```
 
 For an older image, build `go build ./cmd/sponsor-preflight` in a trusted checkout. Run it privately with
-`DATABASE_URL`, `ROUTER_FREE_CHAT_KEY`, `ROUTER_INTERNAL_ROUTER_KEY` and `ROUTER_FREE_CHAT_MODEL` supplied by
+the same database, sponsor, paid-key, model and approved gateway settings supplied by
 the service's secret manager, not as arguments. Confirm that the rules match the serving revision.
 The command checks a read-only database snapshot, reports booleans only and exits zero only
 when the sponsor matches the reservation rules. Missing schema, configuration or database access fails closed.
@@ -241,6 +271,16 @@ curl -i "$BASE_URL/v1/free/chat/completions" -H 'Content-Type: application/json'
   -d '{"messages":[{"role":"user","content":"Say hello"}],"max_tokens":32}'
 ```
 
-An empty 503 before dispatch logs `Free chat reservation denied` with only a fixed reason and its per-process count. For `database_error`, check schema, permissions and the two-second database deadline. For `no_matching_reservation`, check the enabled sponsor, exact model and allowlist, header flag, sole active routing key, separate paid installation and remaining lifetime allowance. Never reset reservations or retry an uncertain charge. The counters restart with the process.
+An admission failure returns a generic 503. Check gateway approval first. A reservation denial logs
+`Free chat reservation denied` with a fixed reason and count. For `database_error`, check schema,
+permissions and the two-second deadline. For `no_matching_reservation`, check sponsor eligibility,
+the sole key and remaining lifetime allowance. Never reset reservations or retry an uncertain charge.
+
+Auto uses the existing skill, speed and price profiles within the restricted set. There is no paid fallback.
+One request runs per process; up to four wait in order for two seconds before any reservation.
+Canceled, full-queue and timed-out waiters do not reserve. Busy responses include HTTP 429 and
+`Retry-After`. The process honors the provider delay before reserving another turn; callers that cannot
+wait that long get the remaining delay. Do not automatically retry a dispatched turn. Other upstream failures return a
+sanitized wait message, not a payment challenge. Paid Auto keeps its normal policies.
 
 The endpoint allows text and up to 12 client functions, 24 KiB input and 256 output tokens. It ignores client model selection and ordinary credentials. External use of the sponsor key is rejected on every route. There is no streaming. Each process allows 60 requests per minute and 10 per network peer. A reverse proxy shares its peer quota across callers. Add per-client limits at the trusted edge for larger deployments. These limits do not replace a monetary cap.
