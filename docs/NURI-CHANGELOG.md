@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased · 2026-12-13 · Payment checks and optional publication
+
+- Run payment recovery and sponsor tests with disposable PostgreSQL on fork PRs and pushes. Add
+  [opt-in publication](../deploy/nuri/README.md#optional-publication-after-a-merge) for a merged
+  version increase after the checks pass. Leave automatic publication off by default.
+
 ## 402-v0.3.6 — 2026-12-13: Auto recovers from provider credit refusals
 
 - If an OpenAI-compatible provider refuses a routed request for lack of credit, try another authorized binding before any answer is visible. Skip the rejected provider for this turn and temporarily withdraw depleted deployment providers from Auto.
