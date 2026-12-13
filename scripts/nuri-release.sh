@@ -50,6 +50,8 @@ fail() {
 
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
+python3 scripts/scan_secrets.py --head
+python3 scripts/scan_secrets.py --worktree
 [[ $(git branch --show-current) == "$branch" ]] || fail "run this script from the $branch branch"
 if (( ! dry_run && ! allow_dirty )) && [[ -n $(git status --porcelain) ]]; then
     fail 'checkout has uncommitted changes; commit or shelve them first'

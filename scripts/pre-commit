@@ -5,6 +5,9 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+echo "==> tracked secret scan"
+python3 scripts/scan_secrets.py --index
+
 echo "==> gofmt"
 UNFORMATTED=$(gofmt -l .)
 if [ -n "$UNFORMATTED" ]; then

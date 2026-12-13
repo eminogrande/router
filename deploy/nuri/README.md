@@ -19,6 +19,21 @@ Read [the four-pillar overview](../../README.md) and [architecture guide](../../
 These are small operator measurements, not production guarantees: the A/B is a latency comparison with one task fewer
 passed, the Spearman figure predates `v0.3.0`, and 21 ms is a point observation rather than a p95.
 
+## Credential safety
+
+Use `make install-hooks` to scan the staged snapshot before committing. CI checks the committed tree.
+The release script checks both the commit and tracked working files, even with `--allow-dirty`. Run
+the checks below from a clean release checkout. Scans report only locations and credential classes.
+They catch known token formats, assigned hexadecimal passwords and private keys, not every secret.
+Only explicit placeholder prefixes and the standard AWS example identifier are exempt. No directory
+is exempt, including tests. Ignored environment files are never scan inputs.
+
+If a secret entered a prompt, transcript, log or commit, treat it as exposed. Replace it privately
+at the issuer, update dependents, verify the replacement, then revoke the old credential. Review
+access and record the rotation privately. Never paste either value into an issue or a worker prompt.
+Give workers no live credentials. Supply service secrets at runtime through protected environment
+variables or a secret manager, never through prompt text, arguments or saved reports.
+
 ## Prepare secrets
 
 Install Docker with the Compose plugin and Go 1.26. Create the Git-ignored `.env.production` in the repository root with mode `0600`:
@@ -50,7 +65,8 @@ The intended spending order is MiniMax M Plan and Kimi Code included capacity fi
 1. Bootstrap the schema and create the downstream router key:
 
    ```sh
-   docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml run --rm --build seed
+   python3 scripts/scan_secrets.py --worktree && \
+     docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml run --rm --build seed
    ```
 
    Copy the displayed `rk_*` value into `ROUTER_INTERNAL_ROUTER_KEY` in `.env.production`. **Run seed only once:** rerunning it revokes previous router keys.
@@ -58,7 +74,8 @@ The intended spending order is MiniMax M Plan and Kimi Code included capacity fi
 2. Build and start everything from a clean checkout of the approved release. Do not stamp a modified tree with the release commit:
 
    ```sh
-   ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
+   python3 scripts/scan_secrets.py --worktree && \
+     ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
    ```
 
    EmbeddingGemma downloads about 330 MiB on first boot; scorer startup waits for it.

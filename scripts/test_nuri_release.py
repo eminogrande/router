@@ -86,6 +86,8 @@ class ReleaseScriptTests(unittest.TestCase):
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "tag.gpgsign", "true")  # script must not need a key
         (self.work / "docs").mkdir()
+        (self.work / "scripts").mkdir()
+        shutil.copy2(REPO / "scripts" / "scan_secrets.py", self.work / "scripts")
         self.write_changelog(CHANGELOG)
         self.git("add", ".")
         self.git("commit", "-m", "docs: changelog")
@@ -257,6 +259,37 @@ class ReleaseScriptTests(unittest.TestCase):
             (self.root / "gh-notes.md").read_text(),
             "- Shipped the thing.\n- Measured the thing.\n",
         )
+
+    def test_clean_worktree_cannot_hide_a_key_in_the_release_commit(self) -> None:
+        secret = "sk-" + "aB3" * 12
+        fixture = self.work / "tracked.txt"
+        fixture.write_text(secret)
+        self.git("add", "tracked.txt")
+        self.git("commit", "-m", "synthetic test")
+        self.git("push", "-q", "fork", "paymentrequired")
+        fixture.write_text("clean")
+
+        result = self.run_release("--allow-dirty")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertIn("tracked.txt:1:", result.stdout + result.stderr)
+        self.assertEqual(self.fork_tags(), "")
+        self.assertEqual(self.gh_log(), "")
+
+    def test_secret_scan_blocks_before_release_side_effects(self) -> None:
+        secret = "sk-" + "aB3" * 12
+        with (self.work / "docs" / "NURI-CHANGELOG.md").open("a") as changelog:
+            changelog.write("\n" + secret + "\n")
+
+        result = self.run_release("--allow-dirty")
+
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertTrue(secret not in output, "release exposed a synthetic match")
+        self.assertTrue("docs/NURI-CHANGELOG.md:" in output, "release omitted the location")
+        self.assertEqual(self.git("tag", "--list"), "")
+        self.assertEqual(self.fork_tags(), "")
+        self.assertEqual(self.gh_log(), "")
 
     def test_failed_release_keeps_pushed_tag(self) -> None:
         self.env["STUB_GH_FAIL"] = "1"
