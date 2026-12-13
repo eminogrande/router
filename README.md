@@ -76,6 +76,9 @@ result rather than a quality win, 21 ms is not a cold-cache or p95 figure, and t
 
 ## Run it
 
+The upstream `make full-setup` stack uses fixed development credentials and a stub classifier. Never expose it.
+For this fork, follow the [production guide](deploy/nuri/README.md) and use the release configuration below.
+
 ```sh
 # Clean release checkout only; deploy/nuri/README.md covers secrets and the one-time seed step.
 ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
