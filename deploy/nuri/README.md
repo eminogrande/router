@@ -94,6 +94,34 @@ release tags. Use a current GitHub CLI supporting `gh attestation verify`, `--bu
 python3 -I deploy/nuri/release.py
 ```
 
+### Optional publication after a merge
+
+[Payment CI](../../.github/workflows/nuri-ci.yml) checks PRs into `paymentrequired` and pushes to that
+branch. It runs the release and rollback tests, the router and sponsor CLI tests, and the payment
+suite under the race detector against disposable PostgreSQL. The checks require no operator secrets.
+
+Publication defaults to off. A repository owner can enable it after reviewing these controls.
+
+1. Protect `paymentrequired`, the release workflows and the `402-v*` tags. Require PR review and the
+   payment check before merging. Restrict the GitHub environment `nuri-release` to the
+   `paymentrequired` branch. Add a required reviewer there if each release needs approval.
+2. In that environment only, store a fine-grained token as `NURI_RELEASE_TOKEN` with **Contents
+   read and write** for this fork only. Its owner must be allowed to create the release tag.
+   This token lets GitHub deliver the release event to the existing build workflow.
+3. Set the repository Actions variable `NURI_AUTO_RELEASE` to `true`. Remove it or set it to
+   `false` to stop future automatic publications. This setting leaves the server timer unchanged.
+
+For a release, put a higher stable `## 402-vX.Y.Z — DATE: TITLE` section with notes at the top of
+[the changelog](../../docs/NURI-CHANGELOG.md) in the PR. Use a merge commit or squash so that the
+version increase is visible against its first parent. After a successful push check, the job confirms
+that the exact commit merged a PR into the fork branch and outranks the latest release. Direct pushes,
+daily upstream syncs and edits to Unreleased notes do not request publication. The existing release
+script checks the remote tip and rejects duplicate tags. If the tip moved or the tag already exists,
+inspect the tag and release before retrying. Never move a published tag.
+
+A publication requests the same signed build described above. Verify the release workflow and both
+assets, then compare `/v1/version` with the tested SHA and check `/readyz` after the host timer runs.
+
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,

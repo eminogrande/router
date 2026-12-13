@@ -1,0 +1,91 @@
+name: Nuri payment and release checks
+
+on:
+  pull_request:
+    branches: [paymentrequired]
+  push:
+    branches: [paymentrequired]
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      release: ${{ steps.candidate.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test release guards and serving configuration
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/scan_secrets.py --head
+          python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow \
+            scripts.test_nuri_auto_release deploy.nuri.test_release deploy.nuri.test_activate \
+            scripts.test_nuri_activation_client
+          go test -count=1 ./cmd/router ./cmd/sponsor-preflight
+
+      - name: Test payment recovery and sponsorship with disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(pg_config --bindir):$PATH"
+          export PGHOST="$(mktemp -d)" PGUSER=router PGDATABASE=postgres
+          initdb -D "$PGHOST/data" -U router -A trust --no-sync -E UTF8 --locale=C
+          pg_ctl -D "$PGHOST/data" -l "$PGHOST/log" -o "-h '' -k '$PGHOST'" -w start
+          trap 'pg_ctl -D "$PGHOST/data" -m immediate -w stop' EXIT
+          psql -Xv ON_ERROR_STOP=1 -c 'CREATE SCHEMA router'
+          {
+            echo 'SET search_path = router;'
+            for sql in db/migrations/*.up.sql; do cat "$sql"; echo; done
+          } | psql -Xqv ON_ERROR_STOP=1
+          export ROUTER_TEST_DATABASE_URL="host=$PGHOST user=router dbname=postgres sslmode=disable search_path=router"
+          go test -race -count=1 ./internal/paymentedge
+
+      - name: Check for a merged release section
+        id: candidate
+        if: >-
+          github.repository == 'eminogrande/router' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/paymentrequired' && vars.NURI_AUTO_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/nuri_auto_release.py >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check
+    if: >-
+      github.repository == 'eminogrande/router' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/paymentrequired' && vars.NURI_AUTO_RELEASE == 'true' &&
+      needs.check.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: nuri-auto-release
+    environment: nuri-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish the exact tested commit through the existing release script
+        env:
+          GH_TOKEN: ${{ secrets.NURI_RELEASE_TOKEN }}
+        run: |
+          test -n "$GH_TOKEN"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git switch -C paymentrequired "$GITHUB_SHA"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git --hostname github.com
+          bash scripts/nuri-release.sh --fork-remote origin

@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased · 2026-12-13 · Payment checks and optional publication
+
+- Run payment recovery and sponsor tests with disposable PostgreSQL on fork PRs and pushes. Add
+  [opt-in publication](../deploy/nuri/README.md#optional-publication-after-a-merge) for a merged
+  version increase after the checks pass. Leave automatic publication off by default.
+
 ## Unreleased · 2026-12-13 · Assistant and deployment maps
 
 - Link the [assistant request paths](../README.md#what-reaches-a-model) with the [release and rollback map](NURI-ARCHITECTURE.md#release-and-rollback). Distinguish image publication, activation and successful inference.
