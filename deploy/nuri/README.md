@@ -80,8 +80,8 @@ branch tip, runs offline tests, builds **only the Linux amd64 router image** wit
 bundled UI, and checks the included sponsor diagnostic without a network. A separate hosted job signs
 the archive with GitHub's identity, verifies the signature and attaches it and the attestation
 to the release. The fork must allow attaching assets after publication (immutable releases are
-not supported by this workflow). Publishing a
-tag alone, a draft or a prerelease is not a deployment. An incomplete upload cannot be installed.
+not supported by this workflow). A tag alone, draft or prerelease is not a deployment.
+An incomplete upload cannot be installed.
 Do not publish a release using a workflow's default token: GitHub suppresses follow-on workflow events.
 
 The [host updater](release.py) pulls over HTTPS. GitHub does not receive an SSH key, server secrets or
@@ -97,36 +97,41 @@ python3 -I deploy/nuri/release.py
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,
-clean copy of the intended tag on the host, not a modified serving checkout. Review the initial Linux
+clean copy of the intended tag on the operator's computer, not a modified serving checkout. Review the initial Linux
 amd64 host against the release, including migrations, model pool, scorer, embedder and private overrides.
 Confirm credential rotation privately. Preserve the existing Compose project, all provider and subscription
 settings and the database. **Do not run seed, replace the host checkout, copy an example env over it,
 or reset reservations.** The timer starts only after one successful, explicitly approved rollout.
 
-1. Require systemd, Python 3.10+, Git, curl, a current GitHub CLI, Docker with Compose, a single
+1. Require systemd, Python 3.10+, Git, curl, Docker with Compose, a single
    `nuri-router` server on loopback port 8080 and at least 1 GiB free on both staging and Docker storage.
-   Use the existing host Compose file under `/opt/nuri-router/deploy/nuri`. Ensure the files and parent
-   directories are root-controlled. The actual private, root-owned environment file must be mode 0600.
-   If its path differs from `/opt/nuri-router/.env.production`, put **only**
-   `NURI_ENV_FILE=/absolute/path/to/the-existing-file` in root-owned `/etc/nuri-router-release.conf`
-   and set the same path for the first command below. Never put credential values in this file.
+   Use the existing host Compose file under `/opt/nuri-router/deploy/nuri`. Files and parent directories
+   must be root-controlled. The [setup check](activate.py) discovers the existing root-owned, mode 0600
+   `.env.production` or `.env.prod` file from the running service. It never copies that file. For activation,
+   it installs a checksum-pinned GitHub CLI for the updater only. No system CLI replacement or login.
 2. If a sponsor key is present, finish the [existing sponsor migration](#optional-sponsored-chat)
    before activation. The host Compose file must pass the two independently approved CodeFast settings
    through. During the first cutover only, the updater accepts a change from a specific sponsor model
    to `auto`. A failed read-only sponsor check leaves the running server alone. A ready check is not
    a provider entitlement check. No model probe or payment is part of deployment.
-3. As the authorized host operator, from the reviewed release root, install the pinned updater.
-   Check the local configuration and replace the example tag and env path as necessary. The initial
-   command intentionally replaces **only** the server container and briefly interrupts service.
+3. As the authorized operator, use the [activation command](activate.sh) in the clean local release
+   root. Replace `ROUTER_HOST` with the existing SSH alias for the root account on the router host,
+   with the host key already verified. Each invocation uses one SSH connection, no agent forwarding
+   and only four reviewed public files from the exact local tag. Never send the card or SSH key to GitHub.
 
    ```sh
-   set -eu
-   install -D -m 0755 deploy/nuri/release.py /usr/local/libexec/nuri-router-release.py
-   install -m 0644 deploy/nuri/nuri-router-release.service deploy/nuri/nuri-router-release.timer /etc/systemd/system/
-   systemctl daemon-reload
-   NURI_ENV_FILE=/opt/nuri-router/.env.production python3 -I /usr/local/libexec/nuri-router-release.py --apply --first 402-v0.3.2
-   systemctl enable --now nuri-router-release.timer
+   # Read-only: check the target, release assets and configuration. No installation or database call.
+   bash deploy/nuri/activate.sh ROUTER_HOST 402-v0.3.3
+   # Only after reviewing the checks above, in a maintenance window:
+   bash deploy/nuri/activate.sh --activate ROUTER_HOST 402-v0.3.3
    ```
+
+   The second command pins the first release to the reviewed commit. It installs the updater and
+   runs the signed-image and sponsor checks before replacing only the server container. Expect a
+   brief interruption. It enables the timer only after confirming the running image and both
+   version endpoints. If installation stops, inspect the server before retrying; existing unrelated
+   files are never overwritten. If only timer activation failed after successful verification,
+   confirm the saved state and active image agree before enabling the timer separately.
 
 4. Check `systemctl list-timers nuri-router-release.timer` and the private service journal.
    The [timer](nuri-router-release.timer) runs the [service](nuri-router-release.service) about every

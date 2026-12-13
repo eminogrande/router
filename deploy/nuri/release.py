@@ -141,12 +141,14 @@ def replace(snapshot, image_id, sha):
             time.sleep(2)
 
 
-def sync(first):
+def sync(first, expected_commit=None):
     state = STATE / 'current.json'
     pending = STATE / 'pending.json'
     require(not pending.exists(), 'interrupted or failed rollout; inspect before retrying')
     previous = json.loads(state.read_text()) if state.exists() else None
     tag, sha = latest()
+    if expected_commit is not None:
+        require(first and sha == expected_commit, 'reviewed commit does not match the first release')
     if previous:
         require(not first, 'already initialized')
         if (tag, sha) == (previous['tag'], previous['sha']):
@@ -191,7 +193,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='activate on the configured Compose host')
     parser.add_argument('--first', help='reviewed initial release tag; never used by the timer')
+    parser.add_argument('--commit', help='pin the first installation to the reviewed commit')
     args = parser.parse_args()
+    if args.commit and not (args.apply and args.first):
+        parser.error('--commit requires --apply --first')
     os.umask(0o077)
     if not args.apply:
         tag, sha = latest()
@@ -204,7 +209,7 @@ def main():
     STATE.mkdir(exist_ok=True, mode=0o700)
     with (STATE / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sync(args.first)
+        sync(args.first, args.commit)
 
 
 if __name__ == '__main__':

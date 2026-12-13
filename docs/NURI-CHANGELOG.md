@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.3 — 2026-12-13: One-time setup for automatic releases
+
+- The [operator command](https://github.com/eminogrande/router/blob/402-v0.3.3/deploy/nuri/README.md#one-time-operator-activation) checks the server over one pinned SSH connection. It makes no changes by default.
+- Explicit activation installs an isolated, checksum-verified GitHub CLI; it preserves host settings and checks the exact reviewed commit before the first rollout. Missing sponsor approvals stop setup.
+- After successful activation the server checks GitHub every five minutes without needing the operator's card. Publishing this release by itself does not install or activate the updater.
+
 ## 402-v0.3.2 — 2026-12-13: Protect the release cutover
 
 - Verify the signed image before publication and check the tag again after downloading. Allow more time for slower connections.

@@ -68,7 +68,8 @@ jobs:
 
       - name: Test release and payment routing
         run: |
-          python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow deploy.nuri.test_release
+          python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow deploy.nuri.test_release \
+            deploy.nuri.test_activate scripts.test_nuri_activation_client
           go test -count=1 ./internal/paymentedge ./cmd/router
 
       - name: Build release archive

@@ -103,6 +103,13 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn('synthetic', repr(self.commands))
         self.assertNotIn('synthetic', (self.root / 'current.json').read_text())
 
+    def test_first_rollout_requires_the_reviewed_commit(self):
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG, 'f' * 40)
+        self.assertFalse(any(c[0] == 'docker' for c in self.commands))
+        release.sync(TAG, SHA)
+        self.assertEqual(self.running, IMAGE)
+
     def test_wrong_revision_restores_previous_image_once(self):
         self.failed = 'bad-sha'
         with self.assertRaises(RuntimeError):

@@ -10,6 +10,7 @@ ExecStart=/usr/bin/python3 -I /usr/local/libexec/nuri-router-release.py --apply
 StateDirectory=nuri-router-release
 StateDirectoryMode=0700
 Environment=HOME=/var/lib/nuri-router-release GIT_TERMINAL_PROMPT=0 GH_NO_UPDATE_NOTIFIER=1
+Environment=PATH=/usr/local/libexec/nuri-router-tools:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-/etc/nuri-router-release.conf
 UMask=0077
 PrivateTmp=yes
