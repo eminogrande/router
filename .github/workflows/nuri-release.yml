@@ -1,0 +1,122 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Nuri release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name }}
+  ARCHIVE: router-linux-amd64-${{ github.sha }}.tar.gz
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'eminogrande/router' &&
+      github.event.release.draft == false &&
+      github.event.release.prerelease == false &&
+      startsWith(github.event.release.tag_name, '402-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - &verify_release
+        name: Verify latest release, tag commit and paymentrequired tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          [[ "$RELEASE_TAG" =~ ^402-v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]] || exit 1
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '"\(.id):\(.tag_name)"')
+          test "$latest" = "$RELEASE_ID:$RELEASE_TAG"
+
+          # Peel annotated tags, never resolve a same-named branch as the tag.
+          object() {
+            gh api "repos/$GITHUB_REPOSITORY/git/$1" --jq '.object | "\(.type):\(.sha)"'
+          }
+          target=$(object "ref/tags/$RELEASE_TAG")
+          while [[ "$target" == tag:* ]]; do
+            target=$(object "tags/${target#tag:}")
+          done
+          test "$target" = "commit:$GITHUB_SHA"
+          tip=$(object ref/heads/paymentrequired)
+          test "$tip" = "commit:$GITHUB_SHA"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the checkout and scan tracked files
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/scan_secrets.py --head
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Test release and payment routing
+        run: |
+          python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow deploy.nuri.test_release
+          go test -count=1 ./internal/paymentedge ./cmd/router
+
+      - name: Build release archive
+        run: bash deploy/nuri/build-release.sh "$GITHUB_SHA"
+
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nuri-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: needs.build.outputs.artifact-id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
+          path: incoming
+
+      - name: Take only the expected archive
+        run: |
+          [[ -f "incoming/$ARCHIVE" && -s "incoming/$ARCHIVE" && ! -L "incoming/$ARCHIVE" ]] || exit 1
+          mv -- "incoming/$ARCHIVE" "$ARCHIVE"
+
+      - *verify_release
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+          create-storage-record: false
+
+      - *verify_release
+      - name: Attach the archive and its attestation bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          test -s "$BUNDLE"
+          cp -- "$BUNDLE" "$ARCHIVE.jsonl"
+          gh release upload "$RELEASE_TAG" "$ARCHIVE" "$ARCHIVE.jsonl" --repo "$GITHUB_REPOSITORY"

@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.1 — 2026-12-13: Verified GitHub release delivery
+
+- Stable fork releases now trigger a tested, revision-stamped Linux amd64 router build. GitHub attaches the image archive and signed provenance in a separate job.
+- The [one-time host setup](https://github.com/eminogrande/router/blob/402-v0.3.1/deploy/nuri/README.md#one-time-operator-activation) enables automatic updates without a GitHub-held server key. The updater checks the release, existing settings, sponsor eligibility, image and serving revision, and attempts rollback on failure.
+- This changes release delivery only. No routing, billing, provider or model changes. The current production revision remains unverified; publication does not deploy to an unconfigured server or demonstrate a paid or sponsored completion.
+
 ## 402-v0.3.0 — 2026-12-13: Included-only free chat and wallet accounts
 
 - Free Auto selects among four direct CodeFast models. It queues briefly, reports busy capacity and blocks metered fallback without changing paid Auto.

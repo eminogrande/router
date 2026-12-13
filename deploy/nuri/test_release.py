@@ -1,0 +1,156 @@
+"""Offline release-pull tests. No Docker, credentials, server or network."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from deploy.nuri import release
+
+
+SHA = 'a' * 40
+TAG = '402-v0.3.1'
+IMAGE = 'sha256:' + 'b' * 64
+OLD = 'sha256:' + 'c' * 64
+STACK = 'd' * 64
+ARCHIVE = f'router-linux-amd64-{SHA}.tar.gz'
+META = dict(tag_name=TAG, draft=False, prerelease=False,
+            assets=[dict(name=n, state='uploaded') for n in (ARCHIVE, ARCHIVE + '.jsonl')])
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.commands = []
+        self.running = OLD
+        self.version = 'unknown'
+        self.failed = None
+        self.overrides = []
+        self.env = {'ROUTER_FREE_CHAT_KEY': 'synthetic', 'SUBSCRIPTION': 'synthetic'}
+        self.live = self.env.copy()
+        self.meta = META.copy()
+        for name, value in (('STATE', self.root), ('run', self.run_command), ('RETRIES', 1)):
+            p = patch.object(release, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_command(self, *args, **kw):
+        self.commands.append(args)
+        cmd = ' '.join(map(str, args))
+        if self.failed and self.failed in cmd:
+            raise RuntimeError('synthetic failure')
+        if args[0] == 'curl':
+            if args[-1].endswith('/releases/latest'):
+                return json.dumps(self.meta)
+            if '/compare/' in args[-1]:
+                return json.dumps({'status': 'identical'})
+            if args[-1].endswith('/v1/version'):
+                return json.dumps({'commit': self.version})
+            return ''
+        if args[0] == 'git':
+            return f'{SHA}\trefs/tags/{TAG}^{{}}'
+        if args[0] == 'gh':
+            return ''
+        self.assertEqual(args[0], 'docker')
+        if args[1] == 'ps':
+            return 'server-id'
+        if args[1:3] == ('container', 'inspect'):
+            return json.dumps([{'Image': self.running, 'State': {'Running': True},
+                                'Config': {'Env': [f'{k}={v}' for k, v in self.live.items()]},
+                                'NetworkSettings': {'Ports': {'8080/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8080'}]}}}])
+        if args[1:3] == ('image', 'inspect'):
+            labels = {'io.nuri.router.stack': STACK, 'org.opencontainers.image.revision': SHA}
+            return json.dumps([{'Id': IMAGE, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': labels}}])
+        if 'config' in args:
+            return json.dumps({'services': {'server': {'environment': self.env}}})
+        if 'up' in args:
+            self.assertEqual(args[-1], 'server')
+            for flag in ('--no-deps', '--no-build', '--force-recreate', 'never'):
+                self.assertIn(flag, args)
+            self.overrides.append(json.loads(kw['stdin'])['services']['server'])
+            rollback = 'rollback' in kw['stdin']
+            self.running = OLD if rollback else IMAGE
+            self.version = 'unknown' if rollback or self.failed == 'bad-sha' else SHA
+        return ''
+
+    def attempts(self):
+        return [c for c in self.commands if 'up' in c]
+
+    def test_verified_first_install_then_noop(self):
+        release.sync(TAG)
+        self.assertEqual(self.running, IMAGE)
+        self.assertEqual(len(self.attempts()), 1)
+        check = next(c for c in self.commands if c[0] == 'gh')
+        for option in ('--deny-self-hosted-runners', '--bundle', '--cert-identity', '--source-ref', '--source-digest'):
+            self.assertIn(option, check)
+        self.assertIn(SHA, check)
+        self.assertIn('refs/tags/' + TAG, check)
+        self.assertLess(self.commands.index(check), next(i for i,c in enumerate(self.commands) if 'load' in c))
+        self.assertLess(next(i for i,c in enumerate(self.commands) if '/sponsor-preflight' in c), self.commands.index(self.attempts()[0]))
+        release.sync(None)
+        self.assertEqual(len(self.attempts()), 1)
+        self.assertNotIn('synthetic', repr(self.commands))
+        self.assertNotIn('synthetic', (self.root / 'current.json').read_text())
+
+    def test_wrong_revision_restores_previous_image_once(self):
+        self.failed = 'bad-sha'
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertEqual(self.running, OLD)
+        self.assertEqual(len(self.attempts()), 2)
+        self.assertFalse((self.root / 'current.json').exists())
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertEqual(len(self.attempts()), 2)
+
+    def test_operator_migration_preserves_previous_model_on_rollback(self):
+        self.live['ROUTER_FREE_CHAT_MODEL'] = 'example/model'
+        self.env.update(ROUTER_FREE_CHAT_MODEL='auto', ROUTER_FREE_CHAT_CODEFAST_TOKEN='synthetic')
+        self.failed = 'bad-sha'
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertEqual(len(self.overrides), 2)
+        self.assertEqual(self.overrides[1]['environment'], {'ROUTER_FREE_CHAT_MODEL': 'example/model'})
+        self.assertNotIn('synthetic', repr(self.overrides))
+
+    def test_timer_upgrades_without_rebootstrapping(self):
+        previous = dict(tag='402-v0.3.0', sha='f' * 40, stack=STACK, image=OLD)
+        (self.root / 'current.json').write_text(json.dumps(previous))
+        self.version = previous['sha']
+        release.sync(None)
+        self.assertEqual(self.running, IMAGE)
+        self.assertEqual(len(self.attempts()), 1)
+
+    def test_fail_closed_before_replacement(self):
+        for failure in ('gh attestation verify', '/sponsor-preflight'):
+            with self.subTest(failure=failure), self.assertRaises(RuntimeError):
+                self.failed = failure
+                release.sync(TAG)
+            if failure.startswith('gh'):
+                self.assertFalse(any('load' in c for c in self.commands))
+        self.failed = None
+        self.live['SUBSCRIPTION'] = 'different'
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertFalse(self.attempts())
+
+    def test_no_implicit_adoption_downgrade_or_stack_change(self):
+        with self.assertRaises(RuntimeError):
+            release.sync(None)
+        for tag, stack in [('402-v0.3.2', STACK), ('402-v0.3.0', 'e'*64), (TAG, STACK)]:
+            with self.subTest(previous=tag), self.assertRaises(RuntimeError):
+                previous = dict(tag=tag, sha='f'*40, stack=stack, image=OLD)
+                (self.root / 'current.json').write_text(json.dumps(previous))
+                self.version = previous['sha']
+                release.sync(None)
+        self.assertFalse(self.attempts())
+
+    def test_unpublished_or_incomplete_release_not_loaded(self):
+        for fields in ({'draft': True}, {'prerelease': True}, {'tag_name': TAG+'-rc1'}, {'assets': META['assets'][:1]}):
+            self.meta = dict(META, **fields)
+            with self.subTest(fields=fields), self.assertRaises(RuntimeError):
+                release.sync(TAG)
+        self.assertFalse(any('load' in c for c in self.commands))

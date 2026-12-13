@@ -72,6 +72,81 @@ not the separate wallet or browser applications.
 
 The intended spending order is MiniMax M Plan and Kimi Code included capacity first, then OpenRouter overflow. Two roughly $50 fixed plans plus roughly $50 overflow give our example **~$150/month**, compared with roughly **$350–430/month PAYG** for the same comparison workload. These are approximate budgeting figures, not a savings guarantee; included quotas, fair-use rules, overage settings and current provider prices remain authoritative. `OPENAI_GATEWAY_BASE_URL` and `OPENAI_GATEWAY_TOKEN` configure the compatible Kimi/DeepSeek gateway used by the checked-in pool.
 
+## Automatic releases from GitHub
+
+Publishing a stable `402-vX.Y.Z` release via [the release script](../../scripts/nuri-release.sh) starts
+[GitHub Actions](../../.github/workflows/nuri-release.yml). It checks the latest release, tag and fork
+branch tip, runs offline tests, builds **only the Linux amd64 router image** with the full commit and
+bundled UI, and checks the included sponsor diagnostic without a network. A separate hosted job signs
+the archive with GitHub's identity and attaches it and the attestation to the release. Publishing a
+tag alone, a draft or a prerelease is not a deployment. An incomplete upload cannot be installed.
+Do not publish a release using a workflow's default token: GitHub suppresses follow-on workflow events.
+
+The [host updater](release.py) pulls over HTTPS. GitHub does not receive an SSH key, server secrets or
+access to the smart card. No self-hosted runner or inbound webhook is needed. The release workflow
+is trusted software: restrict who can publish, update the fork branch, change the workflow or move
+release tags. Use a current GitHub CLI supporting `gh attestation verify`, `--bundle`, `--source-ref`,
+`--source-digest` and `--deny-self-hosted-runners`. Verify the archive **without deploying**:
+
+```sh
+python3 -I deploy/nuri/release.py
+```
+
+### One-time operator activation
+
+This is an explicit production operation, not part of fixing the source. Use an independently reviewed,
+clean copy of the intended tag on the host, not a modified serving checkout. Review the initial Linux
+amd64 host against the release, including migrations, model pool, scorer, embedder and private overrides.
+Confirm credential rotation privately. Preserve the existing Compose project, all provider and subscription
+settings and the database. **Do not run seed, replace the host checkout, copy an example env over it,
+or reset reservations.** The timer starts only after one successful, explicitly approved rollout.
+
+1. Require systemd, Python 3.10+, Git, curl, a current GitHub CLI, Docker with Compose, a single
+   `nuri-router` server on loopback port 8080 and at least 1 GiB free on both staging and Docker storage.
+   Use the existing host Compose file under `/opt/nuri-router/deploy/nuri`. Ensure the files and parent
+   directories are root-controlled. The actual private, root-owned environment file must be mode 0600.
+   If its path differs from `/opt/nuri-router/.env.production`, put **only**
+   `NURI_ENV_FILE=/absolute/path/to/the-existing-file` in root-owned `/etc/nuri-router-release.conf`
+   and set the same path for the first command below. Never put credential values in this file.
+2. If a sponsor key is present, finish the [existing sponsor migration](#optional-sponsored-chat)
+   before activation. The host Compose file must pass the two independently approved CodeFast settings
+   through. During the first cutover only, the updater accepts a change from a specific sponsor model
+   to `auto`. A failed read-only sponsor check leaves the running server alone. A ready check is not
+   a provider entitlement check. No model probe or payment is part of deployment.
+3. As the authorized host operator, from the reviewed release root, install the pinned updater.
+   Check the local configuration and replace the example tag and env path as necessary. The initial
+   command intentionally replaces **only** the server container and briefly interrupts service.
+
+   ```sh
+   set -eu
+   install -D -m 0755 deploy/nuri/release.py /usr/local/libexec/nuri-router-release.py
+   install -m 0644 deploy/nuri/nuri-router-release.{service,timer} /etc/systemd/system/
+   systemctl daemon-reload
+   NURI_ENV_FILE=/opt/nuri-router/.env.production python3 -I /usr/local/libexec/nuri-router-release.py --apply --first 402-v0.3.1
+   systemctl enable --now nuri-router-release.timer
+   ```
+
+4. Check `systemctl list-timers nuri-router-release.timer` and the private service journal.
+   The [timer](nuri-router-release.timer) runs the [service](nuri-router-release.service) about every
+   five minutes. It follows the latest stable release, not every intermediate version if publications
+   overlap. A new image must match the tag, branch ancestry, repository, workflow, GitHub-hosted signer
+   and commit. No release-provided shell script is run on the host. The updater refuses downgrades,
+   same-tag replacements, unexpected replicas, configuration drift and changes to the stack fingerprint
+   (database files, model pool, Compose or sidecars). Those changes require a separately reviewed stack
+   migration and a new baseline. Keep the host updater itself under operator control.
+
+**Failure and rollback:** The timer never rebuilds dependencies or runs migrations. It keeps the prior
+image as `nuri-router-release:rollback`. After replacement it checks the running image plus readiness
+and the exact revision over loopback and public HTTPS. If verification fails it attempts to restore
+the previous image, including the old sponsor selector during initial migration. This cannot undo
+database changes. An interrupted or failed replacement leaves `pending.json` in
+`/var/lib/nuri-router-release` and blocks further attempts. Stop the timer, inspect the actual
+container and both endpoints, and verify the sponsor is safe before resuming. Never assume a rollback
+succeeded. Archive the pending marker only after reconciling the live image with `current.json` or the
+initial reviewed baseline. For a planned stack migration, stop the timer, archive the old state after
+verification, review the whole new stack, then explicitly initialize again. Monitor disk usage and
+retain the known-good image. A green build is not evidence of serving, inference or payment.
+
 ## Deploy in three commands
 
 1. Bootstrap the schema and create the downstream router key:

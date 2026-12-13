@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Pull an attested router image. No GitHub login, remote shell or checkout update."""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = 'eminogrande/router'
+WEB = f'https://github.com/{REPO}'
+API = f'https://api.github.com/repos/{REPO}'
+STATE = Path('/var/lib/nuri-router-release')
+ROOT = Path('/opt/nuri-router')
+ENV = Path(os.environ.get('NURI_ENV_FILE', ROOT / '.env.production'))
+COMPOSE = ('docker', 'compose', '-p', 'nuri-router', '--env-file', str(ENV),
+           '-f', str(ROOT / 'deploy/nuri/docker-compose.prod.yml'), '-f', '-')
+RETRIES = 20
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def run(*args, stdin=None):
+    # Never relay Compose diagnostics, environment values or signed download URLs.
+    result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=180)
+    require(result.returncode == 0, f'{args[0]} failed')
+    return result.stdout.strip()
+
+
+def get(url):
+    return run('curl', '-qfsSL', '--proto', '=http,https' if url.startswith('http://127.0.0.1:') else '=https',
+               '--max-redirs', '0', '--max-time', '8', '--max-filesize', '1048576', url)
+
+
+def version(tag):
+    require(re.fullmatch(r'402-v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}', tag), 'not a stable router release')
+    return tuple(map(int, tag[5:].split('.')))
+
+
+def latest():
+    meta = json.loads(get(API + '/releases/latest'))
+    require(meta['draft'] is False and meta['prerelease'] is False, 'unpublished release')
+    tag = meta['tag_name']
+    version(tag)
+    assets = {a['name'] for a in meta['assets'] if a['state'] == 'uploaded'}
+    names = [n for n in assets if re.fullmatch(r'router-linux-amd64-[0-9a-f]{40}\.tar\.gz', n)]
+    require(len(names) == 1 and names[0] + '.jsonl' in assets, 'waiting for a complete release')
+    return tag, names[0].removeprefix('router-linux-amd64-').removesuffix('.tar.gz')
+
+
+def verified_archive(directory, tag, sha):
+    ref = f'refs/tags/{tag}'
+    refs = run('git', 'ls-remote', '--exit-code', WEB + '.git', ref, ref + '^{}')
+    targets = {name: value for value, name in (line.split() for line in refs.splitlines())}
+    require(targets.get(ref + '^{}', targets.get(ref)) == sha, 'release tag moved')
+    comparison = json.loads(get(f'{API}/compare/{sha}...paymentrequired?per_page=1'))
+    require(comparison['status'] in ('identical', 'ahead'), 'not on the fork release branch')
+    archive = directory / f'router-linux-amd64-{sha}.tar.gz'
+    bundle = directory / (archive.name + '.jsonl')
+    for asset, limit in ((bundle, 1024**2), (archive, 256 * 1024**2)):
+        run('curl', '-qfsSL', '--proto', '=https', '--max-time', '120', '--max-filesize', str(limit),
+            '--output', str(asset), f'{WEB}/releases/download/{tag}/{asset.name}')
+    run('gh', 'attestation', 'verify', str(archive), '--repo', REPO, '--bundle', str(bundle),
+        '--cert-identity', f'{WEB}/.github/workflows/nuri-release.yml@{ref}',
+        '--source-ref', ref, '--source-digest', sha, '--deny-self-hosted-runners')
+    return archive
+
+
+def server():
+    ids = run('docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=nuri-router',
+              '--filter', 'label=com.docker.compose.service=server',
+              '--filter', 'label=com.docker.compose.oneoff=False').splitlines()
+    require(len(ids) == 1, 'expected one Compose server')
+    info = json.loads(run('docker', 'container', 'inspect', ids[0]))[0]
+    require(info['State']['Running'] and info['NetworkSettings']['Ports'].get('8080/tcp') == [
+        {'HostIp': '127.0.0.1', 'HostPort': '8080'}], 'unexpected server or port')
+    return info
+
+
+def compose(image, *args, restore_model=None):
+    service = {'image': image}
+    if restore_model:
+        service['environment'] = {'ROUTER_FREE_CHAT_MODEL': restore_model}
+    return run(*COMPOSE, *args, stdin=json.dumps({'services': {'server': service}}))
+
+
+def check_settings(current, image, first):
+    env = json.loads(compose(image, 'config', '--format', 'json'))['services']['server']['environment']
+    live = dict(item.split('=', 1) for item in current['Config']['Env'])
+    # Never replace private provider/subscription overrides with repository defaults.
+    for key in ('PATH', 'SSL_CERT_FILE', 'VERSION'):
+        live.pop(key, None)
+    restore_model = None
+    if first and env.get('ROUTER_FREE_CHAT_KEY') and env.get('ROUTER_FREE_CHAT_MODEL') == 'auto':
+        old = live.get('ROUTER_FREE_CHAT_MODEL', '')
+        if re.fullmatch(r'[a-z0-9.-]+/[a-z0-9.-]+', old):
+            restore_model = old
+            live['ROUTER_FREE_CHAT_MODEL'] = 'auto'
+    require(all(env.get(k) == v for k, v in live.items()), 'running settings differ; reconcile privately')
+    require(env.keys() - live.keys() <= {'ROUTER_FREE_CHAT_CODEFAST_BASE_URL', 'ROUTER_FREE_CHAT_CODEFAST_TOKEN',
+            'ROUTER_WALLET_BASE_RPC_URL', 'ROUTER_X402_PUBLIC_ORIGIN'}, 'unexpected new settings')
+    if env.get('ROUTER_FREE_CHAT_KEY'):
+        compose(image, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', '/sponsor-preflight', 'server')
+    return restore_model
+
+
+def healthy(image_id, sha):
+    require(server()['Image'] == image_id, 'unexpected serving image')
+    for origin in ('http://127.0.0.1:8080', 'https://auto.paymentrequired.com'):
+        get(origin + '/readyz')
+        commit = json.loads(get(origin + '/v1/version'))['commit']
+        require(not sha or commit == sha, 'unexpected serving revision')
+
+
+def replace(image, image_id, sha, restore_model=None):
+    compose(image, 'up', '-d', '--no-build', '--no-deps', '--pull', 'never', '--force-recreate', 'server',
+            restore_model=restore_model)
+    for attempt in range(RETRIES):
+        try:
+            healthy(image_id, sha)
+            return
+        except (RuntimeError, ValueError, KeyError):
+            if attempt + 1 == RETRIES:
+                raise
+            time.sleep(2)
+
+
+def sync(first):
+    state = STATE / 'current.json'
+    pending = STATE / 'pending.json'
+    require(not pending.exists(), 'interrupted or failed rollout; inspect before retrying')
+    previous = json.loads(state.read_text()) if state.exists() else None
+    tag, sha = latest()
+    if previous:
+        require(not first, 'already initialized')
+        if (tag, sha) == (previous['tag'], previous['sha']):
+            return
+        require(version(tag) > version(previous['tag']), 'refusing release downgrade or replacement')
+    else:
+        require(tag == first, 'first deployment requires an explicitly reviewed tag')
+    current = server()
+    old_id = current['Image']
+    old_sha = previous['sha'] if previous else None
+    require(not previous or old_id == previous['image'], 'unmanaged image change')
+    healthy(old_id, old_sha)
+    require(shutil.disk_usage(STATE).free >= 1024**3, 'insufficient space for staging')
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        archive = verified_archive(Path(tmp), tag, sha)
+        run('docker', 'image', 'load', '-i', str(archive))
+    image = f'nuri-router-release:{sha}'
+    candidate = json.loads(run('docker', 'image', 'inspect', image))[0]
+    labels = candidate['Config']['Labels']
+    stack = labels['io.nuri.router.stack']
+    require(candidate['Os'] == 'linux' and candidate['Architecture'] == 'amd64'
+            and labels['org.opencontainers.image.revision'] == sha and re.fullmatch('[0-9a-f]{64}', stack),
+            'invalid release image')
+    require(not previous or previous['stack'] == stack, 'stack change requires operator review')
+    restore_model = check_settings(current, image, first)
+    require(latest() == (tag, sha) and server()['Image'] == old_id, 'release or host changed while staging')
+    rollback = 'nuri-router-release:rollback'
+    run('docker', 'image', 'tag', old_id, rollback)
+    pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack)))
+    try:
+        replace(image, candidate['Id'], sha)
+        pending.replace(state)
+    except Exception:
+        print('Rollout failed; restoring prior image.', file=sys.stderr)
+        replace(rollback, old_id, old_sha, restore_model)
+        raise RuntimeError('prior image restored; inspect before retrying') from None
+    print(f'Verified {tag} {sha}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--apply', action='store_true', help='activate on the configured Compose host')
+    parser.add_argument('--first', help='reviewed initial release tag; never used by the timer')
+    args = parser.parse_args()
+    os.umask(0o077)
+    if not args.apply:
+        tag, sha = latest()
+        with tempfile.TemporaryDirectory() as tmp:
+            verified_archive(Path(tmp), tag, sha)
+        print(f'Verified release archive {tag} {sha}; no deployment')
+        return
+    require(os.geteuid() == 0 and ENV.is_file() and not ENV.is_symlink() and ENV.stat().st_uid == 0
+            and not ENV.stat().st_mode & 0o077, 'require root and a private, root-owned environment file')
+    STATE.mkdir(exist_ok=True, mode=0o700)
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sync(args.first)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    except Exception:
+        sys.exit('Release check failed; inspect prerequisites privately.')
