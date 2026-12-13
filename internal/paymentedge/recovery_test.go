@@ -282,6 +282,7 @@ func TestExactPaymentRecovery(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
+	t.Helper()
 	for i, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/route"} {
 		proof, key := paidProof(t, i+1), path
 		if i == 0 {
@@ -341,6 +342,7 @@ func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertGenerationGuards(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	waiting := fx.start(func(c *gin.Context) {
 		_, bounded := c.Request.Context().Deadline()
@@ -366,6 +368,7 @@ func (fx *exactRecoveryFixture) assertGenerationGuards(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertAmbiguousSettlement(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	fx.ambiguous.Store(true)
 	proof := paidProof(t, 15)
@@ -385,6 +388,7 @@ func (fx *exactRecoveryFixture) assertAmbiguousSettlement(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertConcurrentClaim(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	entered, release := make(chan struct{}), make(chan struct{})
 	e := fx.start(func(c *gin.Context) { close(entered); <-release; fx.generate(c) })
@@ -403,6 +407,7 @@ func (fx *exactRecoveryFixture) assertConcurrentClaim(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertSettlementTimeoutRecovery(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	// Lose an otherwise successful facilitator response to a timeout. A later
 	// confirmed receipt unlocks the original result without another charge.
@@ -430,6 +435,7 @@ func (fx *exactRecoveryFixture) assertSettlementTimeoutRecovery(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertInvalidPaymentsRejected(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	for _, change := range []func(*x402PaymentPayload){
 		func(p *x402PaymentPayload) { p.Payload.Authorization.From = testPayTo },

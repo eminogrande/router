@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"weave-os/router/internal/sqlc"
 )
 
 type fakeDB struct {
+	sqlc.DBTX
 	mu       sync.Mutex
 	queries  []string
 	args     [][]any
@@ -69,13 +72,13 @@ func TestStoreWritesEveryFailureToPostgres(t *testing.T) {
 	if args[10] != 502 || args[11] != true || args[12] != int64(1234) {
 		t.Fatalf("status/client-saw/duration were not persisted: %#v", args)
 	}
-	if strings.Contains(args[13].(string), "sk-live-abcdef1234567890") {
-		t.Fatalf("message must be redacted before storage: %q", args[13])
+	if message, ok := args[13].(string); !ok || strings.Contains(message, "sk-live-abcdef1234567890") {
+		t.Fatal("message must be redacted before storage")
 	}
 	if args[2] == "session-secret" || args[3] == "0f9c2f2e-6c1a-4f0e-9f1a-2b3c4d5e6f70" {
 		t.Fatalf("session key and api key id must be hashed: %#v", args[2:4])
 	}
-	if !strings.HasPrefix(args[14].(string), "err-") {
+	if sig, ok := args[14].(string); !ok || !strings.HasPrefix(sig, "err-") {
 		t.Fatalf("signature argument = %v", args[14])
 	}
 	if args[15] != OriginExternal {
@@ -90,7 +93,15 @@ func TestStoreFallsBackToJSONLWhenPostgresFails(t *testing.T) {
 
 	store.Record(context.Background(), Event{RequestID: "req-2", ErrorClass: ClassTimeout, Provider: "openrouter", Message: "deadline exceeded"})
 
-	payload, err := os.ReadFile(filepath.Join(dir, "errors.jsonl"))
+	path := filepath.Join(dir, "errors.jsonl")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("fallback journal must be private, got %v", info.Mode().Perm())
+	}
+	payload, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("jsonl fallback must exist: %v", err)
 	}

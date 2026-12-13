@@ -278,7 +278,7 @@ func writeReport(path, report string) error {
 		_, err := io.WriteString(os.Stdout, report)
 		return err
 	}
-	return os.WriteFile(path, []byte(report), 0o640)
+	return os.WriteFile(path, []byte(report), 0o600)
 }
 
 func syncIssues(ctx context.Context, opts digestOptions, groups []errorjournal.SignatureGroup, newSignatures map[string]bool) (int, int, error) {
@@ -353,7 +353,7 @@ func findIssue(ctx context.Context, client *http.Client, opts digestOptions, sig
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return 0, err
@@ -406,7 +406,7 @@ func sendIssue(ctx context.Context, client *http.Client, opts digestOptions, met
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	response, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
@@ -424,7 +424,7 @@ func urlQueryEscape(value string) string {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.', r == '~':
 			out.WriteRune(r)
 		default:
-			out.WriteString(fmt.Sprintf("%%%02X", r))
+			fmt.Fprintf(&out, "%%%02X", r)
 		}
 	}
 	return out.String()

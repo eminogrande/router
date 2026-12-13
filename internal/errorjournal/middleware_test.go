@@ -33,7 +33,7 @@ func TestMiddlewareRecordsClientVisibleErrors(t *testing.T) {
 	})
 
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 	engine.ServeHTTP(recorder, request)
 
 	if len(writer.events) != 1 {
@@ -61,7 +61,7 @@ func TestMiddlewareSkipsSuccessfulResponses(t *testing.T) {
 	writer := &capturedWriter{}
 	engine := newTestEngine(writer, func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
 
-	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
+	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil))
 
 	if len(writer.events) != 0 {
 		t.Fatalf("successful turns must not be journaled, got %+v", writer.events)
@@ -86,7 +86,7 @@ func TestMiddlewareRecordsTurnFailuresTheClientNeverSawAsError(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
-	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
+	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil))
 
 	if len(writer.events) != 1 {
 		t.Fatalf("turn failures must be journaled, got %d", len(writer.events))
@@ -112,7 +112,7 @@ func TestMiddlewareRecordsUnknownRoutesWithoutBody(t *testing.T) {
 	engine := gin.New()
 	engine.Use(Middleware(writer))
 
-	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/definitely-not-a-route", nil))
+	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/definitely-not-a-route", nil))
 
 	if len(writer.events) != 1 {
 		t.Fatalf("unknown routes must be journaled, got %d events", len(writer.events))
@@ -134,7 +134,7 @@ func TestMiddlewareRecordsAuthRejections(t *testing.T) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"message": "invalid api key"}})
 	})
 
-	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil))
 
 	if len(writer.events) != 1 || writer.events[0].ErrorClass != ClassAuthRejected {
 		t.Fatalf("auth rejections must be journaled: %+v", writer.events)

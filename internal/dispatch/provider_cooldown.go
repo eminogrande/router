@@ -33,9 +33,7 @@ func (c *ProviderCooldowns) Record(provider string, now time.Time) bool {
 	until := now.Add(window)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, found := c.until[provider]; found && current.After(until) {
-		until = current
-	} else {
+	if c.until[provider].Before(until) {
 		c.until[provider] = until
 	}
 	return true
