@@ -52,18 +52,7 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	id := c.Writer.Header().Get("X-Request-ID")
 	resource := cfg.PublicOrigin + r.URL.RequestURI()
 	binding := bindExact(r, resource, proof, body)
-	rec, err := cfg.Journal.lookup(ctx, binding)
-	if err != nil {
-		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
-		return
-	}
-	switch rec.state {
-	case "paid":
-		exactResult(c, rec)
-		return
-	case "settling":
-		c.Header("X-Request-ID", rec.id)
-		exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
+	if _, handled := lookupExact(c, cfg.Journal, binding); handled {
 		return
 	}
 	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body)
@@ -76,10 +65,17 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		return
 	}
 	if !owned {
-		if rec.state == "generating" {
+		rec, handled := lookupExact(c, cfg.Journal, binding)
+		if handled {
+			return
+		}
+		switch rec.state {
+		case "generating":
 			c.Header("X-Request-ID", rec.id)
 			exactError(c, 409, "payment_in_progress", "retry_same_request", nil, true)
-		} else {
+		case "retry":
+			exactError(c, 502, "generation_failed", "retry_same_request", false, true)
+		default:
 			exactError(c, 409, "payment_conflict", "check_original_request", nil, false)
 		}
 		return
@@ -105,6 +101,24 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		c.Header("X-Payment-Recovery", "reconciliation_required")
 	}
 	exactResult(c, exactRecord{id: id, receipt: receipt, result: result})
+}
+
+func lookupExact(c *gin.Context, journal *PostgresJournal, binding exactRequest) (exactRecord, bool) {
+	rec, err := journal.lookup(c.Request.Context(), binding)
+	if err != nil {
+		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
+		return exactRecord{}, true
+	}
+	switch rec.state {
+	case "paid":
+		exactResult(c, rec)
+	case "settling":
+		c.Header("X-Request-ID", rec.id)
+		exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
+	default:
+		return rec, false
+	}
+	return rec, true
 }
 
 func admitExactRequest(c *gin.Context, cfg Config) ([]byte, bool) {

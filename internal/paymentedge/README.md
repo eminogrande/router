@@ -30,7 +30,13 @@ query), proof, exact request body bytes and header values for `Idempotency-Key`,
 journal entry even after settlement. Send each header at most once. Only the
 first value is bound; an absent header contributes an empty string.
 
-A verified payer can reserve a key. A new request ID fences
+A verified payer can reserve a key. If two first submissions race, the losing
+request checks the exact binding again. While the winner is generating, it
+returns a retryable `payment_in_progress` with the winner's request ID. A
+completed payment returns its original receipt and result. A shared nonce or
+idempotency key alone never grants access to a different request's result.
+
+A new request ID fences
 abandoned generation. No database connection stays open during generation or
 facilitator calls. Persisting the result and taking the single right to settle
 are atomic. Never reclaim settlement. Finish recording the outcome independently
