@@ -144,55 +144,71 @@ type facilitatorSettleResponse struct {
 	Network     string `json:"network"`
 }
 
-func (v *PayAIVerifier) verifyX402(ctx context.Context, credential string) (string, error) {
+func (v *PayAIVerifier) parseExact(credential string) (facilitatorRequest, x402Authorization, error) {
 	raw, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(credential))
-	if err != nil {
-		return "", ErrInvalidPayment
-	}
 	var payload x402PaymentPayload
-	if err := decodeOneJSON(bytes.NewReader(raw), &payload); err != nil {
-		return "", ErrInvalidPayment
+	if err != nil || decodeOneJSON(bytes.NewReader(raw), &payload) != nil {
+		return facilitatorRequest{}, x402Authorization{}, ErrInvalidPayment
 	}
 	if payload.X402Version != 2 || payload.Accepted.Scheme != "exact" ||
 		payload.Accepted.Network != BaseNetwork ||
 		!strings.EqualFold(payload.Accepted.Asset, BaseUSDCAsset) ||
 		!strings.EqualFold(payload.Accepted.PayTo, v.payTo) ||
 		payload.Accepted.Extra["name"] != "USD Coin" || payload.Accepted.Extra["version"] != "2" {
-		return "", ErrInvalidPayment
+		return facilitatorRequest{}, x402Authorization{}, ErrInvalidPayment
 	}
-	amount, ok := parseAtomicAmount(payload.Accepted.Amount)
-	if !ok || amount.Cmp(v.minAmount) < 0 {
-		return "", ErrInvalidPayment
+	auth := payload.Payload.Authorization
+	if payload.Payload.Signature == "" || auth.From == "" || auth.Nonce == "" ||
+		auth.ValidAfter == "" || auth.ValidBefore == "" || !strings.EqualFold(auth.To, v.payTo) ||
+		payload.Accepted.Amount != v.minAmount.String() || auth.Value != payload.Accepted.Amount {
+		return facilitatorRequest{}, x402Authorization{}, ErrInvalidPayment
 	}
-	authorization := payload.Payload.Authorization
-	value, valueOK := parseAtomicAmount(authorization.Value)
-	if payload.Payload.Signature == "" || authorization.From == "" ||
-		authorization.ValidAfter == "" || authorization.ValidBefore == "" || authorization.Nonce == "" ||
-		!strings.EqualFold(authorization.To, v.payTo) || !valueOK || value.Cmp(v.minAmount) < 0 {
-		return "", ErrInvalidPayment
-	}
+	return facilitatorRequest{X402Version: 2, PaymentPayload: raw, PaymentRequirements: payload.Accepted}, auth, nil
+}
 
-	requestBody := facilitatorRequest{
-		X402Version: 2, PaymentPayload: append(json.RawMessage(nil), raw...),
-		PaymentRequirements: payload.Accepted,
-	}
-	verifyBody, err := v.callFacilitator(ctx, "/verify", requestBody)
+func (v *PayAIVerifier) verifyExact(ctx context.Context, req facilitatorRequest) (string, error) {
+	body, err := v.callFacilitator(ctx, "/verify", req)
 	if err != nil {
 		return "", err
 	}
 	var verification facilitatorVerifyResponse
-	if err := decodeOneJSON(bytes.NewReader(verifyBody), &verification); err != nil || !verification.IsValid {
+	if decodeOneJSON(bytes.NewReader(body), &verification) != nil || !verification.IsValid {
 		return "", ErrInvalidPayment
 	}
+	return verification.Payer, nil
+}
 
+// Kept for standalone verifier clients. HTTP admission uses the durable journal.
+func (v *PayAIVerifier) verifyX402(ctx context.Context, credential string) (string, error) {
+	req, auth, err := v.parseExact(credential)
+	if err != nil {
+		return "", err
+	}
+	payer, err := v.verifyExact(ctx, req)
+	if err != nil || (payer != "" && !strings.EqualFold(payer, auth.From)) {
+		return "", ErrInvalidPayment
+	}
+	return v.settleExact(ctx, req, auth.From)
+}
+
+func (v *PayAIVerifier) settleExact(ctx context.Context, requestBody facilitatorRequest, payer string) (string, error) {
 	settleBody, err := v.callFacilitator(ctx, "/settle", requestBody)
 	if err != nil {
 		return "", err
 	}
 	var settlement facilitatorSettleResponse
 	if err := decodeOneJSON(bytes.NewReader(settleBody), &settlement); err != nil ||
-		!settlement.Success || settlement.Transaction == "" || settlement.Network != BaseNetwork {
+		!settlement.Success || !strings.HasPrefix(settlement.Transaction, "0x") || settlement.Network != BaseNetwork ||
+		(settlement.Payer != "" && !strings.EqualFold(settlement.Payer, payer)) {
 		return "", ErrInvalidPayment
+	}
+	tx, err := hex.DecodeString(settlement.Transaction[2:])
+	if err != nil || len(tx) != 32 || bytes.Equal(tx, make([]byte, 32)) {
+		return "", ErrInvalidPayment
+	}
+	// The verified authorization already binds the payer, even if a facilitator omits it.
+	if settlement.Payer == "" {
+		settlement.Payer = payer
 	}
 	receipt, err := json.Marshal(settlement)
 	if err != nil {

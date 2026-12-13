@@ -69,7 +69,7 @@ func TestPayAIVerifierX402VerifiesSettlesAndReturnsReceipt(t *testing.T) {
 		case "/verify":
 			_, _ = io.WriteString(w, `{"isValid":true,"payer":"0x1000000000000000000000000000000000000001"}`)
 		case "/settle":
-			_, _ = io.WriteString(w, `{"success":true,"transaction":"0xabc123","network":"eip155:8453","payer":"0x1000000000000000000000000000000000000001"}`)
+			_, _ = io.WriteString(w, `{"success":true,"transaction":"0xabababababababababababababababababababababababababababababababab","network":"eip155:8453","payer":"0x1000000000000000000000000000000000000001"}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -86,7 +86,7 @@ func TestPayAIVerifierX402VerifiesSettlesAndReturnsReceipt(t *testing.T) {
 	assert.Equal(t, []string{"/verify", "/settle"}, paths)
 	decoded, err := base64.StdEncoding.DecodeString(receipt)
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"success":true,"transaction":"0xabc123","network":"eip155:8453","payer":"0x1000000000000000000000000000000000000001"}`, string(decoded))
+	assert.JSONEq(t, `{"success":true,"transaction":"0xabababababababababababababababababababababababababababababababab","network":"eip155:8453","payer":"0x1000000000000000000000000000000000000001"}`, string(decoded))
 }
 
 func TestPayAIVerifierX402RejectsLocallyBeforeNetwork(t *testing.T) {
@@ -142,6 +142,8 @@ func TestPayAIVerifierX402FailsClosedOnFacilitatorResponses(t *testing.T) {
 		{name: "verify HTTP error", verifyBody: `{"isValid":true}`, status: http.StatusBadGateway, wantCalls: 1},
 		{name: "settle rejected", verifyBody: `{"isValid":true}`, settleBody: `{"success":false,"errorReason":"insufficient_funds"}`, status: http.StatusOK, wantCalls: 2},
 		{name: "settle wrong network", verifyBody: `{"isValid":true}`, settleBody: `{"success":true,"transaction":"0xabc","network":"eip155:1"}`, status: http.StatusOK, wantCalls: 2},
+		{name: "settle malformed receipt", verifyBody: `{"isValid":true}`, settleBody: `{"success":true,"network":"eip155:8453","transaction":"0xabc"}`, status: http.StatusOK, wantCalls: 2},
+		{name: "settle zero transaction", verifyBody: `{"isValid":true}`, settleBody: `{"success":true,"network":"eip155:8453","transaction":"0x0000000000000000000000000000000000000000000000000000000000000000"}`, status: http.StatusOK, wantCalls: 2},
 		{name: "settle missing transaction", verifyBody: `{"isValid":true}`, settleBody: `{"success":true,"network":"eip155:8453"}`, status: http.StatusOK, wantCalls: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {

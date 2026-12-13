@@ -9,8 +9,8 @@ const SUBAGENT_USER_ID = `subagent:${process.env.X402_PI_SUBAGENT_ID?.trim() || 
 
 export function registerMetadata(pi: ExtensionAPI): void {
 	pi.on("before_provider_request", (event, ctx: ExtensionContext) => {
-		const body = event.payload as { metadata?: { user_id?: string } } | undefined;
-		if (!body || typeof body !== "object") return undefined;
+		const body = event.payload as { messages?: unknown; metadata?: { user_id?: string } } | undefined;
+		if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return undefined;
 
 		const userId = isSubagent() ? SUBAGENT_USER_ID : `pi:${ctx.sessionManager.getSessionId()}`;
 		if (body.metadata?.user_id === userId) return undefined;

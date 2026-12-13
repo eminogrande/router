@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,6 +32,11 @@ func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) {
 	if l402Enabled && len(l402Secret) == 0 {
 		panic("ROUTER_L402_MACAROON_SECRET is required when ROUTER_L402_ENABLED=true")
 	}
+	origin := strings.TrimSuffix(strings.TrimSpace(config.GetOr("ROUTER_X402_PUBLIC_ORIGIN", "https://auto.paymentrequired.com")), "/")
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || origin != "https://"+parsed.Host {
+		panic("ROUTER_X402_PUBLIC_ORIGIN must be an HTTPS origin")
+	}
 	verifier, verifierErr := paymentedge.NewPayAIVerifier(paymentedge.PayAIConfig{
 		PayTo: payTo, MinAmountAtomic: amount,
 		FacilitatorURL:     config.GetOr("ROUTER_X402_FACILITATOR_URL", paymentedge.DefaultFacilitatorURL),
@@ -40,22 +46,26 @@ func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) {
 		panic(verifierErr)
 	}
 	bootCtx, bootCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer bootCancel()
 	tokenStore, tokenStoreErr := paymentedge.NewPostgresTokenStore(bootCtx, pool)
-	bootCancel()
 	if tokenStoreErr != nil {
 		panic(tokenStoreErr)
 	}
+	journal, err := paymentedge.NewPostgresJournal(bootCtx, pool)
+	if err != nil {
+		panic(err)
+	}
 	paymentedge.RegisterAdminRoutes(engine, tokenStore, internalBearer)
 	engine.Use(paymentedge.Middleware(paymentedge.Config{
-		Enabled: true, X402PayTo: payTo, X402Amount: amount,
+		Enabled: true, X402PayTo: payTo, X402Amount: amount, Journal: journal, PublicOrigin: origin,
 		X402MaxTimeoutSeconds: parseEnvInt("ROUTER_X402_MAX_TIMEOUT_SECONDS", 60),
 		L402Enabled:           l402Enabled, Verifier: verifier, TokenStore: tokenStore, InternalRouterKey: internalRouterKey,
 	}))
 }
 
-func withFreeChat(next http.Handler) http.Handler {
+func withFreeChat(next http.Handler, pool paymentedge.PostgresDB) http.Handler {
 	return paymentedge.WithFreeChat(next,
 		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_KEY", "")),
 		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_MODEL", "")),
-		strings.TrimSpace(config.GetOr("ROUTER_INTERNAL_ROUTER_KEY", "")))
+		strings.TrimSpace(config.GetOr("ROUTER_INTERNAL_ROUTER_KEY", "")), pool)
 }
