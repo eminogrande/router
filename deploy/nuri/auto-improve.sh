@@ -428,7 +428,15 @@ for model in "${PROBE_MODELS[@]}"; do
     curl -s -m "$PROBE_TIMEOUT" -o "$WORK/probe_$index.out" -w '%{http_code} %{time_total}' \
       -X POST "$BASE_URL/v1/chat/completions" -H "Authorization: Bearer $TOKEN" \
       -H 'content-type: application/json' --data-binary "@$WORK/probe_$index.json" > "$WORK/probe_$index.meta"
-    [ "$(cut -d' ' -f1 "$WORK/probe_$index.meta")" = "200" ] && break
+    case "$(cut -d' ' -f1 "$WORK/probe_$index.meta")" in
+      200) break ;;
+      402)
+        STATUS="aborted"
+        PROBE_LINE="payment required (http 402); check funding, model scores unchanged"
+        report
+        exit 0
+        ;;
+    esac
     attempt=$((attempt + 1))
     [ "$attempt" -lt 2 ] && sleep 5
   done
