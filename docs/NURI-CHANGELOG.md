@@ -2,6 +2,11 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased · 2026-12-13 · Assistant and deployment maps
+
+- Link the [assistant request paths](../README.md#what-reaches-a-model) with the [release and rollback map](NURI-ARCHITECTURE.md#release-and-rollback). Distinguish image publication, activation and successful inference.
+- Record the fresh unsigned checks for #54. Readiness returned 200, version was unknown, sponsored chat returned 503 and unpaid chat returned 402. No server change or paid inference.
+
 ## 402-v0.3.2 — 2026-12-13: Protect the release cutover
 
 - Verify the signed image before publication and check the tag again after downloading. Allow more time for slower connections.

@@ -9,6 +9,27 @@ plugin.
 
 **Start here:** [onboarding](docs/ONBOARDING.md) · [status board](docs/STATUS.md) · [changelog](docs/NURI-CHANGELOG.md) · [upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [issue tracker](https://github.com/eminogrande/router/issues)
 
+## What reaches a model?
+
+```mermaid
+flowchart TD
+    Client["Assistant or API client"] --> Free["POST /v1/free/chat/completions"]
+    Client --> Paid["POST /v1/chat/completions"]
+    Free --> Check{"Sponsor configured and available?"}
+    Check -->|Yes| Pool["Included models only"]
+    Check -->|No| Stop["Return an error without charging"]
+    Paid --> Quote["Wallet path requests a payment proof"]
+    Quote --> Verify["Verify x402 proof"]
+    Verify --> Auto["Choose eligible model and generate"]
+    Auto --> Journal["Validate and store result"]
+    Journal --> Settlement["Settle and return result with receipt"]
+    Client -.-> Tools["Separate tool service and payment"]
+```
+
+This shows the two assistant paths. An unpaid challenge proves only that the payment gate answered. A sponsor failure must not silently switch to paid inference. The client handles tools and signing. The router receives payment proofs, never passkeys.
+
+See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
+
 ## What we changed and why
 
 | Problem we hit | What we changed |

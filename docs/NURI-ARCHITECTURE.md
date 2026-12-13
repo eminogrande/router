@@ -8,6 +8,28 @@ edge to the Weave Go proxy. This document describes the implemented `paymentrequ
 For the short project overview and measured results, start with [`README.md`](../README.md). For commands and
 secret handling, use the [production runbook](../deploy/nuri/README.md).
 
+## Release and rollback
+
+```mermaid
+flowchart TD
+    Tag["Latest stable 402 release"] --> CI["Test, build and attest the image"]
+    CI --> Asset["Publish archive and proof"]
+    Asset --> Host["Operator activates the first reviewed tag"]
+    Timer["Timer after successful activation"] --> Verify
+    Host --> Verify["Verify tag, attestation, image and host state"]
+    Verify --> Settings["Capture settings and check sponsor when configured"]
+    Settings --> Recheck["Recheck tag and running image"]
+    Recheck --> Replace["Swap server with the checked settings"]
+    Replace --> Live{"Local and public readiness and revision match?"}
+    Live -->|Yes| Record["Record installed image and revision"]
+    Live -->|No| Undo["Attempt previous image and settings, retain pending marker"]
+    Record --> Accept["Separately verify actual sponsored and paid completions"]
+```
+
+The timer also detects replacement of a previously accepted image when the release tag has not changed. A failed preflight must leave the current server in place. On interrupted activation or rollback, inspect the pending marker and actual server before retrying. See [release.py](../deploy/nuri/release.py) and the [operator guide](../deploy/nuri/README.md#one-time-operator-activation).
+
+**Verification on 2026-12-13.** The [0.3.2 build](https://github.com/eminogrande/router/actions/runs/49107718064) succeeded. Independent public checks saw readiness 200, unknown revision, an empty sponsored 503 and an unsigned paid 402. No paid completion was requested. The serving revision and cause of the 503 remain unresolved in [#54](https://github.com/eminogrande/router/issues/54#issuecomment-7672020863). Repeat the checks after activation. Record the commit and actual completions before marking the release live.
+
 ## Design boundaries
 
 1. **The Nuri automatic pool contains open-weights models only.** API compatibility with OpenAI or Anthropic does not
