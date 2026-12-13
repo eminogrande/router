@@ -7,8 +7,9 @@ import (
 )
 
 type turnFailures struct {
-	mu     sync.Mutex
-	models []string
+	mu            sync.Mutex
+	models        []string
+	creditBlocked []string
 }
 
 type turnFailuresContextKey struct{}
@@ -35,6 +36,28 @@ func RecordTurnFailure(ctx context.Context, model string) {
 	if !slices.Contains(failures.models, model) {
 		failures.models = append(failures.models, model)
 	}
+}
+
+func RecordTurnCreditBlock(ctx context.Context, provider string) {
+	failures := turnFailuresFromContext(ctx)
+	if failures == nil || provider == "" {
+		return
+	}
+	failures.mu.Lock()
+	defer failures.mu.Unlock()
+	if !slices.Contains(failures.creditBlocked, provider) {
+		failures.creditBlocked = append(failures.creditBlocked, provider)
+	}
+}
+
+func TurnCreditBlocked(ctx context.Context, provider string) bool {
+	failures := turnFailuresFromContext(ctx)
+	if failures == nil {
+		return false
+	}
+	failures.mu.Lock()
+	defer failures.mu.Unlock()
+	return slices.Contains(failures.creditBlocked, provider)
 }
 
 func TurnFailedModels(ctx context.Context) []string {

@@ -7,6 +7,7 @@ import (
 
 func rescueTurnOf(res routingpolicy.TurnRoute) dispatch.RescueTurn {
 	return dispatch.RescueTurn{
+		Strategy:                    res.Strategy,
 		Decision:                    res.Decision,
 		Purpose:                     res.Purpose,
 		Origin:                      res.Origin,

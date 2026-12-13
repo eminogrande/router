@@ -1,0 +1,191 @@
+package proxy_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/providers"
+	"weave-os/router/internal/providers/openaicompat"
+	"weave-os/router/internal/proxy"
+	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/continuity"
+	"weave-os/router/internal/router/hmm"
+	"weave-os/router/internal/router/policy"
+)
+
+const (
+	creditPrimary   = "qwen/qwen4-35b-a3b"
+	creditAlternate = "deepseek/deepseek-v4-pro"
+)
+
+type creditRerouter struct {
+	requests  []router.Request
+	metadata  *router.RoutingMetadata
+	repickErr error
+}
+
+func (r *creditRerouter) Route(_ context.Context, req router.Request) (router.Decision, error) {
+	r.requests = append(r.requests, req)
+	if _, ok := req.EnabledProviders[providers.ProviderOpenRouter]; ok {
+		return router.Decision{Model: creditPrimary, Provider: providers.ProviderOpenRouter, Reason: "auto", Metadata: r.metadata}, nil
+	}
+	return router.Decision{Model: creditAlternate, Provider: providers.ProviderFireworks, Reason: "auto"}, r.repickErr
+}
+
+func TestAutoCreditRepickUsesPolicyNotCatalogOrder(t *testing.T) {
+	const other = "deepseek/deepseek-v4.1-flash"
+	for _, mode := range []string{"repick", "roster", "timeout"} {
+		roster := mode == "roster"
+		var refused, answered atomic.Int32
+		svc := (creditSwitchCase{status: 402, route: "chatJSON"}).service(t, &refused, &answered)
+		scorer := &creditRerouter{metadata: &router.RoutingMetadata{
+			CandidateModels:    []string{creditPrimary, other, creditAlternate},
+			CandidateProviders: map[string]string{creditPrimary: providers.ProviderOpenRouter, other: providers.ProviderFireworks, creditAlternate: providers.ProviderFireworks},
+			RosterFailover:     roster,
+		}}
+		if roster {
+			scorer.metadata.RescueModels = []string{other, creditAlternate}
+		} else if mode == "timeout" {
+			scorer.repickErr = context.DeadlineExceeded
+			scorer.metadata.CandidateScores = map[string]float32{other: 0.1, creditAlternate: 0.9}
+		}
+		const strategy router.Strategy = "test-auto"
+		svc.WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer})
+		ctx := router.WithStrategy(authedCtx("11111111-1111-1111-1111-111111111111"), strategy)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+		rec := httptest.NewRecorder()
+		body := []byte(`{"model":"auto","messages":[{"role":"user","content":"Compare these algorithms."}]}`)
+		require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
+		require.EqualValues(t, 1, refused.Load())
+		require.EqualValues(t, 1, answered.Load())
+		if roster {
+			require.Len(t, scorer.requests, 1)
+			require.Equal(t, other, rec.Header().Get(requestcontext.HeaderRouterModel))
+			continue
+		}
+		require.Len(t, scorer.requests, 2)
+		require.Equal(t, creditAlternate, rec.Header().Get(requestcontext.HeaderRouterModel))
+		require.NotContains(t, scorer.requests[1].EnabledProviders, providers.ProviderOpenRouter)
+		require.Equal(t, scorer.requests[0].PromptText, scorer.requests[1].PromptText)
+	}
+}
+
+func TestAutoCreditRepickRespectsLimits(t *testing.T) {
+	for _, limit := range []string{"disabled", "excluded", "subset", "roster", "partial"} {
+		t.Run(limit, func(t *testing.T) {
+			tc := creditSwitchCase{status: 402, route: "chat"}
+			if limit == "partial" {
+				tc.sse = true
+				tc.prefix = `data: {"choices":[{"index":0,"delta":{"content":"visible"}}]}` + "\n\n"
+			}
+			var refused, answered atomic.Int32
+			svc := tc.service(t, &refused, &answered)
+			scorer := &creditRerouter{}
+			const strategy router.Strategy = "test-auto"
+			svc.WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer})
+			ctx := router.WithStrategy(authedCtx("11111111-1111-1111-1111-111111111111"), strategy)
+			switch limit {
+			case "disabled":
+				svc.WithSiblingFailover(false)
+			case "excluded":
+				svc.WithExcludedProvidersOverride([]string{providers.ProviderFireworks})
+			case "subset":
+				ctx = context.WithValue(ctx, requestcontext.RequestAllowedModelsContextKey{}, proxy.RequestAllowedModels{Effective: []string{creditPrimary}})
+			case "roster":
+				scorer.metadata = &router.RoutingMetadata{RosterFailover: true, RescueModels: []string{creditPrimary}}
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+			rec := httptest.NewRecorder()
+			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Tell me a story."}]}`)
+			require.Error(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
+			require.EqualValues(t, 1, refused.Load())
+			require.Zero(t, answered.Load())
+			require.NotContains(t, rec.Body.String(), "afford")
+			require.Len(t, scorer.requests, 1)
+		})
+	}
+}
+
+func TestAutoCreditRepickInSession(t *testing.T) {
+	var primary, alternate atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if primary.Add(1) == 1 {
+			writeOpenAISuccess(w, creditPrimary)
+			return
+		}
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = io.WriteString(w, `{"error":{"message":"insufficient credits","code":402}}`)
+	}))
+	t.Cleanup(first.Close)
+	prompts := make(chan string, 4)
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alternate.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		prompts <- gjson.GetBytes(body, "messages").Raw
+		writeOpenAISuccess(w, creditAlternate)
+	}))
+	t.Cleanup(second.Close)
+	store := newProviderRescuePinStore()
+	scorer := &creditRerouter{}
+	svc := proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(map[string]providers.Client{
+		providers.ProviderOpenRouter: openaicompat.NewClient("synthetic", first.URL),
+		providers.ProviderFireworks:  openaicompat.NewClient("synthetic", second.URL),
+	}), nil, store, false, "", "", newCaptureTelemetry()), hmm.ServingPorts())
+	const strategy router.Strategy = "test-auto"
+	svc.WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer})
+	proxy.WithDeps(svc, proxy.Deps{
+		DeploymentKeyedProviders: map[string]struct{}{providers.ProviderOpenRouter: {}, providers.ProviderFireworks: {}},
+		Dispatch: &dispatch.Config{
+			Throttling: dispatch.Throttling{Providers: dispatch.NewProviderCooldowns(120)},
+			Rescue:     dispatch.RescueConfig{SiblingFailover: true},
+		},
+	})
+	svc.WithRetrySleep(noRetrySleep).EditContinuityConfig(func(c *continuity.Config) { c.PlannerEnabled = false })
+	turn := func(messages, wantProvider string) {
+		t.Helper()
+		ctx := router.WithStrategy(authedCtx("11111111-1111-1111-1111-111111111111"), strategy)
+		ctx = context.WithValue(ctx, proxy.ClientIdentityContextKey{}, requestcontext.ClientIdentity{SessionID: rescuedSessionID})
+		body := []byte(`{"model":"auto","stream":true,"messages":[` + messages + `]}`)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+		rec := httptest.NewRecorder()
+		require.NoError(t, svc.ProxyMessages(ctx, body, rec, req))
+		require.Equal(t, wantProvider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+		require.NotContains(t, rec.Body.String(), "credits")
+		require.Contains(t, rec.Body.String(), "event: message_stop")
+	}
+	const start = `{"role":"user","content":"Name a tree."}`
+	const follow = start + `,{"role":"assistant","content":"Oak."},{"role":"user","content":"What about its leaves?"}`
+	turn(start, providers.ProviderOpenRouter)
+	require.Len(t, scorer.requests, 1)
+	turn(follow, providers.ProviderFireworks)
+	require.Len(t, scorer.requests, 2, "the pin has no ranking; rescore only after the refusal")
+	repick := scorer.requests[1]
+	require.Contains(t, repick.PromptText, "What about its leaves?")
+	require.Equal(t, map[string]struct{}{providers.ProviderFireworks: {}}, repick.EnabledProviders)
+	require.Contains(t, scorer.requests[0].EnabledProviders, providers.ProviderOpenRouter)
+	require.Equal(t, scorer.requests[0].ClientSessionID, repick.ClientSessionID)
+	require.EqualValues(t, 1, alternate.Load())
+	replayed := <-prompts
+	require.Contains(t, replayed, "Oak.")
+	require.Contains(t, replayed, "What about its leaves?")
+	turn(follow+`,{"role":"assistant","content":"Lobed."},{"role":"user","content":"And the bark?"}`, providers.ProviderFireworks)
+	require.EqualValues(t, 2, primary.Load(), "no new call to the cooling provider")
+	require.EqualValues(t, 2, alternate.Load())
+	require.Contains(t, <-prompts, "And the bark?")
+	for _, req := range scorer.requests[1:] {
+		require.NotContains(t, req.EnabledProviders, providers.ProviderOpenRouter)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	require.Len(t, store.usages, 3)
+	require.Equal(t, providers.ProviderFireworks, store.usages[1].ServedProvider)
+}

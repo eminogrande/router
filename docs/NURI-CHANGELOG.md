@@ -8,7 +8,11 @@ This file is the single source of release notes for the `paymentrequired` fork. 
   [opt-in publication](../deploy/nuri/README.md#optional-publication-after-a-merge) for a merged
   version increase after the checks pass. Leave automatic publication off by default.
 
-## Unreleased · 2026-12-13 · Assistant and deployment maps
+## 402-v0.3.6 — 2026-12-13: Auto recovers from provider credit refusals
+
+- If an OpenAI-compatible provider refuses a routed request for lack of credit, try another authorized binding before any answer is visible. Skip the rejected provider for this turn and temporarily withdraw depleted deployment providers from Auto.
+- Keep explicit fallback orders. When Auto needs a new choice, ask the same policy once with the remaining eligible open models, including on a pinned conversation. Preserve the prompt and history. Never restart a visible answer.
+- Hide provider billing details. If no eligible alternative succeeds, return a temporary service error, not a request to top up the customer's wallet. No changes to prices, credentials, payment challenges or sponsored chat settings.
 
 - Link the [assistant request paths](../README.md#what-reaches-a-model) with the [release and rollback map](NURI-ARCHITECTURE.md#release-and-rollback). Distinguish image publication, activation and successful inference.
 - Show the x402 purchase separately from credential admission. Document the timer's monitoring path for an unchanged release.

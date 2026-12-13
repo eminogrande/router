@@ -121,11 +121,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 	if transport.Attempt == nil {
 		return Result{}, errors.New("dispatch: transport has no attempt")
 	}
-	targets := providerDiverseTargets(append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...), transport.Cooling)
-	maxAttempts := plan.Budget().MaxAttempts
-	if maxAttempts > 0 && len(targets) > maxAttempts {
-		targets = targets[:maxAttempts]
-	}
+	targets, maxAttempts := transport.plannedTargets(plan)
 	operationID := transport.OperationID
 	if operationID == "" {
 		operationID = string(plan.Purpose())
@@ -195,6 +191,9 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 		}
 		if err := ctx.Err(); err != nil {
 			return fail(err, FailureReasonCanceled)
+		}
+		if position > 0 && transport.Cooling != nil && transport.Cooling(target.Provider) {
+			continue
 		}
 		client, err := e.clients.Client(target.Provider)
 		if err != nil {
@@ -287,6 +286,15 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 		return fail(lastErr, failureReason(lastErr))
 	}
 	return fail(ErrProviderCooling, FailureReasonProviderCooling)
+}
+
+func (t Transport) plannedTargets(plan inference.ResolvedPlan) ([]indexedTarget, int) {
+	targets := providerDiverseTargets(append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...), t.Cooling)
+	maxAttempts := plan.Budget().MaxAttempts
+	if maxAttempts > 0 && len(targets) > maxAttempts {
+		targets = targets[:maxAttempts]
+	}
+	return targets, maxAttempts
 }
 
 type indexedTarget struct {
