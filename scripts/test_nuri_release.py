@@ -47,6 +47,13 @@ esac
 
 
 class ComposeTests(unittest.TestCase):
+    def test_serving_image_includes_sponsor_preflight(self) -> None:
+        dockerfile = (REPO / "Dockerfile").read_text()
+        builder, runtime = dockerfile.split(" AS build-release-stage", 1)
+        self.assertIn("go build -o /sponsor-preflight ./cmd/sponsor-preflight", builder)
+        self.assertIn("COPY --from=build-stage /sponsor-preflight /sponsor-preflight", runtime)
+        self.assertIn('ENTRYPOINT ["/server"]', runtime)
+
     @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
     def test_sponsor_settings_and_revision(self) -> None:
         compose = REPO / "deploy/nuri/docker-compose.prod.yml"

@@ -220,18 +220,27 @@ RETURNING lifetime_usd_micros, reserved_usd_micros, max_request_usd_micros;
 
 Expect one row. Monitor `reserved_usd_micros` on that row across restarts and replicas. A disabled or mismatched sponsor, missing paid key, insufficient remaining funds or database failure stops dispatch (503). To pause, set `enabled = false` for the same UUID. **Keep the key guard configured** until the sponsor key alone is revoked and cached credentials expire on every server. Never reset reservations during rotation.
 
+Before sending a test request, check sponsor eligibility without making a reservation. On a verified
+release that includes the check, use the running server's existing environment:
+
+```sh
+docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml exec -T server /sponsor-preflight
+```
+
+For an older image, build `go build ./cmd/sponsor-preflight` in a trusted checkout. Run it privately with
+`DATABASE_URL`, `ROUTER_FREE_CHAT_KEY`, `ROUTER_INTERNAL_ROUTER_KEY` and `ROUTER_FREE_CHAT_MODEL` supplied by
+the service's secret manager, not as arguments. Confirm that the rules match the serving revision.
+The command checks a read-only database snapshot, reports booleans only and exits zero only
+when the sponsor matches the reservation rules. Missing schema, configuration or database access fails closed.
+It makes no reservation, provider call or payment. A positive result cannot prove the next request will succeed.
+
+Only with an approved sponsor budget, send a test request. Unlike the check above, it can reserve funds:
+
 ```sh
 curl -i "$BASE_URL/v1/free/chat/completions" -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Say hello"}],"max_tokens":32}'
 ```
 
 An empty 503 before dispatch logs `Free chat reservation denied` with only a fixed reason and its per-process count. For `database_error`, check schema, permissions and the two-second database deadline. For `no_matching_reservation`, check the enabled sponsor, exact model and allowlist, header flag, sole active routing key, separate paid installation and remaining lifetime allowance. Never reset reservations or retry an uncertain charge. The counters restart with the process.
-
-For a read-only check, build `go build ./cmd/sponsor-preflight` in a trusted checkout.
-Run the binary privately with `DATABASE_URL`, `ROUTER_FREE_CHAT_KEY`, `ROUTER_INTERNAL_ROUTER_KEY` and
-`ROUTER_FREE_CHAT_MODEL` supplied by the service's secret manager, not as arguments. Use the serving revision's
-configuration. The command checks a read-only database snapshot, reports booleans only and exits zero only
-when the sponsor matches the reservation rules. Missing schema, configuration or database access fails closed.
-It makes no reservation, provider call or payment. A positive result cannot prove the next request will succeed.
 
 The endpoint allows text and up to 12 client functions, 24 KiB input and 256 output tokens. It ignores client model selection and ordinary credentials. External use of the sponsor key is rejected on every route. There is no streaming. Each process allows 60 requests per minute and 10 per network peer. A reverse proxy shares its peer quota across callers. Add per-client limits at the trusted edge for larger deployments. These limits do not replace a monetary cap.

@@ -51,6 +51,12 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -o /nuri-error-digest
 
+# Run the read-only sponsor check with the serving process's configuration.
+WORKDIR /app
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -o /sponsor-preflight ./cmd/sponsor-preflight
+
 # The smoke suite's one-shot seed command is a small target in this Dockerfile
 # so CI does not start a fresh Go SDK container and run `go run` on every smoke
 # invocation.
@@ -73,6 +79,7 @@ FROM gcr.io/distroless/static-debian12 AS build-release-stage
 WORKDIR /
 COPY --from=build-stage /server /server
 COPY --from=build-stage /nuri-error-digest /nuri-error-digest
+COPY --from=build-stage /sponsor-preflight /sponsor-preflight
 # Mini UI static files served by gin at /ui; path must match the
 # gin.Static("/ui", "./assets/ui") call in internal/server/server.go.
 COPY --from=build-stage /app/assets/ui ./assets/ui
