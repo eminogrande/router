@@ -657,20 +657,26 @@ Compose command, used everywhere below:
    `git describe --tags --exact-match` when a tag was named. The checked-out pool config and `NURI_ARTIFACT_VERSION`
    must match what retraining last promoted; if the commit would revert either, stop and write that instead of
    deploying.
-3. Build and recreate only what serves: `<compose> up -d --build server nuri-scorer nuri-embedder`. Do not recreate
-   `postgres`, `pubsub`, `migrate` or `seed`.
+3. Before building, stop if tracked files differ from the intended release, or if either
+   `python3 scripts/scan_secrets.py --head` or `python3 scripts/scan_secrets.py --worktree` fails.
+   Stamp the build: `ROUTER_SHA="$(git rev-parse HEAD)" <compose> up -d --build --no-deps server nuri-scorer nuri-embedder`.
+   Do not recreate `postgres`, `pubsub`, `migrate` or `seed`.
 4. Verify in this order and stop at the first failure:
    - Health: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/readyz` returns 200, and
      `docker exec nuri-router-nuri-scorer-1 python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=5).read().decode())"`
      reports `status: ok` with the expected `artifact_id`.
+   - Build identity: check `/v1/version` on every replica against the intended commit and record each image ID.
+     An unknown commit is not a match. If sponsored chat is configured, check eligibility with
+     `<compose> exec -T server /sponsor-preflight` on releases that include it. Never reset reservations.
    - 402: `curl -s -o /dev/null -D - -X POST http://127.0.0.1:8080/v1/chat/completions -H 'content-type: application/json' -d '{"model":"auto","messages":[{"role":"user","content":"hi"}]}'`
      without a key returns HTTP 402 with a `PAYMENT-REQUIRED` header.
-   - Token call: the same request plus `-H "Authorization: Bearer $NURI_OPERATOR_TOKEN"` returns 200 and a non-empty
-     completion; also run it once against `https://auto.paymentrequired.com` to prove the public path.
+   - Token call: only with an approved inference budget, repeat the request with the operator token.
+     Expect 200 and a non-empty completion. Verify the public path only within that budget. Otherwise report
+     this check as unverified.
    - Model list: `curl -s http://127.0.0.1:8080/v1/models -H "Authorization: Bearer $NURI_OPERATOR_TOKEN"` returns
      200 and lists every `enabled: true` model of the live pool config and none that is disabled.
-   - Environment survived: compare variable **names** (never values) between `<compose> config` and
-     `docker exec nuri-router-server-1 env`; every name from `.env.prod` is present.
+   - Environment survived: privately check that required service variables are set without dumping the
+     environment. Report only missing variable names. Do not pass unrelated secrets into the service.
 5. On any failure: check out the previous commit, restore the saved compose and pool files, run step 3 again, repeat
    step 4, and write "rolled back" with the failing check. Never leave the host on a half-recreated stack; if the
    rollback also fails, say so in the first line and open an issue labelled `deploy`.

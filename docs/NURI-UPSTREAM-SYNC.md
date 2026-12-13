@@ -19,8 +19,10 @@ Fork releases are cut from `paymentrequired`, use `402-v*` tags, and live in
 releases are tracked separately and are never changed by the fork release process.
 
 Cut one from a clean `paymentrequired` checkout with `scripts/nuri-release.sh`.
-It reads the newest `402-v*` section of the changelog, tags the branch tip,
-pushes only that tag to the fork, and publishes the release.
+It first scans the committed snapshot and tracked checkout. A finding or
+scanner error stops the release before tagging. After a clean scan it reads
+the newest `402-v*` section of the changelog, tags the branch tip, pushes
+only that tag to the fork, and publishes the release. This does not deploy it.
 
 ## Automated path
 
