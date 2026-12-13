@@ -16,7 +16,7 @@ const (
 	ratePageSuccessBody  = "Your feedback is extremely valuable to us"
 	ratePageSuccessFoot  = "You can close this tab."
 	woolyWaveAssetPath   = "/v1/feedback/assets/wooly-wave.png"
-	weaveLogoAssetPath   = "/v1/feedback/assets/weave.svg"
+	ratePageLogoURL      = "/v1/feedback/assets/weave.svg?v=compass-1"
 )
 
 func WoolyWaveHandler() gin.HandlerFunc {
@@ -71,10 +71,11 @@ func ratePageLayout(p ratePageLayoutParams) []byte {
 	return []byte(`<!doctype html><html lang="en"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<meta name="robots" content="noindex">` +
+		`<link rel="icon" type="image/svg+xml" href="` + ratePageLogoURL + `">` +
 		`<title>` + html.EscapeString(p.Title) + `</title>` +
 		`<style>` + ratePageCSS + `</style></head><body>` +
 		`<main class="card">` +
-		`<img class="logo" src="` + weaveLogoAssetPath + `" alt="Weave" width="32" height="32">` +
+		`<img class="logo" src="` + ratePageLogoURL + `" alt="402 Router" width="32" height="32">` +
 		`<h1>` + html.EscapeString(p.Title) + `</h1>` +
 		`<p class="body">` + html.EscapeString(p.Body) + `</p>` +
 		woolyBlock +

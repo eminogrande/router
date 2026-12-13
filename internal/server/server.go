@@ -487,6 +487,9 @@ func registerUIStatic(engine *gin.Engine, root string) {
 	engine.HEAD("/ui", handler)
 	engine.GET("/ui/*filepath", handler)
 	engine.HEAD("/ui/*filepath", handler)
+	for _, icon := range []string{"favicon.ico", "favicon.svg", "apple-touch-icon.png"} {
+		engine.StaticFile("/"+icon, filepath.Join(absRoot, icon))
+	}
 }
 
 func registerStrategyDiscovery(discovery gin.IRoutes, hmmRosterSources map[router.Strategy]policy.RosterSource, features Features) {

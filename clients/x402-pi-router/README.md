@@ -34,7 +34,7 @@ Pi's Anthropic transport appends `/v1/messages` itself.
 
 ## Included capabilities
 
-- **Persistent route status:** `402 Router · <routed-model>`, augmented with
+- **Persistent route status:** `🧭 402 Router · <routed-model>`, augmented with
   `X-Router-Provider` and `X-Router-Decision` when returned. Attribution comes
   from successful `X-Router-Model` response headers and survives session resume.
 - **Sticky sessions:** every main request carries

@@ -275,6 +275,13 @@ func rateEngine(repo feedback.FeedbackRepository, signer *feedback.Signer) *gin.
 	return engine
 }
 
+func assertRatePageBranding(t *testing.T, body string) {
+	t.Helper()
+	const logoURL = "/v1/feedback/assets/weave.svg?v=compass-1"
+	assert.Contains(t, body, `<link rel="icon" type="image/svg+xml" href="`+logoURL+`">`)
+	assert.Contains(t, body, `<img class="logo" src="`+logoURL+`" alt="402 Router"`)
+}
+
 func TestRateHandler_OneClickUpPersists(t *testing.T) {
 	signer := feedback.NewSigner("secret", time.Hour)
 	repo := &fakeFeedbackRepo{}
@@ -292,7 +299,7 @@ func TestRateHandler_OneClickUpPersists(t *testing.T) {
 	assert.Nil(t, up.Comment, "one-click ratings carry no comment")
 	assert.Contains(t, rec.Body.String(), "Thank you for your feedback!")
 	assert.Contains(t, rec.Body.String(), "/v1/feedback/assets/wooly-wave.png")
-	assert.Contains(t, rec.Body.String(), "/v1/feedback/assets/weave.svg")
+	assertRatePageBranding(t, rec.Body.String())
 	assert.Contains(t, rec.Header().Get("Content-Type"), "text/html")
 }
 
@@ -319,6 +326,7 @@ func TestRateHandler_RejectsBadRating(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Empty(t, repo.upserts)
+	assertRatePageBranding(t, rec.Body.String())
 }
 
 func TestRateHandler_InvalidTokenReturns404(t *testing.T) {

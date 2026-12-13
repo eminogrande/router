@@ -1,5 +1,7 @@
 "use client";
 
+import { ExternalIcon, ExternalIconType } from "@/shared/components/atoms/ExternalIcon";
+
 import { useEffect, useRef, useState } from "react";
 
 const BASE_CHAIN_ID = "0x2105";
@@ -221,8 +223,9 @@ export function WalletAccount() {
     <main className="h-full overflow-y-auto bg-background text-foreground">
       <div className="mx-auto flex min-h-full max-w-xl flex-col justify-center gap-6 px-5 py-12">
         <header className="flex items-center justify-between gap-2 text-sm">
-          <p className="font-semibold">
-            <span className="text-black mr-1 rounded bg-[#ffd60a] px-1.5 py-1">402</span> Router
+          <p className="flex items-center gap-2 font-semibold">
+            <ExternalIcon type={ExternalIconType.WeaveRouter} className="size-8" alt="" />
+            402 Router
           </p>
           <span className="text-muted-foreground">USDC · Base</span>
         </header>

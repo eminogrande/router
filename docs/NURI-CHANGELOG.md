@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.5 — 2026-12-13: 🧭 Compass icon for 402 Router
+
+- Use the compass in browser tabs, dashboard navigation, charts, sign-in, wallet accounts, feedback pages, the README and the Pi client’s route status.
+- Include a home-screen icon and a multi-size browser fallback. The new tab icon URL refreshes cached artwork.
+- No changes to routing, payment, authentication or sponsored chat settings.
+
 ## 402-v0.3.4 — 2026-12-13: Allow updates while free chat is paused
 
 - The [initial setup](https://github.com/eminogrande/router/blob/402-v0.3.4/deploy/nuri/README.md#one-time-operator-activation) and subsequent automatic updates no longer require CodeFast approval to deploy the rest of the router.

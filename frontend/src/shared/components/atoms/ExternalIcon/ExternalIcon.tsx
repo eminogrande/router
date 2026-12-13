@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "../../../tools/cn";
-import { ROUTER_MARK_DARK_SRC, ROUTER_MARK_LIGHT_SRC } from "./routerMarkImages";
+import { ROUTER_MARK_SRC } from "./routerMarkImages";
 
 export enum ExternalIconType {
   ClaudeCode = "claude-code",
@@ -54,20 +54,8 @@ export function ExternalIcon({ alt, className, type }: ExternalIconProps) {
       );
     case ExternalIconType.WeaveRouter:
       return (
-        <span className="relative inline-flex shrink-0">
-          {/* oxlint-disable-next-line nextjs/no-img-element -- inline data URI, nothing to optimize. */}
-          <img
-            src={ROUTER_MARK_LIGHT_SRC}
-            alt={label}
-            className={cn(iconClassName, "dark:hidden")}
-          />
-          {/* oxlint-disable-next-line nextjs/no-img-element -- inline data URI, nothing to optimize. */}
-          <img
-            src={ROUTER_MARK_DARK_SRC}
-            alt={label}
-            className={cn(iconClassName, "hidden dark:block")}
-          />
-        </span>
+        // oxlint-disable-next-line nextjs/no-img-element -- inline data URI, nothing to optimize.
+        <img src={ROUTER_MARK_SRC} alt={label} className={iconClassName} />
       );
   }
 }

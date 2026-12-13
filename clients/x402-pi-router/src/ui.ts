@@ -12,7 +12,7 @@ export interface RouteAttribution {
 
 export function formatRouterStatus(route?: RouteAttribution, fallbackModel = AUTO_MODEL_ID): string {
 	const details = [route?.provider, route?.decision].filter((value): value is string => Boolean(value));
-	return `${DISPLAY_NAME} · ${route?.model ?? fallbackModel}${details.length ? ` · ${details.join(" · ")}` : ""}`;
+	return `🧭 ${DISPLAY_NAME} · ${route?.model ?? fallbackModel}${details.length ? ` · ${details.join(" · ")}` : ""}`;
 }
 
 export function updateRouterStatus(ctx: ExtensionContext, route?: RouteAttribution): void {
