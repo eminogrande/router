@@ -9,6 +9,7 @@ import (
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
@@ -222,7 +223,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		},
 		Terminal: func(_ Attempt, err error) bool {
 			var abort Abort
-			return errors.As(err, &abort)
+			return requestcontext.ChatSponsor(ctx) != nil || errors.As(err, &abort)
 		},
 		Bound:   func(Attempt, error) bool { return accounts.Bound() },
 		Cooling: func(provider string) bool { return failures != nil && failures.ProviderCooling(ctx, provider) },

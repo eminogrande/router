@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"weave-os/router/internal/config"
+	"weave-os/router/internal/paymentedge"
 	"weave-os/router/internal/provideraccounts"
 	"weave-os/router/internal/providers"
 	providerhttp "weave-os/router/internal/providers/httputil"
@@ -18,7 +19,10 @@ const (
 	zaiBaseURL         = "https://api.z.ai/api/paas/v4"
 )
 
-func withProviderAccounts(features server.Features) server.Features {
+func withProviderAccounts(features server.Features, journal *paymentedge.PostgresJournal) server.Features {
+	if journal != nil {
+		features.PaidWallets = journal
+	}
 	client := providerhttp.NewClient(providerhttp.NewTransport(5*time.Second, 5*time.Second))
 	features.ProviderAccounts = provideraccounts.New(features.TelemetryQueries, deploymentProviderAccountSettings(), client, time.Now)
 	return features

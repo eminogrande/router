@@ -9,13 +9,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"weave-os/router/internal/basewallet"
 	"weave-os/router/internal/config"
 	"weave-os/router/internal/paymentedge"
 )
 
-func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) {
+func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) *paymentedge.PostgresJournal {
 	if !strings.EqualFold(config.GetOr("ROUTER_PAYMENT_EDGE_ENABLED", "false"), "true") {
-		return
+		return nil
 	}
 	payTo := strings.TrimSpace(config.GetOr("ROUTER_X402_PAY_TO", ""))
 	amount := config.GetOr("ROUTER_X402_AMOUNT", paymentedge.DefaultX402Amount)
@@ -56,16 +57,33 @@ func mustRegisterPaymentEdge(engine *gin.Engine, pool paymentedge.PostgresDB) {
 		panic(err)
 	}
 	paymentedge.RegisterAdminRoutes(engine, tokenStore, internalBearer)
+	paymentedge.RegisterAccountRoutes(engine, journal, origin, walletContractVerifier())
 	engine.Use(paymentedge.Middleware(paymentedge.Config{
 		Enabled: true, X402PayTo: payTo, X402Amount: amount, Journal: journal, PublicOrigin: origin,
 		X402MaxTimeoutSeconds: parseEnvInt("ROUTER_X402_MAX_TIMEOUT_SECONDS", 60),
 		L402Enabled:           l402Enabled, Verifier: verifier, TokenStore: tokenStore, InternalRouterKey: internalRouterKey,
 	}))
+	return journal
+}
+
+func walletContractVerifier() paymentedge.ContractVerifier {
+	endpoint := strings.TrimSpace(config.GetOr("ROUTER_WALLET_BASE_RPC_URL", ""))
+	if endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		panic("ROUTER_WALLET_BASE_RPC_URL must be a trusted HTTPS endpoint")
+	}
+	return basewallet.New(endpoint, &http.Client{Timeout: 5 * time.Second})
 }
 
 func withFreeChat(next http.Handler, pool paymentedge.PostgresDB) http.Handler {
-	return paymentedge.WithFreeChat(next,
-		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_KEY", "")),
-		strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_MODEL", "")),
+	key := strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_KEY", ""))
+	if key != "" && !config.IncludedCodeFastGateway() {
+		return paymentedge.PauseFreeChat(next, key)
+	}
+	return paymentedge.WithFreeChat(next, key,
+		config.FreeChatModel(),
 		strings.TrimSpace(config.GetOr("ROUTER_INTERNAL_ROUTER_KEY", "")), pool)
 }

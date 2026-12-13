@@ -1,14 +1,18 @@
 package paymentedge
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type PostgresJournal struct{ db PostgresDB }
@@ -22,11 +26,19 @@ func NewPostgresJournal(ctx context.Context, db PostgresDB) (*PostgresJournal, e
 		started TIMESTAMPTZ NOT NULL DEFAULT now(),
 		state TEXT NOT NULL CHECK (state IN ('generating','retry','settling','paid')),
 		result BYTEA,
-		receipt TEXT NOT NULL DEFAULT ''
+		receipt TEXT NOT NULL DEFAULT '',
+		payer TEXT,
+		paid_at TIMESTAMPTZ
 	)`)
 	if err != nil {
 		return nil, err
 	}
+	_, err = db.Exec(ctx, `ALTER TABLE router.x402_payments
+		ADD COLUMN IF NOT EXISTS payer TEXT, ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`)
+	if err != nil {
+		return nil, err
+	}
+
 	return &PostgresJournal{db: db}, nil
 }
 
@@ -100,7 +112,89 @@ func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id stri
 }
 
 func (j *PostgresJournal) finish(ctx context.Context, id, receipt string) bool {
-	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET receipt=$2,state='paid'
-		WHERE request_id=$1 AND state='settling'`, id, receipt)
+	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET receipt=$2,state='paid',payer=$3,paid_at=now()
+		WHERE request_id=$1 AND state='settling'`, id, receipt, settlementPayer(receipt))
 	return err == nil && tag.RowsAffected() == 1
+}
+
+type PaidWallet struct {
+	Address  string
+	Payments int64
+	LastPaid time.Time
+}
+
+const (
+	defaultWalletLimit = 50
+	maxWalletLimit     = 200
+)
+
+func walletLimit(limit int) int {
+	if limit <= 0 {
+		return defaultWalletLimit
+	}
+	return min(limit, maxWalletLimit)
+}
+
+func (j *PostgresJournal) PaidWallet(ctx context.Context, address string) (PaidWallet, bool, error) {
+	address, ok := normalizePayer(address)
+	if !ok {
+		return PaidWallet{}, false, nil
+	}
+	wallet := PaidWallet{Address: address}
+	var last sql.NullTime
+	err := j.db.QueryRow(ctx, `SELECT count(*), max(paid_at) FROM router.x402_payments
+		WHERE state='paid' AND payer=$1 AND paid_at IS NOT NULL`, address).Scan(&wallet.Payments, &last)
+	if err != nil || wallet.Payments == 0 || !last.Valid {
+		return PaidWallet{}, false, err
+	}
+	wallet.LastPaid = last.Time
+	return wallet, true, nil
+}
+
+func (j *PostgresJournal) PaidWallets(ctx context.Context, limit int) ([]PaidWallet, error) {
+	rows, err := j.db.Query(ctx, `SELECT payer, count(*), max(paid_at) FROM router.x402_payments
+		WHERE state='paid' AND payer IS NOT NULL AND paid_at IS NOT NULL
+		GROUP BY payer ORDER BY max(paid_at) DESC, payer ASC LIMIT $1`, walletLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var wallets []PaidWallet
+	for rows.Next() {
+		var wallet PaidWallet
+		if err := rows.Scan(&wallet.Address, &wallet.Payments, &wallet.LastPaid); err != nil {
+			return nil, err
+		}
+		wallets = append(wallets, wallet)
+	}
+	return wallets, rows.Err()
+}
+
+func settlementPayer(receipt string) any {
+	raw, err := base64.StdEncoding.DecodeString(receipt)
+	if err != nil {
+		return nil
+	}
+	var settlement struct {
+		Payer string `json:"payer"`
+	}
+	if decodeOneJSON(bytes.NewReader(raw), &settlement) != nil {
+		return nil
+	}
+	payer, ok := normalizePayer(settlement.Payer)
+	if !ok {
+		return nil
+	}
+	return payer
+}
+
+func normalizePayer(value string) (string, bool) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if len(value) != 42 || !strings.HasPrefix(value, "0x") {
+		return "", false
+	}
+	if _, err := hex.DecodeString(value[2:]); err != nil {
+		return "", false
+	}
+	return value, true
 }

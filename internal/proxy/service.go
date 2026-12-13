@@ -381,13 +381,6 @@ func installationSubscriptionModelsWhenInactiveFromContext(ctx context.Context) 
 	return out
 }
 
-func allowedModelsForRequest(ctx context.Context) map[string]struct{} {
-	if planHasDedicatedServingPolicy(ctx) && !subscriptionStateModelsEnabled(ctx) {
-		return nil
-	}
-	return candidates.IntersectAllowed(installationAllowedModelSet(ctx), requestAllowedModelSet(ctx))
-}
-
 func installationAllowedModelSet(ctx context.Context) map[string]struct{} {
 	var allowed map[string]struct{}
 	if !planHasDedicatedServingPolicy(ctx) || subscriptionStateModelsEnabled(ctx) {

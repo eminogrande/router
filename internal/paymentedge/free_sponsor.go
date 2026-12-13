@@ -11,6 +11,7 @@ import (
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router/catalog"
 )
 
 var freeChatDBErrors, freeChatNoMatch atomic.Uint64
@@ -37,6 +38,17 @@ func presentsSponsor(r *http.Request, key string) bool {
 	return false
 }
 
+func freeChatModels(model string) []string {
+	ids := catalog.CodeFastModels()
+	if model == "auto" {
+		return ids
+	}
+	if slices.Contains(ids, model) {
+		return []string{model}
+	}
+	return nil
+}
+
 const freeChatSponsorFromWhere = `
 FROM router.model_router_api_keys AS k
 JOIN router.model_router_installations AS i ON i.id = k.installation_id
@@ -48,7 +60,10 @@ WHERE b.enabled AND b.installation_id = i.id AND b.key_hash = $1 AND b.model = $
   AND paid.key_hash = $2 AND paid.scope = 'routing' AND paid.deleted_at IS NULL AND pi.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM router.model_router_api_keys AS other
                   WHERE other.installation_id = i.id AND other.deleted_at IS NULL AND other.id <> k.id)
-  AND i.allowed_models = ARRAY[$3::text]
+  AND cardinality($4::text[]) > 0
+  AND cardinality(i.allowed_models) = cardinality($4::text[])
+  AND i.allowed_models @> $4::text[] AND i.allowed_models <@ $4::text[]
+  AND ($3 <> 'auto' OR (i.subscription_routing_disabled AND i.policy_header_overrides_enabled))
   AND i.flag_overrides->'allowed_models_header' = 'true'::jsonb
   AND b.max_request_usd_micros > 0 AND b.reserved_usd_micros >= 0
   AND b.reserved_usd_micros <= b.lifetime_usd_micros - b.max_request_usd_micros`
@@ -60,7 +75,7 @@ SET reserved_usd_micros = b.reserved_usd_micros + b.max_request_usd_micros` + fr
 func reserveFreeChat(ctx context.Context, db PostgresDB, sponsorHash, paidHash, model string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	tag, err := db.Exec(ctx, freeChatReservationQuery, sponsorHash, paidHash, model)
+	tag, err := db.Exec(ctx, freeChatReservationQuery, sponsorHash, paidHash, model, freeChatModels(model))
 	if err == nil && tag.RowsAffected() == 1 {
 		return true
 	}

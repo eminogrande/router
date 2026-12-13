@@ -3,8 +3,6 @@ package paymentedge
 import (
 	"context"
 	"errors"
-
-	"weave-os/router/internal/router/catalog"
 )
 
 var errFreeChatSponsorPreflight = errors.New("sponsor preflight database check failed")
@@ -20,7 +18,7 @@ type FreeChatSponsorReport struct {
 }
 
 const freeChatSponsorSchemaQuery = `
-SELECT count(*) = 17
+SELECT count(*) = 19
 FROM information_schema.columns
 WHERE table_schema = 'router'
   AND (table_name, column_name) IN (
@@ -40,6 +38,8 @@ WHERE table_schema = 'router'
     ('model_router_installations', 'id'),
     ('model_router_installations', 'deleted_at'),
     ('model_router_installations', 'allowed_models'),
+    ('model_router_installations', 'subscription_routing_disabled'),
+    ('model_router_installations', 'policy_header_overrides_enabled'),
     ('model_router_installations', 'flag_overrides')
   )`
 
@@ -68,7 +68,10 @@ WITH eligible AS (
     b.model = $3 AND EXISTS (SELECT 1
       FROM router.model_router_installations AS i
       WHERE i.id = b.installation_id AND i.deleted_at IS NULL
-        AND i.allowed_models = ARRAY[$3::text]
+        AND cardinality($4::text[]) > 0
+        AND cardinality(i.allowed_models) = cardinality($4::text[])
+        AND i.allowed_models @> $4::text[] AND i.allowed_models <@ $4::text[]
+        AND ($3 <> 'auto' OR (i.subscription_routing_disabled AND i.policy_header_overrides_enabled))
         AND i.flag_overrides->'allowed_models_header' = 'true'::jsonb
     ) AS allowed_model,
     b.max_request_usd_micros > 0 AND b.reserved_usd_micros >= 0
@@ -96,14 +99,12 @@ func CheckFreeChatSponsor(ctx context.Context, db PostgresDB, sponsorHash, paidH
 		return report, nil
 	}
 	var reservationMatch bool
-	if err := db.QueryRow(ctx, freeChatSponsorReadinessQuery, sponsorHash, paidHash, model).Scan(
+	if err := db.QueryRow(ctx, freeChatSponsorReadinessQuery, sponsorHash, paidHash, model, freeChatModels(model)).Scan(
 		&reservationMatch, &report.Enabled, &report.UniqueEligibleKey,
 		&report.DistinctInstallation, &report.AllowedModel, &report.RemainingCap,
 	); err != nil {
 		return FreeChatSponsorReport{}, errFreeChatSponsorPreflight
 	}
-	entry, known := catalog.ByID(model)
-	report.AllowedModel = report.AllowedModel && known && entry.ID == model && catalog.IsProviderQualifiedID(model)
 	report.Ready = reservationMatch && report.SchemaReady && report.Enabled && report.UniqueEligibleKey &&
 		report.DistinctInstallation && report.AllowedModel && report.RemainingCap
 	return report, nil

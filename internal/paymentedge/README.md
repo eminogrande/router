@@ -2,16 +2,18 @@
 
 ## Sponsored requests
 
-Resolve the exact catalog model ID. Dated aliases can resolve to the same entry.
+Auto uses only the catalog's direct included CodeFast bindings. Exact mode additionally
+requires a canonical ID in that set. Reject aliases, key drift, external credentials and
+paid fallback. Admit one request per process; queue at most four for two seconds before reservation.
 Check every credential source, including the path prefix, before selecting a key.
 Reserve the maximum cost with one autocommitted update across replicas. A failed
 or ambiguous reservation stops dispatch. Never automatically retry or refund it.
 
 For a free chat 503, check the serving revision and whether generation started.
 If admission failed, inspect database availability, the enabled sponsor row,
-its exact model, the two distinct active installations and the remaining budget.
-The remaining amount must cover the maximum cost of one request. A 429 is a
-separate per-process rate limit. Never log keys or reset reservations to diagnose this.
+its model and entire allowlist, both distinct active installations and the remaining budget.
+The remaining amount must cover the maximum cost of one request. A 429 can indicate
+a peer limit, a full queue, a wait timeout or provider backpressure. Never log keys or reset reservations to diagnose this.
 
 ## Paid x402 requests
 
@@ -44,6 +46,20 @@ of a client disconnect. If final recording fails after confirmation, deliver
 the receipt and durable result when possible and flag reconciliation.
 
 The verified x402 authorization binds the payer even when the response omits it.
+
+The paid transition records the verified payer from the settlement receipt,
+lowercased, with the payment time in the same row. Only a settling payment can
+become paid, so a replay cannot record a second payment. Payer aggregates are
+derived from those rows; no separate counters exist. Rows settled before payer
+accounts keep an empty identity and are never backfilled from stored text.
+
+## Account privacy
+
+Only a verified payer can read their own summary. Sign-in is independent of payment proofs:
+a short-lived, single-use challenge binds the wallet, site and Base chain. A separate
+secure, HTTP-only session selects the payer; no query parameter can select another one.
+Contract wallets require positive ERC-1271 verification by a trusted Base node.
+The admin-only list never returns proofs, receipts, balances or prompts.
 
 ## Other payment paths
 

@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,7 +20,7 @@ import (
 	"weave-os/router/internal/observability"
 )
 
-const freeTestModel = "minimax/minimax-m4"
+const freeTestModel = "deepseek/deepseek-v4.1-flash"
 
 type freeDB struct {
 	PostgresDB
@@ -59,7 +61,7 @@ func TestFreeChatReservation(t *testing.T) {
 	send(http.MethodPost, `{}`, 400)
 	send(http.MethodPost, `{"messages":[{"role":"user"}]}`, 400)
 	send(http.MethodPost, valid, 502)
-	if db.calls != 1 || len(db.args) != 3 || db.args[0] != auth.HashAPIKeySHA256(key) || db.args[1] != auth.HashAPIKeySHA256(paid) || db.args[2] != freeTestModel {
+	if db.calls != 1 || len(db.args) != 4 || db.args[0] != auth.HashAPIKeySHA256(key) || db.args[1] != auth.HashAPIKeySHA256(paid) || db.args[2] != freeTestModel {
 		t.Fatal("expected one nonrefundable reservation bound to both fingerprints and the exact model")
 	}
 	db.tag = "UPDATE 0"
@@ -169,6 +171,302 @@ func TestFreeChat(t *testing.T) {
 	}
 	if request(gateway, freePath, input) != 429 || db.calls != 7 {
 		t.Fatal("missing peer limit or invalid reservation count")
+	}
+}
+
+type atomicFreeDB struct {
+	PostgresDB
+	calls atomic.Int64
+}
+
+func (db *atomicFreeDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	db.calls.Add(1)
+	return pgconn.NewCommandTag("UPDATE 1"), nil
+}
+
+// TestFreeChatSerializesSponsoredInference pins the admission invariant for
+// the sponsored path: while one request is generating, a second request must
+// not reserve sponsor budget or dispatch alongside it.
+func TestFreeChatSerializesSponsoredInference(t *testing.T) {
+	const key, paid = "rk_synthetic_sponsor", "rk_synthetic_paid"
+	const valid = `{"messages":[{"role":"user","content":"hi"}]}`
+	db := &atomicFreeDB{}
+	entered := make(chan struct{}, 3)
+	unblock := make(chan struct{})
+	done := make(chan int, 3)
+	var inFlight, peak atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := inFlight.Add(1)
+		for {
+			seen := peak.Load()
+			if n <= seen || peak.CompareAndSwap(seen, n) {
+				break
+			}
+		}
+		entered <- struct{}{}
+		<-unblock
+		inFlight.Add(-1)
+		w.WriteHeader(http.StatusOK)
+	})
+	gateway := WithFreeChat(next, key, freeTestModel, paid, db)
+	serve := func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, freePath, strings.NewReader(valid))
+		out := httptest.NewRecorder()
+		gateway.ServeHTTP(out, req)
+		done <- out.Code
+	}
+	go serve()
+	<-entered
+	go serve()
+	go serve()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for db.calls.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := db.calls.Load(); got != 1 {
+		t.Errorf("%d concurrent requests reserved sponsor budget, want one in flight", got)
+	}
+	close(unblock)
+	for range 3 {
+		<-done
+	}
+	if got := peak.Load(); got != 1 {
+		t.Errorf("dispatched %d sponsored requests at once, want one", got)
+	}
+}
+
+func queuedWaiters(admission *freeChatAdmission) int {
+	admission.mu.Lock()
+	defer admission.mu.Unlock()
+	return len(admission.waiters)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestFreeChatBusyQueueResponse(t *testing.T) {
+	const key, paid = "rk_synthetic_sponsor", "rk_synthetic_paid"
+	const valid = `{"messages":[{"role":"user","content":"hi"}]}`
+	db := &freeDB{tag: "UPDATE 1"}
+	entered := make(chan struct{}, 3)
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatched.Add(1)
+		entered <- struct{}{}
+		<-unblock
+		w.WriteHeader(http.StatusOK)
+	})
+	admission := &freeChatAdmission{pending: 1, wait: time.Second}
+	gateway := withFreeChatAdmission(next, key, freeTestModel, paid, db, admission)
+	serve := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, freePath, strings.NewReader(valid))
+		out := httptest.NewRecorder()
+		gateway.ServeHTTP(out, req)
+		return out
+	}
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- serve(t.Context()) }()
+	<-entered
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() { second <- serve(t.Context()) }()
+	waitFor(t, "queued request", func() bool { return queuedWaiters(admission) == 1 })
+
+	busy := serve(t.Context())
+	if busy.Code != http.StatusTooManyRequests || busy.Header().Get("Retry-After") != "1" ||
+		busy.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("busy response: %d %v", busy.Code, busy.Header())
+	}
+	var body struct {
+		Error struct {
+			Message string  `json:"message"`
+			Type    string  `json:"type"`
+			Param   *string `json:"param"`
+			Code    string  `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(busy.Body.Bytes(), &body) != nil || body.Error.Message != freeChatBusyMessage ||
+		body.Error.Type != "rate_limit_error" || body.Error.Param != nil || body.Error.Code != "rate_limit_exceeded" {
+		t.Fatalf("unexpected busy body: %s", busy.Body.String())
+	}
+	if db.calls != 1 || dispatched.Load() != 1 {
+		t.Fatalf("busy request reserved or dispatched: reservations=%d dispatches=%d", db.calls, dispatched.Load())
+	}
+
+	close(unblock)
+	if got := <-first; got.Code != http.StatusOK {
+		t.Fatalf("first request: %d", got.Code)
+	}
+	if got := <-second; got.Code != http.StatusOK {
+		t.Fatalf("queued request after release: %d", got.Code)
+	}
+	if db.calls != 2 || dispatched.Load() != 2 {
+		t.Fatalf("queued request did not run exactly once: reservations=%d dispatches=%d", db.calls, dispatched.Load())
+	}
+}
+
+func TestFreeChatWaitTimeoutDoesNotReserve(t *testing.T) {
+	const key, paid = "rk_synthetic_sponsor", "rk_synthetic_paid"
+	const valid = `{"messages":[{"role":"user","content":"hi"}]}`
+	db := &freeDB{tag: "UPDATE 1"}
+	entered := make(chan struct{}, 2)
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatched.Add(1)
+		entered <- struct{}{}
+		<-unblock
+		w.WriteHeader(http.StatusOK)
+	})
+	admission := &freeChatAdmission{pending: 2, wait: 50 * time.Millisecond}
+	gateway := withFreeChatAdmission(next, key, freeTestModel, paid, db, admission)
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, freePath, strings.NewReader(valid))
+		out := httptest.NewRecorder()
+		gateway.ServeHTTP(out, req)
+		first <- out
+	}()
+	<-entered
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, freePath, strings.NewReader(valid))
+	out := httptest.NewRecorder()
+	gateway.ServeHTTP(out, req)
+	if out.Code != http.StatusTooManyRequests || out.Header().Get("Retry-After") != "1" {
+		t.Fatalf("wait timeout: %d %v", out.Code, out.Header())
+	}
+	if db.calls != 1 || dispatched.Load() != 1 {
+		t.Fatalf("timed-out waiter reserved or dispatched: reservations=%d dispatches=%d", db.calls, dispatched.Load())
+	}
+	close(unblock)
+	<-first
+}
+
+func TestFreeChatCancelledWaiterDoesNotReserve(t *testing.T) {
+	const key, paid = "rk_synthetic_sponsor", "rk_synthetic_paid"
+	const valid = `{"messages":[{"role":"user","content":"hi"}]}`
+	db := &freeDB{tag: "UPDATE 1"}
+	entered := make(chan struct{}, 2)
+	unblock := make(chan struct{})
+	var dispatched atomic.Int32
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatched.Add(1)
+		entered <- struct{}{}
+		<-unblock
+		w.WriteHeader(http.StatusOK)
+	})
+	admission := &freeChatAdmission{pending: 2, wait: time.Minute}
+	gateway := withFreeChatAdmission(next, key, freeTestModel, paid, db, admission)
+	serve := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, freePath, strings.NewReader(valid))
+		out := httptest.NewRecorder()
+		gateway.ServeHTTP(out, req)
+		return out
+	}
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- serve(t.Context()) }()
+	<-entered
+
+	ctx, cancel := context.WithCancel(t.Context())
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() { second <- serve(ctx) }()
+	waitFor(t, "queued request", func() bool { return queuedWaiters(admission) == 1 })
+	cancel()
+	select {
+	case got := <-second:
+		if got.Code != http.StatusTooManyRequests {
+			t.Fatalf("cancelled waiter: %d", got.Code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled waiter stayed queued")
+	}
+	if db.calls != 1 || dispatched.Load() != 1 {
+		t.Fatalf("cancelled waiter reserved or dispatched: reservations=%d dispatches=%d", db.calls, dispatched.Load())
+	}
+
+	third := make(chan *httptest.ResponseRecorder, 1)
+	go func() { third <- serve(t.Context()) }()
+	waitFor(t, "replacement waiter", func() bool { return queuedWaiters(admission) == 1 })
+	close(unblock)
+	<-first
+	if got := <-third; got.Code != http.StatusOK {
+		t.Fatalf("request after cancellation: %d", got.Code)
+	}
+	if db.calls != 2 || dispatched.Load() != 2 {
+		t.Fatalf("cancellation leaked or double-counted admission: reservations=%d dispatches=%d", db.calls, dispatched.Load())
+	}
+}
+
+func TestFreeChatAdmissionIsFIFO(t *testing.T) {
+	admission := &freeChatAdmission{pending: 3, wait: time.Second}
+	held, ok := admission.acquire(t.Context())
+	if !ok {
+		t.Fatal("idle admission rejected the first caller")
+	}
+	granted := make(chan int, 3)
+	step := make(chan struct{})
+	for i := range 3 {
+		go func() {
+			release, ok := admission.acquire(context.Background())
+			if !ok {
+				granted <- -1
+				return
+			}
+			granted <- i
+			<-step
+			release()
+		}()
+		waitFor(t, "queued waiter", func() bool { return queuedWaiters(admission) == i+1 })
+	}
+	if _, ok := admission.acquire(context.Background()); ok || queuedWaiters(admission) != 3 {
+		t.Fatal("admission grew past its pending bound")
+	}
+	held()
+	for want := range 3 {
+		select {
+		case got := <-granted:
+			if got != want {
+				t.Fatalf("granted waiter %d before waiter %d", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("waiter %d was not granted", want)
+		}
+		step <- struct{}{}
+	}
+}
+
+func TestFreeChatAdmissionCancellationHandover(t *testing.T) {
+	admission := &freeChatAdmission{pending: 1, wait: time.Second}
+	for range 200 {
+		held, ok := admission.acquire(context.Background())
+		if !ok {
+			t.Fatal("idle admission rejected the first caller")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			if release, ok := admission.acquire(ctx); ok {
+				release()
+			}
+			close(done)
+		}()
+		waitFor(t, "queued waiter", func() bool { return queuedWaiters(admission) == 1 })
+		cancel()
+		held()
+		<-done
+		release, ok := admission.acquire(context.Background())
+		if !ok {
+			t.Fatal("in-flight slot leaked after a cancelled waiter")
+		}
+		release()
 	}
 }
 

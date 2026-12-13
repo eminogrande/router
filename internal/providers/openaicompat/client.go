@@ -17,6 +17,7 @@ import (
 	"weave-os/router/internal/providers/httputil"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/timing"
 )
 
@@ -260,9 +261,16 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 		suffix = "/responses"
 	}
 
+	sponsor := requestcontext.ChatSponsor(ctx)
+	if sponsor != nil {
+		binding, ok := catalog.BindingFor(decision.Model, decision.Provider)
+		if !ok || !sponsor.Allows(decision.Model, decision.Provider) || requestcontext.CredentialsFromContext(ctx) != nil || binding.UpstreamID == "" || gjson.GetBytes(body, "model").String() != binding.UpstreamID {
+			return errors.New("free chat requires its direct included model")
+		}
+	}
 	urls := c.versionMemo.URLs(baseURL, suffix)
 	firstErr := c.proxyTo(ctx, cancel, urls[0], baseURL, body, decision, prep, w, r)
-	if len(urls) == 1 || !providers.IsUpstreamModelNotFound(firstErr) {
+	if sponsor != nil || len(urls) == 1 || !providers.IsUpstreamModelNotFound(firstErr) {
 		return firstErr
 	}
 	err := c.proxyTo(ctx, cancel, urls[1], baseURL, body, decision, prep, w, r)

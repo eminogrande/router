@@ -8,6 +8,7 @@ import (
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router/policy"
 )
 
 func preferredProviderForRequest(ctx context.Context) string {
@@ -32,6 +33,16 @@ func requestEligibility(ctx context.Context, s *Service, surface string, headers
 	enabled, err := credentials.ApplyWeaveCreditsPolicy(ctx, enabled)
 	if err != nil {
 		return credentials.Eligibility{}, err
+	}
+	if sponsor := requestcontext.ChatSponsor(ctx); sponsor != nil {
+		gateway := sponsor.Provider()
+		_, keyed := s.credentials.KeyedProviders[gateway]
+		_, available := enabled[gateway]
+		_, cooling := coolingProviders(s, ctx)[gateway]
+		if !keyed || !available || cooling || s.credentials.UsesNonDeploymentCreds(credentials.ExternalKeysFromContext(ctx), headers) {
+			return credentials.Eligibility{}, policy.ErrNoRoutableModels
+		}
+		return credentials.Eligibility{EnabledProviders: map[string]struct{}{gateway: {}}}, nil
 	}
 	if !s.credentials.UsesNonDeploymentCreds(credentials.ExternalKeysFromContext(ctx), headers) {
 		enabled = withoutCoolingProviders(s, ctx, enabled)

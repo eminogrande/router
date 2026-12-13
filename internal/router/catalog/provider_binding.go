@@ -11,6 +11,7 @@ type ProviderBinding struct {
 	ContextWindow                       int
 	SubscriptionOverflowOnly            bool
 	ForceModelOnly                      bool
+	CodeFastIncluded                    bool
 	AcceptsCrossModelThinkingSignatures bool
 	PromptCacheMinTTL                   time.Duration
 }

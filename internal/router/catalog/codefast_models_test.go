@@ -17,7 +17,9 @@ func TestCodeFastUnlimitedBindings(t *testing.T) {
 		"z-ai/glm-5.4":                 "glm-5.4",
 		"qwen/qwen4-max":               "qwen4-max",
 	}
+	require.Len(t, CodeFastModels(), len(want))
 	for id, upstream := range want {
+		require.Contains(t, CodeFastModels(), id)
 		model, ok := ByID(id)
 		require.True(t, ok, id)
 		require.False(t, providers.IsGateway(model.PrimaryProvider()), id)
@@ -29,6 +31,7 @@ func TestCodeFastUnlimitedBindings(t *testing.T) {
 			}
 		}
 		require.True(t, found, id)
+		require.True(t, binding.CodeFastIncluded, id)
 		assert.Equal(t, upstream, binding.UpstreamID, id)
 		assert.InDelta(t, 0.01, binding.Price.InputUSDPer1M, 1e-9, id)
 		assert.InDelta(t, 0.01, binding.Price.OutputUSDPer1M, 1e-9, id)

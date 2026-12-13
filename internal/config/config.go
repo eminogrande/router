@@ -32,6 +32,22 @@ func GetOr(key, defaultValue string) string {
 	return defaultValue
 }
 
+func FreeChatModel() string {
+	model := strings.TrimSpace(GetOr("ROUTER_FREE_CHAT_MODEL", ""))
+	if model == "" && strings.TrimSpace(GetOr("ROUTER_FREE_CHAT_KEY", "")) != "" {
+		return "auto"
+	}
+	return model
+}
+
+func IncludedCodeFastGateway() bool {
+	endpoint := GetOr("ROUTER_FREE_CHAT_CODEFAST_BASE_URL", "")
+	token := GetOr("ROUTER_FREE_CHAT_CODEFAST_TOKEN", "")
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
+		endpoint == GetOr("OPENAI_GATEWAY_BASE_URL", "") && strings.TrimSpace(token) != "" && token == GetOr("OPENAI_GATEWAY_TOKEN", "")
+}
+
 func ParseModelIDMap(raw string) (map[string]string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

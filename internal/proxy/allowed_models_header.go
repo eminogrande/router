@@ -133,6 +133,18 @@ func requestAllowedModelsFromContext(ctx context.Context) (RequestAllowedModels,
 	return v, ok && len(v.Effective) > 0
 }
 
+func allowedModelsForRequest(ctx context.Context) map[string]struct{} {
+	sponsor := requestcontext.ChatSponsor(ctx)
+	if sponsor == nil && planHasDedicatedServingPolicy(ctx) && !subscriptionStateModelsEnabled(ctx) {
+		return nil
+	}
+	allowed := candidates.IntersectAllowed(installationAllowedModelSet(ctx), requestAllowedModelSet(ctx))
+	if sponsor != nil {
+		return candidates.IntersectAllowed(allowed, candidates.ModelSet(sponsor.Models()))
+	}
+	return allowed
+}
+
 func requestAllowedModelSet(ctx context.Context) map[string]struct{} {
 	ram, ok := requestAllowedModelsFromContext(ctx)
 	if !ok {

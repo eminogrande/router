@@ -1010,7 +1010,7 @@ func main() {
 		observability.AccessLog(),
 		errorjournal.Middleware(errorJournal),
 	)
-	mustRegisterPaymentEdge(engine, pool)
+	paymentJournal := mustRegisterPaymentEdge(engine, pool)
 
 	analyticsSvc := analytics.NewService(repo.Analytics, time.Now)
 	defaultStrategy, defaultStrategyErr := defaultStrategyFromEnv()
@@ -1060,7 +1060,7 @@ func main() {
 		PolicyStatus:             policyStatus,
 		FeedbackLinks:            feedbackLinks,
 	}, servingAdmission, routingDistribution), defaultStrategy)), pool), repo), captureMode)
-	serverFeatures = withProviderAccounts(serverFeatures)
+	serverFeatures = withProviderAccounts(serverFeatures, paymentJournal)
 	serverFeatures.EscalationAdmin = &floor.Admin{Dashboard: escalationDashboardStore, Sessions: llmEscalationStore, Configuration: llmEscalationStore, InvalidateSelection: authSvc.InvalidateInstallation, SwitchyardJudge: escalationJudge, QwenJudge: qwenEscalationJudge, SwitchyardActive: escalationJudgeActiveEnabled, Clock: time.Now}
 	if trafficCapture != nil {
 		serverFeatures.TrafficCapture = trafficCapture

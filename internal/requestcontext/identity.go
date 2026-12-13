@@ -21,6 +21,7 @@ type ClientIdentity struct {
 	Eval             bool
 	RolloutID        string
 	OpenCodeSubagent bool
+	sponsor          *ChatSponsorship
 }
 
 const OpenCodeSessionHeader = "X-OpenCode-Session"
@@ -46,6 +47,9 @@ func ClientIdentityFrom(ctx context.Context) ClientIdentity {
 }
 
 func WithClientIdentity(ctx context.Context, id ClientIdentity) context.Context {
+	if sponsor := ChatSponsor(ctx); sponsor != nil {
+		id.sponsor = sponsor
+	}
 	if test, ok := InternalTestIdentityFrom(ctx); ok {
 		id.Email = ""
 		id.AccountID = test.SubjectID

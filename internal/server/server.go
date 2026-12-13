@@ -105,6 +105,7 @@ type Features struct {
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
 	ProviderAccounts              *provideraccounts.Service
+	PaidWallets                   admin.PaidWalletReader
 	FeedbackLinks                 *feedback.Links
 	EscalationAdmin               admin.EscalationAdmin
 	UsageAnalytics                *analytics.UsageService
@@ -281,7 +282,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))
 		mgmt.POST("/keys/:id/rotate", admin.RotateAPIKeyHandler(authSvc))
 		mgmt.DELETE("/keys/:id", admin.DeleteAPIKeyHandler(authSvc))
-		mgmt.GET("/provider-accounts", admin.ProviderAccountsHandler(features.ProviderAccounts))
+		registerAccountViews(mgmt, features)
 		mgmt.GET("/provider-keys", admin.ListExternalKeysHandler(authSvc))
 		mgmt.POST("/provider-keys", admin.UpsertExternalKeyHandler(authSvc, hmmModels, features.Admin))
 		mgmt.PUT("/provider-keys/:id/model-aliases", admin.UpdateExternalKeyAliasesHandler(authSvc, hmmModels))
@@ -496,6 +497,11 @@ func registerStrategyDiscovery(discovery gin.IRoutes, hmmRosterSources map[route
 	if len(hmmRosterSources) > 0 && features.RosterCatalogID != nil {
 		discovery.GET("/v1/router/hmm-roster", middleware.WithTimeout(readinessTimeout), admin.HMMRosterHandler(hmmRosterSources, features.RosterCatalogID))
 	}
+}
+
+func registerAccountViews(mgmt *gin.RouterGroup, features Features) {
+	mgmt.GET("/provider-accounts", admin.ProviderAccountsHandler(features.ProviderAccounts))
+	mgmt.GET("/paid-wallets", admin.PaidWalletsHandler(features.PaidWallets))
 }
 
 func registerInstallationProviderRoutes(mgmt *gin.RouterGroup, authSvc *auth.Service, hmmModels admin.HMMRosterSource, routingCatalog admin.RoutingCatalog) {

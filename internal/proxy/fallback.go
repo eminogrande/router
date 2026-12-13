@@ -53,6 +53,13 @@ func weaveCreditsCanFundFailover(ctx context.Context) bool {
 }
 
 func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision router.Decision) []catalog.ProviderBinding {
+	if sponsor := requestcontext.ChatSponsor(ctx); sponsor != nil {
+		if !sponsor.Allows(decision.Model, decision.Provider) || !modelPermittedByAllowlist(ctx, decision.Model) || !modelInRequestSubset(ctx, decision.Model) {
+			return nil
+		}
+		binding, _ := catalog.BindingFor(decision.Model, decision.Provider)
+		return []catalog.ProviderBinding{binding}
+	}
 	req := dispatch.BindingRequest{
 		Decision:          decision,
 		ImageCount:        requestcontext.RequestImageCountFromContext(ctx),
