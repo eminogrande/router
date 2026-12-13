@@ -225,8 +225,10 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			var abort Abort
 			return requestcontext.ChatSponsor(ctx) != nil || errors.As(err, &abort)
 		},
-		Bound:   func(Attempt, error) bool { return accounts.Bound() },
-		Cooling: func(provider string) bool { return failures != nil && failures.ProviderCooling(ctx, provider) },
+		Bound: func(Attempt, error) bool { return accounts.Bound() },
+		Cooling: func(provider string) bool {
+			return requestcontext.TurnCreditBlocked(ctx, provider) || failures != nil && failures.ProviderCooling(ctx, provider)
+		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			if failures != nil && failures.ProviderCooling(ctx, attempt.Target.Provider) {
 				return 0, false
@@ -240,8 +242,8 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	}
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
-		if failures != nil && providerCooldownFailure(err) && !accounts.Bound() {
-			failures.RecordProviderFailure(attemptCtx, attempt.Target.Provider, err)
+		if err != nil && !accounts.Bound() {
+			recordProviderFailure(attemptCtx, failures, attempt.Target.Provider, err)
 		}
 		return err
 	}
@@ -280,9 +282,18 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	return lastIdx, runErr
 }
 
-func providerCooldownFailure(err error) bool {
+func recordProviderFailure(ctx context.Context, failures providerFailureDiagnostics, provider string, err error) {
 	status := upstreamStatus(err)
-	return status == http.StatusTooManyRequests || status >= http.StatusInternalServerError && status <= 599
+	switch {
+	case providers.IsUpstreamProviderBillingBlocked(err):
+		requestcontext.RecordTurnCreditBlock(ctx, provider)
+	case status == http.StatusTooManyRequests, status >= http.StatusInternalServerError && status <= 599:
+	default:
+		return
+	}
+	if failures != nil {
+		failures.RecordProviderFailure(ctx, provider, err)
+	}
 }
 
 func shouldHideExhausted(result Result, err error) bool {

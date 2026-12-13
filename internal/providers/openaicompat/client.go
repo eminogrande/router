@@ -317,6 +317,9 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 		if drainErr == nil {
 			t.StampUpstreamEOF()
 		}
+		if resp.StatusCode == http.StatusPaymentRequired || creditEvent(bufBody) || creditMessage(string(bufBody)) {
+			return creditRejection(resp)
+		}
 		httputil.LogUpstreamStatus(
 			ctx,
 			"Upstream OpenAI-compatible provider returned error status",
@@ -336,9 +339,6 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 			BodyCapped: totalRead > int64(len(bufBody)),
 		}
 	}
-
-	providers.CopyUpstreamHeaders(w, resp)
-	w.WriteHeader(resp.StatusCode)
 
 	if arm, ok := w.(providers.OutputProgressArmer); ok {
 		outMark, outStop := httputil.StartIdleWatchdogCause(ctx, cancel, c.outputStallTimeout(), httputil.ErrUpstreamOutputStall)
@@ -360,7 +360,11 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 		}
 	}
 
-	streamErr := httputil.StreamBody(ctx, cancel, c.idleTimeout(), resp.Body, resp.StatusCode, w, t)
+	gate := guardCreditErrors(w, resp)
+	streamErr := httputil.StreamBody(ctx, cancel, c.idleTimeout(), resp.Body, resp.StatusCode, gate, t)
+	if streamErr == nil {
+		return gate.finish()
+	}
 	if errors.Is(streamErr, httputil.ErrUpstreamIdleTimeout) || errors.Is(streamErr, httputil.ErrUpstreamOutputStall) || errors.Is(streamErr, httputil.ErrUpstreamSlowThroughput) {
 		logStreamStall(ctx, decision.Model, baseURL, streamErr)
 	}

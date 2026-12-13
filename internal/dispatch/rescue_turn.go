@@ -11,6 +11,7 @@ import (
 )
 
 type RescueTurn struct {
+	Strategy                    router.Strategy
 	Decision                    router.Decision
 	Purpose                     inference.Purpose
 	Origin                      policy.OverrideSource

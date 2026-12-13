@@ -154,5 +154,8 @@ func (d fallbackDiagnostics) RecordProviderFailure(ctx context.Context, provider
 }
 
 func (d fallbackDiagnostics) ProviderCooling(ctx context.Context, provider string) bool {
+	if customerOwnedCredential(ctx) && (len(credentials.ExternalKeysFromContext(ctx)) == 0 || credentials.UsableBYOK(ctx, provider) != nil) {
+		return false
+	}
 	return d.s.throttling.Providers != nil && d.s.throttling.Providers.Cooling(provider, d.s.clock.Now())
 }

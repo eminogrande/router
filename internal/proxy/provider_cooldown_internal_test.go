@@ -14,7 +14,24 @@ import (
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
 )
+
+func TestAutoCreditRescueDoesNotReadmitExcludedSibling(t *testing.T) {
+	ctx := requestcontext.WithTurnFailures(t.Context())
+	primary := router.Decision{Model: "qwen/qwen4-35b-a3b", Provider: providers.ProviderOpenRouter}
+	alternate := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
+	requestcontext.RecordTurnCreditBlock(ctx, primary.Provider)
+	req := router.Request{EnabledProviders: map[string]struct{}{primary.Provider: {}, alternate.Provider: {}}}
+	svc := NewService(nil, dispatch.NewClients(nil), nil, nil, false, "", "", nil)
+	svc.credentials.KeyedProviders = req.EnabledProviders
+	port := rescueRoutingPort{svc}
+	targets := []router.Decision{alternate}
+	require.Equal(t, targets, port.CreditRescue(ctx, "", req, primary, targets))
+	req.Candidates.AutomaticExcludedModels = map[string]struct{}{alternate.Model: {}}
+	require.Empty(t, port.CreditRescue(ctx, "", req, primary, targets))
+	require.Contains(t, req.EnabledProviders, primary.Provider)
+}
 
 func TestProviderCooldownWithdrawsProviderFromCandidates(t *testing.T) {
 	now := time.Date(2026, 12, 11, 22, 17, 0, 0, time.UTC)
@@ -68,6 +85,13 @@ func TestProviderCooldownWithdrawsProviderFromCandidates(t *testing.T) {
 		"a throttled customer key cools nothing on the deployment account")
 	assert.False(t, fallbackDiagnostics{s: svc}.RecordProviderFailure(ctx, providers.ProviderOpenAIGateway, nil),
 		"a successful attempt is not failure evidence")
+
+	blocked := &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}
+	diagnostics := fallbackDiagnostics{s: svc}
+	require.False(t, diagnostics.RecordProviderFailure(byok, providers.ProviderOpenAIGateway, blocked))
+	require.True(t, diagnostics.RecordProviderFailure(ctx, providers.ProviderOpenAIGateway, blocked))
+	require.True(t, diagnostics.ProviderCooling(ctx, providers.ProviderOpenAIGateway))
+	require.False(t, diagnostics.ProviderCooling(byok, providers.ProviderOpenAIGateway), "a deployment refusal cannot withdraw an unrelated customer key")
 
 	serverFailure := &providers.UpstreamErrorResponse{Status: http.StatusBadGateway}
 	require.True(t, fallbackDiagnostics{s: svc}.RecordProviderFailure(ctx, providers.ProviderOpenRouter, serverFailure))

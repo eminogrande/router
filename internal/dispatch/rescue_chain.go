@@ -70,6 +70,7 @@ type RescueChain struct {
 	ExplicitRequestedModel  bool
 	SiblingDecisions        []router.Decision
 	SiblingViable           bool
+	rescueBlocked           bool
 	SubscriptionOnlySibling bool
 	OverflowRescue          []router.Decision
 	OverflowRescueViable    bool
@@ -90,21 +91,27 @@ type RescueChain struct {
 }
 
 func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) context.Context {
+	c.rescueBlocked = rescueBlocked
 	env := c.Env
 	ctx = c.Funding.WithSiblingFunding(ctx, c.Decision)
-	c.SiblingDecisions = c.Funding.PaidRescueDecisions(ctx, c.Routing.SiblingFailoverDecisions(ctx, c.Routing.RescueBasis(c.Decision, c.RouteRes), c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve))
-	c.SiblingViable = len(c.SiblingDecisions) > 0 &&
-		!rescueBlocked &&
-		c.Routing.SiblingRescueAllowed(ctx, c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]))
-	c.SubscriptionOnlySibling = c.SiblingViable && !c.Routing.ShouldFailover(ctx) &&
-		!c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]) && c.Credentials.SubscriptionSiblingAllowed(ctx)
+	siblings := c.Routing.SiblingFailoverDecisions(ctx, c.Routing.RescueBasis(c.Decision, c.RouteRes), c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve)
 	c.OverflowRescue = c.Routing.OverflowRescueDecisions(ctx, c.Decision, c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve)
 	c.OverflowRescueViable = len(c.OverflowRescue) > 0 &&
 		!rescueBlocked &&
 		c.Routing.SiblingRescueAllowed(ctx, true)
+	c.armSiblingTargets(ctx, siblings)
+	return ctx
+}
+
+func (c *RescueChain) armSiblingTargets(ctx context.Context, targets []router.Decision) {
+	c.SiblingDecisions = c.Funding.PaidRescueDecisions(ctx, targets)
+	c.SiblingViable = len(c.SiblingDecisions) > 0 &&
+		!c.rescueBlocked &&
+		c.Routing.SiblingRescueAllowed(ctx, c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]))
+	c.SubscriptionOnlySibling = c.SiblingViable && !c.Routing.ShouldFailover(ctx) &&
+		!c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]) && c.Credentials.SubscriptionSiblingAllowed(ctx)
 	c.RescueArmed = c.SiblingViable || c.OverflowRescueViable
 	c.OverflowRescueOnly = c.OverflowRescueViable && !c.SiblingViable
-	return ctx
 }
 
 func (c *RescueChain) HoldPrimary() {
@@ -164,9 +171,29 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimaryFailureErr = c.ProxyErr
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
+	if providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) {
+		c.prepareCreditRescue(ctx)
+	}
 	if (c.Credentials.ServedOnSubscription(ctx) || c.SubscriptionOnlySibling) && !c.PreludeBuf.Committed() {
 		c.Credentials.RecordSubscriptionUnavailable(ctx, c.Decision.Provider, c.Decision.Model, c.ProxyErr)
 	}
+}
+
+func (c *RescueChain) prepareCreditRescue(ctx context.Context) {
+	turn := c.RouteRes
+	if c.rescueBlocked || c.ExplicitRequestedModel || c.Request == nil || turn.HardPinned || turn.AuthoritativePerTurn ||
+		turn.UsageBypass || turn.CallerModelPassthrough || c.DeferredErrFlushed || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil {
+		return
+	}
+	if !c.Routing.ShouldFailover(ctx) || !c.Routing.SiblingRescueAllowed(ctx, false) || c.Credentials.ServedOnSubscription(ctx) {
+		return
+	}
+	basis := c.Routing.RescueBasis(c.Decision, turn)
+	targets := c.Routing.CreditRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
+	if len(targets) == 1 && !c.Routing.SiblingFitsContext(nil, targets[0].Model, targets[0].Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve) {
+		targets = nil
+	}
+	c.armSiblingTargets(ctx, targets)
 }
 
 func (c *RescueChain) SiblingRescue(ctx context.Context) {

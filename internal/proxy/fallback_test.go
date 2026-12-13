@@ -658,6 +658,7 @@ func TestDispatchWithFallback_BillingBlockedFailsOverToNextBinding(t *testing.T)
 		"makora":   primary,
 		"together": fallback,
 	})
+	s.throttling.Providers = dispatch.NewProviderCooldowns(dispatch.DefaultProviderCooldownSeconds)
 
 	rec := httptest.NewRecorder()
 	buf := dispatch.NewPreludeBuffer(rec)
@@ -682,12 +683,25 @@ func TestDispatchWithFallback_BillingBlockedFailsOverToNextBinding(t *testing.T)
 	require.NoError(t, err, "402 on primary must fail over to the next binding")
 	assert.Equal(t, 1, winnerIdx, "fallback (index 1) wins")
 	assert.Equal(t, 1, primary.calls, "402 must not trigger same-binding retry")
+	assert.True(t, s.throttling.Providers.Cooling(primary.name, s.clock.Now()))
+	assert.False(t, s.throttling.Providers.Cooling(fallback.name, s.clock.Now()))
 	assert.Equal(t, 1, fallback.calls)
 	assert.Equal(t, "rescued", rec.Body.String())
 }
 
 func TestDispatchWithFallback_BillingBlockedSingleBindingFlushesClean503(t *testing.T) {
-	// 402 on the sole binding exhausts the candidate set without re-billing it.
+	checkCreditExhaustion(t, []catalog.ProviderBinding{{Provider: "makora"}})
+}
+
+func TestDispatchWithFallback_BillingBlockedDuplicateProvider(t *testing.T) {
+	checkCreditExhaustion(t, []catalog.ProviderBinding{
+		{Provider: "makora", UpstreamID: "first"},
+		{Provider: "makora", UpstreamID: "second"},
+	})
+}
+
+func checkCreditExhaustion(t *testing.T, bindings []catalog.ProviderBinding) {
+	t.Helper()
 	only := &fakeClient{
 		name:     "makora",
 		outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{Status: 402, Body: []byte(`no credits`)}}},
@@ -699,12 +713,12 @@ func TestDispatchWithFallback_BillingBlockedSingleBindingFlushesClean503(t *test
 	buf := dispatch.NewPreludeBuffer(rec)
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
 
-	_, err := fallbackFor(s).Dispatch(context.Background(), dispatch.FailoverInputs{
+	_, err := fallbackFor(s).Dispatch(requestcontext.WithTurnFailures(t.Context()), dispatch.FailoverInputs{
 		Writer:          rec,
 		Prelude:         buf,
 		InitialDecision: router.Decision{Model: "deepseek/deepseek-v4-pro"},
 		Purpose:         inference.PurposeAnthropicMessages,
-		Bindings:        []catalog.ProviderBinding{{Provider: "makora"}},
+		Bindings:        bindings,
 		Attempt: func(ctx context.Context, d router.Decision, p dispatch.Upstream) error {
 			buf.Seal()
 			return p.Proxy(ctx, d, providers.PreparedRequest{}, buf, r)

@@ -250,6 +250,23 @@ escalation; an ordinary later turn does not trigger semantic model shopping by i
 The scorer advertises `authoritative_per_turn_selection=false`. It returns a selected eligible roster/provider and
 candidate diagnostics, while Go remains authoritative for pin transitions and dispatch.
 
+### When a provider runs out of credit
+
+An upstream credit refusal is not an x402 quote. On routed generation the OpenAI-compatible client
+recognizes a refusal in an HTTP error, a successful JSON envelope or a stream. It withholds the
+billing message. Once output is committed, the router does not replay the prompt.
+
+Before output, dispatch tries the same model's other permitted bindings first. It skips the rejected
+provider for the rest of this turn. A deployment-owned failure also starts the existing provider
+cooldown (120 seconds by default). This is evidence from a refusal, not a balance lookup. The next
+Auto request can avoid that provider before scoring. A customer key cannot withdraw another account.
+
+An explicit rescue order still takes precedence. Without one, a reusable automatic session pin may
+have no alternatives attached. For a deployment-funded Auto request the router can ask the original
+strategy once to choose among the remaining eligible open models. It uses the same conversation and
+the normal authorization and accounting path. It does not create a new session, switch payment
+methods, lower the requested output limit or move sponsored chat to a paid provider.
+
 ### Deadline and failure behavior
 
 | Failure | Behavior |
