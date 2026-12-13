@@ -47,6 +47,8 @@ deadline, the configured MiniMax fallback serves the turn; a malformed config re
 failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
 version when new labelled rows appear, promote only when the 300-prompt holdout gate and the 50 ms p95 route budget
 pass, and roll back when the daily health test fails or a collapse warning persists for two days.
+An HTTP 402 during probing stops the run before updating failure streaks or scores. The candidate
+latency measurement still needs [independent verification](https://github.com/eminogrande/router/issues/38).
 
 **Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
 sticky sessions, dispatches context-isolated subagents, shares language servers and compacts long tool loops.
@@ -84,6 +86,7 @@ For this fork, follow the [production guide](deploy/nuri/README.md) and use the 
 python3 scripts/scan_secrets.py --worktree && \
   ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
 curl --fail http://127.0.0.1:8080/readyz
+curl --fail http://127.0.0.1:8080/v1/version  # compare with the intended release
 
 # Local development without the payment edge. Do not expose this stack.
 ROUTER_PAYMENT_EDGE_ENABLED=false docker compose -f docker-compose.nuri.yml up -d --build
@@ -105,7 +108,7 @@ python3 bench/nuri/eval_model.py --model provider/model \
 
 ## Payments: x402, L402/MPP and access tokens
 
-Three ways into `POST /v1/chat/completions`, `POST /v1/messages` and `POST /v1/route`. The edge tries them in this
+Four credentials can admit `POST /v1/chat/completions`, `POST /v1/messages` and `POST /v1/route`. The edge tries them in this
 order and answers HTTP 402 when none succeeds: a `nuri_sk_*` access token, an existing `rk_*` router key, an x402
 payment, an L402/MPP credential.
 
@@ -152,7 +155,7 @@ The response is HTTP 402 with `Cache-Control: no-store`, `WWW-Authenticate: L402
 | `resource.url` | `/v1/chat/completions` | The path that was requested. |
 | `accepts[0].scheme` | `exact` | Pay exactly the stated amount. |
 | `accepts[0].network` | `eip155:8453` | Base. |
-| `accepts[0].amount` | `1000` | Atomic USDC units, 0.001 USDC. A minimum: paying more is accepted, less is rejected. |
+| `accepts[0].amount` | `1000` | Atomic USDC units, 0.001 USDC. Sign exactly the quoted amount. |
 | `accepts[0].asset` | `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913` | Native USDC on Base. |
 | `accepts[0].payTo` | `0xd353663587c3eFbeF566cbA5527D755D624E0205` | The operator's Base address. |
 | `accepts[0].maxTimeoutSeconds` | `60` | Window for `validAfter` / `validBefore`. |
@@ -161,7 +164,7 @@ The response is HTTP 402 with `Cache-Control: no-store`, `WWW-Authenticate: L402
 ### Paying with a wallet (x402 exact on Base USDC)
 
 1. Send the request without a credential and keep the `accepts[0]` block from the 402.
-2. Sign an EIP-3009 `transferWithAuthorization` for Base USDC: `to` = `payTo`, `value` at least `amount`, `validAfter`
+2. Sign an EIP-3009 `transferWithAuthorization` for Base USDC: `to` = `payTo`, `value` equal to `amount`, `validAfter`
    and `validBefore` inside the timeout, a fresh `nonce`. The payer needs no gas; the facilitator submits the transfer.
 3. Retry with the base64 payload in `PAYMENT-SIGNATURE`, echoing `accepted` back unchanged:
 
@@ -205,7 +208,8 @@ nonstreaming answer, stores it encrypted, and only then submits settlement. A co
 A 402 means payment is required or was declined. A timeout or gateway error is **not** proof that no charge
 occurred. Keep the original signed request private. To recover a confirmed result, replay the
 [exact request and headers](internal/paymentedge/README.md#paid-x402-requests), not a fresh payment.
-If the router reports `settlement_unknown`, stop and reconcile. Paid streaming is not supported.
+For `payment_in_progress`, wait before retrying the identical request. For `settlement_unknown`, stop
+and reconcile. Paid streaming is not supported.
 
 ### Paying with Lightning (L402/MPP)
 
@@ -259,6 +263,8 @@ fake facilitator.
 
 Not verified:
 
+- A successful sponsored chat on the current build is [not verified](https://github.com/eminogrande/router/issues/54).
+  Use the [read-only sponsor check](deploy/nuri/README.md) before any funded test.
 - Funded live calls on `/v1/messages` and `/v1/route` are not covered by the chat test.
 - The [earlier gateway incident](https://github.com/eminogrande/router/issues/37) still needs private reconciliation.
 - **No L402 payment has been proven**, and no invoice or macaroon issuer is deployed here.
@@ -266,7 +272,7 @@ Not verified:
 ### Pricing and where the money goes
 
 - **Flat per call, not per token.** The challenge asks for `1000` atomic USDC units — 0.001 USDC — per request,
-  whatever model and size the router picks. Paying more is accepted; paying less is rejected.
+  whatever model and size the router picks. Both overpayment and underpayment are rejected.
 - **The payer pays the operator.** Settled USDC lands at `payTo` on Base, the operator's address in production. PayAI
   is the facilitator; we have not measured its fee.
 - **Payment is not provider funding.** The selected upstream model still runs on the operator's own subscriptions or
