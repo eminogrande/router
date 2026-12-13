@@ -15,4 +15,4 @@ UMask=0077
 PrivateTmp=yes
 ProtectHome=yes
 NoNewPrivileges=yes
-TimeoutStartSec=20min
+TimeoutStartSec=40min

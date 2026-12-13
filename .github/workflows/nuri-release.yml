@@ -119,4 +119,7 @@ jobs:
         run: |
           test -s "$BUNDLE"
           cp -- "$BUNDLE" "$ARCHIVE.jsonl"
+          gh attestation verify "$ARCHIVE" --repo "$GITHUB_REPOSITORY" --bundle "$ARCHIVE.jsonl" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/nuri-release.yml@$GITHUB_REF" \
+            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           gh release upload "$RELEASE_TAG" "$ARCHIVE" "$ARCHIVE.jsonl" --repo "$GITHUB_REPOSITORY"

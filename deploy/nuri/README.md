@@ -78,7 +78,9 @@ Publishing a stable `402-vX.Y.Z` release via [the release script](../../scripts/
 [GitHub Actions](../../.github/workflows/nuri-release.yml). It checks the latest release, tag and fork
 branch tip, runs offline tests, builds **only the Linux amd64 router image** with the full commit and
 bundled UI, and checks the included sponsor diagnostic without a network. A separate hosted job signs
-the archive with GitHub's identity and attaches it and the attestation to the release. Publishing a
+the archive with GitHub's identity, verifies the signature and attaches it and the attestation
+to the release. The fork must allow attaching assets after publication (immutable releases are
+not supported by this workflow). Publishing a
 tag alone, a draft or a prerelease is not a deployment. An incomplete upload cannot be installed.
 Do not publish a release using a workflow's default token: GitHub suppresses follow-on workflow events.
 
@@ -120,9 +122,9 @@ or reset reservations.** The timer starts only after one successful, explicitly 
    ```sh
    set -eu
    install -D -m 0755 deploy/nuri/release.py /usr/local/libexec/nuri-router-release.py
-   install -m 0644 deploy/nuri/nuri-router-release.{service,timer} /etc/systemd/system/
+   install -m 0644 deploy/nuri/nuri-router-release.service deploy/nuri/nuri-router-release.timer /etc/systemd/system/
    systemctl daemon-reload
-   NURI_ENV_FILE=/opt/nuri-router/.env.production python3 -I /usr/local/libexec/nuri-router-release.py --apply --first 402-v0.3.1
+   NURI_ENV_FILE=/opt/nuri-router/.env.production python3 -I /usr/local/libexec/nuri-router-release.py --apply --first 402-v0.3.2
    systemctl enable --now nuri-router-release.timer
    ```
 
@@ -133,7 +135,10 @@ or reset reservations.** The timer starts only after one successful, explicitly 
    and commit. No release-provided shell script is run on the host. The updater refuses downgrades,
    same-tag replacements, unexpected replicas, configuration drift and changes to the stack fingerprint
    (database files, model pool, Compose or sidecars). Those changes require a separately reviewed stack
-   migration and a new baseline. Keep the host updater itself under operator control.
+   migration and a new baseline. The host rechecks the tag before switching and monitors the
+   serving image and revision even when the release is unchanged. It uses the same in-memory
+   Compose settings for the sponsor check and activation. Pause the timer before any manual
+   change to the stack or credentials. Keep the host updater itself under operator control.
 
 **Failure and rollback:** The timer never rebuilds dependencies or runs migrations. It keeps the prior
 image as `nuri-router-release:rollback`. After replacement it checks the running image plus readiness

@@ -18,8 +18,7 @@ API = f'https://api.github.com/repos/{REPO}'
 STATE = Path('/var/lib/nuri-router-release')
 ROOT = Path('/opt/nuri-router')
 ENV = Path(os.environ.get('NURI_ENV_FILE', ROOT / '.env.production'))
-COMPOSE = ('docker', 'compose', '-p', 'nuri-router', '--env-file', str(ENV),
-           '-f', str(ROOT / 'deploy/nuri/docker-compose.prod.yml'), '-f', '-')
+COMPOSE = ('docker', 'compose', '-p', 'nuri-router')
 RETRIES = 20
 
 
@@ -28,9 +27,9 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def run(*args, stdin=None):
+def run(*args, stdin=None, timeout=180):
     # Never relay Compose diagnostics, environment values or signed download URLs.
-    result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=180)
+    result = subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=timeout)
     require(result.returncode == 0, f'{args[0]} failed')
     return result.stdout.strip()
 
@@ -56,18 +55,23 @@ def latest():
     return tag, names[0].removeprefix('router-linux-amd64-').removesuffix('.tar.gz')
 
 
-def verified_archive(directory, tag, sha):
+def check_tag(tag, sha):
     ref = f'refs/tags/{tag}'
     refs = run('git', 'ls-remote', '--exit-code', WEB + '.git', ref, ref + '^{}')
     targets = {name: value for value, name in (line.split() for line in refs.splitlines())}
     require(targets.get(ref + '^{}', targets.get(ref)) == sha, 'release tag moved')
+    return ref
+
+
+def verified_archive(directory, tag, sha):
+    ref = check_tag(tag, sha)
     comparison = json.loads(get(f'{API}/compare/{sha}...paymentrequired?per_page=1'))
     require(comparison['status'] in ('identical', 'ahead'), 'not on the fork release branch')
     archive = directory / f'router-linux-amd64-{sha}.tar.gz'
     bundle = directory / (archive.name + '.jsonl')
     for asset, limit in ((bundle, 1024**2), (archive, 256 * 1024**2)):
-        run('curl', '-qfsSL', '--proto', '=https', '--max-time', '120', '--max-filesize', str(limit),
-            '--output', str(asset), f'{WEB}/releases/download/{tag}/{asset.name}')
+        run('curl', '-qfsSL', '--proto', '=https', '--max-time', '600', '--max-filesize', str(limit),
+            '--output', str(asset), f'{WEB}/releases/download/{tag}/{asset.name}', timeout=610)
     run('gh', 'attestation', 'verify', str(archive), '--repo', REPO, '--bundle', str(bundle),
         '--cert-identity', f'{WEB}/.github/workflows/nuri-release.yml@{ref}',
         '--source-ref', ref, '--source-digest', sha, '--deny-self-hosted-runners')
@@ -85,31 +89,36 @@ def server():
     return info
 
 
-def compose(image, *args, restore_model=None):
-    service = {'image': image}
-    if restore_model:
-        service['environment'] = {'ROUTER_FREE_CHAT_MODEL': restore_model}
-    return run(*COMPOSE, *args, stdin=json.dumps({'services': {'server': service}}))
+def compose(snapshot, *args):
+    # Only use the checked snapshot, never reread credentials after preflight.
+    return run(*COMPOSE, '--env-file', os.devnull, '-f', '-', *args, stdin=snapshot)
 
 
 def check_settings(current, image, first):
-    env = json.loads(compose(image, 'config', '--format', 'json'))['services']['server']['environment']
+    config = json.loads(run(*COMPOSE, '--env-file', str(ENV), '-f', str(ROOT / 'deploy/nuri/docker-compose.prod.yml'),
+                            'config', '--format', 'json'))
+    service = config['services']['server']
+    service.pop('build', None)
+    service['image'] = image
+    # Compose escapes literal dollars for another pass through its parser.
+    env = {k: v.replace('$$', '$') for k, v in service['environment'].items()}
     live = dict(item.split('=', 1) for item in current['Config']['Env'])
     # Never replace private provider/subscription overrides with repository defaults.
     for key in ('PATH', 'SSL_CERT_FILE', 'VERSION'):
         live.pop(key, None)
-    restore_model = None
+    changed = {k for k, v in live.items() if env.get(k) != v}
     if first and env.get('ROUTER_FREE_CHAT_KEY') and env.get('ROUTER_FREE_CHAT_MODEL') == 'auto':
-        old = live.get('ROUTER_FREE_CHAT_MODEL', '')
-        if re.fullmatch(r'[a-z0-9.-]+/[a-z0-9.-]+', old):
-            restore_model = old
-            live['ROUTER_FREE_CHAT_MODEL'] = 'auto'
-    require(all(env.get(k) == v for k, v in live.items()), 'running settings differ; reconcile privately')
+        if re.fullmatch(r'[a-z0-9.-]+/[a-z0-9.-]+', live.get('ROUTER_FREE_CHAT_MODEL', '')):
+            changed.discard('ROUTER_FREE_CHAT_MODEL')
+    require(not changed, 'running settings differ; reconcile privately')
     require(env.keys() - live.keys() <= {'ROUTER_FREE_CHAT_CODEFAST_BASE_URL', 'ROUTER_FREE_CHAT_CODEFAST_TOKEN',
             'ROUTER_WALLET_BASE_RPC_URL', 'ROUTER_X402_PUBLIC_ORIGIN'}, 'unexpected new settings')
+    candidate = json.dumps(config)
     if env.get('ROUTER_FREE_CHAT_KEY'):
-        compose(image, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', '/sponsor-preflight', 'server')
-    return restore_model
+        compose(candidate, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', '/sponsor-preflight', 'server')
+    service['image'] = 'nuri-router-release:rollback'
+    service['environment'] = {k: v.replace('$', '$$') for k, v in live.items()}
+    return candidate, json.dumps(config)
 
 
 def healthy(image_id, sha):
@@ -120,9 +129,8 @@ def healthy(image_id, sha):
         require(not sha or commit == sha, 'unexpected serving revision')
 
 
-def replace(image, image_id, sha, restore_model=None):
-    compose(image, 'up', '-d', '--no-build', '--no-deps', '--pull', 'never', '--force-recreate', 'server',
-            restore_model=restore_model)
+def replace(snapshot, image_id, sha):
+    compose(snapshot, 'up', '-d', '--no-build', '--no-deps', '--pull', 'never', '--force-recreate', 'server')
     for attempt in range(RETRIES):
         try:
             healthy(image_id, sha)
@@ -142,6 +150,7 @@ def sync(first):
     if previous:
         require(not first, 'already initialized')
         if (tag, sha) == (previous['tag'], previous['sha']):
+            healthy(previous['image'], sha)
             return
         require(version(tag) > version(previous['tag']), 'refusing release downgrade or replacement')
     else:
@@ -163,17 +172,17 @@ def sync(first):
             and labels['org.opencontainers.image.revision'] == sha and re.fullmatch('[0-9a-f]{64}', stack),
             'invalid release image')
     require(not previous or previous['stack'] == stack, 'stack change requires operator review')
-    restore_model = check_settings(current, image, first)
+    snapshot, rollback = check_settings(current, image, first)
+    check_tag(tag, sha)
     require(latest() == (tag, sha) and server()['Image'] == old_id, 'release or host changed while staging')
-    rollback = 'nuri-router-release:rollback'
-    run('docker', 'image', 'tag', old_id, rollback)
+    run('docker', 'image', 'tag', old_id, 'nuri-router-release:rollback')
     pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack)))
     try:
-        replace(image, candidate['Id'], sha)
+        replace(snapshot, candidate['Id'], sha)
         pending.replace(state)
     except Exception:
         print('Rollout failed; restoring prior image.', file=sys.stderr)
-        replace(rollback, old_id, old_sha, restore_model)
+        replace(rollback, old_id, old_sha)
         raise RuntimeError('prior image restored; inspect before retrying') from None
     print(f'Verified {tag} {sha}')
 

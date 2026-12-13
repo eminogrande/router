@@ -29,6 +29,8 @@ class ReleaseTest(unittest.TestCase):
         self.version = 'unknown'
         self.failed = None
         self.overrides = []
+        self.tag_reads = 0
+        self.compose_reads = 0
         self.env = {'ROUTER_FREE_CHAT_KEY': 'synthetic', 'SUBSCRIPTION': 'synthetic'}
         self.live = self.env.copy()
         self.meta = META.copy()
@@ -51,7 +53,9 @@ class ReleaseTest(unittest.TestCase):
                 return json.dumps({'commit': self.version})
             return ''
         if args[0] == 'git':
-            return f'{SHA}\trefs/tags/{TAG}^{{}}'
+            self.tag_reads += 1
+            actual = 'f'*40 if self.failed == 'moved' and self.tag_reads > 1 else SHA
+            return f'{actual}\trefs/tags/{TAG}^{{}}'
         if args[0] == 'gh':
             return ''
         self.assertEqual(args[0], 'docker')
@@ -65,7 +69,11 @@ class ReleaseTest(unittest.TestCase):
             labels = {'io.nuri.router.stack': STACK, 'org.opencontainers.image.revision': SHA}
             return json.dumps([{'Id': IMAGE, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': labels}}])
         if 'config' in args:
-            return json.dumps({'services': {'server': {'environment': self.env}}})
+            self.compose_reads += 1
+            rendered = {k: v.replace('$', '$$') for k, v in self.env.items()}
+            return json.dumps({'services': {'server': {'environment': rendered}}})
+        if '/sponsor-preflight' in args and self.failed == 'drift':
+            self.env['SUBSCRIPTION'] = 'changed-after-preflight'
         if 'up' in args:
             self.assertEqual(args[-1], 'server')
             for flag in ('--no-deps', '--no-build', '--force-recreate', 'never'):
@@ -113,8 +121,30 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             release.sync(TAG)
         self.assertEqual(len(self.overrides), 2)
-        self.assertEqual(self.overrides[1]['environment'], {'ROUTER_FREE_CHAT_MODEL': 'example/model'})
-        self.assertNotIn('synthetic', repr(self.overrides))
+        self.assertEqual(self.overrides[1]['environment'], self.live)
+        self.assertNotIn('synthetic', repr(self.commands))
+
+    def test_tag_moved_after_download(self):
+        self.failed = 'moved'
+        with self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertFalse(self.attempts())
+
+    def test_preflight_and_swap_use_one_private_snapshot(self):
+        self.failed = 'drift'
+        self.live['SUBSCRIPTION'] = self.env['SUBSCRIPTION'] = 'synthetic$literal'
+        release.sync(TAG)
+        self.assertEqual(self.compose_reads, 1)
+        self.assertEqual(self.overrides[0]['environment']['SUBSCRIPTION'], 'synthetic$$literal')
+        self.assertNotIn('synthetic', repr(self.commands))
+        self.assertNotIn(str(release.ENV), self.attempts()[0])
+
+    def test_unchanged_release_detects_manual_replacement(self):
+        release.sync(TAG)
+        self.running = OLD
+        with self.assertRaises(RuntimeError):
+            release.sync(None)
+        self.assertEqual(len(self.attempts()), 1)
 
     def test_timer_upgrades_without_rebootstrapping(self):
         previous = dict(tag='402-v0.3.0', sha='f' * 40, stack=STACK, image=OLD)

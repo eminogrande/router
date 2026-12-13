@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.2 — 2026-12-13: Protect the release cutover
+
+- Verify the signed image before publication and check the tag again after downloading. Allow more time for slower connections.
+- Reuse the exact settings checked by sponsor preflight. Restore previous server settings on rollback and detect a replaced image even without a new release.
+- Use the [updated operator setup](https://github.com/eminogrande/router/blob/402-v0.3.2/deploy/nuri/README.md#one-time-operator-activation). The [first release build](https://github.com/eminogrande/router/actions/runs/49106421823) produced a verified image, not a live deployment. No model, payment or routing behavior changed.
+
 ## 402-v0.3.1 — 2026-12-13: Verified GitHub release delivery
 
 - Stable fork releases now trigger a tested, revision-stamped Linux amd64 router build. GitHub attaches the image archive and signed provenance in a separate job.

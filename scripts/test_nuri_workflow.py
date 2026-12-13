@@ -67,3 +67,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("actions/checkout@", self.publish)
         self.assertLess(self.publish.index("*verify_release"), self.publish.index("actions/attest@"))
         self.assertNotIn("--clobber", self.publish)
+        self.assertLess(self.publish.index("gh attestation verify"), self.publish.index("gh release upload"))
+        self.assertIn('--source-digest "$GITHUB_SHA"', self.publish)
+        self.assertIn('--source-ref "$GITHUB_REF"', self.publish)
+        self.assertIn('--deny-self-hosted-runners', self.publish)
