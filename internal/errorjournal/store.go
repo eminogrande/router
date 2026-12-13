@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"weave-os/router/internal/sqlc"
 )
 
 const (
@@ -25,9 +25,7 @@ const (
 
 var ErrNoStore = errors.New("error journal store is not configured")
 
-type DB interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}
+type DB = sqlc.DBTX
 
 type Config struct {
 	Dir          string
@@ -165,14 +163,16 @@ func (s *Store) appendJSONL(event Event) {
 	if info, statErr := os.Stat(path); statErr == nil && info.Size() >= s.cfg.MaxFileBytes {
 		s.rotate(path)
 	}
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		s.cfg.Logger.Warn("Error journal JSONL open failed", "err", err)
 		return
 	}
-	defer file.Close()
 	if _, err := file.Write(append(line, '\n')); err != nil {
 		s.cfg.Logger.Warn("Error journal JSONL write failed", "err", err)
+	}
+	if err := file.Close(); err != nil {
+		s.cfg.Logger.Warn("Error journal JSONL close failed", "err", err)
 	}
 }
 

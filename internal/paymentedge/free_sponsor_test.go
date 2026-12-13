@@ -19,10 +19,10 @@ func TestFreeSponsorPostgres(t *testing.T) {
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
-	defer conn.Close(ctx)
+	defer func() { require.NoError(t, conn.Close(ctx)) }()
 	tx, err := conn.Begin(ctx)
 	require.NoError(t, err)
-	defer tx.Rollback(ctx)
+	defer func() { require.NoError(t, tx.Rollback(ctx)) }()
 	exec := func(query string, args ...any) {
 		t.Helper()
 		_, err := tx.Exec(ctx, query, args...)

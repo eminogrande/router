@@ -18,10 +18,11 @@ func TestSignatureIsStableAcrossVolatileMessageParts(t *testing.T) {
 	other.RequestID = "different-request"
 	other.Timestamp = base.Timestamp.Add(time.Hour)
 
-	if Signature(base) != Signature(other) {
-		t.Fatalf("signature must ignore volatile identifiers: %q vs %q", Signature(base), Signature(other))
+	first := Signature(base)
+	if first != Signature(other) {
+		t.Fatalf("signature must ignore volatile identifiers: %q vs %q", first, Signature(other))
 	}
-	if Signature(base) != Signature(base) {
+	if first != Signature(base) {
 		t.Fatal("signature must be deterministic")
 	}
 	if !strings.HasPrefix(Signature(base), "err-") {

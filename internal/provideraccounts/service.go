@@ -266,7 +266,7 @@ func (s *Service) get(ctx context.Context, cfg Config, path string) ([]byte, str
 		}
 		return nil, "network"
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(body) > maxResponseBytes {
 		return nil, "invalid_response"

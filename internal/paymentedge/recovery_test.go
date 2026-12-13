@@ -63,8 +63,8 @@ func paidProof(t *testing.T, n int) string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-func paidPost(h http.Handler, path, proof, key, input string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(input))
+func paidPost(ctx context.Context, h http.Handler, path, proof, key, input string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(input))
 	r.Header.Set(PaymentSignatureHeader, proof)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer synthetic")
@@ -128,7 +128,7 @@ func TestGenerateExactRequiresUsableOutput(t *testing.T) {
 				c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(tc.body))
 			})
 			w := httptest.NewRecorder()
-			e.ServeHTTP(w, httptest.NewRequest(http.MethodPost, tc.path, nil))
+			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, nil))
 			assert.Empty(t, w.Body.String())
 			if tc.usable {
 				assert.Equal(t, "\x00"+tc.body, string(result))
@@ -151,7 +151,7 @@ func TestExactPaymentNeverChargesWithoutDurableStorage(t *testing.T) {
 	}))
 	defer server.Close()
 	e := paidEngine(t, Config{}, server, func(c *gin.Context) { c.Status(502) })
-	w := paidPost(e, "/v1/chat/completions", paidProof(t, 1), "", paidInput)
+	w := paidPost(t.Context(), e, "/v1/chat/completions", paidProof(t, 1), "", paidInput)
 	assert.Zero(t, settles.Load())
 	assert.Equal(t, 503, w.Code)
 	assert.Empty(t, w.Header().Get(PaymentResponseHeader))
@@ -173,7 +173,9 @@ func paymentDB(t *testing.T) *pgxpool.Pool {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	data := filepath.Join(dir, "pg")
 	run := func(bin string, args ...string) {
-		cmd := exec.Command(bin, args...)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = []string{"LC_ALL=C", "PATH=" + filepath.Dir(cmd.Path) + ":/usr/bin:/bin"}
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
@@ -187,6 +189,29 @@ func paymentDB(t *testing.T) *pgxpool.Pool {
 	_, err = pool.Exec(t.Context(), "CREATE SCHEMA router")
 	require.NoError(t, err)
 	return pool
+}
+
+func TestJournalRandomNonce(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	req := bindExact(r, "/test", "synthetic", nil)
+	require.Zero(t, req.cipher.NonceSize())
+	plaintext := []byte("synthetic")
+	db := &freeDB{tag: "UPDATE 1"}
+	journal := PostgresJournal{db: db}
+	capture := func() []byte {
+		require.True(t, journal.prepare(t.Context(), req, "synthetic", plaintext))
+		result, ok := db.args[1].([]byte)
+		require.True(t, ok)
+		require.Len(t, result, len(plaintext)+28)
+		return result
+	}
+	first, second := capture(), capture()
+	require.NotEqual(t, first[:12], second[:12])
+	opened, err := req.cipher.Open(nil, nil, first, req.binding)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, opened)
+	_, err = req.cipher.Open(nil, nil, first, []byte("other"))
+	require.Error(t, err)
 }
 
 type exactRecoveryFixture struct {
@@ -257,6 +282,7 @@ func TestExactPaymentRecovery(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
+	t.Helper()
 	for i, path := range []string{"/v1/chat/completions", "/v1/messages", "/v1/route"} {
 		proof, key := paidProof(t, i+1), path
 		if i == 0 {
@@ -264,14 +290,14 @@ func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
 		}
 		before := fx.settles.Load()
 		empty := fx.start(func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{}) })
-		failed := paidPost(empty, path, proof, key, paidInput)
+		failed := paidPost(t.Context(), empty, path, proof, key, paidInput)
 		require.Equal(t, http.StatusBadGateway, failed.Code)
 		assert.Contains(t, failed.Body.String(), `"paid":false`)
 		assert.Empty(t, failed.Header().Get(PaymentResponseHeader))
 		require.Equal(t, before, fx.settles.Load())
 		// The failed attempt must release this same proof for a usable reply.
 		e := fx.start(func(c *gin.Context) { assert.Equal(t, before, fx.settles.Load()); fx.generate(c) })
-		w := paidPost(e, path, proof, key, paidInput)
+		w := paidPost(t.Context(), e, path, proof, key, paidInput)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.Equal(t, fx.outputs[path], w.Body.String())
 		assert.NotEqual(t, "client-id", w.Header().Get("X-Request-ID"))
@@ -282,7 +308,7 @@ func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
 		prior := fx.verifies.Load()
 		fx.decline.Store(true) // A spent proof can no longer pass /verify.
 		restart := fx.start(fx.generate)
-		replay := paidPost(restart, path, proof, key, paidInput)
+		replay := paidPost(t.Context(), restart, path, proof, key, paidInput)
 		assert.Equal(t, fx.outputs[path], replay.Body.String())
 		assert.Equal(t, prior, fx.verifies.Load())
 		for _, response := range []*httptest.ResponseRecorder{w, replay} {
@@ -300,15 +326,15 @@ func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
 		}
 		fx.decline.Store(false)
 		for _, conflict := range []*httptest.ResponseRecorder{
-			paidPost(restart, path, proof, key, paidInput+" "),
-			paidPost(restart, path+"?changed", proof, key, paidInput),
-			paidPost(restart, path, proof, key+"other", paidInput),
+			paidPost(t.Context(), restart, path, proof, key, paidInput+" "),
+			paidPost(t.Context(), restart, path+"?changed", proof, key, paidInput),
+			paidPost(t.Context(), restart, path, proof, key+"other", paidInput),
 		} {
 			assert.Equal(t, 409, conflict.Code)
 			assert.Empty(t, conflict.Header().Get(PaymentResponseHeader))
 		}
 		if key != "" {
-			assert.Equal(t, 409, paidPost(restart, path, paidProof(t, i+30), key, paidInput).Code)
+			assert.Equal(t, 409, paidPost(t.Context(), restart, path, paidProof(t, i+30), key, paidInput).Code)
 		}
 		assert.Equal(t, before+1, fx.settles.Load())
 		assert.Equal(t, before+1, fx.generations.Load())
@@ -316,36 +342,38 @@ func (fx *exactRecoveryFixture) assertPathRecovery(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertGenerationGuards(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	waiting := fx.start(func(c *gin.Context) {
 		_, bounded := c.Request.Context().Deadline()
 		assert.True(t, bounded)
 		c.Status(http.StatusGatewayTimeout)
 	})
-	assert.Equal(t, 502, paidPost(waiting, path, paidProof(t, 9), "", paidInput).Code)
+	assert.Equal(t, 502, paidPost(t.Context(), waiting, path, paidProof(t, 9), "", paidInput).Code)
 	for i, status := range []int{502, 200} {
-		w := paidPost(fx.start(func(c *gin.Context) { c.Data(status, "application/json", []byte(`{"partial":`)); c.Writer.Flush() }), path, paidProof(t, 10+i), "", paidInput)
+		w := paidPost(t.Context(), fx.start(func(c *gin.Context) { c.Data(status, "application/json", []byte(`{"partial":`)); c.Writer.Flush() }), path, paidProof(t, 10+i), "", paidInput)
 		assert.Equal(t, 502, w.Code)
 		assert.NotContains(t, w.Body.String(), "partial")
 	}
 	stream := fx.start(func(c *gin.Context) {
 		c.Data(http.StatusOK, "Text/Event-Stream; charset=utf-8", []byte(paidMessage))
 	})
-	assert.Equal(t, 502, paidPost(stream, path, paidProof(t, 12), "", paidInput).Code)
+	assert.Equal(t, 502, paidPost(t.Context(), stream, path, paidProof(t, 12), "", paidInput).Code)
 	e := fx.start(fx.generate)
-	assert.Equal(t, 400, paidPost(e, path, paidProof(t, 13), "", `{"stream":true}`).Code)
+	assert.Equal(t, 400, paidPost(t.Context(), e, path, paidProof(t, 13), "", `{"stream":true}`).Code)
 	fx.decline.Store(true)
-	assert.Equal(t, 402, paidPost(e, path, paidProof(t, 14), "", paidInput).Code)
+	assert.Equal(t, 402, paidPost(t.Context(), e, path, paidProof(t, 14), "", paidInput).Code)
 	fx.decline.Store(false)
 	assert.EqualValues(t, 3, fx.settles.Load())
 }
 
 func (fx *exactRecoveryFixture) assertAmbiguousSettlement(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	fx.ambiguous.Store(true)
 	proof := paidProof(t, 15)
 	for range 2 {
-		w := paidPost(fx.start(fx.generate), path, proof, "ambiguous", paidInput)
+		w := paidPost(t.Context(), fx.start(fx.generate), path, proof, "ambiguous", paidInput)
 		assert.Contains(t, w.Body.String(), "settlement_unknown")
 		assert.NotContains(t, w.Body.String(), "tool_use")
 	}
@@ -360,24 +388,26 @@ func (fx *exactRecoveryFixture) assertAmbiguousSettlement(t *testing.T) {
 }
 
 func (fx *exactRecoveryFixture) assertConcurrentClaim(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	entered, release := make(chan struct{}), make(chan struct{})
 	e := fx.start(func(c *gin.Context) { close(entered); <-release; fx.generate(c) })
 	proof := paidProof(t, 16)
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- paidPost(e, path, proof, "race", paidInput) }()
+	go func() { done <- paidPost(t.Context(), e, path, proof, "race", paidInput) }()
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("generation never started")
 	}
-	assert.Equal(t, 409, paidPost(fx.start(fx.generate), path, proof, "race", paidInput).Code)
+	assert.Equal(t, 409, paidPost(t.Context(), fx.start(fx.generate), path, proof, "race", paidInput).Code)
 	close(release)
 	assert.Equal(t, 200, (<-done).Code)
 	assert.EqualValues(t, 5, fx.settles.Load())
 }
 
 func (fx *exactRecoveryFixture) assertSettlementTimeoutRecovery(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	// Lose an otherwise successful facilitator response to a timeout. A later
 	// confirmed receipt unlocks the original result without another charge.
@@ -391,20 +421,21 @@ func (fx *exactRecoveryFixture) assertSettlementTimeoutRecovery(t *testing.T) {
 		return resp, err
 	})
 	proof := paidProof(t, 17)
-	timedOut := paidPost(fx.start(fx.generate), path, proof, "timeout", paidInput)
+	timedOut := paidPost(t.Context(), fx.start(fx.generate), path, proof, "timeout", paidInput)
 	assert.Contains(t, timedOut.Body.String(), "settlement_unknown")
 	fx.server.Client().Transport = transport
-	again := paidPost(fx.start(fx.generate), path, proof, "timeout", paidInput)
+	again := paidPost(t.Context(), fx.start(fx.generate), path, proof, "timeout", paidInput)
 	assert.Contains(t, again.Body.String(), "settlement_unknown")
 	journal, err := NewPostgresJournal(t.Context(), fx.pool)
 	require.NoError(t, err)
 	require.True(t, journal.finish(t.Context(), timedOut.Header().Get("X-Request-ID"), base64.StdEncoding.EncodeToString([]byte(settleOK))))
-	recovered := paidPost(fx.start(fx.generate), path, proof, "timeout", paidInput)
+	recovered := paidPost(t.Context(), fx.start(fx.generate), path, proof, "timeout", paidInput)
 	assert.Equal(t, paidMessage, recovered.Body.String())
 	assert.EqualValues(t, 6, fx.settles.Load())
 }
 
 func (fx *exactRecoveryFixture) assertInvalidPaymentsRejected(t *testing.T) {
+	t.Helper()
 	const path = "/v1/messages"
 	for _, change := range []func(*x402PaymentPayload){
 		func(p *x402PaymentPayload) { p.Payload.Authorization.From = testPayTo },
@@ -417,7 +448,7 @@ func (fx *exactRecoveryFixture) assertInvalidPaymentsRejected(t *testing.T) {
 		change(&payload)
 		b, err := json.Marshal(payload)
 		require.NoError(t, err)
-		w := paidPost(fx.start(fx.generate), path, base64.StdEncoding.EncodeToString(b), "", paidInput)
+		w := paidPost(t.Context(), fx.start(fx.generate), path, base64.StdEncoding.EncodeToString(b), "", paidInput)
 		assert.Equal(t, 402, w.Code)
 		assert.Empty(t, w.Header().Get(PaymentResponseHeader))
 	}
