@@ -210,4 +210,11 @@ curl -i "$BASE_URL/v1/free/chat/completions" -H 'Content-Type: application/json'
 
 An empty 503 before dispatch logs `Free chat reservation denied` with only a fixed reason and its per-process count. For `database_error`, check schema, permissions and the two-second database deadline. For `no_matching_reservation`, check the enabled sponsor, exact model and allowlist, header flag, sole active routing key, separate paid installation and remaining lifetime allowance. Never reset reservations or retry an uncertain charge. The counters restart with the process.
 
+For a read-only check, build `go build ./cmd/sponsor-preflight` in a trusted checkout.
+Run the binary privately with `DATABASE_URL`, `ROUTER_FREE_CHAT_KEY`, `ROUTER_INTERNAL_ROUTER_KEY` and
+`ROUTER_FREE_CHAT_MODEL` supplied by the service's secret manager, not as arguments. Use the serving revision's
+configuration. The command checks a read-only database snapshot, reports booleans only and exits zero only
+when the sponsor matches the reservation rules. Missing schema, configuration or database access fails closed.
+It makes no reservation, provider call or payment. A positive result cannot prove the next request will succeed.
+
 The endpoint allows text and up to 12 client functions, 24 KiB input and 256 output tokens. It ignores client model selection and ordinary credentials. External use of the sponsor key is rejected on every route. There is no streaming. Each process allows 60 requests per minute and 10 per network peer. A reverse proxy shares its peer quota across callers. Add per-client limits at the trusted edge for larger deployments. These limits do not replace a monetary cap.

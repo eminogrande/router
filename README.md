@@ -110,7 +110,7 @@ payment, an L402/MPP credential.
 
 | Rail | What it is | Use it when |
 | --- | --- | --- |
-| x402 | An HTTP 402 payment challenge. The client signs an exact EIP-3009 USDC authorization on Base; the PayAI facilitator verifies and settles it before inference. | You are an agent with a funded Base wallet and no account with us. |
+| x402 | An HTTP 402 payment challenge. The client signs an exact EIP-3009 USDC authorization on Base; the facilitator verifies it before inference and settles after a usable answer is stored. | You are an agent with a funded Base wallet and no account with us. |
 | L402 / MPP | A Lightning credential: a macaroon plus the invoice preimage in the `Authorization` header. | You already hold a macaroon minted with our secret. This router verifies credentials; it does not issue invoices. |
 | Access token | A durable `nuri_sk_*` bearer stored as a hash in PostgreSQL. | You are our own tool, or a friend we issued one to. No per-call payment. |
 
@@ -197,14 +197,14 @@ curl -i https://auto.paymentrequired.com/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-The router checks the payload locally — version, scheme, network, asset, recipient, the `extra` domain, and that both
-the accepted amount and the authorization value reach the minimum — then asks PayAI to `/verify` and `/settle`. Only a
-successful settlement with a Base transaction hash admits the request. The answer then carries `X-Payment-Rail: x402`
-and a base64 `PAYMENT-RESPONSE` header: PayAI's settlement response with `transaction`, `network` and `payer`.
+The exact-payment path checks the authorization locally, then asks PayAI to verify it. It generates a usable
+nonstreaming answer, stores it encrypted, and only then submits settlement. A confirmed answer carries
+`X-Payment-Rail: x402` and a base64 `PAYMENT-RESPONSE` with the transaction, network and payer.
 
-Everything else fails closed with another 402: malformed base64 or JSON, underpayment, wrong asset, wrong recipient, a
-facilitator error, a redirect, or a settlement without a transaction hash. This repository ships no wallet client; the
-Pi plugin authenticates with a token. Any x402 v2 client that builds the payload above works.
+A 402 means payment is required or was declined. A timeout or gateway error is **not** proof that no charge
+occurred. Keep the original signed request private. To recover a confirmed result, replay the
+[exact request and headers](internal/paymentedge/README.md#paid-x402-requests), not a fresh payment.
+If the router reports `settlement_unknown`, stop and reconcile. Paid streaming is not supported.
 
 ### Paying with Lightning (L402/MPP)
 
@@ -247,7 +247,10 @@ Verified on production:
 
 - an unauthenticated `POST /v1/chat/completions` returns 402 with the challenge above, field for field, plus
   `WWW-Authenticate: L402 realm="nuri-router"` and `Cache-Control: no-store`;
-- an unknown `nuri_sk_*` token returns 401 `{"error":"unauthorized"}`, and a valid token reaches inference.
+- an unknown `nuri_sk_*` token returns 401 `{"error":"unauthorized"}`, and a valid token reaches inference;
+- the [December 12, 2026 verification](https://github.com/eminogrande/router/issues/37#issuecomment-7655579674)
+  recorded a funded nonstreaming chat answer, a receipt and one matching 0.001 USDC transfer on Base. Replaying
+  the identical request after expiry returned the same answer, request ID and receipt without a second debit.
 
 Verified by tests in `internal/paymentedge/`: the exact challenge, the token lifecycle, fail-closed rejection of
 malformed, underpaid, wrong-asset and wrong-recipient payloads, and verify → settle → receipt against an in-process
@@ -255,11 +258,9 @@ fake facilitator.
 
 Not verified:
 
-- **No real settlement has been proven end to end.** No funded wallet has paid a request on production, so the live
-  PayAI verify and settle calls, the released answer and the `PAYMENT-RESPONSE` receipt are unproven. This is
-  [#32](https://github.com/eminogrande/router/issues/32).
+- Funded live calls on `/v1/messages` and `/v1/route` are not covered by the chat test.
+- The [earlier gateway incident](https://github.com/eminogrande/router/issues/37) still needs private reconciliation.
 - **No L402 payment has been proven**, and no invoice or macaroon issuer is deployed here.
-- Replay of a paid payload has never been exercised against the live facilitator.
 
 ### Pricing and where the money goes
 

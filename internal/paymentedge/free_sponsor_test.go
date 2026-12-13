@@ -28,10 +28,18 @@ func TestFreeSponsorPostgres(t *testing.T) {
 		_, err := tx.Exec(ctx, query, args...)
 		require.NoError(t, err)
 	}
+	sponsor, paid := auth.HashAPIKeySHA256("rk_synthetic_sponsor"), auth.HashAPIKeySHA256("rk_synthetic_paid")
+	check := func() FreeChatSponsorReport {
+		t.Helper()
+		report, err := CheckFreeChatSponsor(ctx, tx, sponsor, paid, freeTestModel)
+		require.NoError(t, err)
+		return report
+	}
+	require.False(t, check().SchemaReady)
 	ddl, err := os.ReadFile("../../deploy/nuri/sponsor.sql")
 	require.NoError(t, err)
 	exec(string(ddl))
-	sponsor, paid := auth.HashAPIKeySHA256("rk_synthetic_sponsor"), auth.HashAPIKeySHA256("rk_synthetic_paid")
+	require.True(t, check().SchemaReady)
 	for _, hash := range []string{sponsor, paid} {
 		exec(`WITH i AS (
   INSERT INTO router.model_router_installations (external_id, name, allowed_models, flag_overrides)
@@ -44,7 +52,9 @@ func TestFreeSponsorPostgres(t *testing.T) {
 	exec(`INSERT INTO router.free_chat_sponsors (installation_id, key_hash, model, lifetime_usd_micros, max_request_usd_micros)
 SELECT installation_id, key_hash, $2, 1000000, 500000 FROM router.model_router_api_keys WHERE key_hash = $1`, sponsor, freeTestModel)
 	require.False(t, reserve())
+	require.False(t, check().Enabled)
 	exec(`UPDATE router.free_chat_sponsors SET enabled = true`)
+	require.True(t, check().Ready)
 	require.False(t, reserveFreeChat(ctx, tx, paid, sponsor, freeTestModel))
 	require.False(t, reserveFreeChat(ctx, tx, sponsor, sponsor, freeTestModel))
 	require.False(t, reserveFreeChat(ctx, tx, sponsor, paid, "other/model"))
@@ -52,6 +62,7 @@ SELECT installation_id, key_hash, $2, 1000000, 500000 FROM router.model_router_a
 		t.Helper()
 		exec(`SAVEPOINT invalid`)
 		exec(change, args...)
+		require.False(t, check().Ready, change)
 		require.False(t, reserve(), change)
 		exec(`ROLLBACK TO invalid`)
 	}
@@ -65,7 +76,10 @@ SELECT installation_id, key_hash, $2, 1000000, 500000 FROM router.model_router_a
 	denied(`UPDATE router.model_router_installations SET allowed_models = allowed_models || ARRAY['other/model']` + sponsorOnly)
 	denied(`UPDATE router.model_router_installations SET flag_overrides = '{"allowed_models_header":"true"}'` + sponsorOnly)
 	require.True(t, reserve())
+	require.True(t, check().Ready)
 	require.True(t, reserve())
+	require.False(t, check().Ready)
+	require.False(t, check().RemainingCap)
 	require.False(t, reserve())
 	var reserved int64
 	require.NoError(t, tx.QueryRow(ctx, `SELECT reserved_usd_micros FROM router.free_chat_sponsors`).Scan(&reserved))

@@ -37,12 +37,7 @@ func presentsSponsor(r *http.Request, key string) bool {
 	return false
 }
 
-func reserveFreeChat(ctx context.Context, db PostgresDB, sponsorHash, paidHash, model string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	tag, err := db.Exec(ctx, `
-UPDATE router.free_chat_sponsors AS b
-SET reserved_usd_micros = b.reserved_usd_micros + b.max_request_usd_micros
+const freeChatSponsorFromWhere = `
 FROM router.model_router_api_keys AS k
 JOIN router.model_router_installations AS i ON i.id = k.installation_id
 JOIN router.model_router_api_keys AS paid ON paid.installation_id <> i.id
@@ -56,7 +51,16 @@ WHERE b.enabled AND b.installation_id = i.id AND b.key_hash = $1 AND b.model = $
   AND i.allowed_models = ARRAY[$3::text]
   AND i.flag_overrides->'allowed_models_header' = 'true'::jsonb
   AND b.max_request_usd_micros > 0 AND b.reserved_usd_micros >= 0
-  AND b.reserved_usd_micros <= b.lifetime_usd_micros - b.max_request_usd_micros`, sponsorHash, paidHash, model)
+  AND b.reserved_usd_micros <= b.lifetime_usd_micros - b.max_request_usd_micros`
+
+const freeChatReservationQuery = `
+UPDATE router.free_chat_sponsors AS b
+SET reserved_usd_micros = b.reserved_usd_micros + b.max_request_usd_micros` + freeChatSponsorFromWhere
+
+func reserveFreeChat(ctx context.Context, db PostgresDB, sponsorHash, paidHash, model string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tag, err := db.Exec(ctx, freeChatReservationQuery, sponsorHash, paidHash, model)
 	if err == nil && tag.RowsAffected() == 1 {
 		return true
 	}
