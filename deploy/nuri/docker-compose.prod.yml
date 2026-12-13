@@ -119,6 +119,8 @@ services:
   server:
     build:
       context: ../..
+      args:
+        ROUTER_SHA: ${ROUTER_SHA:-unknown}
     image: nuri-router-server:local
     restart: unless-stopped
     mem_limit: 1536m
@@ -163,8 +165,6 @@ services:
       ROUTER_INTERNAL_BEARER: ${ROUTER_INTERNAL_BEARER:?set ROUTER_INTERNAL_BEARER}
       # Empty only during the one-shot bootstrap; the server refuses to boot empty.
       ROUTER_INTERNAL_ROUTER_KEY: ${ROUTER_INTERNAL_ROUTER_KEY:-}
-      ROUTER_FREE_CHAT_KEY: ${ROUTER_FREE_CHAT_KEY:-}
-      ROUTER_FREE_CHAT_MODEL: ${ROUTER_FREE_CHAT_MODEL:-}
       EXTERNAL_KEY_ENCRYPTION_KEY: ${EXTERNAL_KEY_ENCRYPTION_KEY:?set EXTERNAL_KEY_ENCRYPTION_KEY}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENAI_GATEWAY_BASE_URL: ${OPENAI_GATEWAY_BASE_URL:-}

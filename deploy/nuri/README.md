@@ -55,10 +55,10 @@ The intended spending order is MiniMax M Plan and Kimi Code included capacity fi
 
    Copy the displayed `rk_*` value into `ROUTER_INTERNAL_ROUTER_KEY` in `.env.production`. **Run seed only once:** rerunning it revokes previous router keys.
 
-2. Build and start everything:
+2. Build and start everything from a clean checkout of the approved release. Do not stamp a modified tree with the release commit:
 
    ```sh
-   docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
+   ROUTER_SHA="$(git rev-parse HEAD)" docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml up -d --build
    ```
 
    EmbeddingGemma downloads about 330 MiB on first boot; scorer startup waits for it.
@@ -67,7 +67,10 @@ The intended spending order is MiniMax M Plan and Kimi Code included capacity fi
 
    ```sh
    curl --fail http://127.0.0.1:8080/readyz
+   curl --fail http://127.0.0.1:8080/v1/version
    ```
+
+   Compare the returned commit with the intended release and record the running image ID on every replica. An `unknown` commit or the host checkout alone does not establish the running revision.
 
 ## API tokens
 
@@ -204,5 +207,7 @@ Expect one row. Monitor `reserved_usd_micros` on that row across restarts and re
 curl -i "$BASE_URL/v1/free/chat/completions" -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Say hello"}],"max_tokens":32}'
 ```
+
+An empty 503 before dispatch logs `Free chat reservation denied` with only a fixed reason and its per-process count. For `database_error`, check schema, permissions and the two-second database deadline. For `no_matching_reservation`, check the enabled sponsor, exact model and allowlist, header flag, sole active routing key, separate paid installation and remaining lifetime allowance. Never reset reservations or retry an uncertain charge. The counters restart with the process.
 
 The endpoint allows text and up to 12 client functions, 24 KiB input and 256 output tokens. It ignores client model selection and ordinary credentials. External use of the sponsor key is rejected on every route. There is no streaming. Each process allows 60 requests per minute and 10 per network peer. A reverse proxy shares its peer quota across callers. Add per-client limits at the trusted edge for larger deployments. These limits do not replace a monetary cap.
