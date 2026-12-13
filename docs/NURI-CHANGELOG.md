@@ -5,7 +5,27 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 ## Unreleased · 2026-12-13 · Assistant and deployment maps
 
 - Link the [assistant request paths](../README.md#what-reaches-a-model) with the [release and rollback map](NURI-ARCHITECTURE.md#release-and-rollback). Distinguish image publication, activation and successful inference.
-- Record the fresh unsigned checks for #54. Readiness returned 200, version was unknown, sponsored chat returned 503 and unpaid chat returned 402. No server change or paid inference.
+- Show the x402 purchase separately from credential admission. Document the timer's monitoring path for an unchanged release.
+- Confirm the serving revision against the [operator report](https://github.com/eminogrande/router/issues/54#issuecomment-7674513680). Readiness returned 200 and the public version matched 402-v0.3.5. Sponsored chat was paused at rollout.
+
+## 402-v0.3.5 — 2026-12-13: 🧭 Compass icon for 402 Router
+
+- Use the compass in browser tabs, dashboard navigation, charts, sign-in, wallet accounts, feedback pages, the README and the Pi client’s route status.
+- Include a home-screen icon and a multi-size browser fallback. The new tab icon URL refreshes cached artwork.
+- No changes to routing, payment, authentication or sponsored chat settings.
+
+## 402-v0.3.4 — 2026-12-13: Allow updates while free chat is paused
+
+- The [initial setup](https://github.com/eminogrande/router/blob/402-v0.3.4/deploy/nuri/README.md#one-time-operator-activation) and subsequent automatic updates no longer require CodeFast approval to deploy the rest of the router.
+- With missing or mismatched approvals, the signed candidate must confirm free chat stays paused. The sponsor key remains protected. No paid fallback, reservation, or payment is introduced.
+- Ordinary sponsor checks remain strict. A configured, approved gateway must still pass the database check. Release identity, rollback, dashboard login and paid routing are unchanged.
+- Publication alone does not activate a server or establish production recovery.
+
+## 402-v0.3.3 — 2026-12-13: One-time setup for automatic releases
+
+- The [operator command](https://github.com/eminogrande/router/blob/402-v0.3.3/deploy/nuri/README.md#one-time-operator-activation) checks the server over one pinned SSH connection. It makes no changes by default.
+- Explicit activation installs an isolated, checksum-verified GitHub CLI; it preserves host settings and checks the exact reviewed commit before the first rollout. Missing sponsor approvals stop setup.
+- After successful activation the server checks GitHub every five minutes without needing the operator's card. Publishing this release by itself does not install or activate the updater.
 
 ## 402-v0.3.2 — 2026-12-13: Protect the release cutover
 

@@ -1,16 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
-  <title id="title">402 Router</title>
-  <desc id="desc">A dark rounded tile with one teal input node on the left fanning out to three white model nodes on the right.</desc>
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0B1220"/>
-  <g fill="none" stroke="#F8FAFC" stroke-width="3.5" stroke-linecap="round">
-    <path d="M18 32 C30 32 30 16 46 16"/>
-    <path d="M18 32 H46"/>
-    <path d="M18 32 C30 32 30 48 46 48"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">🧭 402 Router</title>
+  <defs>
+    <linearGradient id="steel" x2=".25" y2="1">
+      <stop stop-color="#e2eaf4"/>
+      <stop offset=".42" stop-color="#939fb1"/>
+      <stop offset="1" stop-color="#49515e"/>
+    </linearGradient>
+    <linearGradient id="dial" x2=".2" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".42" stop-color="#fafbfe"/>
+      <stop offset="1" stop-color="#c2cad6"/>
+    </linearGradient>
+  </defs>
+  <circle cx="56" cy="7" r="4.5" fill="none" stroke="#788395" stroke-width="2.5"/>
+  <circle cx="31" cy="32" r="29.5" fill="url(#steel)" stroke="#4b5361"/>
+  <circle cx="31" cy="32" r="25.5" fill="url(#dial)" stroke="#f1f5fc" stroke-width="1.5"/>
+  <g fill="none" stroke="#505c70" transform="rotate(-1.5 31 32)">
+    <circle cx="31" cy="32" r="22.5" stroke-width="2.6" stroke-dasharray="1.18 2.747"/>
+    <circle cx="31" cy="32" r="21" stroke-width="5.6" stroke-dasharray="1.1 9.896"/>
   </g>
-  <circle cx="18" cy="32" r="5.5" fill="#2DD4BF"/>
-  <g fill="#F8FAFC">
-    <circle cx="46" cy="16" r="4.5"/>
-    <circle cx="46" cy="32" r="4.5"/>
-    <circle cx="46" cy="48" r="4.5"/>
-  </g>
+  <path d="M48 15 35 36 14 49 27 28Z" fill="#fff" stroke="#59647a" stroke-width=".6"/>
+  <path d="M14 49 31 32 35 36Z" fill="#7c899e"/>
+  <path d="M27 28 48 15 35 36Z" fill="#ff443d"/>
+  <path d="M31 32 48 15 35 36Z" fill="#bd2018"/>
 </svg>

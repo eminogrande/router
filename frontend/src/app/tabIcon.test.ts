@@ -18,15 +18,6 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-function luminance(hex: string): number {
-  const channels = hex
-    .replace("#", "")
-    .match(/.{2}/g)!
-    .map(channel => Number.parseInt(channel, 16) / 255)
-    .map(value => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
-}
-
 describe("browser tab icon", () => {
   it("leaves no file-based icon that Next would inject ahead of metadata", () => {
     const offenders = filesUnder(APP_DIR)
@@ -38,7 +29,8 @@ describe("browser tab icon", () => {
   it("links one cache-busted /ui/ asset that exists in public/", async () => {
     const { ROUTER_TAB_ICON_REVISION, ROUTER_TAB_ICONS } = await import("./tabIcon");
     const icons = ROUTER_TAB_ICONS.icon;
-    expect(icons.length).toBeGreaterThan(0);
+    expect(icons).toHaveLength(1);
+    expect(ROUTER_TAB_ICON_REVISION).toMatch(/^compass-/);
 
     for (const icon of icons) {
       const url = icon.url.split("#")[0];
@@ -48,27 +40,44 @@ describe("browser tab icon", () => {
     }
   });
 
-  it("draws only the high-contrast yellow/black 402 mark at a 16px grid", () => {
+  it("uses the same font-independent 🧭 on tabs, dashboard, charts, feedback and GitHub", async () => {
+    const { ROUTER_MARK_SRC } =
+      await import("../shared/components/atoms/ExternalIcon/routerMarkImages");
     const svg = readFileSync(join(PUBLIC_DIR, "favicon.svg"), "utf8");
-    expect(svg).toContain('viewBox="0 0 16 16"');
-    expect(svg).toContain('<rect width="16" height="16"');
+    expect(svg).toContain("🧭");
+    expect(svg).toContain("<path");
+    expect(svg).not.toMatch(/<text|<script|<image/);
+    expect(ROUTER_MARK_SRC).toBe(
+      `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`,
+    );
+    for (const asset of [
+      "public/402-router-logo.svg",
+      "../docs/assets/402-router-logo.svg",
+      "../internal/api/feedback/static/weave.svg",
+    ]) {
+      expect(readFileSync(join(FRONTEND_DIR, asset), "utf8")).toBe(svg);
+    }
+  });
 
-    const inks = [
-      ...new Set([...svg.matchAll(/#([0-9a-f]{6})\b/gi)].map(match => match[1].toLowerCase())),
-    ];
-    expect(inks.sort()).toEqual(["0a0a0a", "ffd60a"]);
-
-    const ratio =
-      (Math.max(luminance("#FFD60A"), luminance("#0A0A0A")) + 0.05) /
-      (Math.min(luminance("#FFD60A"), luminance("#0A0A0A")) + 0.05);
-    expect(ratio).toBeGreaterThanOrEqual(7);
+  it("exports Apple and legacy browser icons without replacing the SVG tab icon", async () => {
+    const { ROUTER_TAB_ICON_REVISION, ROUTER_TAB_ICONS } = await import("./tabIcon");
+    expect(ROUTER_TAB_ICONS.apple).toEqual({
+      url: `/ui/apple-touch-icon.png?v=${ROUTER_TAB_ICON_REVISION}`,
+      sizes: "180x180",
+      type: "image/png",
+    });
+    const png = readFileSync(join(PUBLIC_DIR, "apple-touch-icon.png"));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([180, 180]);
+    const ico = readFileSync(join(PUBLIC_DIR, "favicon.ico"));
+    expect(ico.readUInt32LE(0)).toBe(65536);
+    expect(ico.readUInt16LE(4)).toBeGreaterThanOrEqual(2);
   });
 
   it("keeps public/ free of stale tab icons and wires layout metadata to the mark", () => {
     const stale = filesUnder(PUBLIC_DIR)
       .filter(file => PUBLIC_TAB_ASSET.test(basename(file)))
       .map(file => basename(file));
-    expect(stale).toEqual(["favicon.svg"]);
+    expect(stale.sort()).toEqual(["apple-touch-icon.png", "favicon.ico", "favicon.svg"]);
 
     const layout = readFileSync(join(APP_DIR, "layout.tsx"), "utf8");
     expect(layout).toContain('import { ROUTER_TAB_ICONS } from "./tabIcon";');

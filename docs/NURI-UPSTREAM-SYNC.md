@@ -187,7 +187,7 @@ and Nuri workflow files during conflict review.
 
 The dashboard title and mark are fork branding. Upstream owns these paths, so
 review a merge that replaces them even without a conflict, keep the 402 Router
-title and the mark from `docs/assets/402-router-logo.svg`, and reapply any
+title and the 🧭 compass from `docs/assets/402-router-logo.svg`, and reapply any
 upstream layout change around them:
 
 - `frontend/src/app/layout.tsx`
@@ -195,9 +195,13 @@ upstream layout change around them:
 - `frontend/src/app/(auth)/login/page.tsx`
 - `frontend/src/shared/components/atoms/ExternalIcon/routerMarkImages.ts`
 - `frontend/src/shared/components/atoms/ExternalIcon/ExternalIcon.tsx`
-- `frontend/src/app/favicon.ico`
-- `frontend/public/favicon-*.png`
-- `frontend/public/android-chrome-*.png`
+- `frontend/src/components/WalletAccount.tsx`
+- `frontend/src/app/tabIcon.ts` and its tests
+- `frontend/public/favicon.svg`, `frontend/public/favicon.ico` and `frontend/public/apple-touch-icon.png`
+- `internal/api/feedback/static/weave.svg` (the existing URL serves the compass)
+
+Keep the fallback ICO in `public/`, not in `src/app/`. An app-level icon would override
+the versioned tab icon. Run the frontend icon tests after syncing.
 
 The root `.gitignore` ignores every `assets/` directory, so the logo is tracked
 only because it was force-added. Re-add it with `git add -f` if a merge or a

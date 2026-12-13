@@ -15,20 +15,35 @@ flowchart TD
     Tag["Latest stable 402 release"] --> CI["Test, build and attest the image"]
     CI --> Asset["Publish archive and proof"]
     Asset --> Host["Operator activates the first reviewed tag"]
-    Timer["Timer after successful activation"] --> Verify
+    Timer["Timer after successful activation"] --> Same{"Same tag and commit as installed?"}
+    Same -->|Yes| Monitor["Check running image, readiness and revision, then exit"]
+    Same -->|Newer version| Verify
+    Same -->|Replacement or downgrade| Stop["Stop for review"]
     Host --> Verify["Verify tag, attestation, image and host state"]
-    Verify --> Settings["Capture settings and check sponsor when configured"]
-    Settings --> Recheck["Recheck tag and running image"]
+    Verify --> Settings["Capture settings and check configured sponsorship"]
+    Settings -->|Ready, confirmed paused or unconfigured| Recheck["Recheck tag and running image"]
+    Settings -->|Check failed| Stop
     Recheck --> Replace["Swap server with the checked settings"]
     Replace --> Live{"Local and public readiness and revision match?"}
     Live -->|Yes| Record["Record installed image and revision"]
     Live -->|No| Undo["Attempt previous image and settings, retain pending marker"]
-    Record --> Accept["Separately verify actual sponsored and paid completions"]
+    Record --> Accept["Test each enabled inference path separately"]
 ```
 
-The timer also detects replacement of a previously accepted image when the release tag has not changed. A failed preflight must leave the current server in place. On interrupted activation or rollback, inspect the pending marker and actual server before retrying. See [release.py](../deploy/nuri/release.py) and the [operator guide](../deploy/nuri/README.md#one-time-operator-activation).
+An unchanged release takes the monitoring path in [release.py](../deploy/nuri/release.py).
+If a health check fails there, the timer reports failure and exits. It skips attestation, sponsor checks,
+replacement and rollback. A pending marker blocks further updates until an operator inspects the server.
+For a new release the signed candidate may confirm that sponsored chat is paused while the rest of
+the service updates. See the [operator guide](../deploy/nuri/README.md#one-time-operator-activation).
 
-**Verification on 2026-12-13.** The [0.3.2 build](https://github.com/eminogrande/router/actions/runs/49107718064) succeeded. Independent public checks saw readiness 200, unknown revision, an empty sponsored 503 and an unsigned paid 402. No paid completion was requested. The serving revision and cause of the 503 remain unresolved in [#54](https://github.com/eminogrande/router/issues/54#issuecomment-7672020863). Repeat the checks after activation. Record the commit and actual completions before marking the release live.
+**Verification on 2026-12-13.** The [operator report](https://github.com/eminogrande/router/issues/54#issuecomment-7674513680)
+records activation of 402-v0.3.4 and the timer update to [402-v0.3.5](https://github.com/eminogrande/router/releases/tag/402-v0.3.5).
+An independent public check returned HTTP 200 from [readiness](https://auto.paymentrequired.com/readyz)
+and commit `9bfe01c18bf3fe92cbb2035140ad2234d75d7432` from [version](https://auto.paymentrequired.com/v1/version).
+The operator reported sponsored chat intentionally paused (503) and a paid challenge (402). The original
+empty 503 remains unexplained. See [#54](https://github.com/eminogrande/router/issues/54) for sponsored
+completion and [#37](https://github.com/eminogrande/router/issues/37) for paid recovery. Neither path was
+invoked during the independent revision check.
 
 ## Design boundaries
 

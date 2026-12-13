@@ -78,6 +78,12 @@ func TestRegister_DeploymentMode(t *testing.T) {
 	// Self-hoster dashboard surface — gated by DeploymentModeSelfHosted.
 	dashboardRoutes := []string{
 		"GET /",
+		"GET /favicon.ico",
+		"HEAD /favicon.ico",
+		"GET /favicon.svg",
+		"HEAD /favicon.svg",
+		"GET /apple-touch-icon.png",
+		"HEAD /apple-touch-icon.png",
 		"GET /ui/*filepath",
 		"HEAD /ui/*filepath",
 		"POST /admin/v1/auth/login",

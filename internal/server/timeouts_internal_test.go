@@ -25,6 +25,26 @@ func TestCatalogModelsTimeoutOutlivesPolicySidecarBudget(t *testing.T) {
 	assert.Greater(t, catalogModelsTimeout, policyclient.DefaultTimeout, "a cold catalog cache waits on the HMM sidecar client budget")
 }
 
+func TestUIStaticServesRootIcons(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	root := t.TempDir()
+	icons := []string{"favicon.ico", "favicon.svg", "apple-touch-icon.png"}
+	for _, icon := range icons {
+		require.NoError(t, os.WriteFile(filepath.Join(root, icon), []byte(icon), 0o600))
+	}
+	engine := gin.New()
+	registerUIStatic(engine, root)
+
+	for _, icon := range icons {
+		for method, want := range map[string]string{http.MethodGet: icon, http.MethodHead: ""} {
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), method, "/"+icon, nil))
+			assert.Equalf(t, http.StatusOK, response.Code, "%s /%s", method, icon)
+			assert.Equalf(t, want, response.Body.String(), "%s /%s", method, icon)
+		}
+	}
+}
+
 func TestUIStaticServesCleanURLsUnderRoot(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	root := t.TempDir()
