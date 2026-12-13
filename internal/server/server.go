@@ -23,6 +23,7 @@ import (
 	"weave-os/router/internal/feedback"
 	"weave-os/router/internal/policyclient"
 	"weave-os/router/internal/policyregistry"
+	"weave-os/router/internal/provideraccounts"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/escalation/floor"
@@ -103,6 +104,7 @@ type Features struct {
 	Admin                         admin.Config
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
+	ProviderAccounts              *provideraccounts.Service
 	FeedbackLinks                 *feedback.Links
 	EscalationAdmin               admin.EscalationAdmin
 	UsageAnalytics                *analytics.UsageService
@@ -300,6 +302,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))
 		mgmt.POST("/keys/:id/rotate", admin.RotateAPIKeyHandler(authSvc))
 		mgmt.DELETE("/keys/:id", admin.DeleteAPIKeyHandler(authSvc))
+		mgmt.GET("/provider-accounts", admin.ProviderAccountsHandler(features.ProviderAccounts))
 		mgmt.GET("/provider-keys", admin.ListExternalKeysHandler(authSvc))
 		mgmt.POST("/provider-keys", admin.UpsertExternalKeyHandler(authSvc, hmmModels, features.Admin))
 		mgmt.PUT("/provider-keys/:id/model-aliases", admin.UpdateExternalKeyAliasesHandler(authSvc, hmmModels))

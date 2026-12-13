@@ -88,6 +88,7 @@ func TestRegister_DeploymentMode(t *testing.T) {
 		"GET /admin/v1/keys",
 		"POST /admin/v1/keys",
 		"DELETE /admin/v1/keys/:id",
+		"GET /admin/v1/provider-accounts",
 		"GET /admin/v1/provider-keys",
 		"POST /admin/v1/provider-keys",
 		"PUT /admin/v1/provider-keys/:id/model-aliases",

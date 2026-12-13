@@ -369,3 +369,24 @@ type ServingRecipe struct {
 	EffectiveStrategy   string
 	FlagOverridesSHA256 string
 }
+
+type ProviderUsage struct {
+	Provider           string
+	SubscriptionServed bool
+	Requests           int64
+	Tokens             int64
+	EstimatedCostUSD   float64
+}
+
+type ProviderRecentTurn struct {
+	Timestamp      time.Time
+	RequestID      string
+	RequestedModel string
+	Model          string
+	Provider       string
+}
+
+type ProviderAccountsRepository interface {
+	GetTelemetryProviderUsageAll(ctx context.Context, from, to time.Time) ([]ProviderUsage, error)
+	GetTelemetryProviderRecentTurnsAll(ctx context.Context, from, to time.Time, limit int32) ([]ProviderRecentTurn, error)
+}
