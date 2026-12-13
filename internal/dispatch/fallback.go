@@ -230,7 +230,8 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			return requestcontext.TurnCreditBlocked(ctx, provider) || failures != nil && failures.ProviderCooling(ctx, provider)
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
-			if failures != nil && failures.ProviderCooling(ctx, attempt.Target.Provider) {
+			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
+			if binding.DirectFailover || failures != nil && failures.ProviderCooling(ctx, attempt.Target.Provider) {
 				return 0, false
 			}
 			delay := ThrottleLedgerFromContext(ctx).RetryDelay(f.Now)

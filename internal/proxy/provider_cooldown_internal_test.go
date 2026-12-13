@@ -27,9 +27,9 @@ func TestAutoCreditRescueDoesNotReadmitExcludedSibling(t *testing.T) {
 	svc.credentials.KeyedProviders = req.EnabledProviders
 	port := rescueRoutingPort{svc}
 	targets := []router.Decision{alternate}
-	require.Equal(t, targets, port.CreditRescue(ctx, "", req, primary, targets))
+	require.Equal(t, targets, port.AutoRescue(ctx, "", req, primary, targets))
 	req.Candidates.AutomaticExcludedModels = map[string]struct{}{alternate.Model: {}}
-	require.Empty(t, port.CreditRescue(ctx, "", req, primary, targets))
+	require.Empty(t, port.AutoRescue(ctx, "", req, primary, targets))
 	require.Contains(t, req.EnabledProviders, primary.Provider)
 }
 

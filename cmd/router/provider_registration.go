@@ -80,6 +80,18 @@ func registerExtraProviders(
 	registerWaferAnthropicProvider(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
 	registerConcentrateProviders(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
 	registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
+		providers.ProviderCodeFastCodex, "CodeFast Codex", providers.APIKeyEnvVar(providers.ProviderCodeFastCodex),
+		"https://api.codefast.app/codex-api/v1", byokOnly,
+		func(key, baseURL string) providers.Client {
+			return openaiCompatProvider.NewClient(key, baseURL, openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient))
+		})
+	registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
+		providers.ProviderCodeFastNova, "CodeFast Nova", providers.APIKeyEnvVar(providers.ProviderCodeFastNova),
+		"https://api.codefast.app/claude-vertex-api/mode/nova-channel", byokOnly,
+		func(key, baseURL string) providers.Client {
+			return anthropic.NewClient(key, baseURL, anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey), anthropic.WithModelListHTTPClient(discoveryHTTPClient))
+		})
+	registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
 		providers.ProviderAllModels, "AllModels", "ALLMODELS_API_KEY",
 		config.GetOr("ALLMODELS_BASE_URL", openaiCompatProvider.AllModelsBaseURL), byokOnly,
 		func(key, baseURL string) providers.Client {

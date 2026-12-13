@@ -33,6 +33,9 @@ type routeTurnRequest struct {
 func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logger, turn routeTurnRequest, route func(routeCtx context.Context) (routingpolicy.TurnRoute, error)) (routingpolicy.TurnRoute, int64, error) {
 	routeCtx, routeSpan := spans.StartRoutingSpan(ctx, turn.Failure.Strategy, turn.Request)
 	routeRes, err := route(routeCtx)
+	if err == nil && auth.ClientModelRequired(ctx) && routeRes.Decision.Model != catalog.CurrentModelID(turn.Request.RequestedModel) {
+		err = router.ErrNoEligibleProvider
+	}
 	if err == nil {
 		preferCustomerKeyProvider(ctx, log, turn.Header, turn.Request.PlanProviders, &routeRes, turn.CheckTarget)
 	}

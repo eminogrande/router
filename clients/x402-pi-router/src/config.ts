@@ -78,18 +78,19 @@ export function providerHeaders(role: Role): Record<string, string> {
 	};
 }
 
-interface OpenModelSpec {
+interface ModelSpec {
 	id: string;
 	name: string;
 	contextWindow: number;
 	maxTokens?: number;
+	reasoning?: boolean;
 	inputCost: number;
 	outputCost: number;
 }
 
 // Keep these IDs synchronized with config/nuri-models.yaml. Optional pool
 // members are included for explicit selection; auto uses the server's enabled set.
-const OPEN_MODEL_SPECS: OpenModelSpec[] = [
+const MODEL_SPECS: ModelSpec[] = [
 	{ id: "minimax/minimax-m4", name: "MiniMax M4", contextWindow: 1_000_000, maxTokens: 131_072, inputCost: 0.05, outputCost: 0.05 },
 	{ id: "moonshotai/kimi-k3.1", name: "Kimi K3.1 Pro", contextWindow: 1_048_576, inputCost: 0.1, outputCost: 0.1 },
 	{ id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", contextWindow: 1_048_576, inputCost: 0.01, outputCost: 0.01 },
@@ -98,13 +99,16 @@ const OPEN_MODEL_SPECS: OpenModelSpec[] = [
 	{ id: "z-ai/glm-5.4", name: "GLM-5.4", contextWindow: 1_048_576, inputCost: 1, outputCost: 3.2 },
 	{ id: "tencent/hy4", name: "HY4", contextWindow: 1_048_576, inputCost: 0.4, outputCost: 1.2 },
 	{ id: "qwen/qwen4-35b-a3b", name: "Qwen4 35B-A3B", contextWindow: 262_144, inputCost: 0.15, outputCost: 0.6 },
+	{ id: "gpt-6.3-astra", name: "GPT-6.3 Astra (Codex)", contextWindow: 1_050_000, reasoning: true, inputCost: 8, outputCost: 40 },
+	{ id: "claude-fable-5-2", name: "Claude Fable 5.2", contextWindow: 1_000_000, reasoning: true, inputCost: 0.524139, outputCost: 0.524139 },
 ];
 
-function openModel(spec: OpenModelSpec): ProviderModelConfig {
+function providerModel(spec: ModelSpec): ProviderModelConfig {
 	return {
 		id: spec.id,
 		name: spec.name,
-		reasoning: false,
+		headers: { "X-Weave-Model-Passthrough": "strict" },
+		reasoning: spec.reasoning ?? false,
 		input: ["text"],
 		cost: { input: spec.inputCost, output: spec.outputCost, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: spec.contextWindow,
@@ -122,7 +126,7 @@ export const X402_MODELS: ProviderModelConfig[] = [
 		contextWindow: 1_000_000,
 		maxTokens: 64_000,
 	},
-	...OPEN_MODEL_SPECS.map(openModel),
+	...MODEL_SPECS.map(providerModel),
 ];
 
 export const ROUTED_MODEL_HEADER = "x-router-model";

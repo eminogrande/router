@@ -17,6 +17,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResolvedAPIKeyNeverRelaysInboundAuthentication(t *testing.T) {
+	for _, deploymentKey := range []string{"", "synthetic-deployment"} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, deploymentKey, r.Header.Get("X-Api-Key"))
+			assert.Empty(t, r.Header.Get("Authorization"))
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(upstream.Close)
+		c := anthropic.NewClient(deploymentKey, upstream.URL, anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
+		r.Header.Set("X-Api-Key", "synthetic-inbound")
+		r.Header.Set("Authorization", "Bearer synthetic-inbound")
+		require.NoError(t, c.Proxy(t.Context(), router.Decision{}, providers.PreparedRequest{}, httptest.NewRecorder(), r))
+	}
+}
+
 func TestProxy_TrimsTrailingSlashFromConfiguredBaseURL(t *testing.T) {
 	tests := []struct {
 		name       string

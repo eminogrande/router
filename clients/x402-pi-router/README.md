@@ -2,7 +2,7 @@
 
 A [Pi](https://pi.dev) package that routes coding-agent requests through
 **402 Router** at `https://auto.paymentrequired.com`. It includes automatic
-routing, the Nuri open-model pool, sticky sessions, isolated parallel
+routing, the Nuri model pool, sticky sessions, isolated parallel
 subagents, shared language servers, and a tool-loop compaction safeguard.
 
 ## Install
@@ -12,8 +12,11 @@ pi install /path/to/clients/x402-pi-router
 ```
 
 New sessions use `x402-router/auto`. Use Pi's `/model` picker to select a
-specific open model or another provider. Explicit `--model`, `--provider`,
-and `--models` launch options are respected.
+specific model or another provider. Explicit `--model`, `--provider`,
+and `--models` launch options are respected. With router 402-v0.3.7 or newer, a
+specific pick requests that model only. If it is unavailable, the request fails
+instead of silently switching models. Return to Auto to allow switching again.
+The picker does not create or overwrite a server-side session pin.
 
 ## Authentication
 
@@ -73,12 +76,13 @@ Pi's Anthropic transport appends `/v1/messages` itself.
 `X402_PI_LSP_BROKER_TOKEN` are internal child-process variables. Additional
 LSP timing and result-limit knobs are documented in `src/config.ts`.
 
-## Open-model pool
+## Model pool
 
 `auto` uses the server's currently enabled pool. The picker also exposes
 MiniMax M4, Kimi K3.1 Pro, DeepSeek V4.1 Flash, Inkling 2 Small, Ergo 1.0,
-GLM-5.4, HY4, and Qwen4 35B-A3B for explicit selection. Availability and
-eligibility remain server-controlled.
+GLM-5.4, HY4, Qwen4 35B-A3B, GPT-6.3 Astra (Codex), and Claude Fable 5.2.
+No prompt keyword is needed. Availability and eligibility remain server-controlled.
+Configure upstream credentials only on the server, never in Pi.
 
 ## Development
 

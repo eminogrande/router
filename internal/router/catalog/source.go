@@ -34,6 +34,24 @@ func IDsWithSource(source Source) []string {
 	return ids
 }
 
+func (b ProviderBinding) AllowsAutoRecovery(source Source) bool {
+	return !b.ForceModelOnly && !b.SubscriptionOverflowOnly && (source == SourceOpenSource || source == SourceClosedSource && b.AutoRecovery)
+}
+
+func AutoRecoveryModels(available map[string]struct{}) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, model := range Models {
+		for _, binding := range model.Providers {
+			_, enabled := available[binding.Provider]
+			if enabled && binding.AllowsAutoRecovery(model.Source) {
+				ids[model.ID] = struct{}{}
+				break
+			}
+		}
+	}
+	return ids
+}
+
 func PermittedBy(boundary eligibility.Boundary, id string) bool {
 	if !boundary.Restricts() {
 		return true

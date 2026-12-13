@@ -12,6 +12,8 @@ type ProviderBinding struct {
 	SubscriptionOverflowOnly            bool
 	ForceModelOnly                      bool
 	CodeFastIncluded                    bool
+	DirectFailover                      bool
+	AutoRecovery                        bool
 	AcceptsCrossModelThinkingSignatures bool
 	PromptCacheMinTTL                   time.Duration
 }

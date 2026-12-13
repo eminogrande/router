@@ -1,7 +1,7 @@
 # Nuri architecture
 
-Nuri is the open-model auto-routing configuration and policy stack in the `eminogrande/router` fork, on the
-`paymentrequired` branch. It adds an open-model scorer, local embeddings, subscription-first operation and a pay-per-call
+Nuri is the auto-routing configuration and policy stack in the `eminogrande/router` fork, on the
+`paymentrequired` branch. It adds a configurable model scorer, local embeddings, subscription-first operation and a pay-per-call
 edge to the Weave Go proxy. This document describes the implemented `paymentrequired` design; the older
 [Nuri implementation checklist](NURI-IMPLEMENTATION-CHECKLIST.md) is a historical plan, not the serving contract.
 
@@ -263,9 +263,15 @@ Auto request can avoid that provider before scoring. A customer key cannot withd
 
 An explicit rescue order still takes precedence. Without one, a reusable automatic session pin may
 have no alternatives attached. For a deployment-funded Auto request the router can ask the original
-strategy once to choose among the remaining eligible open models. It uses the same conversation and
+strategy once to choose among the remaining eligible models. It uses the same conversation and
 the normal authorization and accounting path. It does not create a new session, switch payment
 methods, lower the requested output limit or move sponsored chat to a paid provider.
+
+If an automatic choice has no viable sibling, the same recovery path also covers missing models,
+rate limits, server and transport errors, and empty completions. It excludes the failed provider
+and model. In addition to open models, the two metered CodeFast bindings can participate if enabled.
+Product restrictions, hard pins, provider exclusions and the original funding limits still apply.
+A malformed client request does not trigger this recovery.
 
 ### Deadline and failure behavior
 

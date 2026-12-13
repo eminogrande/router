@@ -45,17 +45,33 @@ func WithRoutingPolicy(ctx context.Context, policy RoutingPolicy) context.Contex
 
 type clientModelPassthroughContextKey struct{}
 
+type clientModelChoice uint8
+
+const (
+	noClientModel clientModelChoice = iota
+	preferredClientModel
+	requiredClientModel
+)
+
 func WithClientModelPassthrough(ctx context.Context) context.Context {
-	return context.WithValue(ctx, clientModelPassthroughContextKey{}, true)
+	return context.WithValue(ctx, clientModelPassthroughContextKey{}, preferredClientModel)
+}
+
+func WithRequiredClientModel(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientModelPassthroughContextKey{}, requiredClientModel)
 }
 
 func WithoutClientModelPassthrough(ctx context.Context) context.Context {
-	return context.WithValue(ctx, clientModelPassthroughContextKey{}, false)
+	return context.WithValue(ctx, clientModelPassthroughContextKey{}, noClientModel)
+}
+
+func ClientModelRequired(ctx context.Context) bool {
+	return ctx.Value(clientModelPassthroughContextKey{}) == requiredClientModel
 }
 
 func ClientModelPassthroughFrom(ctx context.Context) bool {
-	selected, _ := ctx.Value(clientModelPassthroughContextKey{}).(bool)
-	if !selected {
+	selected, _ := ctx.Value(clientModelPassthroughContextKey{}).(clientModelChoice)
+	if selected == noClientModel {
 		return false
 	}
 	if mode := RoutingPolicyFrom(ctx).Mode; mode == RoutingPolicyPassthrough || mode == RoutingPolicyAssigned {

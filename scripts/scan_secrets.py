@@ -18,7 +18,7 @@ RULES = (
         re.compile(
             rb"(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9]{32,}|sk-[A-Za-z0-9_-]{40,}"
             rb"|sk-(?:proj|svcacct|ant-api03)-[A-Za-z0-9_-]{32,}"
-            rb"|(?:nuri_sk_|rk_)[A-Za-z0-9_-]{32,})"
+            rb"|(?:nuri_sk_|rk_|cf_live_)[A-Za-z0-9_-]{32,})"
         ),
     ),
     (

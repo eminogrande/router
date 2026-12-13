@@ -16,7 +16,7 @@ func withCallerModelFunding(ctx context.Context, route routingpolicy.TurnRoute) 
 }
 
 func withPickedModelFunding(ctx context.Context, servedAsIs bool, provider string) context.Context {
-	if !auth.ClientModelPassthroughFrom(ctx) {
+	if !auth.ClientModelPassthroughFrom(ctx) || auth.ClientModelRequired(ctx) {
 		return ctx
 	}
 	if !servedAsIs {

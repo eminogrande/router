@@ -32,10 +32,8 @@ func applyRoutingModel(c *gin.Context, body []byte, available StrategyAvailabili
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "unknown_routing_model"})
 			return false
 		}
-		if model != "" && c.GetHeader(ModelPassthroughHeader) == "1" {
-			ctx := auth.WithClientModelPassthrough(c.Request.Context())
-			c.Request = c.Request.WithContext(ctx)
-			observability.FromGin(c).Debug("Client-selected model served without routing", "model", model)
+		if model != "" {
+			applyClientModelChoice(c, requested)
 		}
 		return true
 	}
@@ -71,6 +69,23 @@ func applyRoutingModel(c *gin.Context, body []byte, available StrategyAvailabili
 	c.Request = c.Request.WithContext(router.WithStrategySelection(c.Request.Context(), choice.Selection))
 	observability.FromGin(c).Debug("Routing model selected", "model", model)
 	return true
+}
+
+func applyClientModelChoice(c *gin.Context, requested string) {
+	ctx := c.Request.Context()
+	switch c.GetHeader(ModelPassthroughHeader) {
+	case "1":
+		ctx = auth.WithClientModelPassthrough(ctx)
+	case "strict":
+		if requested == router.ModelAutomaticAlias {
+			return
+		}
+		ctx = auth.WithRequiredClientModel(ctx)
+	default:
+		return
+	}
+	c.Request = c.Request.WithContext(ctx)
+	observability.FromGin(c).Debug("Client-selected model requested", "model", requested)
 }
 
 func routingStrategyServable(c *gin.Context, managed bool, strategy router.Strategy, available StrategyAvailability) bool {

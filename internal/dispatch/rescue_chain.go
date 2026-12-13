@@ -8,6 +8,7 @@ import (
 
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
@@ -171,15 +172,16 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimaryFailureErr = c.ProxyErr
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
-	if providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) {
-		c.prepareCreditRescue(ctx)
+	billingBlocked := providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) && requestcontext.TurnCreditBlocked(ctx, c.Decision.Provider)
+	if billingBlocked || (!c.SiblingViable && (isRetryableDispatchFailure(c.ProxyErr) || providers.IsUpstreamModelNotFound(c.ProxyErr))) {
+		c.prepareAutoRescue(ctx)
 	}
 	if (c.Credentials.ServedOnSubscription(ctx) || c.SubscriptionOnlySibling) && !c.PreludeBuf.Committed() {
 		c.Credentials.RecordSubscriptionUnavailable(ctx, c.Decision.Provider, c.Decision.Model, c.ProxyErr)
 	}
 }
 
-func (c *RescueChain) prepareCreditRescue(ctx context.Context) {
+func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	turn := c.RouteRes
 	if c.rescueBlocked || c.ExplicitRequestedModel || c.Request == nil || turn.HardPinned || turn.AuthoritativePerTurn ||
 		turn.UsageBypass || turn.CallerModelPassthrough || c.DeferredErrFlushed || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil {
@@ -189,7 +191,7 @@ func (c *RescueChain) prepareCreditRescue(ctx context.Context) {
 		return
 	}
 	basis := c.Routing.RescueBasis(c.Decision, turn)
-	targets := c.Routing.CreditRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
+	targets := c.Routing.AutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
 	if len(targets) == 1 && !c.Routing.SiblingFitsContext(nil, targets[0].Model, targets[0].Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve) {
 		targets = nil
 	}

@@ -56,6 +56,7 @@ var openAIGPT6Models = []Model{
 			InputUSDPer1M: 16.00, OutputUSDPer1M: 80.00, CacheWriteMultiplier: 1.25, CacheReadMultiplier: 0.05,
 			LongContext: &LongContextPricing{ThresholdTokens: 272_000, InputUSDPer1M: 32.00, OutputUSDPer1M: 120.00, CacheWriteMultiplier: 1.25, CacheReadMultiplier: 0.05},
 		}},
+		{Provider: providers.ProviderCodeFastCodex, DirectFailover: true, AutoRecovery: true, Price: Pricing{InputUSDPer1M: 8.00, OutputUSDPer1M: 40.00, CacheWriteMultiplier: 1.25, CacheReadMultiplier: 0.05}},
 	}},
 	{ID: "gpt-6.1-terra", Source: SourceClosedSource, Tier: TierMid, CodexSubscription: true, ContextWindow: 1_050_000, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenAI, PromptCacheMinTTL: OpenAIResponsesDefaultPromptCacheTTL, Price: Pricing{

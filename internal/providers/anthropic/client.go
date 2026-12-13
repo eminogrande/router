@@ -45,6 +45,7 @@ type AuthScheme int
 const (
 	AuthAPIKeyHeader AuthScheme = iota
 	AuthBearer
+	AuthResolvedAPIKey
 )
 
 type Option func(*Client)
@@ -217,7 +218,7 @@ func (c *Client) setAuth(ctx context.Context, upstream *http.Request, inbound *h
 		upstream.Header.Set("x-api-key", c.apiKey)
 		return
 	}
-	if c.authScheme == AuthBearer {
+	if c.authScheme != AuthAPIKeyHeader {
 		return
 	}
 	if v := httputil.SanitizeInboundAuthHeader(inbound.Header.Get("authorization")); v != "" {
@@ -238,6 +239,9 @@ func (c *Client) applyOAuthBeta(ctx context.Context, upstream, inbound *http.Req
 }
 
 func (c *Client) subscriptionAuth(ctx context.Context, inbound *http.Request) bool {
+	if c.authScheme == AuthResolvedAPIKey {
+		return false
+	}
 	if creds := requestcontext.CredentialsFromContext(ctx); creds != nil {
 		return creds.OAuth
 	}
@@ -363,7 +367,9 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 
 	streamBody := io.Reader(resp.Body)
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("content-type")), "text/event-stream") {
+		_, stop := httputil.StartIdleWatchdogCause(ctx, cancel, c.outputStallTimeout(), httputil.ErrUpstreamOutputStall)
 		streamBody, err = inspectSSEPrelude(ctx, cancel, c.idleTimeout(), resp.Body, t)
+		stop()
 		if err != nil {
 			var buffered *providers.UpstreamErrorResponse
 			if errors.As(err, &buffered) {

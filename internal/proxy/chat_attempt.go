@@ -65,6 +65,21 @@ func prepareResponsesTargetNotice(ctx context.Context, deps chatAttemptDeps, tar
 	return nil
 }
 
+func (deps chatAttemptDeps) proxyAnthropicAttempt(ctx context.Context, d router.Decision, p dispatch.Upstream, prep providers.PreparedRequest, w http.ResponseWriter) error {
+	if !deps.env.Stream() {
+		return p.Proxy(ctx, d, prep, w, deps.request)
+	}
+	terminal := dispatch.NewStreamTerminalObserver(w, dispatch.NativeStreamAnthropic)
+	if err := p.Proxy(ctx, d, prep, terminal, deps.request); err != nil {
+		return err
+	}
+	err := terminal.StreamErr()
+	if dispatch.IsStreamTerminalMissing(err) && committed(deps.preludeBuf) {
+		return nil
+	}
+	return err
+}
+
 func preCommitSyntheticStatus(err error, buffers ...*preludeBuffer) bool {
 	var statusErr *providers.UpstreamStatusError
 	if err == nil || !errors.As(err, &statusErr) {
@@ -385,7 +400,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				deps.preludeBuf.Seal()
 			}
 			toolNames := translate.NewAnthropicToolNameWriter(translator, attemptPrep.ResponseToolNames)
-			rawErr := p.Proxy(actx, d, attemptPrep, toolNames, deps.request)
+			rawErr := deps.proxyAnthropicAttempt(actx, d, p, attemptPrep, toolNames)
 			finalize := func(err error) error {
 				if err != nil && deps.env.Stream() && deps.preludeBuf.Committed() {
 					_ = emitOpenAISSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))

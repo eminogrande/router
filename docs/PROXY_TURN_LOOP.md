@@ -149,7 +149,11 @@ The guard is pinned by
 ## Client-selected model passthrough
 
 When `X-Weave-Model-Passthrough: 1` marks a request, the router serves the
-client-selected model as-is. One compatibility exception keeps Weave Auto
+client-selected model when possible, otherwise it may route instead.
+Pi uses `X-Weave-Model-Passthrough: strict` for concrete choices: if the requested
+model is unavailable or conflicts with a pin, return an error rather than choose
+another model. This does not set a session pin or grant extra subscription spending.
+Auto sends neither override. One compatibility exception keeps Weave Auto
 subagents routed: on `/v1/messages`, a Claude Code subagent identified by its
 metadata or billing marker requesting `catalog.WeaveAutoSubagentStandInModel`
 is routed instead of passed through. Main-loop

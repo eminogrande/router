@@ -9,6 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCodeFastRecoveryIsBindingScoped(t *testing.T) {
+	t.Parallel()
+	for provider, id := range map[string]string{
+		providers.ProviderCodeFastCodex: "gpt-6.3-astra",
+		providers.ProviderCodeFastNova:  "claude-fable-5-2",
+	} {
+		model, ok := ByID(id)
+		require.True(t, ok)
+		require.Equal(t, SourceClosedSource, model.Source)
+		binding, ok := BindingFor(id, provider)
+		require.True(t, ok)
+		require.True(t, binding.DirectFailover)
+		require.Contains(t, ServingProviders(id, model.PrimaryProvider()), provider)
+		require.Contains(t, AutoRecoveryModels(map[string]struct{}{provider: {}}), id)
+		require.NotContains(t, AutoRecoveryModels(map[string]struct{}{model.PrimaryProvider(): {}}), id)
+	}
+	require.False(t, ProviderBinding{DirectFailover: true}.AllowsAutoRecovery(SourceClosedSource))
+}
+
 func TestCodeFastUnlimitedBindings(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{

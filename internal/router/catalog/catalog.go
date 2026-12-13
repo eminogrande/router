@@ -141,6 +141,7 @@ var Models = withConcentrateBindings(append(append([]Model{
 	}},
 	{ID: "claude-fable-5-2", Source: SourceClosedSource, Tier: TierHigh, AdvisorRank: 10, ContextWindow: 1_000_000, Providers: []ProviderBinding{
 		{Provider: providers.ProviderAnthropic, AcceptsCrossModelThinkingSignatures: true, Price: Pricing{InputUSDPer1M: 8.00, OutputUSDPer1M: 40.00, CacheReadMultiplier: 0.025, USInferenceGeoMultiplier: USInferenceGeoMultiplier}, FastPrice: Pricing{InputUSDPer1M: 16.00, OutputUSDPer1M: 80.00}},
+		{Provider: providers.ProviderCodeFastNova, DirectFailover: true, AutoRecovery: true, Price: Pricing{InputUSDPer1M: 0.524139, OutputUSDPer1M: 0.524139, CacheWriteMultiplier: 1, CacheReadMultiplier: 1}},
 		{Provider: providers.ProviderOpenRouter, UpstreamID: "anthropic/claude-fable-5.2", SubscriptionOverflowOnly: true, Price: Pricing{InputUSDPer1M: 8.00, OutputUSDPer1M: 40.00, CacheReadMultiplier: 0.025}},
 	}},
 	{ID: "claude-mythos-5-2", Source: SourceClosedSource, AdvisorRank: 10, ForceModelOnly: true, ContextWindow: 1_000_000, MaxOutputTokens: 128_000, Providers: []ProviderBinding{

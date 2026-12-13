@@ -101,9 +101,14 @@ test("honors the agent directory and an explicit key-file override", () => {
 	}
 });
 
-test("registers auto plus the complete open-model pool", () => {
+test("keeps Auto first and lists ordinary open and metered models", () => {
 	assert.equal(X402_MODELS[0]?.id, AUTO_MODEL_ID);
 	assert.equal(X402_MODELS[0]?.name, DISPLAY_NAME);
+	assert.equal(X402_MODELS[0]?.headers?.["X-Weave-Model-Passthrough"], undefined);
+	for (const model of X402_MODELS.slice(1)) {
+		assert.equal(model.headers?.["X-Weave-Model-Passthrough"], "strict", model.id);
+		assert.equal(model.headers?.["X-Weave-Force-Model"], undefined);
+	}
 	assert.deepEqual(
 		X402_MODELS.slice(1).map((model) => model.id),
 		[
@@ -115,6 +120,8 @@ test("registers auto plus the complete open-model pool", () => {
 			"z-ai/glm-5.4",
 			"tencent/hy4",
 			"qwen/qwen4-35b-a3b",
+			"gpt-6.3-astra",
+			"claude-fable-5-2",
 		],
 	);
 });

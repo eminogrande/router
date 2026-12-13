@@ -353,6 +353,13 @@ func TestPickedCodexModelMaySpendOwnCredits(t *testing.T) {
 	assert.False(t, requestcontext.SubscriptionExtraUsageFrom(withPickedModelFunding(ctx, false, providers.ProviderOpenAI)))
 }
 
+func TestRequiredModelDoesNotAuthorizeExtraCredits(t *testing.T) {
+	ctx := auth.WithRequiredClientModel(context.WithValue(context.Background(), credentials.OpenAISubscriptionContextKey{}, "test-login"))
+	funded := withPickedModelFunding(ctx, true, providers.ProviderOpenAI)
+	assert.False(t, requestcontext.SubscriptionExtraUsageFrom(funded))
+	assert.False(t, credentials.PickedModelOnOwnPlan(funded))
+}
+
 func TestCodexPickFundsOnOwnPlan(t *testing.T) {
 	selected := requestcontext.WithCodexSelectedModel(context.WithValue(context.Background(), credentials.OpenAISubscriptionContextKey{}, "codex-jwt"), "gpt-6-astra", []byte(`{"reasoning":{"effort":"high"}}`))
 	creditFallback := context.WithValue(selected, requestcontext.InstallationPickedModelCreditFallbackContextKey{}, true)

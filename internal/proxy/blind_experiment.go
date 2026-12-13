@@ -192,7 +192,7 @@ func (s *Service) passthroughDecision(ctx context.Context, req router.Request) (
 		return ctx, router.Decision{}, false, nil
 	}
 	decision, err := s.callerModelPassthroughDecision(ctx, req)
-	if err == nil || !auth.ClientModelPassthroughFrom(ctx) {
+	if err == nil || !auth.ClientModelPassthroughFrom(ctx) || auth.ClientModelRequired(ctx) {
 		return ctx, decision, true, err
 	}
 	if _, known := catalog.ByID(catalog.CurrentModelID(req.RequestedModel)); !known &&

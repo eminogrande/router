@@ -290,6 +290,8 @@ func TestModelPassthroughHeaderServesClientSelectedModels(t *testing.T) {
 	}{
 		{name: "selected upstream model", model: "claude-opus-5-5", header: "1", want: true},
 		{name: "automatic routing model still routes", model: string(router.ModelAutomatic), header: "1"},
+		{name: "required concrete model", model: "gpt-6.3-astra", header: "strict", want: true},
+		{name: "auto alias still routes", model: router.ModelAutomaticAlias, header: "strict"},
 		{name: "missing model still routes", header: "1"},
 		{name: "without opt in", model: "claude-opus-5-5"},
 		{name: "other header value", model: "claude-opus-5-5", header: "true"},

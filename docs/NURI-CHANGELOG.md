@@ -2,8 +2,17 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
-## Unreleased · 2026-12-13 · Payment checks and optional publication
+## 402-v0.3.7 — 2026-12-13: Auto switches models before an answer starts
 
+- When a provider fails and Auto has no ranked alternative, ask the original policy once for
+  another eligible model. Keep the conversation, restrictions and funding checks.
+- Recover from early stream errors, dropped connections and empty replies. Do not restart
+  visible output or switch for malformed requests.
+- Add separate optional CodeFast bindings for GPT-6.3 Astra (Codex) and Claude Fable 5.2 (Nova).
+  Both appear in Pi without a prompt keyword. Neither is a free chat model.
+  Manual picks now request one model or return an error. Auto still switches on failure.
+  This server release does not change the deployed model pool, settings or spending permissions.
+- Detect CodeFast live keys in tracked snapshots without printing their values.
 - Run payment recovery and sponsor tests with disposable PostgreSQL on fork PRs and pushes. Add
   [opt-in publication](../deploy/nuri/README.md#optional-publication-after-a-merge) for a merged
   version increase after the checks pass. Leave automatic publication off by default.

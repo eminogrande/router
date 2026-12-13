@@ -123,6 +123,7 @@ class ScanSecretsTests(unittest.TestCase):
         positives = [
             api_key(),
             "nuri_sk_" + "af19" * 12,
+            "cf_live_" + "12ef" * 16,
             "rk_" + "1b4a" * 12,
             "DASHBOARD_PASSWORD=" + "12be" * 12,
             "ghp_" + "a1" * 18,

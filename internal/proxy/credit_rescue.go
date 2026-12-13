@@ -12,14 +12,14 @@ import (
 	"weave-os/router/internal/router/catalog"
 )
 
-func (p rescueRoutingPort) CreditRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision {
-	if !automaticCreditRetry(ctx, req, failed) {
+func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision {
+	if !automaticRetry(ctx, req, failed) {
 		return siblings
 	}
 	remaining := p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx))
 	maps.DeleteFunc(remaining, func(provider string, _ struct{}) bool {
 		_, enabled := req.EnabledProviders[provider]
-		return !enabled || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !enabled || provider == failed.Provider || requestcontext.TurnCreditBlocked(ctx, provider)
 	})
 	if len(remaining) == 0 {
 		return nil
@@ -27,7 +27,7 @@ func (p rescueRoutingPort) CreditRescue(ctx context.Context, strategy router.Str
 	req.EnabledProviders = remaining
 	req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, p.s.rescueExcludedModels(ctx))
-	eligible := candidates.ModelSet(catalog.IDsWithSource(catalog.SourceOpenSource))
+	eligible := catalog.AutoRecoveryModels(remaining)
 	if len(siblings) > 0 {
 		models := make(map[string]struct{}, len(siblings))
 		for _, sibling := range siblings {
@@ -43,7 +43,7 @@ func (p rescueRoutingPort) CreditRescue(ctx context.Context, strategy router.Str
 	if len(eligible) == 0 {
 		return nil
 	}
-	if len(siblings) == 1 && creditTargetAllowed(ctx, req, siblings[0]) {
+	if len(siblings) == 1 && rescueTargetAllowed(ctx, req, siblings[0]) {
 		return siblings
 	}
 	next, err := p.s.routeFor(ctx, strategy, req)
@@ -55,13 +55,13 @@ func (p rescueRoutingPort) CreditRescue(ctx context.Context, strategy router.Str
 			return catalog.PermittedBy(req.ProductEligibility, model)
 		})
 	}
-	if !creditTargetAllowed(ctx, req, next) {
+	if !rescueTargetAllowed(ctx, req, next) {
 		return nil
 	}
 	return []router.Decision{next}
 }
 
-func automaticCreditRetry(ctx context.Context, req router.Request, failed router.Decision) bool {
+func automaticRetry(ctx context.Context, req router.Request, failed router.Decision) bool {
 	_, pinned := router.HonouredPolicyPin(ctx)
 	md := failed.Metadata
 	if pinned || md != nil && (md.RosterFailover || len(md.RescueModels) > 0 || md.PolicyPinHonoured) {
@@ -70,13 +70,14 @@ func automaticCreditRetry(ctx context.Context, req router.Request, failed router
 	return (req.RequestedModel == "" || req.RequestedModel == router.ModelAutomaticAlias || router.IsRoutingModel(req.RequestedModel)) &&
 		req.ForceModel == "" && req.ForceCluster == "" && !failed.UserForcedModel() && requestcontext.ChatSponsor(ctx) == nil &&
 		len(req.GatewayProviders) == 0 && len(credentials.ExternalKeysFromContext(ctx)) == 0 &&
-		requestcontext.TurnCreditBlocked(ctx, failed.Provider)
+		credentials.CredentialsFromContext(ctx) == nil
 }
 
-func creditTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
+func rescueTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
 	_, enabled := req.EnabledProviders[next.Provider]
 	_, excluded := req.Candidates.HardFilterViolation(next.Model)
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
-	return enabled && !excluded && known && !binding.ForceModelOnly && binding.AcceptsImageCount(req.ImageCount) &&
+	source, _ := catalog.SourceFor(next.Model)
+	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount) &&
 		!paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
 }
