@@ -26,6 +26,11 @@ import type {
 
 export type * from "@/shared/data/types";
 
+export interface PaidWalletsResponse {
+  enabled: boolean;
+  wallets: { address: string; payments: number; last_paid: string }[];
+}
+
 const BASE = "/admin/v1";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -119,6 +124,7 @@ export const api = {
   },
   subscriptionPool: () => request<SubscriptionPoolResponse>("/subscription-pool"),
   providerAccounts: () => request<ProviderAccountsResponse>("/provider-accounts"),
+  paidWallets: () => request<PaidWalletsResponse>("/paid-wallets", { cache: "no-store" }),
   keys: {
     list: () => request<{ keys: APIKey[] }>("/keys"),
     issue: (name?: string, scope: APIKeyScope = "routing") =>

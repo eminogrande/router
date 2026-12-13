@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/shared/components/molecules/Button";
 import { Appearance, Intent } from "@/shared/components/types";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { Suspense, useState } from "react";
@@ -107,6 +108,9 @@ function LoginInner() {
           {submitting ? "Signing in…" : "Sign in"}
         </Button>
       </form>
+      <Link className="mt-4 block text-center text-sm underline" href="/account">
+        View my wallet payments
+      </Link>
 
       <p className="mt-4 text-2xs text-muted-foreground">
         Set <code className="rounded bg-muted px-1 py-0.5 font-mono">ROUTER_ADMIN_PASSWORD</code> in

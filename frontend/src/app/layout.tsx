@@ -3,9 +3,10 @@ import "./globals.css";
 import type { Metadata } from "next";
 
 import { TooltipProvider } from "@/shared/components/molecules/Tooltip";
-import { ROUTER_MARK_LIGHT_SRC } from "@/shared/components/atoms/ExternalIcon/routerMarkImages";
 
 import localFont from "next/font/local";
+
+import { ROUTER_TAB_ICONS } from "./tabIcon";
 
 const geist = localFont({
   display: "swap",
@@ -19,8 +20,9 @@ const geist = localFont({
 export const metadata: Metadata = {
   title: "402 Router",
   description: "Router dashboard and settings",
-  // Our own mark, inlined so the tab icon never depends on a host asset path.
-  icons: { icon: ROUTER_MARK_LIGHT_SRC },
+  // Served from public/ through the /ui/ base path; the version query busts
+  // browser favicon caches without competing with a file-based app icon.
+  icons: ROUTER_TAB_ICONS,
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
