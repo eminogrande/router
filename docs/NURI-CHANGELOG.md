@@ -2,6 +2,18 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.2.0 — 2026-12-13: Reliable turns, durable payments, provider accounts
+
+- Merged cross-provider failover with clean operator-facing errors: raw upstream errors never reach the client, and a failing provider no longer ends the turn.
+- Merged SSE keepalive and slow-upstream failover, eliminating the observed client timeouts on long turns.
+- Merged the durable error journal with signature grouping and a fixed 24-hour daily digest.
+- Recovered signed completions after gateway failure: the exact-payment journal now persists generation and settlement across crashes, replays a paid result without a second charge, and reconciles ambiguous settlements. The recovery path was split to meet the architecture ratchet, with the invariants documented in `NURI-ARCHITECTURE.md`.
+- Added metered isolated starter chat: a sponsor key funds a single-model free-chat route with per-request budget reservation and strict credential isolation.
+- Added dashboard provider accounts with credits and per-request provider attribution.
+- Kept Pi plugin router metadata out of Codex Responses requests; the plugin's 101 tests pass.
+- Added an end-to-end x402 payment test script and trained the scorer loop on the operator's Pi session corpus.
+- Gate repairs: catalog-owned provider/model ID matching, one fewer global logger call, and zero new production Go comments; `arch-ratchet` is green against the upstream merge base.
+
 ## 402-v0.1.0 — 2026-12-12: First fork release
 
 - Built an open-model auto router with deterministic first-stage rules, learned difficulty and skill ranking, session pinning, escalation, deadline-safe fallbacks, and media-capability filtering.
