@@ -2,6 +2,15 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.2.1 — 2026-12-13: Safer payment retries and sponsor checks
+
+- Identical simultaneous payments now return a retryable in-progress response while the first request generates. A completed retry replays the original receipt and result.
+- Added a read-only sponsor check and redacted denial counters. Fixed duplicate deployment settings and made the serving revision available to the build.
+- Merged upstream stream validation while keeping the fork's fallback and error handling. The model pool and credential golden are unchanged.
+- Nightly probes stop on HTTP 402 rather than retrying and scoring a funding failure as a model failure.
+- Added secret scanning for the staged snapshot, CI and release preparation. This does not rotate credentials.
+- This is a source release. It does not establish a production rollout or recovery of sponsored chat.
+
 ## 402-v0.2.0 — 2026-12-13: Reliable turns, durable payments, provider accounts
 
 - Merged cross-provider failover with clean operator-facing errors: raw upstream errors never reach the client, and a failing provider no longer ends the turn.
@@ -135,6 +144,14 @@ A soft capability filter let text-only models receive image turns. Keyless provi
 **Not finished in this round**
 
 Cross-provider failover with provider cooldown, the error journal, client-timeout keepalives, the server-side training cycle, the token dashboard, payer accounts, and the architecture-ratchet fixes are open. The board is [`STATUS.md`](STATUS.md) and each item has an issue in [`eminogrande/router`](https://github.com/eminogrande/router/issues).
+
+## Round 6 — 2026-12-13: Reconcile payments, streams and upstream
+
+**What changed and why:** Merged [the journal review](https://github.com/eminogrande/router/pull/52) and resolved six upstream conflicts. The losing request in a payment race used a stale lookup and could report a permanent conflict. It now checks the exact binding again. Sponsor checks can run without a charge. A nightly payment challenge no longer leads to a second probe or changes to model scores.
+
+**Measured effect:** On the combined source, all 31 top-level payment tests passed under the race detector with disposable PostgreSQL. The simultaneous-request test observed one generation and one synthetic settlement, with identical replay. The full Go suite, 95 scorer tests and architecture checks passed. In the offline probe regression, a three-model plan made two calls instead of five and stopped before scoring.
+
+**Not measured:** Live recovery and rollout. The [earlier funded chat replay](https://github.com/eminogrande/router/issues/37#issuecomment-7655579674) was a separate test. The current sponsor denial, credential rotation, provider balance checks and payer login remain unverified or unfinished. No model change or training was part of this round.
 
 ## How to add an entry
 
