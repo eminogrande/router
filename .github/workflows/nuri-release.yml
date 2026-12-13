@@ -70,7 +70,7 @@ jobs:
         run: |
           python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow deploy.nuri.test_release \
             deploy.nuri.test_activate scripts.test_nuri_activation_client
-          go test -count=1 ./internal/paymentedge ./cmd/router
+          go test -count=1 ./internal/paymentedge ./cmd/router ./cmd/sponsor-preflight
 
       - name: Build release archive
         run: bash deploy/nuri/build-release.sh "$GITHUB_SHA"

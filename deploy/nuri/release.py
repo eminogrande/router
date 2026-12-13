@@ -115,7 +115,18 @@ def check_settings(current, image, first):
             'ROUTER_WALLET_BASE_RPC_URL', 'ROUTER_X402_PUBLIC_ORIGIN'}, 'unexpected new settings')
     candidate = json.dumps(config)
     if env.get('ROUTER_FREE_CHAT_KEY'):
-        compose(candidate, 'run', '--rm', '--no-deps', '--pull', 'never', '-T', '--entrypoint', '/sponsor-preflight', 'server')
+        # Only the signed image can confirm that this exact snapshot pauses free chat.
+        result = compose(candidate, 'run', '--rm', '--no-deps', '--pull', 'never', '-T',
+                         '--entrypoint', '/sponsor-preflight', 'server', '--allow-paused')
+        try:
+            report = json.loads(result)
+        except ValueError:
+            raise RuntimeError('invalid sponsor check response') from None
+        require(isinstance(report, dict), 'invalid sponsor check response')
+        if report.get('ready') is False and report.get('paused') is True:
+            print('Free chat paused; sponsor key remains protected.')
+        else:
+            require(report.get('ready') is True and 'paused' not in report, 'sponsor check failed')
     service['image'] = 'nuri-router-release:rollback'
     service['environment'] = {k: v.replace('$', '$$') for k, v in live.items()}
     return candidate, json.dumps(config)

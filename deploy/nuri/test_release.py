@@ -33,6 +33,7 @@ class ReleaseTest(unittest.TestCase):
         self.compose_reads = 0
         self.env = {'ROUTER_FREE_CHAT_KEY': 'synthetic', 'SUBSCRIPTION': 'synthetic'}
         self.live = self.env.copy()
+        self.report = '{"ready":false,"paused":true}'
         self.meta = META.copy()
         for name, value in (('STATE', self.root), ('run', self.run_command), ('RETRIES', 1)):
             p = patch.object(release, name, value)
@@ -72,8 +73,12 @@ class ReleaseTest(unittest.TestCase):
             self.compose_reads += 1
             rendered = {k: v.replace('$', '$$') for k, v in self.env.items()}
             return json.dumps({'services': {'server': {'environment': rendered}}})
-        if '/sponsor-preflight' in args and self.failed == 'drift':
-            self.env['SUBSCRIPTION'] = 'changed-after-preflight'
+        if '/sponsor-preflight' in args:
+            if self.failed == 'drift':
+                self.env['SUBSCRIPTION'] = 'changed-after-preflight'
+            if self.report == '{"ready":false,"paused":true}' and '--allow-paused' not in args:
+                raise RuntimeError('strict sponsor preflight failed')
+            return self.report
         if 'up' in args:
             self.assertEqual(args[-1], 'server')
             for flag in ('--no-deps', '--no-build', '--force-recreate', 'never'):
@@ -102,6 +107,27 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(len(self.attempts()), 1)
         self.assertNotIn('synthetic', repr(self.commands))
         self.assertNotIn('synthetic', (self.root / 'current.json').read_text())
+
+    def test_pause_proof_preserves_key_guard_and_paid_settings(self):
+        self.env.update(ROUTER_INTERNAL_ROUTER_KEY='synthetic-paid', OPENAI_GATEWAY_TOKEN='synthetic-active')
+        self.live = self.env.copy()
+        release.sync(TAG, SHA)
+        self.assertEqual(self.overrides[0]['environment'], self.live)
+        checks = [cmd for cmd in self.commands if '/sponsor-preflight' in cmd]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0][-2:], ('server', '--allow-paused'))
+        self.assertEqual(self.running, IMAGE)
+
+    def test_requires_positive_ready_or_pause_proof(self):
+        for report in ('', 'invalid', 'null', '{}', '{"ready":false}', '{"paused":true}',
+                       '{"ready":true,"paused":true}', '{"ready":false,"paused":1}'):
+            self.report = report
+            with self.subTest(report=report), self.assertRaises(RuntimeError):
+                release.sync(TAG)
+            self.assertFalse(self.attempts())
+        self.report = '{"ready":true,"remaining_cap":true}'
+        release.sync(TAG)
+        self.assertEqual(self.running, IMAGE)
 
     def test_first_rollout_requires_the_reviewed_commit(self):
         with self.assertRaises(RuntimeError):

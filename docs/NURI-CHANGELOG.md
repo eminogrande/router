@@ -2,6 +2,13 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.4 — 2026-12-13: Allow updates while free chat is paused
+
+- The [initial setup](https://github.com/eminogrande/router/blob/402-v0.3.4/deploy/nuri/README.md#one-time-operator-activation) and subsequent automatic updates no longer require CodeFast approval to deploy the rest of the router.
+- With missing or mismatched approvals, the signed candidate must confirm free chat stays paused. The sponsor key remains protected. No paid fallback, reservation, or payment is introduced.
+- Ordinary sponsor checks remain strict. A configured, approved gateway must still pass the database check. Release identity, rollback, dashboard login and paid routing are unchanged.
+- Publication alone does not activate a server or establish production recovery.
+
 ## 402-v0.3.3 — 2026-12-13: One-time setup for automatic releases
 
 - The [operator command](https://github.com/eminogrande/router/blob/402-v0.3.3/deploy/nuri/README.md#one-time-operator-activation) checks the server over one pinned SSH connection. It makes no changes by default.

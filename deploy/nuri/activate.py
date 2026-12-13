@@ -41,7 +41,11 @@ def approvals(env):
         value = env.get('ROUTER_FREE_CHAT_CODEFAST_' + suffix)
         if not value or value.strip() != value or value != env.get('OPENAI_GATEWAY_' + suffix):
             return False
-    url = urlsplit(env['OPENAI_GATEWAY_BASE_URL'])
+    try:
+        url = urlsplit(env['OPENAI_GATEWAY_BASE_URL'])
+        _ = url.port  # urlsplit defers port validation until access.
+    except ValueError:
+        return False
     return bool(url.scheme == 'https' and url.hostname and url.username is None and not url.query and not url.fragment)
 
 
@@ -131,8 +135,10 @@ def install(tag, sha, files, env_file):
 def bootstrap(tag, sha, apply, files):
     require(re.fullmatch(r'402-v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}', tag)
             and re.fullmatch('[0-9a-f]{40}', sha), 'invalid release identity')
-    env_file, ready = inspect_host(tag, sha)
-    require(ready, 'Missing independent CodeFast approvals. No installation attempted.')
+    env_file, approvals_ok = inspect_host(tag, sha)
+    if not approvals_ok:
+        print('Notice: missing or invalid independent CodeFast approvals; free chat will remain paused.',
+              file=sys.stderr)
     if apply:
         install(tag, sha, files, env_file)
     else:

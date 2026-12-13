@@ -38,6 +38,11 @@ docker run --pull=never --network none --cidfile "$tmp/cid" --entrypoint /sponso
   "$image" >"$tmp/preflight.log" 2>&1 || status=$?
 [[ $status == 2 ]] || fail "expected sponsor-preflight exit 2, got $status"
 grep -Fxq 'sponsor-preflight: invalid or incomplete configuration' "$tmp/preflight.log" || fail 'unexpected preflight error'
+# With an existing sponsor but no approved gateway, only free chat must be paused.
+paused=$(docker run --rm --pull=never --network none --entrypoint /sponsor-preflight \
+  -e DATABASE_URL=postgres://invalid.invalid/test -e ROUTER_FREE_CHAT_KEY=rk_synthetic_sponsor \
+  -e ROUTER_INTERNAL_ROUTER_KEY=rk_synthetic_paid "$image" --allow-paused)
+[[ $paused == '{"ready":false,"paused":true}' ]] || fail 'image did not confirm paused free chat'
 cid=$(<"$tmp/cid")
 docker cp "$cid:/server" "$tmp/server"
 grep -aFq "$sha" "$tmp/server" || fail 'server revision does not match'

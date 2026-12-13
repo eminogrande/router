@@ -24,9 +24,19 @@ func runMain() int {
 	sponsorKey := strings.TrimSpace(os.Getenv("ROUTER_FREE_CHAT_KEY"))
 	paidKey := strings.TrimSpace(os.Getenv("ROUTER_INTERNAL_ROUTER_KEY"))
 	model := config.FreeChatModel()
-	if !config.IncludedCodeFastGateway() || dsn == "" || model == "" || !routerCredential(sponsorKey) || !routerCredential(paidKey) || sponsorKey == paidKey {
+	allowPaused := len(os.Args) == 2 && os.Args[1] == "--allow-paused"
+	paused := !config.IncludedCodeFastGateway()
+	if (!allowPaused && (len(os.Args) != 1 || paused)) || dsn == "" || model == "" ||
+		!routerCredential(sponsorKey) || !routerCredential(paidKey) || sponsorKey == paidKey {
 		fmt.Fprintln(os.Stderr, "sponsor-preflight: invalid or incomplete configuration")
 		return 2
+	}
+	if paused {
+		if _, err := fmt.Fprintln(os.Stdout, `{"ready":false,"paused":true}`); err != nil {
+			fmt.Fprintln(os.Stderr, "sponsor-preflight: could not write report")
+			return 1
+		}
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

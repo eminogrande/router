@@ -75,11 +75,17 @@ class ActivateTest(unittest.TestCase):
         self.inspect.assert_called_once_with(TAG, SHA)
         self.install.assert_called_once_with(TAG, SHA, FILES, ENV_FILE)
 
-    def test_unready_host_blocks_apply(self):
+    def test_missing_approvals_warn_on_check_only(self):
         self.inspect.return_value = (ENV_FILE, False)
-        with self.assertRaises(RuntimeError):
-            a.bootstrap(TAG, SHA, True, FILES)
+        a.bootstrap(TAG, SHA, False, FILES)
         self.install.assert_not_called()
+        self.assertIn('CodeFast approvals; free chat will remain paused', self.output.getvalue())
+
+    def test_missing_approvals_warn_on_explicit_install(self):
+        self.inspect.return_value = (ENV_FILE, False)
+        a.bootstrap(TAG, SHA, True, FILES)
+        self.install.assert_called_once_with(TAG, SHA, FILES, ENV_FILE)
+        self.assertIn('CodeFast approvals; free chat will remain paused', self.output.getvalue())
 
     def test_failed_inspection_blocks_apply(self):
         self.inspect.side_effect = RuntimeError('inspection failed')
@@ -113,6 +119,7 @@ class ActivateTest(unittest.TestCase):
                 self.assertIs(a.approvals({**env, pin: mismatch}), False)
                 for invalid in ('', ' \t', env[pin] + ' '):
                     self.assertIs(a.approvals({**env, pin: invalid, gateway: invalid}), False)
-        insecure = 'http://gateway.invalid/v1'
-        env.update(OPENAI_GATEWAY_BASE_URL=insecure, ROUTER_FREE_CHAT_CODEFAST_BASE_URL=insecure)
-        self.assertIs(a.approvals(env), False)
+        for invalid in ('http://gateway.invalid/v1', 'https://[broken', 'https://gateway.invalid:bad'):
+            with self.subTest(url=invalid):
+                env.update(OPENAI_GATEWAY_BASE_URL=invalid, ROUTER_FREE_CHAT_CODEFAST_BASE_URL=invalid)
+                self.assertIs(a.approvals(env), False)

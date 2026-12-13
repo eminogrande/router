@@ -109,11 +109,14 @@ or reset reservations.** The timer starts only after one successful, explicitly 
    must be root-controlled. The [setup check](activate.py) discovers the existing root-owned, mode 0600
    `.env.production` or `.env.prod` file from the running service. It never copies that file. For activation,
    it installs a checksum-pinned GitHub CLI for the updater only. No system CLI replacement or login.
-2. If a sponsor key is present, finish the [existing sponsor migration](#optional-sponsored-chat)
-   before activation. The host Compose file must pass the two independently approved CodeFast settings
-   through. During the first cutover only, the updater accepts a change from a specific sponsor model
-   to `auto`. A failed read-only sponsor check leaves the running server alone. A ready check is not
-   a provider entitlement check. No model probe or payment is part of deployment.
+2. **Free chat is optional.** If the gateway approvals are absent or do not match, keep the
+   sponsor key guard and paid settings in place. The signed candidate can confirm that free chat
+   will stay paused (503, no reservation or paid fallback). The rest of the router can update.
+   Never copy active gateway values into approval settings to make a check pass.
+   For enabled free chat, complete the [sponsor migration](#optional-sponsored-chat) separately.
+   With a confirmed gateway the read-only sponsor check must still pass. The updater accepts a
+   change from an exact model to `auto` only at first cutover. No model probe or payment is part
+   of deployment.
 3. As the authorized operator, use the [activation command](activate.sh) in the clean local release
    root. Replace `ROUTER_HOST` with the existing SSH alias for the root account on the router host,
    with the host key already verified. Each invocation uses one SSH connection, no agent forwarding
@@ -121,9 +124,9 @@ or reset reservations.** The timer starts only after one successful, explicitly 
 
    ```sh
    # Read-only: check the target, release assets and configuration. No installation or database call.
-   bash deploy/nuri/activate.sh ROUTER_HOST 402-v0.3.3
+   bash deploy/nuri/activate.sh ROUTER_HOST 402-v0.3.4
    # Only after reviewing the checks above, in a maintenance window:
-   bash deploy/nuri/activate.sh --activate ROUTER_HOST 402-v0.3.3
+   bash deploy/nuri/activate.sh --activate ROUTER_HOST 402-v0.3.4
    ```
 
    The second command pins the first release to the reviewed commit. It installs the updater and
@@ -345,8 +348,12 @@ docker compose --env-file .env.production -f deploy/nuri/docker-compose.prod.yml
 For an older image, build `go build ./cmd/sponsor-preflight` in a trusted checkout. Run it privately with
 the same database, sponsor, paid-key, model and approved gateway settings supplied by
 the service's secret manager, not as arguments. Confirm that the rules match the serving revision.
-The command checks a read-only database snapshot, reports booleans only and exits zero only
-when the sponsor matches the reservation rules. Missing schema, configuration or database access fails closed.
+The command above checks a read-only database snapshot and exits zero only when the sponsor
+matches the reservation rules. Missing schema, configuration or database access fails closed.
+For release checks only, `--allow-paused` permits a second result: `{"ready":false,"paused":true}`.
+It uses the same gateway check as the running router and does not query the database in that case.
+This is **not** authorization to send test requests. Invalid or shared credentials, failed checks
+with an approved gateway, and missing or ambiguous reports still stop the update.
 It makes no reservation, provider call or payment. A positive result cannot prove the next request will succeed.
 
 Only with an approved sponsor budget, send a test request. Unlike the check above, it can reserve funds:
