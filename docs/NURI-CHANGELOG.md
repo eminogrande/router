@@ -2,6 +2,18 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased — 2026-12-15: CodeFast billing and thinking contract documented
+
+- Add a sanitized [CodeFast + Pi runbook](CODEFAST-PI.md) for four explicit PAYG/unlimited ×
+  OpenAI/Anthropic bindings, model-specific thinking metadata, and capture/live verification boundaries.
+- Record the [accepted no-silent-PAYG decision](decisions.md): unlimited-first recovery, explicit paid
+  opt-in with allowlist and hard budget, fail-closed entitlement, and no replay after output begins.
+- Link the future Auto implementation to [#62](https://github.com/eminogrande/router/issues/62), direct
+  measurements to [#21](https://github.com/eminogrande/router/issues/21), and preserved Codex/Nova behavior
+  to [#60](https://github.com/eminogrande/router/issues/60).
+- Documentation only. No router production code, deployment, provider entitlement, spending permission,
+  model pool, or Codex subscription state changed. PAYG Claude remains blocked by its observed package exclusion.
+
 ## 402-v0.3.7 — 2026-12-13: Auto switches models before an answer starts
 
 - When a provider fails and Auto has no ranked alternative, ask the original policy once for

@@ -57,6 +57,10 @@ override can escalate it. Measured model profiles — per-domain skills, latency
 **Free Auto.** A [dedicated sponsor](deploy/nuri/README.md#optional-sponsored-chat) can offer
 `POST /v1/free/chat/completions`. Auto ranks only the included direct CodeFast models. Busy requests
 wait briefly or receive a retry delay instead of a paid fallback. The route never asks for a wallet.
+The [CodeFast + Pi runbook](docs/CODEFAST-PI.md) records verified client configuration and the proposed
+four-binding Auto contract; the [decision log](docs/decisions.md) prohibits silent PAYG recovery. This is
+documentation, not router enablement or deployment. Track implementation in
+[#62](https://github.com/eminogrande/router/issues/62).
 
 **Wallet accounts.** On the self-hosted router, open `/ui/account` with the paying Base wallet.
 Sign in without making a payment to see your confirmed x402 count and most recent settlement.
