@@ -3,6 +3,28 @@
 Durable decisions adopted in the `paymentrequired` fork. Implementation claims require separate code, tests, and
 release evidence. Issue links track future work; they do not imply deployment.
 
+## 2026-12-16 — Endpoint availability is handled by native failover
+
+**Status:** accepted. No new service.
+
+### WON'T DO — No endpoint-probe cron
+
+Do not add a recurring cron job that probes every activated endpoint and toggles eligibility. The router already
+covers a dead endpoint without one:
+
+- Same-turn failover (sibling rescue, on by default) retries the next eligible model when an endpoint errors before
+  output, for 4xx, 5xx, 402, timeouts and — since 402-v0.3.9 — a 403 billing or package block.
+- The cross-turn planner switches a session to another model when an arm keeps failing.
+- Provider cooldown withdraws a failing provider for `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS` (120s) and
+  re-admits it automatically, so a topped-up wallet comes back without operator action.
+- The existing daily pool-measurement chore already disables a model that fails three probes and re-enables it.
+
+A probe cron would add surface area and a second source of truth for eligibility without improving correctness.
+
+**Revisit condition:** real traffic shows repeated wasted attempts on a known-dead endpoint (for example, the 120s
+cooldown is too short for a wallet that stays empty for hours), or a provider needs model-level entitlement probing
+that request-time failover cannot cover.
+
 ## 2026-12-15 — CodeFast unlimited model selection after live benchmarks
 
 **Status:** accepted and applied to the operator's Pi host; router scoring input for
