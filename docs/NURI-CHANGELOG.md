@@ -2,6 +2,20 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.9 — 2026-12-16: Skip providers that return a 403 billing or package block
+
+- CodeFast returns HTTP 403 with a JSON body when a wallet is exhausted or a model is excluded from
+  a package, not 402. The failover classifier only skipped 402, 429, 5xx and 404, so a 403 from one
+  endpoint was surfaced to the client instead of failing over.
+- `IsUpstreamProviderBillingBlocked` now also treats a 403 whose body names a billing or
+  package-entitlement condition (`INSUFFICIENT_WALLET_BALANCE`, `insufficient credits`/`quota`,
+  `not included in this package`, `usage-metered`) as a provider block. The router cools that
+  provider for the turn and continues to the next eligible target; the blocked provider text is
+  never returned.
+- A synthetic nova/PAYG 403 with an unlimited sibling that answers proves the red-before-green
+  rescue on both the wallet and the package body. When every lane is blocked the response stays a
+  clean 503. No pricing, entitlement or credential isolation changes.
+
 ## 402-v0.3.8 — 2026-12-16: Explicit CodeFast billing pools and model-specific thinking
 
 - Add four explicit CodeFast bindings — unlimited and PAYG, each on OpenAI and Anthropic — with a
