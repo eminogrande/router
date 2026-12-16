@@ -122,6 +122,8 @@ func IsExhaustionFailure(err error) bool {
 	switch {
 	case errors.Is(err, policy.ErrContextWindowExceeded):
 		return false
+	case providers.IsUpstreamProviderBillingBlocked(err):
+		return true
 	case credentials.IsSubscriptionPoolError(err),
 		credentials.SubscriptionLaneRefused(err),
 		errors.Is(err, credentials.ErrSubscriptionPoolThrottled),
@@ -139,7 +141,6 @@ func IsExhaustionFailure(err error) bool {
 		return true
 	case isRetryableDispatchFailure(err),
 		providers.IsUpstreamModelNotFound(err),
-		providers.IsUpstreamProviderBillingBlocked(err),
 		errors.Is(err, translate.ErrStreamEmpty),
 		errors.Is(err, translate.ErrStreamIncomplete):
 		return true

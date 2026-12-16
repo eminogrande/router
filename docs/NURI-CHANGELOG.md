@@ -2,6 +2,19 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.11 — 2026-12-16: Hide a blocked lane's body when every lane is blocked
+
+- With 0.3.10 the router switches on a CodeFast 403 block, but when *every* eligible lane returned a
+  billing block the response still carried the raw upstream text
+  (`{"type":"error","error":{"message":"Wallet balance is too low to start a usage-metered request"}}`)
+  instead of the generic 503.
+- `dispatch.IsExhaustionFailure` classified the 403 as a rejected credential before it reached the
+  billing-block check, because `CodexOAuthCredentialRejected` accepts any 401/403. The billing-block
+  test now runs first, so an all-lanes-blocked set is collapsed to `ErrAllCandidatesFailed` and the
+  client receives `All models are busy right now — please retry in a moment.` on a 503.
+- A new regression drives two blocked lanes and asserts the upstream text never reaches the client,
+  red before green. Ordinary credential and policy 403s are unchanged.
+
 ## 402-v0.3.10 — 2026-12-16: Match the real CodeFast 403 entitlement envelope
 
 - The 0.3.9 fix keyed the 403-billing skip on English prose. CodeFast's actual denial body is a
