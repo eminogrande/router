@@ -2,6 +2,19 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.10 — 2026-12-16: Match the real CodeFast 403 entitlement envelope
+
+- The 0.3.9 fix keyed the 403-billing skip on English prose. CodeFast's actual denial body is a
+  structured envelope — `{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"API access
+  denied","details":{"payg_excluded":true}}}`, plus `MODEL_NOT_INCLUDED` and `API_KEY_NOT_FOUND` —
+  which matched none of the phrases, so `auto` surfaced the raw 403 instead of switching.
+- `IsUpstreamProviderBillingBlocked` now also recognizes the structured signal: a known entitlement
+  code under `error.code`/`error.details.error_code`, a truthy `payg_excluded`, or a `success:false`
+  body with an `error` object. A provider that returns this is cooled for the turn and the next
+  eligible arm serves the turn; the blocked body is never returned to the client.
+- The regression is driven by the three envelopes captured from the live endpoint, red before green.
+  Ordinary 403s (for example an auth `invalid api key`) stay terminal and are still surfaced.
+
 ## 402-v0.3.9 — 2026-12-16: Skip providers that return a 403 billing or package block
 
 - CodeFast returns HTTP 403 with a JSON body when a wallet is exhausted or a model is excluded from

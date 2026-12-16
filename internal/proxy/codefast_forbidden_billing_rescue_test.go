@@ -30,8 +30,9 @@ func TestAutoForbiddenBillingBlockSwitchesProvider(t *testing.T) {
 		name string
 		body string
 	}{
+		{name: "no_active_package", body: `{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"API access denied","details":{"allowed":false,"remaining":0,"error_code":"NO_ACTIVE_PACKAGE","payg_excluded":true}}}`},
 		{name: "wallet", body: `{"success":false,"error":{"code":"INSUFFICIENT_WALLET_BALANCE","message":"Wallet balance is too low to start a usage-metered request"}}`},
-		{name: "package", body: `{"type":"error","error":{"type":"permission_error","message":"The model is not included in this package."}}`},
+		{name: "model_not_included", body: `{"type":"error","error":{"type":"permission_error","code":"MODEL_NOT_INCLUDED","message":"The model is not included in this package."}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refused, served atomic.Int32
@@ -73,6 +74,8 @@ func TestAutoForbiddenBillingBlockSwitchesProvider(t *testing.T) {
 			require.Equal(t, providers.ProviderFireworks, rec.Header().Get(requestcontext.HeaderRouterProvider))
 			require.NotContains(t, rec.Body.String(), "Wallet balance")
 			require.NotContains(t, rec.Body.String(), "not included in this package")
+			require.NotContains(t, rec.Body.String(), "API access denied")
+			require.NotContains(t, rec.Body.String(), "NO_ACTIVE_PACKAGE")
 		})
 	}
 }

@@ -126,6 +126,22 @@ func TestForbiddenBillingBlockIsTreatedAsSkippableProviderBlock(t *testing.T) {
 	assert.False(t, providers.IsUpstreamProviderBillingBlocked(auth), "a real auth failure must not be treated as billing")
 }
 
+func TestCodeFastRealForbiddenEnvelopesAreBillingBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "no active package", body: `{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"API access denied","details":{"allowed":false,"remaining":0,"error_code":"NO_ACTIVE_PACKAGE","payg_excluded":true}}}`},
+		{name: "model not included", body: `{"type":"error","error":{"type":"permission_error","code":"MODEL_NOT_INCLUDED","message":"The model is not included in this package."}}`},
+		{name: "wallet too low", body: `{"success":false,"error":{"code":"INSUFFICIENT_WALLET_BALANCE","message":"Wallet balance is too low to start a usage-metered request"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(tc.body)}
+			assert.True(t, providers.IsUpstreamProviderBillingBlocked(err), "a codefast entitlement 403 must be skippable")
+		})
+	}
+}
+
 func TestKnownProviderErrorTypeAcceptsOnlyTheAllowlist(t *testing.T) {
 	for _, known := range []string{"invalid_request_error", "authentication_error", "permission_error", "not_found_error", "rate_limit_error", "api_error", "overloaded_error", "service_unavailable"} {
 		got, ok := providers.KnownProviderErrorType(known)

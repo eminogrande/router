@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -425,13 +426,53 @@ var billingBlockedPhrases = []string{
 	"usage-metered",
 }
 
+var billingBlockedCodes = []string{
+	"insufficient_wallet_balance",
+	"insufficient_credits",
+	"insufficient_quota",
+	"no_active_package",
+	"model_not_included",
+	"api_key_not_found",
+	"usage_metered",
+	"out_of_credits",
+	"credit_balance_too_low",
+}
+
 func billingBlockedBody(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
+	if billingBlockedEnvelope(body) {
+		return true
+	}
 	lower := strings.ToLower(string(body))
 	for _, phrase := range billingBlockedPhrases {
 		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func billingBlockedEnvelope(body []byte) bool {
+	root := gjson.ParseBytes(body)
+	if !root.IsObject() {
+		return false
+	}
+	if root.Get("error.payg_excluded").Bool() || root.Get("error.details.payg_excluded").Bool() {
+		return true
+	}
+	if billingBlockedCode(root) {
+		return true
+	}
+	success := root.Get("success")
+	return success.Exists() && success.Type == gjson.False && root.Get("error").Exists()
+}
+
+func billingBlockedCode(root gjson.Result) bool {
+	for _, path := range []string{"error.code", "error.details.error_code"} {
+		code := strings.ToLower(root.Get(path).Str)
+		if slices.Contains(billingBlockedCodes, code) {
 			return true
 		}
 	}
