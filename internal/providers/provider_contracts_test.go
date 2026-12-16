@@ -107,6 +107,25 @@ func TestBindingFatalStatusesGateCrossBindingFailoverOnly(t *testing.T) {
 	assert.False(t, providers.IsUpstreamProviderBillingBlocked(notFound))
 }
 
+func TestForbiddenBillingBlockIsTreatedAsSkippableProviderBlock(t *testing.T) {
+	wallet := &providers.UpstreamErrorResponse{
+		Status: http.StatusForbidden,
+		Body:   []byte(`{"success":false,"error":{"code":"INSUFFICIENT_WALLET_BALANCE","message":"Wallet balance is too low to start a usage-metered request"}}`),
+	}
+	pkg := &providers.UpstreamErrorResponse{
+		Status: http.StatusForbidden,
+		Body:   []byte(`{"type":"error","error":{"type":"permission_error","message":"The model is not included in this package."}}`),
+	}
+	auth := &providers.UpstreamErrorResponse{
+		Status: http.StatusForbidden,
+		Body:   []byte(`{"type":"error","error":{"type":"permission_error","message":"invalid api key"}}`),
+	}
+
+	assert.True(t, providers.IsUpstreamProviderBillingBlocked(wallet), "CodeFast exhausted wallet")
+	assert.True(t, providers.IsUpstreamProviderBillingBlocked(pkg), "excluded model package")
+	assert.False(t, providers.IsUpstreamProviderBillingBlocked(auth), "a real auth failure must not be treated as billing")
+}
+
 func TestKnownProviderErrorTypeAcceptsOnlyTheAllowlist(t *testing.T) {
 	for _, known := range []string{"invalid_request_error", "authentication_error", "permission_error", "not_found_error", "rate_limit_error", "api_error", "overloaded_error", "service_unavailable"} {
 		got, ok := providers.KnownProviderErrorType(known)

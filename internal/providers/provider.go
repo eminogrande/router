@@ -405,8 +405,35 @@ func IsUpstreamModelNotFound(err error) bool {
 
 func IsUpstreamProviderBillingBlocked(err error) bool {
 	var buffered *UpstreamErrorResponse
-	if errors.As(err, &buffered) {
-		return buffered.Status == http.StatusPaymentRequired
+	if !errors.As(err, &buffered) {
+		return false
+	}
+	if buffered.Status == http.StatusPaymentRequired {
+		return true
+	}
+	return buffered.Status == http.StatusForbidden && billingBlockedBody(buffered.Body)
+}
+
+var billingBlockedPhrases = []string{
+	"insufficient_wallet_balance",
+	"wallet balance is too low",
+	"insufficient credits",
+	"insufficient_quota",
+	"not included in this package",
+	"not included in your package",
+	"model is not included",
+	"usage-metered",
+}
+
+func billingBlockedBody(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	for _, phrase := range billingBlockedPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
 	}
 	return false
 }
