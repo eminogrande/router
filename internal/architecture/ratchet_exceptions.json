@@ -17,6 +17,42 @@
       "metric": "lines",
       "max": 254,
       "reason": "One admin route registration for provider accounts, next to the existing provider-key routes. Exact cap; extracting the management route group is a separate refactor."
+    },
+    {
+      "subject": "internal/providers/provider.go",
+      "metric": "file_lines",
+      "max": 604,
+      "reason": "Fork's provider enums, CodeFast pool bindings, DirectFailover/AutoRecovery flags and ErrUpstream* sentinels. Splitting provider.go is a separate refactor; exact cap so further growth still fails."
+    },
+    {
+      "subject": "internal/translate.RequestEnvelope.buildOpenAIFromOpenAI",
+      "metric": "cognitive",
+      "max": 33,
+      "reason": "Fork adds manual-model-choice honouring and Auto recovery on top of upstream's translation branches. Pre-existing before the upstream merge; exact cap."
+    },
+    {
+      "subject": "internal/translate.resolveAnthropicOverrides",
+      "metric": "cognitive",
+      "max": 41,
+      "reason": "Fork's CodeFast thinking-effort and billing-pool override branches add to upstream's override resolution. Pre-existing; exact cap."
+    },
+    {
+      "subject": "internal/translate/emit_anthropic.go",
+      "metric": "file_lines",
+      "max": 1245,
+      "reason": "Fork's auto-effort, x-weave-force-model and CodeFast emission paths on top of upstream's translator. Splitting emit_anthropic.go is a separate refactor; exact cap."
+    },
+    {
+      "subject": "internal/translate/emit_openai.go",
+      "metric": "file_lines",
+      "max": 734,
+      "reason": "Fork's Auto-reroute-before-output and force-model emission paths. Pre-existing; exact cap."
+    },
+    {
+      "subject": "internal/translate/envelope.go",
+      "metric": "file_lines",
+      "max": 619,
+      "reason": "Fork's routing-feature extraction for Auto recovery. Pre-existing; exact cap."
     }
   ]
 }
