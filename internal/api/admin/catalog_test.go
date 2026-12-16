@@ -63,7 +63,7 @@ func TestCatalogModelsHandler_ServesCatalogPricesPerRow(t *testing.T) {
 	engine.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.JSONEq(t, `{"models":[{"model":"claude-haiku-4-5","provider":"anthropic","fast_mode":false,"input_usd_per_1m":1,"output_usd_per_1m":5,"providers":["anthropic","concentrate_anthropic","concentrate","openrouter"]}]}`, rec.Body.String())
+	assert.JSONEq(t, `{"models":[{"model":"claude-haiku-4-5","provider":"anthropic","fast_mode":false,"input_usd_per_1m":1,"output_usd_per_1m":5,"providers":["anthropic","concentrate_anthropic","concentrate","codefast_payg_anthropic","openrouter"]}]}`, rec.Body.String())
 }
 
 func TestCatalogModelsHandler_EmptyListReturnsEmptyArray(t *testing.T) {

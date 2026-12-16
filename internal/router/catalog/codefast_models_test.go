@@ -28,6 +28,57 @@ func TestCodeFastRecoveryIsBindingScoped(t *testing.T) {
 	require.False(t, ProviderBinding{DirectFailover: true}.AllowsAutoRecovery(SourceClosedSource))
 }
 
+func TestCodeFastPAYGBindingsRequireExplicitModelChoice(t *testing.T) {
+	t.Parallel()
+	for id, upstream := range map[string]string{
+		"moonshotai/kimi-k3.1":         "kimi-k3.1-pro",
+		"deepseek/deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
+		"qwen/qwen4-max":               "qwen4-max",
+	} {
+		binding, ok := BindingFor(id, providers.ProviderCodeFastPAYGOpenAI)
+		require.True(t, ok, id)
+		require.True(t, binding.ForceModelOnly, id)
+		require.False(t, binding.CodeFastIncluded, id)
+		require.Equal(t, upstream, binding.UpstreamID, id)
+		_, ok = BindingFor(id, providers.ProviderCodeFastPAYGAnthropic)
+		require.False(t, ok, "PAYG Anthropic must not invent non-Claude model entitlements: %s", id)
+	}
+}
+
+func TestCodeFastPAYGAnthropicBindsOnlyExplicitClaudeModels(t *testing.T) {
+	found := 0
+	for _, model := range Models {
+		for _, binding := range model.Providers {
+			if binding.Provider != providers.ProviderCodeFastPAYGAnthropic {
+				continue
+			}
+			found++
+			require.Contains(t, codeFastPAYGClaudeModels, model.ID)
+			require.True(t, binding.ForceModelOnly, model.ID)
+			require.False(t, binding.CodeFastIncluded, model.ID)
+			require.Equal(t, model.ID, binding.UpstreamID)
+		}
+	}
+	require.Equal(t, len(codeFastPAYGClaudeModels), found)
+}
+
+func TestCodeFastUnlimitedPrimaryBindingKeepsPaidListPricing(t *testing.T) {
+	for id, want := range map[string]Pricing{
+		"moonshotai/kimi-k3.1":         {InputUSDPer1M: 2.000, OutputUSDPer1M: 10.000, CacheReadMultiplier: 0.10},
+		"deepseek/deepseek-v4.1-flash": {InputUSDPer1M: 0.200, OutputUSDPer1M: 0.990, CacheReadMultiplier: 0.006 / 0.200},
+		"z-ai/glm-5.4":                 {InputUSDPer1M: 1.000, OutputUSDPer1M: 3.200},
+		"qwen/qwen4-max":               {InputUSDPer1M: 1.413, OutputUSDPer1M: 4.240, CacheReadMultiplier: 0.071 / 1.413},
+	} {
+		model, ok := ByID(id)
+		require.True(t, ok, id)
+		require.Equal(t, providers.ProviderCodeFastUnlimitedOpenAI, model.Providers[0].Provider, id)
+		got, ok := PrimaryPriceFor(id)
+		require.True(t, ok, id)
+		assert.Equal(t, want, got, id)
+		assert.Equal(t, want, AllPrimaryPricing()[id], id)
+	}
+}
+
 func TestCodeFastUnlimitedBindings(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
@@ -42,17 +93,30 @@ func TestCodeFastUnlimitedBindings(t *testing.T) {
 		model, ok := ByID(id)
 		require.True(t, ok, id)
 		require.False(t, providers.IsGateway(model.PrimaryProvider()), id)
-		var binding ProviderBinding
-		found := false
-		for _, candidate := range model.Providers {
-			if candidate.Provider == providers.ProviderOpenAIGateway {
-				binding, found = candidate, true
-			}
+		for _, provider := range []string{providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic} {
+			binding, found := BindingFor(id, provider)
+			require.True(t, found, "%s on %s", id, provider)
+			require.True(t, binding.CodeFastIncluded, id)
+			require.False(t, binding.ForceModelOnly, id)
+			assert.Equal(t, upstream, binding.UpstreamID, id)
+			assert.InDelta(t, 0.01, binding.Price.InputUSDPer1M, 1e-9, id)
+			assert.InDelta(t, 0.01, binding.Price.OutputUSDPer1M, 1e-9, id)
 		}
+		legacy, found := BindingFor(id, providers.ProviderOpenAIGateway)
 		require.True(t, found, id)
-		require.True(t, binding.CodeFastIncluded, id)
-		assert.Equal(t, upstream, binding.UpstreamID, id)
-		assert.InDelta(t, 0.01, binding.Price.InputUSDPer1M, 1e-9, id)
-		assert.InDelta(t, 0.01, binding.Price.OutputUSDPer1M, 1e-9, id)
+		require.False(t, legacy.CodeFastIncluded, "a generic gateway binding must not inherit unlimited sponsorship")
+
+		preferred, found := ResolveBinding(id, map[string]struct{}{
+			providers.ProviderCodeFastUnlimitedOpenAI:    {},
+			providers.ProviderCodeFastUnlimitedAnthropic: {},
+			providers.ProviderCodeFastPAYGOpenAI:         {},
+			providers.ProviderOpenAIGateway:              {},
+			providers.ProviderOpenRouter:                 {},
+			providers.ProviderFireworks:                  {},
+			providers.ProviderDeepInfra:                  {},
+			providers.ProviderMakora:                     {},
+		})
+		require.True(t, found, id)
+		require.Equal(t, providers.ProviderCodeFastUnlimitedOpenAI, preferred.Provider, id)
 	}
 }

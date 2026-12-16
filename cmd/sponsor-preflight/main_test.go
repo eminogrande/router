@@ -18,7 +18,7 @@ func TestSponsorPreflight(t *testing.T) {
 	const invalid = "sponsor-preflight: invalid or incomplete configuration\n"
 	const dbFailure = "sponsor-preflight: database connection failed\n"
 	const paused = `{"ready":false,"paused":true}` + "\n"
-	const pin = "ROUTER_FREE_CHAT_CODEFAST_BASE_URL=https://gateway.invalid/v1"
+	const pin = "ROUTER_FREE_CHAT_CODEFAST_BASE_URL=https://api.codefast.app/core/packages/unlimited/v1"
 	allow := []string{"--allow-paused"}
 	configured := func(overrides ...string) []string {
 		return append([]string{
@@ -29,6 +29,7 @@ func TestSponsorPreflight(t *testing.T) {
 			"ROUTER_FREE_CHAT_MODEL=auto",
 			"OPENAI_GATEWAY_BASE_URL=https://gateway.invalid/v1",
 			"OPENAI_GATEWAY_TOKEN=synthetic-token",
+			"CODEFAST_API_KEY=synthetic-token",
 		}, overrides...)
 	}
 	funded := configured(pin, "ROUTER_FREE_CHAT_CODEFAST_TOKEN=synthetic-token")
@@ -42,6 +43,7 @@ func TestSponsorPreflight(t *testing.T) {
 		{"strict by default", nil, configured(), 2, "", invalid},
 		{"paused without pins", allow, configured(), 0, paused, ""},
 		{"changed token", allow, configured(pin, "ROUTER_FREE_CHAT_CODEFAST_TOKEN=other"), 0, paused, ""},
+		{"PAYG endpoint stays paused", allow, configured("ROUTER_FREE_CHAT_CODEFAST_BASE_URL=https://api.codefast.app/v1", "ROUTER_FREE_CHAT_CODEFAST_TOKEN=synthetic-token"), 0, paused, ""},
 		{"missing database", allow, configured("DATABASE_URL= "), 2, "", invalid},
 		{"missing sponsor", allow, configured("ROUTER_FREE_CHAT_KEY="), 2, "", invalid},
 		{"invalid sponsor", allow, configured("ROUTER_FREE_CHAT_KEY=rk_bad key"), 2, "", invalid},

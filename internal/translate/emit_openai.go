@@ -153,7 +153,10 @@ func (e *RequestEnvelope) buildOpenAIFromOpenAI(opts EmitOptions) ([]byte, error
 	}
 	forced := resolveReasoningEffortFor(opts)
 	if forced == "" {
-		forced = alwaysOnFloorForDisabledEffort(body, opts)
+		forced = normalizedRawReasoningEffort(body, opts)
+	}
+	if forced == "" {
+		forced = disabledEffortForOpenAI(body, opts)
 	}
 	if forced != "" && opts.Capabilities.Supports(router.CapReasoning) && reasoningEffortAcceptedOnChatCompletions(opts, hasNonEmptyTools(body)) {
 		body, err = sjson.SetBytes(body, "reasoning_effort", forced)
@@ -887,10 +890,32 @@ func appendSchemaConstraintDescription(node map[string]any, key string, value an
 	node["description"] = note
 }
 
-func alwaysOnFloorForDisabledEffort(body []byte, opts EmitOptions) string {
-	caps := opts.Capabilities.Reasoning()
-	if !caps.AlwaysOn || len(caps.Levels) == 0 || ParseReasoningIntent(FormatOpenAI, body).Kind != ReasoningDisabled {
+func normalizedRawReasoningEffort(body []byte, opts EmitOptions) string {
+	if !opts.Capabilities.Reasoning().NormalizeRawEffort && !providers.IsCodeFastBillingProvider(opts.TargetProvider) {
 		return ""
 	}
-	return caps.Levels[0]
+	intent := ParseReasoningIntent(FormatOpenAI, body)
+	if intent.Kind != ReasoningLevel {
+		return ""
+	}
+	level := ResolveForceEffort(opts.Capabilities, intent.Level)
+	normalized, err := ApplyReasoningIntent(ReasoningIntent{Kind: ReasoningLevel, Level: level}, opts.Capabilities, "")
+	if err != nil {
+		return level
+	}
+	return normalized.Level
+}
+
+func disabledEffortForOpenAI(body []byte, opts EmitOptions) string {
+	caps := opts.Capabilities.Reasoning()
+	if ParseReasoningIntent(FormatOpenAI, body).Kind != ReasoningDisabled {
+		return ""
+	}
+	if caps.DisabledEffort != "" {
+		return caps.DisabledEffort
+	}
+	if caps.AlwaysOn && len(caps.Levels) > 0 {
+		return caps.Levels[0]
+	}
+	return ""
 }

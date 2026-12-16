@@ -91,6 +91,7 @@ func registerExtraProviders(
 		func(key, baseURL string) providers.Client {
 			return anthropic.NewClient(key, baseURL, anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey), anthropic.WithModelListHTTPClient(discoveryHTTPClient))
 		})
+	registerCodeFastBillingProviders(providerMap, envKeyedProviders, logger, byokOnly, discoveryHTTPClient)
 	registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
 		providers.ProviderAllModels, "AllModels", "ALLMODELS_API_KEY",
 		config.GetOr("ALLMODELS_BASE_URL", openaiCompatProvider.AllModelsBaseURL), byokOnly,
@@ -98,6 +99,42 @@ func registerExtraProviders(
 			return openaiCompatProvider.NewClientWithModelIDMap(key, baseURL, upstreamIDsForProvider(providers.ProviderAllModels), openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient)).
 				WithProtectedHeaders(http.Header{"User-Agent": []string{openaiCompatProvider.AllModelsUserAgent}})
 		})
+}
+
+func registerCodeFastBillingProviders(
+	providerMap map[string]providers.Client,
+	envKeyedProviders map[string]struct{},
+	logger *slog.Logger,
+	byokOnly bool,
+	discoveryHTTPClient *http.Client,
+) {
+	for _, route := range []struct {
+		provider, displayName string
+		family                providers.TranslationFamily
+	}{
+		{providers.ProviderCodeFastUnlimitedOpenAI, "CodeFast unlimited OpenAI", providers.FamilyOpenAICompat},
+		{providers.ProviderCodeFastUnlimitedAnthropic, "CodeFast unlimited Anthropic", providers.FamilyAnthropic},
+		{providers.ProviderCodeFastPAYGOpenAI, "CodeFast PAYG OpenAI (explicit model only)", providers.FamilyOpenAICompat},
+		{providers.ProviderCodeFastPAYGAnthropic, "CodeFast PAYG Anthropic (quarantined)", providers.FamilyAnthropic},
+	} {
+		baseURL := providers.CodeFastBaseURL(route.provider)
+		if err := providers.ValidateCodeFastBaseURL(route.provider, baseURL); err != nil {
+			panic(err)
+		}
+		registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
+			route.provider, route.displayName, providers.APIKeyEnvVar(route.provider), baseURL, byokOnly,
+			func(key, baseURL string) providers.Client {
+				if route.family == providers.FamilyAnthropic {
+					return anthropic.NewClient(key, baseURL,
+						anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey),
+						anthropic.WithModelListHTTPClient(discoveryHTTPClient)).
+						WithModelIDMap(upstreamIDsForProvider(route.provider))
+				}
+				return openaiCompatProvider.NewClientWithModelIDMap(key, baseURL,
+					upstreamIDsForProvider(route.provider),
+					openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient))
+			})
+	}
 }
 
 func registerWaferAnthropicProvider(

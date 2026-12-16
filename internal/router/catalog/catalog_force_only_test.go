@@ -30,9 +30,11 @@ func TestForceOnlyModels_NeverSupersedeLiveSiblings(t *testing.T) {
 	require.Empty(t, FamilyDuplicates([]string{"qwen/qwen3.8-max", "qwen/qwen3.7-max", "grok-4.7", "grok-4.20"}))
 }
 
-func TestQwen4MaxServesOnDeepInfra(t *testing.T) {
+func TestQwen4MaxPrefersUnlimitedAndRetainsDeepInfra(t *testing.T) {
 	m, ok := ByID("qwen/qwen4-max")
 	require.True(t, ok)
-	require.Equal(t, "deepinfra", m.Providers[0].Provider)
-	require.Equal(t, "Qwen/Qwen4-Max", m.Providers[0].UpstreamID)
+	require.Equal(t, "codefast_unlimited_openai", m.Providers[0].Provider)
+	binding, ok := BindingFor("qwen/qwen4-max", "deepinfra")
+	require.True(t, ok)
+	require.Equal(t, "Qwen/Qwen4-Max", binding.UpstreamID)
 }

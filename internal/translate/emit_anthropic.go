@@ -30,7 +30,7 @@ func (e *RequestEnvelope) PrepareAnthropic(in http.Header, opts EmitOptions) (pr
 	var err error
 	switch e.format {
 	case FormatOpenAI:
-		body = e.buildAnthropicFromOpenAI(opts)
+		body, err = e.buildAnthropicFromOpenAI(opts)
 	case FormatAnthropic:
 		body, err = e.buildAnthropicFromAnthropic(opts)
 		if err != nil {
@@ -38,6 +38,9 @@ func (e *RequestEnvelope) PrepareAnthropic(in http.Header, opts EmitOptions) (pr
 		}
 	default:
 		return providers.PreparedRequest{}, fmt.Errorf("unsupported source format for Anthropic emit: %d", e.format)
+	}
+	if err != nil {
+		return providers.PreparedRequest{}, err
 	}
 	body, toolAliases, err := sanitizeAnthropicToolNamesBytes(body)
 	if err != nil {
@@ -213,7 +216,7 @@ func joinKept(beta string, keep func(string) bool) string {
 	return strings.Join(kept, ",")
 }
 
-func (e *RequestEnvelope) buildAnthropicFromOpenAI(opts EmitOptions) []byte {
+func (e *RequestEnvelope) buildAnthropicFromOpenAI(opts EmitOptions) ([]byte, error) {
 	jw := newJSONWriter()
 	jw.Obj()
 	jw.Key("model")
@@ -236,7 +239,82 @@ func (e *RequestEnvelope) buildAnthropicFromOpenAI(opts EmitOptions) []byte {
 		writeAnthropicToolChoice(jw, e.body, opts.Capabilities.Supports(router.CapAutoToolChoiceOnly))
 	}
 	jw.EndObj()
-	return jw.Bytes()
+	return applyOpenAIReasoningToAnthropic(jw.Bytes(), e.body, opts)
+}
+
+func applyOpenAIReasoningToAnthropic(body, source []byte, opts EmitOptions) ([]byte, error) {
+	caps := opts.Capabilities.Reasoning()
+	if len(caps.Levels) == 0 {
+		return body, nil
+	}
+	intent := ParseReasoningIntent(FormatOpenAI, source)
+	if opts.Capabilities.Supports(router.CapAdaptiveThinking) && intent.Kind == ReasoningBudget {
+		intent.Kind = ReasoningLevel
+		intent.Level = effortForBudget(intent.BudgetTokens)
+	}
+	if intent.Kind == ReasoningLevel {
+		intent.Level = ResolveForceEffort(opts.Capabilities, intent.Level)
+	}
+	forced := ResolveForceEffort(opts.Capabilities, resolveReasoningEffortFor(opts))
+	normalized, err := ApplyReasoningIntent(intent, opts.Capabilities, forced)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.Kind == ReasoningBudget && normalized.BudgetTokens <= 0 {
+		normalized.Kind = ReasoningAuto
+		normalized.BudgetTokens = 0
+	}
+	if normalized.Kind == "" {
+		return body, nil
+	}
+
+	if opts.Capabilities.Supports(router.CapAdaptiveThinking) {
+		switch normalized.Kind {
+		case ReasoningDisabled:
+			return sjson.SetBytes(body, "thinking", map[string]string{"type": "disabled"})
+		case ReasoningAuto:
+			return sjson.SetBytes(body, "thinking", map[string]string{"type": "adaptive"})
+		case ReasoningLevel:
+			body, err = sjson.SetBytes(body, "output_config.effort", normalized.Level)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return sjson.SetBytes(body, "thinking", map[string]string{"type": "adaptive"})
+	}
+
+	if !opts.Capabilities.Supports(router.CapExtendedThinking) {
+		return body, nil
+	}
+	if normalized.Kind == ReasoningDisabled {
+		return sjson.SetBytes(body, "thinking", map[string]string{"type": "disabled"})
+	}
+	budget := int64(8192)
+	switch normalized.Kind {
+	case ReasoningBudget:
+		budget = normalized.BudgetTokens
+	case ReasoningLevel:
+		switch normalized.Level {
+		case effortLow:
+			budget = 4096
+		case effortMedium:
+			budget = 8192
+		default:
+			budget = 16385
+		}
+	}
+	if outputCap := int64(modelOutputTokenCap(opts.TargetModel)); outputCap > 1 {
+		budget = min(budget, outputCap-1)
+	}
+	body, err = sjson.SetBytes(body, "thinking", map[string]any{"type": "enabled", "budget_tokens": budget})
+	if err != nil {
+		return nil, err
+	}
+	requiredMax := max(int64(minReasoningOutputTokens), budget+1)
+	if gjson.GetBytes(body, "max_tokens").Int() < requiredMax {
+		body, err = sjson.SetBytes(body, "max_tokens", requiredMax)
+	}
+	return body, err
 }
 
 func writeAnthropicSystemAndMessages(jw *jsonWriter, body []byte) {

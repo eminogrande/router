@@ -43,7 +43,7 @@ func newFallbackBandSvc(fr *fakeRouter, store *historyRowPinStore) *proxy.Servic
 func runFallbackBandScenario(t *testing.T, band string) {
 	t.Helper()
 	require.Equal(t, catalog.TierFor(openModelKimi), catalog.TierFor("gpt-6.2-sol"), "scenario needs same-tier models")
-	require.False(t, hmm.FreshIsMoreExpensive(sessionpin.Pin{Model: openModelKimi}, router.Decision{Model: "gpt-6.2-sol", Provider: providers.ProviderOpenAI}, 9300), "scenario needs a same-price pick")
+	require.False(t, hmm.FreshIsMoreExpensive(sessionpin.Pin{Model: openModelKimi, Provider: providers.ProviderFireworks}, router.Decision{Model: "gpt-6.2-sol", Provider: providers.ProviderOpenAI}, 9300), "scenario needs a same-price pick from the actual paid fallback binding")
 	store := newHistoryRowPinStore()
 	fr := &fakeRouter{decision: fallbackBandDecision(openModelFlash, providers.ProviderDeepInfra, band, 0.9)}
 	svc := newFallbackBandSvc(fr, store)

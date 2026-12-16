@@ -29,7 +29,7 @@ func TestFreeChatRequiresDirectMappedModel(t *testing.T) {
 	for _, id := range []string{"paid-model", "deepseek-v4.1-flash-1017"} {
 		client := NewClientWithModelIDMap("synthetic", up.URL, map[string]string{model: id})
 		ctx := requestcontext.WithChatSponsor(t.Context(), catalog.CodeFastModels())
-		decision := router.Decision{Provider: providers.ProviderOpenAIGateway, Model: model}
+		decision := router.Decision{Provider: providers.ProviderCodeFastUnlimitedOpenAI, Model: model}
 		request := httptest.NewRequestWithContext(ctx, "POST", "/", nil)
 		err := client.Proxy(ctx, decision, providers.PreparedRequest{Body: []byte(`{"model":"` + model + `"}`)}, httptest.NewRecorder(), request)
 		require.Error(t, err)

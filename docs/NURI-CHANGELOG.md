@@ -2,6 +2,23 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.8 — 2026-12-16: Explicit CodeFast billing pools and model-specific thinking
+
+- Add four explicit CodeFast bindings — unlimited and PAYG, each on OpenAI and Anthropic — with a
+  pinned `api.codefast.app` base URL and the shared `CODEFAST_API_KEY`. The sponsored free-chat
+  binding now targets the exact unlimited OpenAI route instead of the generic gateway.
+- Keep the two billing pools isolated during candidate filtering: an unlimited decision selects only
+  unlimited bindings, a PAYG decision only its exact provider, and ordinary decisions never fall into
+  a PAYG lane silently.
+- Give the CodeFast open models model-specific reasoning metadata (Kimi adaptive levels, DeepSeek and
+  GLM extended-thinking budgets, Qwen disabled-effort) and normalize raw/adaptive effort through each
+  model's supported levels on both the OpenAI and Anthropic emit paths.
+- Preserve the canonical paid list price for spend reporting while unlimited bindings route at the
+  synthetic `0.01` price. $0.01 route pricing no longer displaces the statusline and export list price.
+- Regression tests cover the PAYG/unlimited OpenAI and Anthropic wire paths, pool isolation, pricing
+  lookup and the reasoning conversions. No provider entitlement, spending permission or subscription
+  state is changed by this release.
+
 ## Unreleased — 2026-12-15: CodeFast billing and thinking contract documented
 
 - Add a sanitized [CodeFast + Pi runbook](CODEFAST-PI.md) for four explicit PAYG/unlimited ×

@@ -41,11 +41,13 @@ const (
 )
 
 type ReasoningCapabilities struct {
-	Levels         []string
-	SupportsAuto   bool
-	SupportsBudget bool
-	AlwaysOn       bool
-	ThinkingOff    ThinkingOff
+	Levels             []string
+	SupportsAuto       bool
+	SupportsBudget     bool
+	AlwaysOn           bool
+	DisabledEffort     string
+	NormalizeRawEffort bool
+	ThinkingOff        ThinkingOff
 }
 
 func (s ModelSpec) Supports(cap ModelCapability) bool {
@@ -72,6 +74,7 @@ func (s ModelSpec) Reasoning() ReasoningCapabilities {
 	return ReasoningCapabilities{
 		Levels: levels, SupportsAuto: s.reasoning.SupportsAuto,
 		SupportsBudget: s.reasoning.SupportsBudget, AlwaysOn: s.reasoning.AlwaysOn,
+		DisabledEffort: s.reasoning.DisabledEffort, NormalizeRawEffort: s.reasoning.NormalizeRawEffort,
 		ThinkingOff: s.reasoning.ThinkingOff,
 	}
 }
@@ -139,6 +142,21 @@ var (
 )
 
 var minimaxM31Flash = NewSpecWithReasoning(ReasoningCapabilities{Levels: []string{"low", "medium", "high", "xhigh", "max"}, AlwaysOn: true}, CapReasoning, CapRejectsStopSequences, CapXhighEffort)
+
+var (
+	codeFastKimi = NewSpecWithReasoning(
+		ReasoningCapabilities{Levels: []string{"low", "high", "max"}, AlwaysOn: true, NormalizeRawEffort: true},
+		CapReasoning, CapAdaptiveThinking,
+	)
+	codeFastExtended = NewSpecWithReasoning(
+		ReasoningCapabilities{Levels: []string{"low", "high", "max"}, SupportsBudget: true, NormalizeRawEffort: true},
+		CapReasoning, CapExtendedThinking,
+	)
+	codeFastQwen = NewSpecWithReasoning(
+		ReasoningCapabilities{Levels: []string{"low", "high", "xhigh"}, SupportsBudget: true, DisabledEffort: "none", NormalizeRawEffort: true},
+		CapReasoning, CapExtendedThinking, CapXhighEffort,
+	)
+)
 
 var googleBase = NewSpecWithReasoning(ReasoningCapabilities{Levels: []string{"low", "medium", "high"}, SupportsBudget: true})
 var google3Base = NewSpecWithReasoning(ReasoningCapabilities{Levels: []string{"low", "medium", "high"}, AlwaysOn: true})
@@ -267,6 +285,11 @@ var registry = map[string]ModelSpec{
 	"qwen/qwen3-coder-next":            openAICompatBase,
 	"qwen/qwen3-next-80b-a3b-instruct": openAICompatBase,
 	"qwen/qwen3.8-max":                 openAICompatBase,
+
+	"moonshotai/kimi-k3.1":         codeFastKimi,
+	"deepseek/deepseek-v4.1-flash": codeFastExtended,
+	"z-ai/glm-5.4":                 codeFastExtended,
+	"qwen/qwen4-max":               codeFastQwen,
 
 	"minimax/minimax-m3.1-flash": minimaxM31Flash,
 }

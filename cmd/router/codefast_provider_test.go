@@ -11,6 +11,62 @@ import (
 	"weave-os/router/internal/router/catalog"
 )
 
+func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
+	t.Setenv("CODEFAST_API_KEY", "synthetic-shared-secret")
+	t.Setenv("CODEFAST_CODEX_API_KEY", "")
+	t.Setenv("CODEFAST_NOVA_API_KEY", "")
+	t.Setenv("OPENAI_GATEWAY_TOKEN", "")
+
+	for _, byokOnly := range []bool{false, true} {
+		clients := map[string]providers.Client{}
+		keyed := map[string]struct{}{}
+		registerExtraProviders(clients, keyed, slog.New(slog.NewTextHandler(io.Discard, nil)), byokOnly, nil)
+		for _, route := range []struct {
+			provider, baseURL string
+			family            providers.TranslationFamily
+		}{
+			{providers.ProviderCodeFastPAYGOpenAI, "https://api.codefast.app/v1", providers.FamilyOpenAICompat},
+			{providers.ProviderCodeFastPAYGAnthropic, "https://api.codefast.app", providers.FamilyAnthropic},
+			{providers.ProviderCodeFastUnlimitedOpenAI, "https://api.codefast.app/core/packages/unlimited/v1", providers.FamilyOpenAICompat},
+			{providers.ProviderCodeFastUnlimitedAnthropic, "https://api.codefast.app/core/packages/unlimited", providers.FamilyAnthropic},
+		} {
+			t.Run(route.provider, func(t *testing.T) {
+				client, ok := clients[route.provider]
+				require.True(t, ok)
+				require.Equal(t, route.baseURL, client.(interface{ BaseURL() string }).BaseURL())
+				require.Equal(t, route.family, providers.FamilyFor(route.provider))
+				require.Equal(t, "CODEFAST_API_KEY", providers.APIKeyEnvVar(route.provider))
+				_, enabled := keyed[route.provider]
+				require.Equal(t, !byokOnly, enabled)
+			})
+		}
+		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedOpenAI], clients[providers.ProviderCodeFastPAYGOpenAI])
+		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedAnthropic], clients[providers.ProviderCodeFastPAYGAnthropic])
+	}
+}
+
+func TestCodeFastBaseURLsAreExactPinnedHTTPSRoutes(t *testing.T) {
+	for _, provider := range []string{
+		providers.ProviderCodeFastPAYGOpenAI,
+		providers.ProviderCodeFastPAYGAnthropic,
+		providers.ProviderCodeFastUnlimitedOpenAI,
+		providers.ProviderCodeFastUnlimitedAnthropic,
+	} {
+		require.NoError(t, providers.ValidateCodeFastBaseURL(provider, providers.CodeFastBaseURL(provider)))
+		for _, invalid := range []string{
+			"http://api.codefast.app/v1",
+			"https://example.com/v1",
+			"https://api.codefast.app.evil.example/v1",
+			"https://user:secret@api.codefast.app/v1",
+			"https://api.codefast.app/v1?billing=payg",
+			"https://api.codefast.app/v1#override",
+			"https://api.codefast.app/wrong/v1",
+		} {
+			require.Error(t, providers.ValidateCodeFastBaseURL(provider, invalid), invalid)
+		}
+	}
+}
+
 func TestCodeFastChannelsAreSeparateAutoTargets(t *testing.T) {
 	for _, ch := range []struct {
 		provider, model, key, url string

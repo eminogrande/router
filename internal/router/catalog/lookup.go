@@ -289,13 +289,19 @@ func PriceFor(provider, id string) (Pricing, bool) {
 
 func PrimaryPriceFor(id string) (Pricing, bool) {
 	m, ok := ByID(id)
-	if !ok {
+	if !ok || len(m.Providers) == 0 {
 		return Pricing{}, false
 	}
-	if len(m.Providers) == 0 {
-		return Pricing{}, false
+	return canonicalModelPrice(m), true
+}
+
+func canonicalModelPrice(m Model) Pricing {
+	for _, binding := range m.Providers {
+		if !binding.CodeFastIncluded {
+			return binding.Price
+		}
 	}
-	return m.Providers[0].Price, true
+	return m.Providers[0].Price
 }
 
 func TierFor(id string) Tier {
@@ -418,7 +424,7 @@ func AllPrimaryPricing() map[string]Pricing {
 		if len(m.Providers) == 0 {
 			continue
 		}
-		out[m.ID] = m.Providers[0].Price
+		out[m.ID] = canonicalModelPrice(m)
 	}
 	for retired := range RetiredModels {
 		if m, ok := spendReportingByID[retired]; ok && len(m.Providers) > 0 {

@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:1612a3940e7fc1b3",
+  "pricing_version": "catalog-sha256:1ff06cb04ddb021c",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -636,15 +636,15 @@
       "id": "deepseek/deepseek-v4.1-flash",
       "routable": true,
       "tier": "low",
-      "provider": "makora",
+      "provider": "codefast_unlimited_openai",
       "vendor": "deepseek",
       "roster_id": "deepseek/deepseek-v4.1-flash",
       "price": {
-        "input_pico_usd_per_token": 200000,
-        "output_pico_usd_per_token": 990000,
-        "cache_read_pico_usd_per_token": 6000,
-        "cache_write_pico_usd_per_token": 250000,
-        "cache_write_1h_pico_usd_per_token": 250000
+        "input_pico_usd_per_token": 10000,
+        "output_pico_usd_per_token": 10000,
+        "cache_read_pico_usd_per_token": 5000,
+        "cache_write_pico_usd_per_token": 12500,
+        "cache_write_1h_pico_usd_per_token": 12500
       }
     },
     {
@@ -2320,15 +2320,15 @@
       "id": "moonshotai/kimi-k3.1",
       "routable": true,
       "tier": "high",
-      "provider": "fireworks",
+      "provider": "codefast_unlimited_openai",
       "vendor": "moonshotai",
       "roster_id": "moonshotai/kimi-k3.1",
       "price": {
-        "input_pico_usd_per_token": 2000000,
-        "output_pico_usd_per_token": 10000000,
-        "cache_read_pico_usd_per_token": 200000,
-        "cache_write_pico_usd_per_token": 2500000,
-        "cache_write_1h_pico_usd_per_token": 2500000
+        "input_pico_usd_per_token": 10000,
+        "output_pico_usd_per_token": 10000,
+        "cache_read_pico_usd_per_token": 5000,
+        "cache_write_pico_usd_per_token": 12500,
+        "cache_write_1h_pico_usd_per_token": 12500
       }
     },
     {
@@ -2765,15 +2765,15 @@
       "id": "qwen/qwen4-max",
       "routable": true,
       "tier": "high",
-      "provider": "deepinfra",
+      "provider": "codefast_unlimited_openai",
       "vendor": "qwen",
       "roster_id": "qwen/qwen4-max",
       "price": {
-        "input_pico_usd_per_token": 1413000,
-        "output_pico_usd_per_token": 4240000,
-        "cache_read_pico_usd_per_token": 71000,
-        "cache_write_pico_usd_per_token": 1766250,
-        "cache_write_1h_pico_usd_per_token": 1766250
+        "input_pico_usd_per_token": 10000,
+        "output_pico_usd_per_token": 10000,
+        "cache_read_pico_usd_per_token": 5000,
+        "cache_write_pico_usd_per_token": 12500,
+        "cache_write_1h_pico_usd_per_token": 12500
       }
     },
     {
@@ -3105,15 +3105,15 @@
       "id": "z-ai/glm-5.4",
       "routable": true,
       "tier": "high",
-      "provider": "openrouter",
+      "provider": "codefast_unlimited_openai",
       "vendor": "z-ai",
       "roster_id": "z-ai/glm-5.4",
       "price": {
-        "input_pico_usd_per_token": 1000000,
-        "output_pico_usd_per_token": 3200000,
-        "cache_read_pico_usd_per_token": 500000,
-        "cache_write_pico_usd_per_token": 1250000,
-        "cache_write_1h_pico_usd_per_token": 1250000
+        "input_pico_usd_per_token": 10000,
+        "output_pico_usd_per_token": 10000,
+        "cache_read_pico_usd_per_token": 5000,
+        "cache_write_pico_usd_per_token": 12500,
+        "cache_write_1h_pico_usd_per_token": 12500
       }
     }
   ],

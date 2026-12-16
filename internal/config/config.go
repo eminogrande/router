@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"weave-os/router/internal/providers"
 )
 
 func TranslationCompatibilityMode() (string, error) {
@@ -43,9 +45,8 @@ func FreeChatModel() string {
 func IncludedCodeFastGateway() bool {
 	endpoint := GetOr("ROUTER_FREE_CHAT_CODEFAST_BASE_URL", "")
 	token := GetOr("ROUTER_FREE_CHAT_CODEFAST_TOKEN", "")
-	u, err := url.Parse(endpoint)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == "" &&
-		endpoint == GetOr("OPENAI_GATEWAY_BASE_URL", "") && strings.TrimSpace(token) != "" && token == GetOr("OPENAI_GATEWAY_TOKEN", "")
+	return providers.ValidateCodeFastBaseURL(providers.ProviderCodeFastUnlimitedOpenAI, endpoint) == nil &&
+		strings.TrimSpace(token) != "" && token == GetOr("CODEFAST_API_KEY", "")
 }
 
 func ParseModelIDMap(raw string) (map[string]string, error) {

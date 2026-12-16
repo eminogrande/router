@@ -52,6 +52,7 @@ func TestGetExcludedProvidersHandler_AvailableComesFromHMMRoster(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, []string{
 		providers.ProviderAnthropic,
+		providers.ProviderCodeFastPAYGAnthropic,
 		providers.ProviderConcentrate,
 		providers.ProviderConcentrateAnthropic,
 		providers.ProviderOpenAI,

@@ -213,3 +213,54 @@ func TestOrderedBindingsPreferredOverflowJoinsFailoverForAnthropicDecision(t *te
 	}
 	assert.Contains(t, providers, "openrouter", "the preferred overflow binding joins the failover walk for a direct-provider decision")
 }
+
+func TestCodeFastUnlimitedFailoverNeverLeavesUnlimitedPool(t *testing.T) {
+	const model = "moonshotai/kimi-k3.1"
+	available := keyed(
+		providers.ProviderCodeFastUnlimitedOpenAI,
+		providers.ProviderCodeFastUnlimitedAnthropic,
+		providers.ProviderCodeFastPAYGOpenAI,
+		providers.ProviderOpenAIGateway,
+		providers.ProviderOpenRouter,
+		providers.ProviderFireworks,
+	)
+	bindings := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 router.Decision{Model: model, Provider: providers.ProviderCodeFastUnlimitedOpenAI},
+		DeploymentKeyedProviders: available,
+		UserForced:               true, // Even an explicit-model walk may not cross the billing boundary.
+		PreferredProvider:        providers.ProviderCodeFastPAYGOpenAI,
+	})
+	require.NotEmpty(t, bindings)
+	assert.Equal(t, providers.ProviderCodeFastUnlimitedOpenAI, bindings[0].Provider)
+	for _, binding := range bindings {
+		assert.Equal(t, providers.CodeFastPoolUnlimited, providers.CodeFastBillingPool(binding.Provider))
+	}
+	assert.Contains(t, providersOf(bindings), providers.ProviderCodeFastUnlimitedAnthropic)
+	assert.NotContains(t, providersOf(bindings), providers.ProviderCodeFastPAYGOpenAI)
+	assert.NotContains(t, providersOf(bindings), providers.ProviderOpenAIGateway)
+}
+
+func TestCodeFastPAYGChoiceServesExactBindingOrFails(t *testing.T) {
+	const model = "moonshotai/kimi-k3.1"
+	bindings := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 router.Decision{Model: model, Provider: providers.ProviderCodeFastPAYGOpenAI},
+		DeploymentKeyedProviders: keyed(providers.ProviderCodeFastPAYGOpenAI, providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderOpenRouter),
+		UserForced:               true,
+	})
+	require.Len(t, bindings, 1)
+	assert.Equal(t, providers.ProviderCodeFastPAYGOpenAI, bindings[0].Provider)
+
+	assert.Empty(t, dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 router.Decision{Model: model, Provider: providers.ProviderCodeFastPAYGOpenAI},
+		DeploymentKeyedProviders: keyed(providers.ProviderCodeFastPAYGOpenAI),
+	}), "shared CODEFAST_API_KEY must not make PAYG an Auto candidate")
+}
+
+func TestOtherProvidersCannotFailOverIntoCodeFastPAYG(t *testing.T) {
+	bindings := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderFireworks},
+		DeploymentKeyedProviders: keyed(providers.ProviderFireworks, providers.ProviderCodeFastPAYGOpenAI, providers.ProviderCodeFastUnlimitedOpenAI),
+		UserForced:               true,
+	})
+	assert.NotContains(t, providersOf(bindings), providers.ProviderCodeFastPAYGOpenAI)
+}

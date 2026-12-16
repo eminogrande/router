@@ -11,6 +11,9 @@ func resolveReasoningEffortFor(opts EmitOptions) string {
 	if opts.ForceEffort != "" {
 		return ResolveForceEffort(opts.Capabilities, opts.ForceEffort)
 	}
+	if providers.IsCodeFastBillingProvider(opts.TargetProvider) {
+		return ResolveForceEffort(opts.Capabilities, opts.ForceReasoningEffort)
+	}
 	return opts.ForceReasoningEffort
 }
 

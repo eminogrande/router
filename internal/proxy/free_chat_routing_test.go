@@ -33,7 +33,7 @@ func (sponsorReservation) Exec(context.Context, string, ...any) (pgconn.CommandT
 
 func TestFreeChatNeverFallsBackToPaidBinding(t *testing.T) {
 	const chosen = "deepseek/deepseek-v4.1-flash"
-	const gateway = providers.ProviderOpenAIGateway
+	const gateway = providers.ProviderCodeFastUnlimitedOpenAI
 	const paid = providers.ProviderOpenRouter
 	const prompt = `{"messages":[{"role":"user","content":"hello"}]}`
 	for _, tc := range []struct {

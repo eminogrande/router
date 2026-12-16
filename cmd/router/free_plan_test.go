@@ -23,13 +23,12 @@ func (s *sponsorCounter) Exec(context.Context, string, ...any) (pgconn.CommandTa
 }
 
 func TestUnconfirmedGatewayCannotSpendSponsorBudget(t *testing.T) {
-	const origin = "https://included.example/v1"
+	const origin = "https://api.codefast.app/core/packages/unlimited/v1"
 	const sponsor = "rk_synthetic_sponsor"
 	t.Setenv("ROUTER_FREE_CHAT_KEY", sponsor)
 	t.Setenv("ROUTER_INTERNAL_ROUTER_KEY", "rk_synthetic_paid")
 	t.Setenv("ROUTER_FREE_CHAT_MODEL", "auto")
-	t.Setenv("OPENAI_GATEWAY_BASE_URL", origin)
-	t.Setenv("OPENAI_GATEWAY_TOKEN", "synthetic-included")
+	t.Setenv("CODEFAST_API_KEY", "synthetic-included")
 	t.Setenv("ROUTER_FREE_CHAT_CODEFAST_BASE_URL", "")
 	t.Setenv("ROUTER_FREE_CHAT_CODEFAST_TOKEN", "")
 	db := new(sponsorCounter)
@@ -50,14 +49,21 @@ func TestUnconfirmedGatewayCannotSpendSponsorBudget(t *testing.T) {
 	t.Setenv("ROUTER_FREE_CHAT_CODEFAST_BASE_URL", origin)
 	require.Equal(t, 503, send(free, ""))
 	t.Setenv("ROUTER_FREE_CHAT_CODEFAST_TOKEN", "synthetic-included")
-	t.Setenv("OPENAI_GATEWAY_BASE_URL", "https://paid.example/v1")
-	require.Equal(t, 503, send(free, ""))
-	t.Setenv("OPENAI_GATEWAY_BASE_URL", origin)
-	t.Setenv("OPENAI_GATEWAY_TOKEN", "synthetic-paid")
+	t.Setenv("CODEFAST_API_KEY", "synthetic-paid")
 	require.Equal(t, 503, send(free, ""))
 	require.Zero(t, db.calls)
-	t.Setenv("OPENAI_GATEWAY_TOKEN", "synthetic-included")
+	t.Setenv("CODEFAST_API_KEY", "synthetic-included")
 	t.Setenv("ROUTER_FREE_CHAT_MODEL", "")
 	require.Equal(t, 200, send(free, ""))
 	require.Equal(t, 1, db.calls)
+
+	// Generic gateway drift and an exact PAYG pin cannot move sponsorship to
+	// another billing pool. Only the pinned unlimited route is accepted.
+	t.Setenv("OPENAI_GATEWAY_BASE_URL", "https://paid.example/v1")
+	t.Setenv("OPENAI_GATEWAY_TOKEN", "synthetic-paid")
+	require.Equal(t, 200, send(free, ""))
+	require.Equal(t, 2, db.calls)
+	t.Setenv("ROUTER_FREE_CHAT_CODEFAST_BASE_URL", "https://api.codefast.app/v1")
+	require.Equal(t, 503, send(free, ""))
+	require.Equal(t, 2, db.calls)
 }

@@ -27,27 +27,31 @@ func TestCatalog_EveryModelHasAtLeastOneBinding(t *testing.T) {
 
 func TestCatalog_BindingsReferenceCanonicalProviders(t *testing.T) {
 	known := map[string]struct{}{
-		providers.ProviderAnthropic:            {},
-		providers.ProviderOpenAI:               {},
-		providers.ProviderGoogle:               {},
-		providers.ProviderOpenRouter:           {},
-		providers.ProviderFireworks:            {},
-		providers.ProviderDeepInfra:            {},
-		providers.ProviderBedrock:              {},
-		providers.ProviderMakora:               {},
-		providers.ProviderMiniMax:              {},
-		providers.ProviderTogether:             {},
-		providers.ProviderXAI:                  {},
-		providers.ProviderMeta:                 {},
-		providers.ProviderWafer:                {},
-		providers.ProviderWaferAnthropic:       {},
-		providers.ProviderConcentrate:          {},
-		providers.ProviderAllModels:            {},
-		providers.ProviderCodeFastCodex:        {},
-		providers.ProviderCodeFastNova:         {},
-		providers.ProviderConcentrateAnthropic: {},
-		providers.ProviderAnthropicGateway:     {},
-		providers.ProviderOpenAIGateway:        {},
+		providers.ProviderAnthropic:                  {},
+		providers.ProviderOpenAI:                     {},
+		providers.ProviderGoogle:                     {},
+		providers.ProviderOpenRouter:                 {},
+		providers.ProviderFireworks:                  {},
+		providers.ProviderDeepInfra:                  {},
+		providers.ProviderBedrock:                    {},
+		providers.ProviderMakora:                     {},
+		providers.ProviderMiniMax:                    {},
+		providers.ProviderTogether:                   {},
+		providers.ProviderXAI:                        {},
+		providers.ProviderMeta:                       {},
+		providers.ProviderWafer:                      {},
+		providers.ProviderWaferAnthropic:             {},
+		providers.ProviderConcentrate:                {},
+		providers.ProviderAllModels:                  {},
+		providers.ProviderCodeFastCodex:              {},
+		providers.ProviderCodeFastNova:               {},
+		providers.ProviderCodeFastPAYGOpenAI:         {},
+		providers.ProviderCodeFastPAYGAnthropic:      {},
+		providers.ProviderCodeFastUnlimitedOpenAI:    {},
+		providers.ProviderCodeFastUnlimitedAnthropic: {},
+		providers.ProviderConcentrateAnthropic:       {},
+		providers.ProviderAnthropicGateway:           {},
+		providers.ProviderOpenAIGateway:              {},
 	}
 	for _, m := range Models {
 		for i, b := range m.Providers {
@@ -166,16 +170,21 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 			input    float64
 			output   float64
 		}{
-			providers.ProviderOpenRouter:    {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
-			providers.ProviderOpenAIGateway: {upstream: "glm-5.4", input: 0.01, output: 0.01},
+			providers.ProviderOpenRouter:                 {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
+			providers.ProviderOpenAIGateway:              {upstream: "glm-5.4", input: 0.01, output: 0.01},
+			providers.ProviderCodeFastUnlimitedOpenAI:    {upstream: "glm-5.4", input: 0.01, output: 0.01},
+			providers.ProviderCodeFastUnlimitedAnthropic: {upstream: "glm-5.4", input: 0.01, output: 0.01},
 		}},
 		{id: "qwen/qwen4-max", contextWindow: 1_000_000, bindings: map[string]struct {
 			upstream string
 			input    float64
 			output   float64
 		}{
-			providers.ProviderDeepInfra:     {upstream: "Qwen/Qwen4-Max", input: 1.413, output: 4.240},
-			providers.ProviderOpenAIGateway: {upstream: "qwen4-max", input: 0.01, output: 0.01},
+			providers.ProviderDeepInfra:                  {upstream: "Qwen/Qwen4-Max", input: 1.413, output: 4.240},
+			providers.ProviderOpenAIGateway:              {upstream: "qwen4-max", input: 0.01, output: 0.01},
+			providers.ProviderCodeFastPAYGOpenAI:         {upstream: "qwen4-max", input: 1.413, output: 4.240},
+			providers.ProviderCodeFastUnlimitedOpenAI:    {upstream: "qwen4-max", input: 0.01, output: 0.01},
+			providers.ProviderCodeFastUnlimitedAnthropic: {upstream: "qwen4-max", input: 0.01, output: 0.01},
 		}},
 	}
 	for _, test := range tests {

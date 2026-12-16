@@ -845,7 +845,11 @@ func resolveAnthropicOverrides(body []byte, opts EmitOptions) EmitOverrides {
 
 			} else if opts.Capabilities.Supports(router.CapAdaptiveThinking) {
 				ov.RewriteThinkingAdaptive = true
-				ov.OutputConfigEffort = effortForBudget(thinkingResult.Get("budget_tokens").Int())
+				effort := effortForBudget(thinkingResult.Get("budget_tokens").Int())
+				if normalized, err := ApplyReasoningIntent(ReasoningIntent{Kind: ReasoningLevel, Level: effort}, opts.Capabilities, ""); err == nil {
+					effort = normalized.Level
+				}
+				ov.OutputConfigEffort = effort
 			} else {
 				shouldDelete = true
 			}

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 )
@@ -101,16 +102,25 @@ func eligibleProviders(req BindingRequest) map[string]struct{} {
 	if req.SubscriptionServes {
 		available[req.Decision.Provider] = struct{}{}
 	}
-	if len(req.Excluded) == 0 {
-		return available
-	}
 	filtered := make(map[string]struct{}, len(available))
 	for p := range available {
-		if _, drop := req.Excluded[p]; !drop {
+		_, drop := req.Excluded[p]
+		if !drop && codeFastCandidateAllowed(req.Decision.Provider, p) {
 			filtered[p] = struct{}{}
 		}
 	}
 	return filtered
+}
+
+func codeFastCandidateAllowed(decisionProvider, candidateProvider string) bool {
+	switch providers.CodeFastBillingPool(decisionProvider) {
+	case providers.CodeFastPoolUnlimited:
+		return providers.CodeFastBillingPool(candidateProvider) == providers.CodeFastPoolUnlimited
+	case providers.CodeFastPoolPAYG:
+		return candidateProvider == decisionProvider
+	default:
+		return providers.CodeFastBillingPool(candidateProvider) != providers.CodeFastPoolPAYG
+	}
 }
 
 func imageCapableBindings(indexedBindings []catalog.IndexedBinding, req BindingRequest) (_ []catalog.IndexedBinding, primaryExcluded, ok bool) {

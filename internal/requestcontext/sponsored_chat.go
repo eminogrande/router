@@ -28,7 +28,7 @@ func ChatSponsor(ctx context.Context) *ChatSponsorship {
 
 func (s *ChatSponsorship) Models() []string { return slices.Clone(s.models) }
 
-func (s *ChatSponsorship) Provider() string { return providers.ProviderOpenAIGateway }
+func (s *ChatSponsorship) Provider() string { return providers.ProviderCodeFastUnlimitedOpenAI }
 
 func (s *ChatSponsorship) Allows(model, provider string) bool {
 	binding, known := catalog.BindingFor(model, provider)

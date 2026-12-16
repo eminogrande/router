@@ -53,7 +53,7 @@ type Model struct {
 	Providers                 []ProviderBinding
 }
 
-var Models = withConcentrateBindings(append(append([]Model{
+var Models = withCodeFastPAYGClaudeBindings(withConcentrateBindings(append(append([]Model{
 	{ID: "claude-haiku-4-5", Source: SourceClosedSource, Tier: TierLow, AdvisorRank: 1, ContextWindow: 200_000, Providers: []ProviderBinding{
 		{Provider: providers.ProviderAnthropic, AcceptsCrossModelThinkingSignatures: true, Price: Pricing{InputUSDPer1M: 1.00, OutputUSDPer1M: 5.00, CacheReadMultiplier: 0.10}},
 		{Provider: providers.ProviderAnthropicGateway, Price: Pricing{InputUSDPer1M: 1.00, OutputUSDPer1M: 5.00}},
@@ -341,7 +341,7 @@ var Models = withConcentrateBindings(append(append([]Model{
 	{ID: "gemini-3.8-flash", Source: SourceClosedSource, RequiresSignedToolHistory: true, Tier: TierMid, ContextWindow: 1_048_576, Providers: []ProviderBinding{
 		{Provider: providers.ProviderGoogle, Price: Pricing{InputUSDPer1M: 1.50, OutputUSDPer1M: 7.50, CacheReadMultiplier: 0.10}},
 	}},
-}, openSourceModels...), append(append(append(append(append(openAIGPT6Models, googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...))
+}, openSourceModels...), append(append(append(append(append(openAIGPT6Models, googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...)))
 
 func activeForceOnlyModels() []Model {
 	kept := forceOnlyModels[:0]
