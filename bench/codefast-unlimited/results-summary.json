@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-15",
+  "benchmark": "LiveCodeBench v6 hard split, 24 problems (12 LeetCode functional + 12 AtCoder stdin), official public + 50 sampled private tests, thinking=high, pass = all tests",
+  "problems": ["3674","3687","3725","3697","3696","3692","3781","3770","3789","3801","3765","3777","abc387_f","arc190_a","abc390_e","abc391_e","arc192_b","abc394_f","abc395_f","arc194_c","abc397_f","arc195_e","abc399_f","arc196_d"],
+  "results": {
+    "codefast-unlimited-anthropic": {
+      "kimi-k3.1-pro": {"pass": 15, "median_wall_s": 222.4, "fails": {"bad-code": 1, "wrong-answer": 5, "token-limit": 3}},
+      "deepseek-v4.1-flash-1017": {"pass": 18, "median_wall_s": 101.4, "fails": {"bad-code": 1, "token-limit": 4, "wrong-answer": 1}},
+      "glm-5.4": {"pass": 7, "median_wall_s": 356.8, "fails": {"bad-code": 2, "token-limit": 8, "wrong-answer": 7}},
+      "qwen4-max": {"pass": 19, "median_wall_s": 174.7, "fails": {"wrong-answer": 3, "token-limit": 2}}
+    },
+    "codefast-unlimited-openai": {
+      "kimi-k3.1-pro": {"pass": 17, "median_wall_s": 207.2, "fails": {"wrong-answer": 6, "token-limit": 1}},
+      "deepseek-v4.1-flash-1017": {"pass": 19, "median_wall_s": 118.6, "fails": {"token-limit": 3, "wrong-answer": 2}},
+      "glm-5.4": {"pass": 7, "median_wall_s": 182.4, "fails": {"token-limit": 12, "wrong-answer": 5}},
+      "qwen4-max": {"pass": 16, "median_wall_s": 181.9, "fails": {"token-limit": 7, "wrong-answer": 1}}
+    }
+  },
+  "earlier_rounds": {
+    "easy_low_thinking": "all 8 combos 100% correct; qwen4-max fastest (3.2s/3.7s easy, 16.0s/17.6s hard)",
+    "json_parser_max": "57/57 all except deepseek-openai 52/57 (integer corruption) and glm-anthropic no-output (budget)",
+    "sat_solver_max": "17/17 all combos",
+    "vision": "all 4 models read images on both endpoints; Pi attach verified after input metadata added"
+  },
+  "config_applied": {
+    "all_35_codefast_entries": {"input": ["text", "image"], "maxTokens": 32000},
+    "default": "codefast-unlimited-anthropic/qwen4-max",
+    "backup": "~/.pi/agent/backups/*-qwen-vision/"
+  },
+  "note": "raw per-run artifacts were in /tmp/cf-bench and were wiped by temp cleanup; this summary preserves the verified numbers"
+}

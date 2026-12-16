@@ -116,6 +116,11 @@ These are small operator runs, not benchmarks: the calibration is 12 requests, t
 result rather than a quality win, 21 ms is not a cold-cache or p95 figure, and the `v0.2.0` correlation is not a
 `v0.3.0` measurement. Rerun them on your own workload before making capacity decisions.
 
+For a discriminating quality benchmark of the CodeFast unlimited models (LiveCodeBench v6 hard split,
+official tests, both protocol endpoints, vision probe), see
+[`bench/codefast-unlimited/`](bench/codefast-unlimited/README.md) and the
+[2026-12-15 model-selection decision](docs/decisions.md).
+
 ## Run it
 
 The upstream `make full-setup` stack uses fixed development credentials and a stub classifier. Never expose it.

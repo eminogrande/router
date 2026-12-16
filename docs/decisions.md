@@ -3,6 +3,36 @@
 Durable decisions adopted in the `paymentrequired` fork. Implementation claims require separate code, tests, and
 release evidence. Issue links track future work; they do not imply deployment.
 
+## 2026-12-15 — CodeFast unlimited model selection after live benchmarks
+
+**Status:** accepted and applied to the operator's Pi host; router scoring input for
+[#21](https://github.com/eminogrande/router/issues/21). Evidence:
+[`bench/codefast-unlimited/`](../bench/codefast-unlimited/README.md) (LiveCodeBench v6 hard split,
+24 problems x 8 model/endpoint combos, official tests, grader validated against canonical solutions).
+
+### DO NOW — Default to qwen4-max on the Anthropic-protocol unlimited binding
+
+Operator: "stick with qwen for a while". qwen4-max scored 19/24 on anthropic vs 16/24 on openai,
+was fastest on easy/medium tasks, and reads images. Host default set to
+`codefast-unlimited-anthropic/qwen4-max`. Revisit: quality regressions in real use or a new benchmark round.
+
+### DO NOW — Enable image input and raise output budget on all custom CodeFast entries
+
+All 35 entries got `input: ["text","image"]` and `maxTokens: 32000` (Pi default 16384 caused
+thinking-budget exhaustion: glm-5.4 died on 12/24 openai hard problems). Verified via
+`pi --list-models` and a live Pi image attach. Revisit: post-change re-benchmark (UNVERIFIED conversion rate).
+
+### DO NOW — Benchmark with official discriminating suites, not home-made tasks
+
+Operator correction: home-made tasks saturated (all models 100%) and one home-made expectation was wrong
+(C5 is 3-colorable). Use HumanEval+/LiveCodeBench official tests; require every model to fail >=1 problem;
+validate graders with canonical/correct/wrong controls before trusting scores.
+
+### Finding (not a decision) — deepseek-flash/openai is the speed workhorse; glm-5.4 avoid
+
+deepseek-v4.1-flash-1017/openai matched 19/24 at ~101-119s median (vs qwen ~175-182s) but corrupted
+integers in a strict-spec round; glm-5.4 scored 7/24 on both endpoints with frequent budget deaths.
+
 ## 2026-12-15 — CodeFast billing pools and thinking defaults
 
 **Status:** accepted for Pi configuration and future router design. Router implementation is pending in

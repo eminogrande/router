@@ -159,3 +159,23 @@ The accepted routing boundary is in [the decision log](decisions.md) and
 Direct model/entitlement measurements remain coordinated with
 [issue #21](https://github.com/eminogrande/router/issues/21). Existing Codex/Nova behavior remains governed by
 [issue #60](https://github.com/eminogrande/router/issues/60).
+
+## Unlimited model benchmark (2026-12-15, verified)
+
+Four unlimited models x both protocol bindings were benchmarked through Pi itself. Decisive round:
+LiveCodeBench v6 hard split (24 problems: 12 LeetCode functional + 12 AtCoder stdin), official public +
+50 sampled private tests, thinking=high, pass = all tests. Every model failed >=1 problem.
+
+| Model | anthropic | openai | median wall s (A/O) |
+|---|---|---|---|
+| qwen4-max | 19/24 | 16/24 | 175 / 182 |
+| deepseek-v4.1-flash-1017 | 18/24 | 19/24 | 101 / 119 |
+| kimi-k3.1-pro | 15/24 | 17/24 | 222 / 207 |
+| glm-5.4 | 7/24 | 7/24 | 357 / 182 |
+
+All four models read images on both endpoints (rendered-PNG probe). Host config applied afterwards:
+`input: ["text","image"]` and `maxTokens: 32000` on all 35 custom entries; default
+`codefast-unlimited-anthropic/qwen4-max`. Pi `exit 1` token-limit deaths are counted as failures; the
+32000 budget addresses the 16384 default that caused them. Runners, methodology, grader validation and
+traps: [`bench/codefast-unlimited/`](../bench/codefast-unlimited/README.md). Post-budget-change
+re-benchmark: UNVERIFIED (2026-12-15).
