@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
-
-	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/httputil"
@@ -30,7 +29,6 @@ func inspectSSEPrelude(
 
 	var buffered bytes.Buffer
 	var framing sse.Scanner
-	var scanned int
 	readBuf := make([]byte, httputil.FlushChunk)
 	for buffered.Len() < providers.MaxBufferedErrorBytes {
 		n, readErr := body.Read(readBuf)
@@ -39,19 +37,16 @@ func inspectSSEPrelude(
 			t.StampUpstreamFirstByte()
 			_, _ = buffered.Write(readBuf[:n])
 
-			for {
-				event, consumed := framing.Next(buffered.Bytes()[scanned:])
-				if consumed == 0 {
-					break
+			event, consumed := framing.Next(buffered.Bytes())
+			if consumed != 0 {
+				eventType, data := sse.ParseJSONEvent(event)
+				if bytes.Equal(eventType, []byte("error")) {
+					return nil, &providers.UpstreamErrorResponse{
+						Status: anthropicSSEErrorStatus(data),
+						Body:   bytes.Clone(data),
+					}
 				}
-				scanned += consumed
-				done, err := inspectPreludeEvent(event)
-				if err != nil {
-					return nil, err
-				}
-				if done {
-					return io.MultiReader(bytes.NewReader(buffered.Bytes()), body), nil
-				}
+				return io.MultiReader(bytes.NewReader(bytes.Clone(buffered.Bytes())), body), nil
 			}
 		}
 
@@ -60,7 +55,7 @@ func inspectSSEPrelude(
 			return bytes.NewReader(bytes.Clone(buffered.Bytes())), nil
 		}
 		if readErr != nil {
-			if cause := context.Cause(ctx); providers.IsUpstreamWatchdogError(cause) {
+			if cause := context.Cause(ctx); errors.Is(cause, httputil.ErrUpstreamIdleTimeout) {
 				return nil, cause
 			}
 			return nil, readErr
@@ -68,29 +63,6 @@ func inspectSSEPrelude(
 	}
 
 	return io.MultiReader(bytes.NewReader(bytes.Clone(buffered.Bytes())), body), nil
-}
-
-func inspectPreludeEvent(event []byte) (bool, error) {
-	eventType, data := sse.ParseEvent(event)
-	kind := string(eventType)
-	if kind == "" {
-		kind = gjson.GetBytes(data, "type").String()
-	}
-	switch kind {
-	case "":
-		return len(data) != 0, nil
-	case "ping":
-		return false, nil
-	case "message_start":
-		return gjson.GetBytes(data, "message.content.0").Exists(), nil
-	case "content_block_start":
-		block := gjson.GetBytes(data, "content_block")
-		return block.Get("type").String() != "text" || block.Get("text").Raw != `""`, nil
-	case "error":
-		return false, &providers.UpstreamErrorResponse{Status: anthropicSSEErrorStatus(data), Body: bytes.Clone(data)}
-	default:
-		return true, nil
-	}
 }
 
 func anthropicSSEErrorStatus(data []byte) int {

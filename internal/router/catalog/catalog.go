@@ -341,7 +341,7 @@ var Models = withCodeFastPAYGClaudeBindings(withConcentrateBindings(append(appen
 	{ID: "gemini-3.8-flash", Source: SourceClosedSource, RequiresSignedToolHistory: true, Tier: TierMid, ContextWindow: 1_048_576, Providers: []ProviderBinding{
 		{Provider: providers.ProviderGoogle, Price: Pricing{InputUSDPer1M: 1.50, OutputUSDPer1M: 7.50, CacheReadMultiplier: 0.10}},
 	}},
-}, openSourceModels...), append(append(append(append(append(openAIGPT6Models, googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...)))
+}, openSourceModels...), append(append(append(append(append(append(qwenModels, openAIGPT6Models...), googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...)))
 
 func activeForceOnlyModels() []Model {
 	kept := forceOnlyModels[:0]

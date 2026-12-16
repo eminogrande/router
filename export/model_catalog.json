@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:1ff06cb04ddb021c",
+  "pricing_version": "catalog-sha256:d04641fd19548cb6",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -650,7 +650,7 @@
     {
       "id": "deepseek/deepseek-v4.1-flash-1017",
       "routable": true,
-      "tier": "unknown",
+      "tier": "low",
       "provider": "fireworks",
       "vendor": "deepseek",
       "roster_id": "deepseek/deepseek-v4.1-flash-1017",
@@ -2704,7 +2704,7 @@
     {
       "id": "qwen/qwen3.8-flash",
       "routable": true,
-      "tier": "unknown",
+      "tier": "low",
       "provider": "deepinfra",
       "vendor": "qwen",
       "roster_id": "qwen/qwen3.8-flash",

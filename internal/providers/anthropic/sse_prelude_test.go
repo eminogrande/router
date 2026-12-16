@@ -52,22 +52,6 @@ func TestInspectSSEPrelude_ClassifiesSplitOverloadAs529(t *testing.T) {
 	assert.JSONEq(t, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, string(upstreamErr.Body))
 }
 
-func TestInspectSSEPrelude_ErrorBeforeContent(t *testing.T) {
-	const ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
-	for _, prefix := range []string{": keepalive\n\n", ping, preludeMessageStart + ping, preludeHealthyStream} {
-		for _, n := range []int{1, httputil.FlushChunk} {
-			reader, err := inspectChunks(t, chunkBytes(t, prefix+preludeOverloadedFrame, n))
-			require.Nil(t, reader)
-			require.Equal(t, 529, providers.UpstreamStatus(err))
-		}
-	}
-	const text = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"visible\"}}\n\n"
-	body := preludeMessageStart + text + preludeOverloadedFrame
-	reader, err := inspectChunks(t, chunkBytes(t, body, httputil.FlushChunk))
-	require.NoError(t, err)
-	require.Equal(t, body, readAll(t, reader))
-}
-
 func TestInspectSSEPrelude_DoesNotMatchErrorTextInsideData(t *testing.T) {
 	frame := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"event: error\"}}\n\n"
 	ctx, cancel := context.WithCancelCause(context.Background())
