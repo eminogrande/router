@@ -3,6 +3,7 @@ package dispatch
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 
 	"weave-os/router/internal/ingress"
@@ -40,6 +41,7 @@ type StreamTerminalObserver struct {
 	released        bool
 	hasOutput       bool
 	wellFormed      bool
+	deliveryErr     error
 }
 
 func NewStreamTerminalObserver(inner http.ResponseWriter, protocol NativeStreamProtocol) *StreamTerminalObserver {
@@ -74,16 +76,16 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 		o.buf.Reset()
 		o.framing.Reset()
 	}
-	if !o.released && (o.hasOutput || o.withheld.Len() > streamOutputGateCap) {
+	if !o.released {
+		if !o.hasOutput && o.withheld.Len() <= streamOutputGateCap {
+			return len(p), nil
+		}
 		if err := o.release(); err != nil {
 			return 0, err
 		}
 		return len(p), nil
 	}
-	if o.released {
-		return o.inner.Write(p)
-	}
-	return len(p), nil
+	return o.inner.Write(p)
 }
 
 func (o *StreamTerminalObserver) Flush() {
@@ -111,68 +113,76 @@ func (o *StreamTerminalObserver) ArmReasoningProgress(mark func()) bool {
 	return arm.ArmReasoningProgress(mark)
 }
 
-func (o *StreamTerminalObserver) StreamErr() error {
-	if o.protocol == NativeNonStreamAnthropic {
-		return o.releaseNonStream()
+func (o *StreamTerminalObserver) Finalize() error {
+	streamErr, deliveryErr := o.FinalizeWithDeliveryOutcome()
+	if streamErr != nil {
+		return streamErr
 	}
-	o.observePartialFrame()
+	return deliveryErr
+}
+
+func (o *StreamTerminalObserver) FinalizeWithDeliveryOutcome() (streamErr, deliveryErr error) {
+	if o.deliveryErr != nil {
+		return nil, o.deliveryErr
+	}
+	streamErr, deliveryErr = o.finalize()
+	o.deliveryErr = deliveryErr
+	return streamErr, deliveryErr
+}
+
+func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
+	if o.protocol == NativeNonStreamAnthropic {
+		return o.finalizeNonStream()
+	}
+	ending := o.acceptTail()
 	if o.protocol == NativeStreamOpenAIChat && len(o.finishedChoices) > 0 && len(o.openChoices) == 0 {
 		o.state.MarkEnded()
 	}
-	return o.releaseAtEOF()
+	streamErr, deliveryErr = o.releaseAtEOF()
+	if deliveryErr != nil || ending == "" {
+		return streamErr, deliveryErr
+	}
+	written, err := o.inner.Write([]byte(ending))
+	if err == nil && written != len(ending) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		o.Flush()
+	}
+	return streamErr, err
 }
 
-func (o *StreamTerminalObserver) observePartialFrame() {
-	if o.buf.Len() == 0 {
-		return
-	}
-	rest := o.buf.Bytes()
-	o.buf.Reset()
-	o.framing.Reset()
-	eventType, payload := sse.ParseEvent(rest)
-	if ingress.CompleteTailPayload(payload) {
-		o.observeEvent(rest)
-		return
-	}
-	o.state.NoteFrame(rest, eventType, payload)
-}
-
-func (o *StreamTerminalObserver) releaseNonStream() error {
+func (o *StreamTerminalObserver) finalizeNonStream() (streamErr, deliveryErr error) {
 	if o.released {
-		return nil
+		return nil, nil
 	}
-	body := o.withheld.Bytes()
-	if nativeBodyIsWellFormed(o.protocol, body) && !nativeBodyHasUsableOutput(o.protocol, body) {
-		return providers.ErrUpstreamEmptyCompletion
+	if nativeBodyIsWellFormed(o.protocol, o.withheld.Bytes()) && !nativeBodyHasUsableOutput(o.protocol, o.withheld.Bytes()) {
+		return providers.ErrUpstreamEmptyCompletion, nil
 	}
-	return o.release()
+	if err := o.release(); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
-func (o *StreamTerminalObserver) releaseAtEOF() error {
+func (o *StreamTerminalObserver) releaseAtEOF() (streamErr, deliveryErr error) {
 	stateErr := o.state.Err()
 	if o.released {
-		return stateErr
+		return stateErr, nil
 	}
 	if !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeBodyIsWellFormed(o.protocol, o.withheld.Bytes())
-		if !o.wellFormed {
-			return o.releaseAfterEOF(stateErr)
-		}
-		if !nativeBodyHasUsableOutput(o.protocol, o.withheld.Bytes()) {
+		if o.wellFormed && !nativeBodyHasUsableOutput(o.protocol, o.withheld.Bytes()) {
 			if stateErr == nil {
-				return providers.ErrUpstreamEmptyCompletion
+				return providers.ErrUpstreamEmptyCompletion, nil
 			}
-			return stateErr
+			return stateErr, nil
 		}
 	}
-	return o.releaseAfterEOF(stateErr)
-}
-
-func (o *StreamTerminalObserver) releaseAfterEOF(stateErr error) error {
 	if err := o.release(); err != nil {
-		return err
+		return nil, err
 	}
-	return stateErr
+	return stateErr, nil
 }
 
 func (o *StreamTerminalObserver) release() error {
@@ -187,13 +197,42 @@ func (o *StreamTerminalObserver) release() error {
 	if o.withheld.Len() == 0 {
 		return nil
 	}
-	_, err := o.inner.Write(o.withheld.Bytes())
+	written, err := o.inner.Write(o.withheld.Bytes())
+	if err == nil && written != len(o.withheld.Bytes()) {
+		err = io.ErrShortWrite
+	}
 	o.withheld.Reset()
+	o.deliveryErr = err
 	return err
 }
 
+func (o *StreamTerminalObserver) acceptTail() string {
+	rest := o.buf.Bytes()
+	if len(rest) == 0 {
+		return ""
+	}
+	o.buf.Reset()
+	o.framing.Reset()
+	eventType, payload := sse.ParseJSONEvent(rest)
+	if !ingress.CompleteTailPayload(payload) {
+		o.state.NoteFrame(rest, eventType, payload)
+		return ""
+	}
+	o.observeEvent(rest)
+	switch {
+	case bytes.HasSuffix(rest, []byte("\r\n")):
+		return "\r\n"
+	case bytes.HasSuffix(rest, []byte("\n")):
+		return "\n"
+	case bytes.HasSuffix(rest, []byte("\r")):
+		return "\n\r\n"
+	default:
+		return "\n\n"
+	}
+}
+
 func (o *StreamTerminalObserver) observeEvent(event []byte) {
-	eventType, payload := sse.ParseEvent(event)
+	eventType, payload := sse.ParseJSONEvent(event)
 	o.state.NoteFrame(event, eventType, payload)
 	if nativeEventIsWellFormed(o.protocol, string(eventType), payload) {
 		o.wellFormed = true

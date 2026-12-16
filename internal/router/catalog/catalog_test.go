@@ -170,7 +170,7 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 			input    float64
 			output   float64
 		}{
-			providers.ProviderOpenRouter:                 {upstream: "z-ai/glm-5.4", input: 1.00, output: 3.20},
+			providers.ProviderOpenRouter:                 {upstream: "z-ai/glm-5.4", input: 1.40, output: 4.40},
 			providers.ProviderOpenAIGateway:              {upstream: "glm-5.4", input: 0.01, output: 0.01},
 			providers.ProviderCodeFastUnlimitedOpenAI:    {upstream: "glm-5.4", input: 0.01, output: 0.01},
 			providers.ProviderCodeFastUnlimitedAnthropic: {upstream: "glm-5.4", input: 0.01, output: 0.01},
@@ -808,5 +808,37 @@ func TestRetiredModelsNameRoutableTieredSuccessors(t *testing.T) {
 		assert.NotEmpty(t, RoutableBindings(successor), "retired model %s names successor %s, which has no routable provider binding", retired, successorID)
 		assert.NotContains(t, RetiredModels, successorID, "retired model %s names successor %s, which is itself retired", retired, successorID)
 		assert.NotEqual(t, TierUnknown, successor.Tier, "retired model %s names successor %s, which has no tier", retired, successorID)
+	}
+}
+
+func TestRosterModelPrices(t *testing.T) {
+	for _, tc := range []struct {
+		id, provider          string
+		input, output, cached float64
+		codeFastPrimary       bool
+	}{
+		{"deepseek/deepseek-v4.1-flash-1214", providers.ProviderFireworks, 0.15, 0.60, 0.003, false},
+		{"qwen/qwen4-35b-a3b", providers.ProviderDeepInfra, 0.06, 0.36, 0.003, false},
+		{"qwen/qwen3.8-flash-next", providers.ProviderOpenRouter, 0.15, 0.50, 0.03, false},
+		{"inclusionai/ling-3.2-air", providers.ProviderOpenRouter, 0.50, 1.00, 0.05, false},
+		{"stepfun/step-5", providers.ProviderTogether, 1.00, 2.70, 0.10, false},
+		{"meta/muse-ember-1.1", providers.ProviderOpenRouter, 0.07, 0.35, 0.002, false},
+		{"z-ai/glm-5.4", providers.ProviderOpenRouter, 1.40, 4.40, 0.26, true},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			model, ok := ByID(tc.id)
+			require.True(t, ok)
+			if !tc.codeFastPrimary {
+				assert.Equal(t, tc.provider != providers.ProviderOpenRouter, model.HMMTarget)
+				assert.Equal(t, tc.provider == providers.ProviderOpenRouter, model.ForceModelOnly)
+			} else {
+				assert.False(t, model.ForceModelOnly)
+			}
+			price, ok := PriceFor(tc.provider, tc.id)
+			require.True(t, ok)
+			assert.InDelta(t, tc.input, price.InputUSDPer1M, 1e-9)
+			assert.InDelta(t, tc.output, price.OutputUSDPer1M, 1e-9)
+			assert.InDelta(t, tc.cached, price.CacheReadMultiplier*price.InputUSDPer1M, 1e-9)
+		})
 	}
 }

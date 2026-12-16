@@ -100,7 +100,7 @@ func creditEvent(event []byte) bool {
 	if !bytes.Contains(event, []byte(`"error"`)) && !bytes.Contains(event, []byte(`"insufficient_quota"`)) {
 		return false
 	}
-	_, payload := sse.ParseEvent(event)
+	_, payload := sse.ParseEventWithMultilineData(event)
 	if payload == nil {
 		return creditRejected(event)
 	}

@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -291,7 +292,7 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 }
 
 func (c *RescueChain) clientGone(err error) bool {
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, io.ErrShortWrite) {
 		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded) && (c.PreludeBuf == nil || !c.PreludeBuf.PreludeSent())

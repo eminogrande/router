@@ -71,7 +71,7 @@ func inspectSSEPrelude(
 }
 
 func inspectPreludeEvent(event []byte) (bool, error) {
-	eventType, data := sse.ParseEvent(event)
+	eventType, data := sse.ParseJSONEvent(event)
 	kind := string(eventType)
 	if kind == "" {
 		kind = gjson.GetBytes(data, "type").String()

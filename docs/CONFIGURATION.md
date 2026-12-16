@@ -748,6 +748,7 @@ Set `DATABASE_URL` directly, or compose it from the individual vars:
 - Inference routes accept a router key (`rk_` as a bearer token, `x-api-key` or the router key header) or a delegated session token, never the admin cookie. The deprecated `/v1/analytics/*` routes take only `ra_` analytics keys, and public discovery routes such as `/v1/version` need no key.
 - Read-only `/admin/v1/*` routes accept the admin cookie or a router key. A missing, stale or tampered cookie falls through to router-key auth.
 - Control-plane mutations (minting or rotating keys, provider credentials) require the admin cookie; a leaked router key is rejected.
+- State-changing admin routes guarded by the admin cookie enforce cross-origin protection (`Sec-Fetch-Site` / `Origin` matching the request host); cross-origin or same-site mutations from another origin are rejected with `403` (`admin_cross_origin_rejected`).
 - Login is throttled per immediate TCP peer, not `X-Forwarded-For`, so rotating that header cannot bypass the failure limit.
 - Router-key routes scope every lookup to the key's installation; an ID from another installation answers `404`, the same as an unknown ID.
 
@@ -1251,16 +1252,18 @@ because the subset is not part of the cache key.
 pin applies to parent and child agent threads that share the same client-session
 identity, regardless of their first prompt or active routing strategy. Clients
 that send no session identity can only be pinned at the current thread scope.
-Codex handles its own `/model` locally and never sends the command itself; on
-an opted-in install (`X-Weave-Codex-Native-Model-Pin: 1`) the router instead
-keys off the `<model_switch>` developer fragment Codex records when the user
-switches models mid-session, and pins the request's model from then on. An
-install that also loads the router catalog (`X-Weave-Codex-Model-Catalog: 1`)
-gets the same pin from the `<model_instructions>` fragment Codex records
-instead; other installs ignore that fragment, since Codex also emits it when
-base instructions change without a switch. The
-model a session launched with is a baseline and routes automatically. The
-installed `$force-model` / `$fm` skill remains the persistent-pin path.
+Codex handles its own `/model` locally and never sends the command itself;
+installs that carry `X-Weave-Model-Passthrough: 1` or the router catalog
+header (`X-Weave-Codex-Model-Catalog: 1`) pass through any named model that is
+not a routing model and not prefixed by `codex-auto-` or `gpt-daybreak-`,
+including the model a session launched with. Catalog-header installs that also
+send `X-Weave-Codex-Native-Model-Pin: 1` still record explicit selection from
+`<model_switch>` and `<model_instructions>` developer fragments as well (other
+installs ignore `<model_instructions>`, since Codex also emits it when base
+instructions change without a switch). Older installs without the passthrough or
+catalog headers that opt into `X-Weave-Codex-Native-Model-Pin: 1` keep routing
+their launch model and only pin on `<model_switch>`. The installed
+`$force-model` / `$fm` skill remains the persistent-pin path.
 An explicit force-model choice also takes precedence over an installation's
 passthrough policy, including users without an assignment in assigned mode.
 Those policies disable automatic model selection, not the caller's explicit

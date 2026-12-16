@@ -2,6 +2,25 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.12 — 2026-12-17: Sync upstream weave-os/router main (49 commits)
+
+- Merge `upstream/main` (`6c8b797c1`) into `paymentrequired`; the fork is back at zero commits behind.
+  Highlights: billing debits recover exactly once across retries and restarts, Responses/Chat
+  translation and SSE settlement fixes, admin cross-origin protection and atomic IP lockout, verified
+  sign-in for Claude refresh-token enrollment, production-mix-weighted routing selection, Concentrate
+  bindings and seven new tool-capable roster models, Codex client-selected model passthrough, and
+  faster single-pass request translation.
+- Conflict resolutions keep the fork's CodeFast pools: `deepseek/deepseek-v4.1-flash` and
+  `moonshotai/kimi-k3.1` keep their CodeFast unlimited and PAYG bindings on top of upstream's inline
+  entries; `catalog_open_source.go` now holds only fork-exclusive models (`minimax/minimax-m4`,
+  gemma-4-26b, inkling-2-small, ergo-1.0, hy4), and `activeForceOnlyModels()` drops any force-only
+  entry that is also served elsewhere. `z-ai/glm-5.4` stays CodeFast-primary and adopts upstream's
+  OpenRouter list price (1.40 in / 4.40 out, 0.26 cached).
+- Stream-terminal observer, SSE prelude loop, multiline credit errors, Makefile and regenerated
+  prices/goldens were reconciled by hand; 415 proxy goldens pass. Six exact-cap ratchet exceptions
+  were added for pre-existing fork file-size debt.
+- Full `go test ./...` is green on the merged tree.
+
 ## 402-v0.3.11 — 2026-12-16: Hide a blocked lane's body when every lane is blocked
 
 - With 0.3.10 the router switches on a CodeFast 403 block, but when *every* eligible lane returned a
