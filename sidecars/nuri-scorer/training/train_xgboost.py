@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping
 
 import numpy as np
 import xgboost as xgb
@@ -32,8 +32,15 @@ def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in handle if line.strip()]
 
 
+def iter_jsonl(path: str | Path) -> Iterator[dict[str, Any]]:
+    with Path(path).open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                yield json.loads(line)
+
+
 def feature_matrix(
-    rows: Sequence[Mapping[str, Any]], *, embedding_dropout: float = 0.0, seed: int = 7
+    rows: Iterable[Mapping[str, Any]], *, embedding_dropout: float = 0.0, seed: int = 7
 ) -> tuple[np.ndarray, np.ndarray]:
     if not 0 <= embedding_dropout < 1:
         raise ValueError("embedding_dropout must be in [0, 1)")

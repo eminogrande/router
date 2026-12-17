@@ -678,13 +678,15 @@ if source.is_file():
             if line.endswith("\n"):
                 out.write(line)
 PY
-python3 - "$WORK" "$TRAINING" "$STATE" > "$WORK/retrain_plan.json" <<'PY'
+python3 - "$WORK" "$TRAINING" "$STATE" "$ROOT/sidecars/nuri-scorer/training" > "$WORK/retrain_plan.json" <<'PY'
 import json
 import pathlib
 import sys
 
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[4])
 import nuri_auto as na  # noqa: E402
+import row_filter  # noqa: E402
 
 training, state_path = pathlib.Path(sys.argv[2]), sys.argv[3]
 state = na.load_state(state_path)
@@ -694,7 +696,10 @@ for path in sorted((training / "labelled").glob("*.jsonl")):
     if digest in state["consumed_labelled"]:
         continue
     with path.open("r", encoding="utf-8") as handle:
-        rows = sum(1 for line in handle if line.strip())
+        rows = sum(
+            1
+            for row in row_filter.usable_rows(json.loads(line) for line in handle if line.strip())
+        )
     if rows:
         fresh.append({"path": str(path), "sha256": digest, "rows": rows})
 pi_path = training / "pi-rows.jsonl"
@@ -702,7 +707,10 @@ pi_digest = na.sha256_file(pi_path) if pi_path.is_file() else ""
 pi_rows = 0
 if pi_path.is_file():
     with pi_path.open("r", encoding="utf-8") as handle:
-        pi_rows = sum(1 for line in handle if line.strip())
+        pi_rows = sum(
+            1
+            for row in row_filter.usable_rows(json.loads(line) for line in handle if line.strip())
+        )
 print(
     json.dumps(
         {
@@ -739,15 +747,35 @@ import sys
 
 sys.path.insert(0, "/app")
 sys.path.insert(0, "/app/training")
+import row_filter  # noqa: E402
 import train_xgboost as tx  # noqa: E402
 
-corpus = tx.read_jsonl("/training/corpus.jsonl")
+
+def counted(path):
+    counter = {"rows": 0}
+
+    def source():
+        for row in row_filter.usable_rows(tx.iter_jsonl(path)):
+            counter["rows"] += 1
+            yield row
+
+    return source, counter
+
+
+def chained(sources):
+    for source in sources:
+        yield from source
+
+
+corpus, corpus_count = counted("/training/corpus.jsonl")
 pi_path = pathlib.Path("/training/pi-rows.jsonl")
-pi_rows = tx.read_jsonl(pi_path) if pi_path.is_file() else []
-labelled = []
+pi_rows, pi_count = counted(pi_path) if pi_path.is_file() else (iter(()), {"rows": 0})
+labelled, labelled_counts = [], []
 for path in sorted(pathlib.Path("/training/labelled").glob("*.jsonl")):
-    labelled.extend(tx.read_jsonl(path))
-rows = corpus + pi_rows + labelled
+    source, counter = counted(path)
+    labelled.append(source)
+    labelled_counts.append(counter)
+rows = chained([corpus, pi_rows, *labelled])
 root = pathlib.Path("/app/artifacts")
 pattern = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 versions = [
@@ -762,7 +790,7 @@ version = "v%d.%d.%d" % (major, minor, patch + 1)
 matrix, targets = tx.feature_matrix(rows, embedding_dropout=0.10)
 model = tx.train(matrix, targets)
 destination = tx.write_artifact(
-    model, output_root=root, version=version, training_rows=len(rows), bootstrap=False
+    model, output_root=root, version=version, training_rows=int(matrix.shape[0]), bootstrap=False
 )
 os.chmod(destination, 0o755)
 for item in destination.iterdir():
@@ -771,10 +799,10 @@ print(
     json.dumps(
         {
             "version": version,
-            "rows": len(rows),
-            "corpus_rows": len(corpus),
-            "pi_rows": len(pi_rows),
-            "labelled_rows": len(labelled),
+            "rows": int(matrix.shape[0]),
+            "corpus_rows": corpus_count["rows"],
+            "pi_rows": pi_count["rows"],
+            "labelled_rows": sum(counter["rows"] for counter in labelled_counts),
         }
     )
 )
@@ -851,6 +879,7 @@ elif nice -n 15 docker run --rm -i --user root --network none \
 import json
 import pathlib
 import sys
+import time
 
 import numpy as np
 
@@ -858,6 +887,7 @@ sys.path.insert(0, "/app")
 sys.path.insert(0, "/app/training")
 sys.path.insert(0, "/bench")
 import gates  # noqa: E402
+import latency  # noqa: E402
 from artifacts import load_artifact  # noqa: E402
 from train_xgboost import feature_matrix, read_jsonl  # noqa: E402
 
@@ -875,18 +905,37 @@ def holdout_mae(version):
     return float(np.mean(np.abs(predictions - targets)))
 
 
-def metrics(mae, latency=None):
+def inference_p95(version):
+    """Time the candidate's own single-row prediction, not the live router hop."""
+    model = load_artifact("/app/artifacts", version).model
+    samples = []
+    for index in range(matrix.shape[0]):
+        started = time.perf_counter()
+        model.inplace_predict(matrix[index : index + 1])
+        samples.append((time.perf_counter() - started) * 1000.0)
+    return float(latency.percentile(samples, 0.95))
+
+
+def metrics(mae, latency_ms=None):
     payload = {"quality_cost_score": 1.0 - mae}
-    if latency is not None:
-        payload["p95_ms"] = latency
+    if latency_ms is not None:
+        payload["p95_ms"] = latency_ms
     return payload
 
 
 baseline = json.loads(pathlib.Path("/training/baseline-metrics.json").read_text(encoding="utf-8"))
 baseline_mae = float(baseline["holdout_mae"])
 candidate_mae, current_mae = holdout_mae(candidate), holdout_mae(current)
-allowed = len(rows) >= min_rows and gates.promotion_gate(
-    metrics(candidate_mae, p95), metrics(current_mae), metrics(baseline_mae), max_p95
+candidate_p95 = inference_p95(candidate)
+allowed = (
+    len(rows) >= min_rows
+    and p95 < max_p95
+    and gates.promotion_gate(
+        metrics(candidate_mae, candidate_p95),
+        metrics(current_mae),
+        metrics(baseline_mae),
+        max_p95,
+    )
 )
 print(
     json.dumps(
@@ -896,6 +945,7 @@ print(
             "candidate_mae": candidate_mae,
             "current_mae": current_mae,
             "baseline_mae": baseline_mae,
+            "candidate_inference_p95_ms": candidate_p95,
             "p95_route_ms": p95,
         }
     )
@@ -961,7 +1011,7 @@ PY
       PROMOTE_LINE="kept $CURRENT_VERSION, compose rewrite refused"
     fi
   else
-    PROMOTE_LINE="kept $CURRENT_VERSION, gate rejected $CANDIDATE_VERSION (p95 ${P95_ROUTE_MS}ms)"
+    PROMOTE_LINE="kept $CURRENT_VERSION, gate rejected $CANDIDATE_VERSION (inference p95 $(field gate.json candidate_inference_p95_ms)ms, route p95 ${P95_ROUTE_MS}ms)"
   fi
 else
   PROMOTE_LINE="kept $CURRENT_VERSION, gate could not run ($(tail -1 "$WORK/gate.err" | cut -c1-100))"

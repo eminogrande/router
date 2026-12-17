@@ -39,7 +39,7 @@ python training/promote.py --candidate-metrics candidate.json \
   --source-root /tmp/nuri/artifacts --destination-root artifacts --version v0.3.0
 ```
 
-Promotion requires strictly higher 300-prompt `holdout_accuracy` than both the current Nuri policy and Weave's default cluster scorer, plus `p95_route_ms < 50`. Metrics files are reviewed offline evaluation outputs; promotion copies and re-verifies the immutable artifact.
+Promotion requires a strictly lower 300-prompt holdout MAE than both the current Nuri policy and Weave's default cluster scorer, the candidate's own single-row inference p95 under 50 ms, and `p95_route_ms < 50`. Metrics files are reviewed offline evaluation outputs; promotion copies and re-verifies the immutable artifact.
 
 The committed `artifacts/v0.3.0` release was trained on 28,403 rows (27,203 `NPULH/LLMRouterBench` plus 1,200
 `nuri_casual_chat` rows) and its manifest records test MAE 0.1983 and casual-prompt predicted difficulty 0.0501.
@@ -80,7 +80,8 @@ row that carries a content-shaped field is dropped. `measure` evaluates into a t
 copy of the model table and replaces the real file only after a clean run. `retrain`
 refuses to write over an existing version and picks the next patch version itself.
 `promote` fails closed unless the candidate's holdout MAE beats both the current
-artifact and the Weave baseline while measured p95 route latency stays under 50 ms;
+artifact and the Weave baseline, the candidate's own single-row inference p95 stays
+under 50 ms, and measured p95 route latency stays under 50 ms;
 `--apply` is required before `NURI_ARTIFACT_VERSION` changes anywhere.
 
 ## Real-work labelling
@@ -127,6 +128,14 @@ image, never from the serving container itself; if embedding fails the
 collector writes nothing.
 
 Each run appends per-source counts to `reports/labels-YYYY-MM-DD.md`.
+
+Rows whose label is still waiting for a judge are noise, not signal: the same
+prompt can appear twice with two different difficulties, and a neutral
+placeholder at 0.50 pulls the model towards the middle. `training/row_filter.py`
+skips such a row at read time, in the auto-improve plan and in the trainer, so a
+pending row is never deleted and never trains. A pending file that has to leave
+the `labelled/` glob is moved to `training/labelled-archive/`, never removed;
+once its rows carry a judged label it can be moved back and trains on its own.
 
 ## Operator session corpus
 
