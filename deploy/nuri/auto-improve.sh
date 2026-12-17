@@ -764,7 +764,7 @@ def counted(path):
 
 def chained(sources):
     for source in sources:
-        yield from source
+        yield from (source() if callable(source) else source)
 
 
 corpus, corpus_count = counted("/training/corpus.jsonl")
