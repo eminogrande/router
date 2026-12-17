@@ -953,7 +953,6 @@
             "served_model": "gpt-5.6-sol",
             "version": 1
           },
-          "CrossFormat": true,
           "DecisionModel": "gpt-5.6-sol",
           "DecisionProvider": "openai",
           "DecisionReason": "golden_route",
@@ -1665,7 +1664,6 @@
             "served_model": "gpt-5.6-sol",
             "version": 1
           },
-          "CrossFormat": true,
           "DecisionModel": "gpt-5.6-sol",
           "DecisionProvider": "openai",
           "DecisionReason": "golden_route",
