@@ -95,6 +95,7 @@ type ResolvedCandidates struct {
 	ByArmID             map[string]Binding
 	ByRosterID          map[string]Binding
 	Diagnostics         []Diagnostic
+	WindowDecisive      bool
 	bindingsByCatalogID map[string][]resolvedBinding
 	retiredRosterIDs    []string
 	retiredArmSuccessor map[string]string
@@ -230,10 +231,7 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 	preferenceRanks := preferenceRanks(req.PreferredModels)
 	armContext := DeriveArmContext(req)
 
-	providerSet := req.EnabledProviders
-	if providerSet == nil {
-		providerSet = r.available
-	}
+	providerSet := r.enabledProviders(req)
 	gateways := req.GatewayProviders
 
 	for _, id := range r.modelIDs(req) {
@@ -337,6 +335,7 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 		ByArmID:             make(map[string]Binding, len(base)),
 		ByRosterID:          make(map[string]Binding, len(base)),
 		Diagnostics:         diagnostics,
+		WindowDecisive:      r.windowDecisive(req, diagnostics, providerSet, gateways),
 		bindingsByCatalogID: make(map[string][]resolvedBinding, len(base)),
 	}
 	ambiguousRosterIDs := make(map[string]struct{})
@@ -366,48 +365,6 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 		}
 	}
 	return r.withSuccessorsUnderRetiredArms(resolved)
-}
-
-func imageEligibleBindings(bindings []catalog.IndexedBinding, imageCount int) []catalog.IndexedBinding {
-	if imageCount <= 0 {
-		return bindings
-	}
-	filtered := make([]catalog.IndexedBinding, 0, len(bindings))
-	for _, binding := range bindings {
-		if binding.AcceptsImageCount(imageCount) {
-			filtered = append(filtered, binding)
-		}
-	}
-	return filtered
-}
-
-func (r ResolvedCandidates) BindingForSelection(armID, rosterID string) (Binding, bool) {
-	if armID != "" {
-		lookup, effort := splitEffort(armID)
-		if binding, ok := r.ByArmID[lookup]; ok {
-			binding.Effort = effort
-			return binding, ok
-		}
-	}
-	lookup, effort := splitEffort(rosterID)
-	binding, ok := r.ByRosterID[lookup]
-	if ok {
-		binding.Effort = effort
-	}
-	return binding, ok
-}
-
-func splitEffort(armID string) (string, string) {
-	for i := len(armID) - 1; i > 0; i-- {
-		if armID[i] == ':' {
-			suffix := armID[i+1:]
-			if router.CanonicalizeEffort(suffix) == suffix && router.IsValidEffort(suffix) {
-				return armID[:i], suffix
-			}
-			return armID, ""
-		}
-	}
-	return armID, ""
 }
 
 type candidateContext struct {
@@ -478,41 +435,6 @@ func bindingFromCandidate(candidate Candidate) Binding {
 		ReasoningConfigurationSHA256: candidate.ReasoningConfigurationSHA256,
 		ToolConfigurationSHA256:      candidate.ToolConfigurationSHA256,
 	}
-}
-
-func gatewayBindings(id string, gateways map[string]struct{}, custom map[string][]string) []catalog.IndexedBinding {
-	aliased := make(map[string]struct{}, len(custom[id]))
-	for _, provider := range custom[id] {
-		if _, ok := gateways[provider]; ok {
-			aliased[provider] = struct{}{}
-		}
-	}
-	if len(aliased) == 0 {
-		return nil
-	}
-	return catalog.EnumerateBindingsWithCustom(id, aliased, custom)
-}
-
-func (r *Resolver) providerBindings(id string, providerSet map[string]struct{}, req router.Request) ([]catalog.IndexedBinding, ExclusionReason) {
-	preference := catalog.PreferredProviderFor(id, req.PreferredProvider, req.PlanProviders)
-	allowed := catalog.EnumerateBindingsWithCustomPreferring(id, r.allowedProviders(providerSet, preference.Provider), req.CustomBindings, preference)
-	if len(allowed) > 0 {
-		return allowed, ""
-	}
-	if len(catalog.EnumerateBindingsWithCustomPreferring(id, providerSet, req.CustomBindings, preference)) > 0 {
-		return nil, ExclusionProviderPolicy
-	}
-	return nil, ExclusionNoProvider
-}
-
-func (r *Resolver) allowedProviders(in map[string]struct{}, preferredProvider string) map[string]struct{} {
-	allowed := make(map[string]struct{}, len(in))
-	for provider := range in {
-		if r.providerPolicy.Allows(provider) || provider == preferredProvider {
-			allowed[provider] = struct{}{}
-		}
-	}
-	return allowed
 }
 
 func softFilter(in []eligibleCandidate, active bool, drop map[string]struct{}, reason ExclusionReason, diagnostics []Diagnostic) ([]eligibleCandidate, []Diagnostic) {

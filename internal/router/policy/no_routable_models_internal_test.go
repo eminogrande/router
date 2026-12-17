@@ -8,10 +8,10 @@ import (
 )
 
 func TestEmptyCandidateError_NamesTheGatewayCase(t *testing.T) {
-	err := emptyCandidateError([]Diagnostic{
+	err := emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-5", Reason: ExclusionGatewayNotServed},
 		{CatalogID: "gpt-5.5", Reason: ExclusionGatewayNotServed},
-	})
+	}})
 
 	require.ErrorIs(t, err, ErrGatewayServesNoDeployedModel)
 	assert.ErrorIs(t, err, ErrNoRoutableModels)
@@ -20,46 +20,46 @@ func TestEmptyCandidateError_NamesTheGatewayCase(t *testing.T) {
 func TestEmptyCandidateError_MixedReasonsStayGeneric(t *testing.T) {
 	// One non-gateway drop means aliases are not the whole story, so pointing
 	// the caller at them would send them to fix the wrong setting.
-	err := emptyCandidateError([]Diagnostic{
+	err := emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-5", Reason: ExclusionGatewayNotServed},
 		{CatalogID: "gpt-5.5", Reason: ExclusionRequested},
-	})
+	}})
 
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 	assert.NotErrorIs(t, err, ErrGatewayServesNoDeployedModel)
 }
 
 func TestEmptyCandidateError_NoDiagnostics(t *testing.T) {
-	assert.ErrorIs(t, emptyCandidateError(nil), ErrNoRoutableModels)
+	assert.ErrorIs(t, emptyCandidateError(ResolvedCandidates{}), ErrNoRoutableModels)
 }
 
 func TestEmptyCandidateError_SizeIsNotConfiguration(t *testing.T) {
-	// A pool emptied partly by size answers with the client's native
-	// prompt-too-long, the only error a harness compacts on.
-	err := emptyCandidateError([]Diagnostic{
+	// The window error is returned only when a window-excluded model had a
+	// binding, so compaction is the client's next step and it can succeed.
+	err := emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-5", Reason: ExclusionContextWindow},
 		{CatalogID: "gpt-5.5", Reason: ExclusionRequested},
-	})
+	}, WindowDecisive: true})
 	require.ErrorIs(t, err, ErrContextWindowExceeded)
 	require.NotErrorIs(t, err, ErrNoRoutableModels)
 
 	// An overflow-admitted model that is unavailable for another reason is
 	// not a context-window failure; compaction cannot fix its missing roster.
-	err = emptyCandidateError([]Diagnostic{
+	err = emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "gpt-6-luna", Reason: ExclusionUnmappedRoster},
-	})
+	}})
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 	require.NotErrorIs(t, err, ErrContextWindowExceeded)
 
-	err = emptyCandidateError([]Diagnostic{
+	err = emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "gemini-3.1-pro-preview", Reason: ExclusionUnsignedHistory},
-	})
+	}})
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 	require.NotErrorIs(t, err, ErrContextWindowExceeded)
 
-	err = emptyCandidateError([]Diagnostic{
+	err = emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "gpt-6-luna", Reason: ExclusionGatewayNotServed},
-	})
+	}})
 	assert.ErrorIs(t, err, ErrGatewayServesNoDeployedModel, "a gateway serving nothing is empty at any size")
 }
 
@@ -84,32 +84,32 @@ func TestCandidateLogFields_GroupsExclusionsByReason(t *testing.T) {
 func TestEmptyCandidateError_NamesMissingProviderCredentials(t *testing.T) {
 	// Unkeyed deployments drop every model for want of a provider; telling
 	// the caller to widen a model selection would send them to the wrong setting.
-	err := emptyCandidateError([]Diagnostic{
+	err := emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-5", Reason: ExclusionNoProvider},
 		{CatalogID: "deepseek/deepseek-v4.1-flash", Reason: ExclusionProviderPolicy},
 		{CatalogID: "gpt-6-luna", Reason: ExclusionUnmappedRoster},
-	})
+	}})
 	require.ErrorIs(t, err, ErrNoProviderCredentials)
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 
-	err = emptyCandidateError([]Diagnostic{
+	err = emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-5", Reason: ExclusionNoProvider},
 		{CatalogID: "gpt-5.5", Reason: ExclusionRequested},
-	})
+	}})
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 	require.NotErrorIs(t, err, ErrNoProviderCredentials, "an org exclusion is a model-selection cause")
 
-	err = emptyCandidateError([]Diagnostic{
+	err = emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "gpt-6-luna", Reason: ExclusionUnmappedRoster},
-	})
+	}})
 	assert.NotErrorIs(t, err, ErrNoProviderCredentials)
 }
 
 func TestEmptyCandidateError_NotAllowlistedIsNotContextWindowExceeded(t *testing.T) {
-	err := emptyCandidateError([]Diagnostic{
+	err := emptyCandidateError(ResolvedCandidates{Diagnostics: []Diagnostic{
 		{CatalogID: "claude-opus-4-8", Reason: ExclusionNotAllowlisted},
 		{CatalogID: "claude-haiku-4-5", Reason: ExclusionNotAllowlisted},
-	})
+	}})
 	require.ErrorIs(t, err, ErrNoRoutableModels)
 	assert.NotErrorIs(t, err, ErrContextWindowExceeded)
 }

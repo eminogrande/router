@@ -395,7 +395,7 @@ func (r *SidecarRouter) Route(ctx context.Context, req router.Request) (router.D
 	if len(resolved.Candidates) == 0 {
 		observability.FromContext(ctx).Warn("Policy router resolved no eligible candidate",
 			append([]any{"strategy", strategy}, candidateLogFields(resolved)...)...)
-		return router.Decision{}, fmt.Errorf("%s: no eligible candidate: %w", strategy, emptyCandidateError(resolved.Diagnostics))
+		return router.Decision{}, fmt.Errorf("%s: no eligible candidate: %w", strategy, emptyCandidateError(resolved))
 	}
 	requestRouteID := uuid.NewString()
 	pin, pinned := router.HonouredPolicyPin(ctx)
@@ -723,7 +723,7 @@ func (r *SidecarRouter) RouteWithoutUserText(ctx context.Context, req router.Req
 	}
 	resolved := r.resolver.Resolve(req)
 	if len(resolved.Candidates) == 0 {
-		return router.Decision{}, fmt.Errorf("%s: no eligible candidate for unscorable turn: %w", r.config.Strategy, emptyCandidateError(resolved.Diagnostics))
+		return router.Decision{}, fmt.Errorf("%s: no eligible candidate for unscorable turn: %w", r.config.Strategy, emptyCandidateError(resolved))
 	}
 	input := selectionInputFor(r.config.Strategy, ExecutionModeServing, req, Result{}, resolved)
 	input.Unscorable = true
