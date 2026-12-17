@@ -2,6 +2,15 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.13 — 2026-12-17: Sync upstream weave-os/router main (3 commits)
+
+- Merge `upstream/main` (`806339bcc`) into `paymentrequired`; the fork is back at zero commits behind.
+  Highlights: request preparation and usage extraction now run per provider on cross-family failover,
+  an Anthropic stream fails cleanly on an in-band upstream error instead of hanging, and a truncated
+  handover summary keeps the full conversation history.
+- The merge was clean: no conflicts, no new migrations, and no golden changes were needed beyond
+  upstream's own. Full `go test ./...` is green on the merged tree (125 packages).
+
 ## 402-v0.3.12 — 2026-12-17: Sync upstream weave-os/router main (49 commits)
 
 - Merge `upstream/main` (`6c8b797c1`) into `paymentrequired`; the fork is back at zero commits behind.
