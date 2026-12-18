@@ -503,6 +503,10 @@ func sessionCooldownModelsFromContext(ctx context.Context) map[string]time.Time 
 	return out
 }
 
+func (s *Service) excludedProvidersForRequest(ctx context.Context) map[string]struct{} {
+	return s.credentials.ExcludedProviders(installationExcludedProvidersFromContext(ctx), sessionDisabledProvidersFromContext(ctx))
+}
+
 func installationPreferredModelsFromContext(ctx context.Context) []string {
 	v := ctx.Value(requestcontext.InstallationPreferredModelsContextKey{})
 	if v == nil {
@@ -932,6 +936,28 @@ func stickyStateRole(res routingpolicy.TurnRoute) string {
 
 func isHMMTurn(ports continuity.StrategyPorts, res routingpolicy.TurnRoute) bool {
 	return isHMMDecision(ports, res.Decision) || isHMMDecision(ports, res.Fresh) || (res.PolicyFallback && ports.Ownership.Owns(res.Strategy))
+}
+
+func (s *Service) enabledProvidersForRequest(ctx context.Context, surfaceProvider string, headers http.Header) map[string]struct{} {
+	subscriptionLanes := make(map[string]struct{}, 2)
+	if credentials.SubscriptionCredsFromToken(credentials.AnthropicSubscriptionFromContext(ctx)) != nil ||
+		credentials.ManagedSubscriptionEnrolled(ctx, subscriptions.ProviderClaude) && s.supportsSubscriptionTransport(providers.ProviderAnthropic) {
+		subscriptionLanes[providers.ProviderAnthropic] = struct{}{}
+	}
+	if credentials.CodexSubscriptionFromContext(ctx) != nil ||
+		credentials.ManagedSubscriptionEnrolled(ctx, subscriptions.ProviderCodex) && !credentials.CodexChatEndpoint(ctx) && s.supportsSubscriptionTransport(providers.ProviderOpenAI) {
+		subscriptionLanes[providers.ProviderOpenAI] = struct{}{}
+	}
+	return s.credentials.EnabledProviders(credentials.EligibilityRequest{
+		Registered:                    s.engine.Clients().NameSet(),
+		SurfaceProvider:               surfaceProvider,
+		Headers:                       headers,
+		ExternalKeys:                  credentials.ExternalKeysFromContext(ctx),
+		RouterKeyAuthed:               requestcontext.InstallationIDFromContext(ctx) != (uuid.UUID{}),
+		SubscriptionLanes:             subscriptionLanes,
+		InstallationExcludedProviders: installationExcludedProvidersFromContext(ctx),
+		SessionDisabledProviders:      sessionDisabledProvidersFromContext(ctx),
+	})
 }
 
 func (s *Service) openAIPaidCredentialAvailable(ctx context.Context, headers http.Header) bool {

@@ -145,7 +145,7 @@ func TestAutoCreditRepickInSession(t *testing.T) {
 	proxy.WithDeps(svc, proxy.Deps{
 		DeploymentKeyedProviders: map[string]struct{}{providers.ProviderOpenRouter: {}, providers.ProviderFireworks: {}},
 		Dispatch: &dispatch.Config{
-			Throttling: dispatch.Throttling{Providers: dispatch.NewProviderCooldowns(120)},
+			Throttling: dispatch.Throttling{},
 			Rescue:     dispatch.RescueConfig{SiblingFailover: true},
 		},
 	})
@@ -178,12 +178,13 @@ func TestAutoCreditRepickInSession(t *testing.T) {
 	require.Contains(t, replayed, "Oak.")
 	require.Contains(t, replayed, "What about its leaves?")
 	turn(follow+`,{"role":"assistant","content":"Lobed."},{"role":"user","content":"And the bark?"}`, providers.ProviderFireworks)
-	require.EqualValues(t, 2, primary.Load(), "no new call to the cooling provider")
+	require.EqualValues(t, 3, primary.Load(), "the refused provider is a candidate again once the cooldown is gone; the turn is still answered by the rescued provider")
 	require.EqualValues(t, 2, alternate.Load())
 	require.Contains(t, <-prompts, "And the bark?")
-	for _, req := range scorer.requests[1:] {
-		require.NotContains(t, req.EnabledProviders, providers.ProviderOpenRouter)
-	}
+	require.NotContains(t, scorer.requests[1].EnabledProviders, providers.ProviderOpenRouter,
+		"the repick inside the refusal turn still leaves the refused provider out")
+	require.Contains(t, scorer.requests[2].EnabledProviders, providers.ProviderOpenRouter,
+		"a later turn offers the refused provider again: no provider is withdrawn globally")
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	require.Len(t, store.usages, 3)

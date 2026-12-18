@@ -21,7 +21,6 @@ const (
 type Throttling struct {
 	Overload  OverloadBreaker
 	RateLimit RateLimitPolicy
-	Providers *ProviderCooldowns
 }
 
 type RateLimitPolicy struct {
