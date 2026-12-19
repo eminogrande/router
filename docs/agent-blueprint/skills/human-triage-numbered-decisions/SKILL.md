@@ -75,6 +75,13 @@ Nothing else opens a line. No labels. No prefixes. No categories.
 - One answer per number.
 - No background the operator did not ask for.
 
+## Capture rule
+
+- When the operator mentions something that does not belong in the current turn, do not act on it and do not fill the context with it.
+- File a quick issue for it, marked unverified, and continue the current focus.
+- The same applies to anything unclear in a request: file it, do not guess.
+- Say in one line that the issue was filed.
+
 ## Scope rule
 
 - A number not in the list is not part of the job.
