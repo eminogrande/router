@@ -2,6 +2,26 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.14 — 2026-12-18: Delete the provider cooldown and fix the context estimate
+
+- Delete the fork-only provider cooldown. A provider that returned 402 or 403 was put
+  into a 120 second global cooldown and stripped before routing, so the router could
+  resolve zero candidates and answer a 15k token turn with HTTP 400. Upstream has no
+  cooldown and already tries the next model inside the same request; the fork addition
+  was redundant. 511 lines removed, 177 added. New test
+  `TestFallback403TriesNextModelThenRetriesFirstModelNextRequest` fails without the change.
+- Estimate agentic prompts from decoded content instead of raw JSON bytes.
+  `ContextOverflowTokenEstimate` divided the raw body by 4, so tool schemas and
+  `tool_use`/`tool_result` JSON inflated the estimate while the router's own text count
+  did not see them. Over 1312 live turns the two numbers disagreed by a median of 2.5x
+  and up to 34.5x, and estimate plus reserve exceeded every eligible window. New test
+  `TestPrefilterAgenticTurnFitsOneMillionWindow` fails without the change.
+- Add four MiniMax models that were missing from the catalog: `minimax/minimax-m2.5`,
+  `minimax/minimax-m2.5-highspeed`, `minimax/minimax-m2.7-highspeed` and
+  `deepseek/deepseek-flash`, all verified against `api.minimax.io/v1`. Price artifacts and
+  proxy goldens regenerated for the new rows.
+- Full `go test ./...` is green on the merged tree; `gofmt` and `go vet` are clean.
+
 ## 402-v0.3.13 — 2026-12-17: Sync upstream weave-os/router main (3 commits)
 
 - Merge `upstream/main` (`806339bcc`) into `paymentrequired`; the fork is back at zero commits behind.
