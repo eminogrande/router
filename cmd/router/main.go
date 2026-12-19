@@ -959,9 +959,9 @@ func main() {
 			Executor: inferenceExecutor, Plans: inferencePlans, Deployment: inferenceDeployment,
 			TranslationCompatibilityMode: dispatch.TranslationCompatibilityMode(translationCompatibilityMode), TranslationMetrics: otel.NewTranslationMetrics()},
 	})
-	if hmmRouter != nil {
-		proxySvc.WithSummarizer(proxy.NewProviderSummarizer(inferencePlans, inferenceExecutor, proxySvc, router.StrategyHMM, handoverTimeout))
-		logger.Info("Handover summarizer wired", "strategy", router.StrategyHMM, "timeout_ms", handoverTimeout.Milliseconds())
+	if handoverStrategy, wired := handoverSummarizerStrategy(hmmRouter, configuredPolicySpecs); wired {
+		proxySvc.WithSummarizer(proxy.NewProviderSummarizer(inferencePlans, inferenceExecutor, proxySvc, handoverStrategy, handoverTimeout))
+		logger.Info("Handover summarizer wired", "strategy", handoverStrategy, "timeout_ms", handoverTimeout.Milliseconds())
 	} else {
 		logger.Info("Handover summarizer disabled (no auto router); switch turns will preserve full history instead")
 	}
