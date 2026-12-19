@@ -75,10 +75,6 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 		req.CustomerKeyedProviders = credentials.UsableBYOKProviders(ctx)
 	}
 	bindings := dispatch.OrderedBindings(req)
-	if len(bindings) == 0 && req.DeploymentKeyedProviders != nil && len(coolingProviders(s, ctx)) > 0 {
-		req.Excluded = s.credentials.ExcludedProviders(installationExcludedProvidersFromContext(ctx), sessionDisabledProvidersFromContext(ctx))
-		bindings = dispatch.OrderedBindings(req)
-	}
 	return bindings
 }
 

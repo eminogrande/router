@@ -61,11 +61,6 @@ type FallbackDiagnostics interface {
 	RecordOverloadOutcome(ctx context.Context, model, provider string, committed bool, err error)
 }
 
-type providerFailureDiagnostics interface {
-	RecordProviderFailure(ctx context.Context, provider string, err error) bool
-	ProviderCooling(ctx context.Context, provider string) bool
-}
-
 type Fallback struct {
 	Coverage    SubscriptionCoverage
 	Lanes       SubscriptionLanes
@@ -204,7 +199,6 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	lastIdx := 0
 	lastProvider := in.InitialDecision.Provider
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)
-	failures, _ := f.Diagnostics.(providerFailureDiagnostics)
 	transport := Transport{
 		OperationID: string(in.Purpose),
 		Committed:   func() bool { return preludeCommitted(in.Prelude) },
@@ -227,11 +221,11 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		},
 		Bound: func(Attempt, error) bool { return accounts.Bound() },
 		Cooling: func(provider string) bool {
-			return requestcontext.TurnCreditBlocked(ctx, provider) || failures != nil && failures.ProviderCooling(ctx, provider)
+			return requestcontext.TurnCreditBlocked(ctx, provider)
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
-			if binding.DirectFailover || failures != nil && failures.ProviderCooling(ctx, attempt.Target.Provider) {
+			if binding.DirectFailover || requestcontext.TurnCreditBlocked(ctx, attempt.Target.Provider) {
 				return 0, false
 			}
 			delay := ThrottleLedgerFromContext(ctx).RetryDelay(f.Now)
@@ -244,7 +238,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
 		if err != nil && !accounts.Bound() {
-			recordProviderFailure(attemptCtx, failures, attempt.Target.Provider, err)
+			recordTurnCreditBlock(attemptCtx, attempt.Target.Provider, err)
 		}
 		return err
 	}
@@ -283,17 +277,9 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	return lastIdx, runErr
 }
 
-func recordProviderFailure(ctx context.Context, failures providerFailureDiagnostics, provider string, err error) {
-	status := upstreamStatus(err)
-	switch {
-	case providers.IsUpstreamProviderBillingBlocked(err):
+func recordTurnCreditBlock(ctx context.Context, provider string, err error) {
+	if providers.IsUpstreamProviderBillingBlocked(err) {
 		requestcontext.RecordTurnCreditBlock(ctx, provider)
-	case status == http.StatusTooManyRequests, status >= http.StatusInternalServerError && status <= 599:
-	default:
-		return
-	}
-	if failures != nil {
-		failures.RecordProviderFailure(ctx, provider, err)
 	}
 }
 
