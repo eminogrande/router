@@ -9,6 +9,9 @@ plugin.
 
 **Start here:** [onboarding](docs/ONBOARDING.md) · [status board](docs/STATUS.md) · [changelog](docs/NURI-CHANGELOG.md) · [upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [issue tracker](https://github.com/eminogrande/router/issues)
 
+**Working on this repository:** [agent blueprint](docs/agent-blueprint/README.md) — the answer style, the four skills, the
+dispatch and review rules, and how to install the same setup on a new machine. Read it before taking a task here.
+
 ## What reaches a model?
 
 ```mermaid
