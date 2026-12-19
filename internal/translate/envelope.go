@@ -43,6 +43,11 @@ type envelopeBodyStats struct {
 	signatureBytes       int
 	carrierIDBytes       int
 	base64SignatureBytes int
+	contentBytes         int
+	keyBytes             int
+	escapeBytes          int
+	structuralTokens     int
+	contentDecoded       bool
 }
 
 func (e *RequestEnvelope) setBody(body []byte) {
@@ -59,6 +64,11 @@ func (e *RequestEnvelope) bodyStats() *envelopeBodyStats {
 	stats.signatureBytes, stats.carrierIDBytes = e.routerReasoningTransportBytes()
 	if e.format == FormatAnthropic {
 		stats.base64SignatureBytes = base64SignatureBytes(e.body)
+	}
+	if decoded, ok := decodedPrompt(e.body); ok {
+		stats.contentBytes, stats.keyBytes = decoded.contentBytes, decoded.keyBytes
+		stats.escapeBytes, stats.structuralTokens = decoded.escapeBytes, decoded.structuralTokens
+		stats.contentDecoded = true
 	}
 	if !e.stats.CompareAndSwap(nil, stats) {
 		return e.stats.Load()

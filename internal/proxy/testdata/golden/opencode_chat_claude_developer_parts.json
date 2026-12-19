@@ -80,7 +80,7 @@
           "X-Router-Cache-Creation-Tokens": "0",
           "X-Router-Cache-Read-Tokens": "0",
           "X-Router-Context-Estimate-Kind": "approximate",
-          "X-Router-Context-Estimate-Tokens": "74",
+          "X-Router-Context-Estimate-Tokens": "90",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
           "X-Router-Context-Window": "200000",
@@ -178,7 +178,7 @@
           "ContextSnapshot": {
             "context_window": 200000,
             "estimate_kind": "approximate",
-            "estimate_tokens": 74,
+            "estimate_tokens": 90,
             "output_reserve_tokens": 8000,
             "request_id": "\u003cuuid\u003e",
             "requested_model": "auto",

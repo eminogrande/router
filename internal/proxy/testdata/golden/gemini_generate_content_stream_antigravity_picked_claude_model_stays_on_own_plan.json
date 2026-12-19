@@ -95,7 +95,7 @@
         "headers": {
           "Content-Type": "text/event-stream",
           "X-Router-Context-Estimate-Kind": "approximate",
-          "X-Router-Context-Estimate-Tokens": "110",
+          "X-Router-Context-Estimate-Tokens": "160",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
           "X-Router-Context-Window": "1000000",
@@ -168,7 +168,7 @@
           "ContextSnapshot": {
             "context_window": 1000000,
             "estimate_kind": "approximate",
-            "estimate_tokens": 110,
+            "estimate_tokens": 160,
             "output_reserve_tokens": 8000,
             "request_id": "\u003cuuid\u003e",
             "requested_model": "claude-opus-5-5",

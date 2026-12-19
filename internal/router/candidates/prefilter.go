@@ -48,6 +48,14 @@ func StripsAnthropicSignatures(model string) bool {
 	return providers.FamilyFor(m.PrimaryProvider()) != providers.FamilyAnthropic
 }
 
+func OutputReserveFor(model string, outputReserve int) int {
+	m, ok := catalog.ByID(model)
+	if !ok || m.MaxOutputTokens <= 0 || m.MaxOutputTokens >= outputReserve {
+		return outputReserve
+	}
+	return m.MaxOutputTokens
+}
+
 func ExcludeContextOverflowModels(est, sigSavings, outputReserve int, enabledProviders, excluded, available map[string]struct{}) (map[string]struct{}, []string) {
 	if est <= 0 {
 		return excluded, nil
@@ -58,7 +66,7 @@ func ExcludeContextOverflowModels(est, sigSavings, outputReserve int, enabledPro
 		if _, alreadyExcluded := excluded[model]; alreadyExcluded {
 			continue
 		}
-		needed := est + outputReserve
+		needed := est + OutputReserveFor(model, outputReserve)
 		if sigSavings > 0 && StripsAnthropicSignatures(model) {
 			needed -= sigSavings
 		}

@@ -53,7 +53,7 @@
           "X-Router-Cache-Creation-Tokens": "0",
           "X-Router-Cache-Read-Tokens": "0",
           "X-Router-Context-Estimate-Kind": "approximate",
-          "X-Router-Context-Estimate-Tokens": "25",
+          "X-Router-Context-Estimate-Tokens": "36",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
           "X-Router-Context-Window": "1048576",
