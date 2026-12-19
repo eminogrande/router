@@ -47,7 +47,12 @@ func (e *RequestEnvelope) FullTokenEstimate() int {
 
 func (e *RequestEnvelope) ContextOverflowTokenEstimate() int {
 	stats := e.bodyStats()
-	return (len(e.body)-stats.imageBytes-stats.signatureBytes-stats.carrierIDBytes)/contentBytesPerToken + stats.imageCount*imageTokenEstimate
+	transport := stats.imageBytes + stats.signatureBytes + stats.carrierIDBytes
+	if !stats.contentDecoded {
+		return max(0, len(e.body)-transport)/contentBytesPerToken + stats.imageCount*imageTokenEstimate
+	}
+	return promptTokens(max(0, stats.contentBytes-transport), stats.keyBytes, stats.escapeBytes, stats.structuralTokens) +
+		stats.imageCount*imageTokenEstimate
 }
 
 func (e *RequestEnvelope) SignatureTokenSavings() int {

@@ -224,9 +224,9 @@ func hmmOverflowService(provider string, upstream providers.Client, models ...st
 // the HMM path too, so the provider's exact count decides and a real overflow
 // returns as the client's native prompt-too-long, never "no model is routable".
 func TestHMMTotalOverflowReachesUpstreamOnEveryIngress(t *testing.T) {
-	// ~1.1M tokens of user text: past every window, by the pre-filter's byte
+	// ~1.08M tokens of user text: past every window, by the pre-filter's
 	// estimate and the resolver's text estimate alike.
-	prompt := strings.Repeat("overflow ", 500_000)
+	prompt := strings.Repeat("overflow ", 540_000)
 	for _, test := range []struct {
 		name, provider, path, body, admitted string
 		models                               []string
@@ -267,7 +267,7 @@ func TestHMMTotalOverflowReachesUpstreamOnEveryIngress(t *testing.T) {
 func TestTotalOverflowIgnoresWiderUnservableModel(t *testing.T) {
 	// ~900k-token estimate plus a 128k output reserve: past a 1M window, inside
 	// Gemini's 1,048,576 one.
-	prompt := strings.Repeat("overflow ", 400_000)
+	prompt := strings.Repeat("overflow ", 450_000)
 	body := `{"model":"claude-opus-4-8","max_tokens":128000,"messages":[{"role":"user","content":"` + prompt + `"}]}`
 	upstream := overflowingProvider(`{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1100000 tokens > 1000000 maximum"}}`)
 	svc := hmmOverflowService(providers.ProviderAnthropic, upstream, "claude-opus-4-8", "gemini-3.5-flash")

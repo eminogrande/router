@@ -22,7 +22,7 @@ const requestedWindowModel = "claude-opus-5-5"
 
 // pastRequestedWindowPrompt estimates ~1.02M tokens: past the requested
 // model's 1M window, inside gpt-6-luna's 1.05M one.
-var pastRequestedWindowPrompt = strings.Repeat("overflow ", 453_000)
+var pastRequestedWindowPrompt = strings.Repeat("overflow ", 508_000)
 
 func proxyRequestedWindowOverflow(t *testing.T, prompt string, stream bool, upstreamErr error) (*httptest.ResponseRecorder, *fakeProvider, error) {
 	t.Helper()

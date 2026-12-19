@@ -192,7 +192,7 @@
           "X-Router-Cache-Creation-Tokens": "0",
           "X-Router-Cache-Read-Tokens": "0",
           "X-Router-Context-Estimate-Kind": "approximate",
-          "X-Router-Context-Estimate-Tokens": "20",
+          "X-Router-Context-Estimate-Tokens": "27",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
           "X-Router-Context-Window": "1048576",
@@ -304,7 +304,7 @@
           "ContextSnapshot": {
             "context_window": 1048576,
             "estimate_kind": "approximate",
-            "estimate_tokens": 20,
+            "estimate_tokens": 27,
             "output_reserve_tokens": 8000,
             "request_id": "\u003cuuid\u003e",
             "requested_model": "gpt-5",

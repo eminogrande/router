@@ -111,7 +111,7 @@
         "headers": {
           "Content-Type": "application/json",
           "X-Router-Context-Estimate-Kind": "approximate",
-          "X-Router-Context-Estimate-Tokens": "29",
+          "X-Router-Context-Estimate-Tokens": "39",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
           "X-Router-Context-Window": "1048576"

@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -169,7 +170,11 @@ func TestSignatureTokenSavings_ExcludesRouterMintedSignatures(t *testing.T) {
 		`{"type":"text","text":"` + strings.Repeat("x", 400) + `"}]}]}`)
 	e := &RequestEnvelope{body: body, format: FormatAnthropic}
 
-	assert.Equal(t, (len(body)-len(minted))/contentBytesPerToken, e.ContextOverflowTokenEstimate(), "router-minted signature is never dispatched as prompt")
+	// The same body with the router-minted signature emptied: the carrier is
+	// transport, so it must not change the prompt estimate by a single token.
+	withoutMinted := bytes.Replace(body, []byte(`"signature":"`+minted+`"`), []byte(`"signature":""`), 1)
+	assert.Equal(t, (&RequestEnvelope{body: withoutMinted, format: FormatAnthropic}).ContextOverflowTokenEstimate(),
+		e.ContextOverflowTokenEstimate(), "router-minted signature is never dispatched as prompt")
 	assert.Equal(t, len(anthropicSig)/contentBytesPerToken, e.SignatureTokenSavings(), "only real Anthropic signatures remain to be saved")
 }
 
