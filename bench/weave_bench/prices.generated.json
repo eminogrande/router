@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:51e4995504b3de18",
+  "pricing_version": "catalog-sha256:9f8eaa4699a4c217",
   "models": {
     "amazon/ergo-1.0": {
       "input_usd_per_million": 0.5,
@@ -119,6 +119,12 @@
       "input_usd_per_million": 2,
       "output_usd_per_million": 10,
       "cache_read_multiplier": 0.05,
+      "cache_write_multiplier": 1.25
+    },
+    "deepseek/deepseek-flash": {
+      "input_usd_per_million": 0.15,
+      "output_usd_per_million": 0.6,
+      "cache_read_multiplier": 0.1,
       "cache_write_multiplier": 1.25
     },
     "deepseek/deepseek-v4-flash": {
@@ -541,7 +547,25 @@
       "cache_read_multiplier": 0.12,
       "cache_write_multiplier": 1.25
     },
+    "minimax/minimax-m2.5": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.2,
+      "cache_write_multiplier": 1.25
+    },
+    "minimax/minimax-m2.5-highspeed": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.2,
+      "cache_write_multiplier": 1.25
+    },
     "minimax/minimax-m2.7": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.2,
+      "cache_write_multiplier": 1.25
+    },
+    "minimax/minimax-m2.7-highspeed": {
       "input_usd_per_million": 0.3,
       "output_usd_per_million": 1.2,
       "cache_read_multiplier": 0.2,

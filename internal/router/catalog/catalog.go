@@ -461,6 +461,22 @@ var Models = withCodeFastPAYGClaudeBindings(withConcentrateBindings(append(appen
 			Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheReadMultiplier: 0.06 / 0.300}},
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheReadMultiplier: 0.10}},
 	}},
+	{ID: "minimax/minimax-m2.5", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 204_800, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2.5",
+			Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheWriteMultiplier: 0.375 / 0.300, CacheReadMultiplier: 0.06 / 0.300}},
+	}},
+	{ID: "minimax/minimax-m2.5-highspeed", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 204_800, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2.5-highspeed",
+			Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheWriteMultiplier: 0.375 / 0.300, CacheReadMultiplier: 0.06 / 0.300}},
+	}},
+	{ID: "minimax/minimax-m2.7-highspeed", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 204_800, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2.7-highspeed",
+			Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200, CacheWriteMultiplier: 0.375 / 0.300, CacheReadMultiplier: 0.06 / 0.300}},
+	}},
+	{ID: "deepseek/deepseek-flash", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 204_800, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "DeepSeek-Flash",
+			Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.015 / 0.150}},
+	}},
 	{ID: "z-ai/glm-5", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 202_752, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/glm-5",
 			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.200, CacheReadMultiplier: 0.20}},

@@ -63,6 +63,70 @@ models:
     input_usd: 0.80
     output_usd: 3.10
 
+  minimax/minimax-m2.5:
+    enabled: true
+    provider: minimax
+    tier: balanced/coding
+    capability: 0.65
+    difficulty_center: 0.48
+    speed_score: 0.55
+    skills:
+      coding: 0.8333333333333334
+      reasoning: 0.2
+      general: 1.0
+      overall_win_rate: 0.65
+    # Unverified: copied from the minimax/minimax-m2.7 binding, not a MiniMax list price.
+    input_usd: 0.30
+    output_usd: 1.20
+
+  minimax/minimax-m2.5-highspeed:
+    enabled: true
+    provider: minimax
+    tier: balanced/coding
+    capability: 0.65
+    difficulty_center: 0.48
+    speed_score: 0.55
+    skills:
+      coding: 0.8333333333333334
+      reasoning: 0.2
+      general: 1.0
+      overall_win_rate: 0.65
+    # Unverified: copied from the minimax/minimax-m2.7 binding, not a MiniMax list price.
+    input_usd: 0.30
+    output_usd: 1.20
+
+  minimax/minimax-m2.7-highspeed:
+    enabled: true
+    provider: minimax
+    tier: balanced/coding
+    capability: 0.65
+    difficulty_center: 0.48
+    speed_score: 0.55
+    skills:
+      coding: 0.8333333333333334
+      reasoning: 0.2
+      general: 1.0
+      overall_win_rate: 0.65
+    # Unverified: copied from the minimax/minimax-m2.7 binding, not a MiniMax list price.
+    input_usd: 0.30
+    output_usd: 1.20
+
+  deepseek/deepseek-flash:
+    enabled: true
+    provider: minimax
+    tier: fast
+    capability: 0.65
+    difficulty_center: 0.48
+    speed_score: 0.55
+    skills:
+      coding: 0.8333333333333334
+      reasoning: 0.2
+      general: 1.0
+      overall_win_rate: 0.65
+    # Unverified: copied from the minimax/minimax-m3.1-flash binding, not a MiniMax list price.
+    input_usd: 0.15
+    output_usd: 0.60
+
   moonshotai/kimi-k3.1:
     enabled: true
     provider: openai_gateway
