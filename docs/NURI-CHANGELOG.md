@@ -2,6 +2,13 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.17 — 2026-12-19: Pass the Synthetic key into the router container
+
+- 402-v0.3.16 added the Synthetic provider, but `deploy/nuri/docker-compose.prod.yml`
+  never declared `SYNTHETIC_API_KEY`, so the release snapshot dropped the credential and
+  the provider had no key. Every Synthetic request was silently answered by another model.
+- The compose file now declares the variable, so the release passes the key through.
+
 ## 402-v0.3.16 — 2026-12-19: Add the Synthetic provider and wire the summarizer to the sidecar
 
 - Add a Synthetic provider. Only one provider answered on the deployment, so a single
