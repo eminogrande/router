@@ -49,6 +49,7 @@ var defaultMechanismProviders = map[string]struct{}{
 	providers.ProviderDeepInfra:               {},
 	providers.ProviderMakora:                  {},
 	providers.ProviderMiniMax:                 {},
+	providers.ProviderSynthetic:               {},
 	providers.ProviderTogether:                {},
 	providers.ProviderMeta:                    {},
 	providers.ProviderWafer:                   {},

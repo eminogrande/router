@@ -50,6 +50,7 @@ const (
 	ProviderBedrock              = "bedrock"
 	ProviderMakora               = "makora"
 	ProviderMiniMax              = "minimax"
+	ProviderSynthetic            = "synthetic"
 	ProviderTogether             = "together"
 	ProviderXAI                  = "xai"
 	ProviderMeta                 = "meta"
@@ -80,6 +81,7 @@ var ProviderFamilies = map[string]TranslationFamily{
 	ProviderBedrock:    FamilyOpenAICompat,
 	ProviderMakora:     FamilyOpenAICompat,
 	ProviderMiniMax:    FamilyOpenAICompat,
+	ProviderSynthetic:  FamilyOpenAICompat,
 	ProviderTogether:   FamilyOpenAICompat,
 	ProviderXAI:        FamilyOpenAICompat,
 	ProviderMeta:       FamilyOpenAICompat,
@@ -146,6 +148,7 @@ var APIKeyEnvVars = map[string]string{
 	ProviderBedrock:              "AWS_BEARER_TOKEN_BEDROCK",
 	ProviderMakora:               "MAKORA_API_KEY",
 	ProviderMiniMax:              "MINIMAX_API_KEY",
+	ProviderSynthetic:            "SYNTHETIC_API_KEY",
 	ProviderTogether:             "TOGETHER_API_KEY",
 	ProviderXAI:                  "XAI_API_KEY",
 	ProviderMeta:                 "META_API_KEY",

@@ -514,4 +514,4 @@ var Models = withCodeFastPAYGClaudeBindings(withConcentrateBindings(append(appen
 	{ID: "mistralai/mistral-small-2603", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 262_144, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.10}},
 	}},
-}, openSourceModels...), append(append(append(append(append(append(qwenModels, openAIGPT6Models...), googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...)))
+}, openSourceModels...), append(append(append(append(append(append(append(qwenModels, syntheticModels...), openAIGPT6Models...), googleGemini4Models...), tencentModels...), allModelsModels...), codefastModels...), activeForceOnlyModels()...)...)))

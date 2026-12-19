@@ -28,6 +28,7 @@ const (
 	MakoraBaseURL        = "https://inference.makora.com/v1"
 	MiniMaxGlobalBaseURL = "https://api.minimax.io/v1"
 	MiniMaxCNBaseURL     = "https://api.minimaxi.com/v1"
+	SyntheticBaseURL     = "https://api.synthetic.new/openai/v1"
 	TogetherBaseURL      = "https://api.together.xyz/v1"
 	XAIBaseURL           = "https://api.x.ai/v1"
 	MetaBaseURL          = "https://api.meta.ai/v1"
