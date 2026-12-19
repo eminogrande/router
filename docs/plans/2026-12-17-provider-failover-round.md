@@ -116,3 +116,21 @@ ssh -o BatchMode=yes root@116.203.208.144 '
 ## Results
 
 Appended by the orchestrator at round close-out.
+
+Task 1 — provider order and automatic fallback: done. The blocker was the
+fork-only 120 second provider cooldown, which stripped providers before routing
+and let the router resolve zero candidates. Deleted in #72; upstream's own
+next-model loop applies.
+
+Task 2 — any failure or refusal makes the router switch: done. The same cooldown
+blocked it, and #63 fixed the context estimate that made eligible models look
+too small for the request.
+
+Task 3 — tests and training never fail for lack of access: not done, tracked in #87.
+
+Task 4 — a new scoring model can pass the promotion check: not done, tracked in #88.
+
+Task 5 — the startup file works again: done. `/opt/nuri-router/docker-compose.nuri.yml`
+names only images that exist locally; the deleted names were already replaced.
+
+This round is superseded by the current work; see #86 for the decision log.
