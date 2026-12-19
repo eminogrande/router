@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:7aacedaddd53b9c6",
+  "pricing_version": "catalog-sha256:6c8cedf2fdd48eab",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -548,6 +548,21 @@
       "provider": "",
       "vendor": "cursor",
       "price": null
+    },
+    {
+      "id": "deepseek/deepseek-flash",
+      "routable": true,
+      "tier": "high",
+      "provider": "minimax",
+      "vendor": "deepseek",
+      "roster_id": "deepseek/deepseek-flash",
+      "price": {
+        "input_pico_usd_per_token": 150000,
+        "output_pico_usd_per_token": 600000,
+        "cache_read_pico_usd_per_token": 15000,
+        "cache_write_pico_usd_per_token": 187500,
+        "cache_write_1h_pico_usd_per_token": 187500
+      }
     },
     {
       "id": "deepseek/deepseek-v3.1",
@@ -2219,12 +2234,57 @@
       }
     },
     {
+      "id": "minimax/minimax-m2.5",
+      "routable": true,
+      "tier": "high",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2.5",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 60000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
+      }
+    },
+    {
+      "id": "minimax/minimax-m2.5-highspeed",
+      "routable": true,
+      "tier": "high",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2.5-highspeed",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 60000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
+      }
+    },
+    {
       "id": "minimax/minimax-m2.7",
       "routable": true,
       "tier": "high",
       "provider": "together",
       "vendor": "minimax",
       "roster_id": "minimax/minimax-m2.7",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 60000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
+      }
+    },
+    {
+      "id": "minimax/minimax-m2.7-highspeed",
+      "routable": true,
+      "tier": "high",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2.7-highspeed",
       "price": {
         "input_pico_usd_per_token": 300000,
         "output_pico_usd_per_token": 1200000,

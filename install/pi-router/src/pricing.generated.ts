@@ -7,7 +7,7 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:51e4995504b3de18";
+export const PRICING_VERSION = "catalog-sha256:9f8eaa4699a4c217";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
 	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
@@ -30,6 +30,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"claude-sonnet-4-6": { inputUsdPerMillion: 3, outputUsdPerMillion: 15, cacheReadMultiplier: 0.1 },
 	"claude-sonnet-5": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
 	"claude-sonnet-5-5": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.05 },
+	"deepseek/deepseek-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.1 },
 	"deepseek/deepseek-v4-flash": { inputUsdPerMillion: 0.14, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.1 },
 	"deepseek/deepseek-v4-flash-0731": { inputUsdPerMillion: 0.06, outputUsdPerMillion: 0.18, cacheReadMultiplier: 0.25 },
 	"deepseek/deepseek-v4-flash-vision-exp": { inputUsdPerMillion: 0.44, outputUsdPerMillion: 1.32, cacheReadMultiplier: 0.031818181818181815 },
@@ -100,7 +101,10 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"meta/muse-ember-1.1": { inputUsdPerMillion: 0.07, outputUsdPerMillion: 0.35, cacheReadMultiplier: 0.02857142857142857 },
 	"meta/muse-glimmer-30b": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.13333333333333333 },
 	"meta/muse-spark-open": { inputUsdPerMillion: 1.25, outputUsdPerMillion: 4.25, cacheReadMultiplier: 0.12 },
+	"minimax/minimax-m2.5": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
+	"minimax/minimax-m2.5-highspeed": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
 	"minimax/minimax-m2.7": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
+	"minimax/minimax-m2.7-highspeed": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
 	"minimax/minimax-m3": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
 	"minimax/minimax-m3.1-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.1 },
 	"minimax/minimax-m4": { inputUsdPerMillion: 0.8, outputUsdPerMillion: 3.1, cacheReadMultiplier: 0.0625 },
