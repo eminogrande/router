@@ -80,8 +80,17 @@ row that carries a content-shaped field is dropped. `measure` evaluates into a t
 copy of the model table and replaces the real file only after a clean run. `retrain`
 refuses to write over an existing version and picks the next patch version itself.
 `promote` fails closed unless the candidate's holdout MAE beats both the current
-artifact and the Weave baseline while measured p95 route latency stays under 50 ms;
-`--apply` is required before `NURI_ARTIFACT_VERSION` changes anywhere.
+artifact and the Weave baseline and the candidate's own per-row inference p95 on the
+holdout stays strictly under 50 ms; `--apply` is required before
+`NURI_ARTIFACT_VERSION` changes anywhere.
+
+The latency the gate reads is measured on the candidate itself: `holdout_error`
+predicts one holdout row at a time through the same call the serving scorer uses and
+takes the nearest-rank p95 of those call times. The p95 of collected live turns
+measures the router that is already deployed, so it is reported as `p95_route_ms` and
+must also stay under the budget, but a fast live router never lets a slow candidate
+through. The gate itself (`bench/nuri/gates.py`) is unchanged: score strictly better
+than current and baseline, candidate `p95_ms` strictly below the budget.
 
 ## Real-work labelling
 

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import artifacts
 from training import continuous
 from training.build_dataset import bootstrap_examples
 from training.train_xgboost import feature_matrix, train, write_artifact
@@ -253,6 +256,31 @@ def promote_argv(root, holdout, baseline, collected, swap, extra=()):
     ]
 
 
+class DelayedModel:
+    """A booster whose every prediction call costs one fixed extra delay."""
+
+    def __init__(self, model, delay_s: float):
+        self._model = model
+        self._delay_s = delay_s
+
+    def inplace_predict(self, matrix):
+        time.sleep(self._delay_s)
+        return self._model.inplace_predict(matrix)
+
+
+def slow_candidate(monkeypatch, candidate_version: str, delay_s: float) -> None:
+    """Make one artifact version predict slowly; every other version loads unchanged."""
+    real = artifacts.load_artifact
+
+    def load(root=None, version=None):
+        artifact = real(root, version)
+        if version != candidate_version:
+            return artifact
+        return replace(artifact, model=DelayedModel(artifact.model, delay_s))
+
+    monkeypatch.setattr(artifacts, "load_artifact", load)
+
+
 def test_promote_swaps_the_default_only_after_every_gate_passes(tmp_path):
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
     continuous.main(promote_argv(root, holdout, baseline, collected, swap, ["--apply"]))
@@ -272,6 +300,28 @@ def test_promote_fails_closed_on_latency_budget(tmp_path):
     )
     with pytest.raises(SystemExit):
         continuous.main(promote_argv(root, holdout, baseline, slow, swap, ["--apply"]))
+    assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
+
+
+def test_promote_refuses_slow_candidate_despite_fast_live_router(tmp_path, monkeypatch):
+    root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
+    short = write_jsonl(tmp_path / "short-holdout.jsonl", bootstrap_examples(24))
+    slow_candidate(monkeypatch, "v0.1.1", 0.06)
+    argv = promote_argv(
+        root, short, baseline, collected, swap, ["--apply", "--min-holdout-rows", "24"]
+    )
+    with pytest.raises(SystemExit):
+        continuous.main(argv)
+    assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
+
+
+def test_promote_reports_candidate_own_latency_next_to_live_latency(tmp_path, capsys):
+    root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
+    continuous.main(promote_argv(root, holdout, baseline, collected, swap))
+    report = json.loads(capsys.readouterr().out)
+    for key in ("candidate_inference_p95_ms", "current_inference_p95_ms"):
+        assert isinstance(report[key], float) and report[key] >= 0.0
+    assert report["p95_route_ms"] == 20.0
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
 
 

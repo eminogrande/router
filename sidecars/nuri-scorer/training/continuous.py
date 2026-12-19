@@ -5,7 +5,10 @@ Every step is read-only against production and fail closed: collection stores
 hashes and metadata only, measurement rewrites the capability table only after a
 clean evaluation, retraining writes a new immutable artifact version, and
 promotion swaps the ``NURI_ARTIFACT_VERSION`` default only when the new artifact
-beats the current one on the holdout inside the route-latency budget.
+beats the current one on the holdout and its own per-row inference p95 stays
+inside the route-latency budget. The p95 of collected live turns measures the
+router that is already deployed, so it is reported and must be inside the budget
+too, but it never stands in for the candidate's own speed.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -216,6 +220,13 @@ def append_collected(path: str | Path, rows: Iterable[Mapping[str, Any]]) -> int
     return len(fresh)
 
 
+def nearest_rank_p95(values: Sequence[float]) -> Optional[float]:
+    """Nearest-rank p95 in milliseconds, or None without samples."""
+    if not values:
+        return None
+    return bench_latency().percentile(values, 0.95)
+
+
 def route_p95_ms(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
     """Nearest-rank p95 route latency over collected turns, or None without samples."""
     values = [
@@ -225,9 +236,7 @@ def route_p95_ms(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
         and not isinstance(row.get("route_latency_ms"), bool)
         and row["route_latency_ms"] >= 0
     ]
-    if not values:
-        return None
-    return bench_latency().percentile(values, 0.95)
+    return nearest_rank_p95(values)
 
 
 def fetch_turns(args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -335,8 +344,28 @@ def run_measure(args: argparse.Namespace) -> int:
     return 0
 
 
+def predict_row(model: Any, row: Any) -> Any:
+    """One single-row prediction through the same call the serving scorer uses."""
+    if hasattr(model, "inplace_predict"):
+        return model.inplace_predict(row)
+    return model.predict(row)
+
+
+def timed_predictions(model: Any, matrix: Any) -> tuple[list[Any], list[float]]:
+    """Predict one row at a time and return the raw predictions with each call's milliseconds."""
+    predictions: list[Any] = []
+    latencies: list[float] = []
+    for index in range(len(matrix)):
+        row = matrix[index : index + 1]
+        started = time.perf_counter()
+        raw = predict_row(model, row)
+        latencies.append((time.perf_counter() - started) * 1000.0)
+        predictions.append(raw)
+    return predictions, latencies
+
+
 def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) -> dict[str, Any]:
-    """Mean absolute error of one immutable artifact on a labelled holdout."""
+    """Holdout mean absolute error and own per-row inference p95 of one artifact."""
     import numpy as np
 
     from artifacts import load_artifact
@@ -345,14 +374,14 @@ def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) 
     rows = read_jsonl(dataset)
     matrix, targets = feature_matrix(rows)
     artifact = load_artifact(artifact_root, version)
-    model = artifact.model
-    raw = model.inplace_predict(matrix) if hasattr(model, "inplace_predict") else model.predict(matrix)
+    raw, latencies = timed_predictions(artifact.model, matrix)
     predictions = np.clip(np.asarray(raw, dtype=float).reshape(-1), 0.0, 1.0)
     errors = predictions - np.asarray(targets, dtype=float).reshape(-1)
     return {
         "artifact_id": version,
         "rows": len(rows),
         "mae": float(np.mean(np.abs(errors))),
+        "p95_ms": nearest_rank_p95(latencies),
     }
 
 
@@ -428,12 +457,17 @@ def run_promote(args: argparse.Namespace) -> int:
         raise SystemExit(
             "fail closed: holdout needs at least %d rows" % args.min_holdout_rows
         )
-    p95 = route_p95_ms(read_collected(args.collected))
-    if p95 is None:
+    route_p95 = route_p95_ms(read_collected(args.collected))
+    if route_p95 is None:
         raise SystemExit("fail closed: no collected route latency to measure")
+    if not route_p95 < args.max_p95_ms:
+        raise SystemExit(
+            "fail closed: live route p95 %.3f ms is not under the %.3f ms budget"
+            % (route_p95, args.max_p95_ms)
+        )
 
     try:
-        candidate_metrics = promote.holdout_metrics(candidate["mae"], p95)
+        candidate_metrics = promote.holdout_metrics(candidate["mae"], candidate["p95_ms"])
         current_metrics = promote.holdout_metrics(current["mae"])
     except ValueError as exc:
         raise SystemExit("fail closed: %s" % exc) from None
@@ -467,7 +501,9 @@ def run_promote(args: argparse.Namespace) -> int:
                 "applied": bool(args.apply),
                 "candidate_mae": candidate["mae"],
                 "current_mae": current["mae"],
-                "p95_route_ms": p95,
+                "candidate_inference_p95_ms": candidate["p95_ms"],
+                "current_inference_p95_ms": current["p95_ms"],
+                "p95_route_ms": route_p95,
                 "reason": reason,
                 "files": swapped,
             },
