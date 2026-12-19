@@ -5,7 +5,6 @@ import (
 	"weave-os/router/internal/conversation"
 	"weave-os/router/internal/feedback"
 	"weave-os/router/internal/requestcontext"
-	"weave-os/router/internal/router/handover"
 )
 
 func (s *Service) WithRouterFeedbackStore(store feedback.RouterFeedbackStore) *Service {
@@ -28,14 +27,6 @@ func (s *Service) WithPiHandoffSecret(secret string) *Service {
 
 func (s *Service) parseHandoff(ctx context.Context, body []byte) (context.Context, []byte, error) {
 	return s.lifecycle.PiHandoff(s.clock.Now).Parse(ctx, body, requestcontext.InstallationIDFromContext(ctx))
-}
-
-func (s *Service) WithSummarizer(sz handover.Summarizer) *Service {
-	if s.lifecycle == nil {
-		s.lifecycle = &conversation.Lifecycle{}
-	}
-	s.lifecycle.SetSummarizer(sz)
-	return s
 }
 
 func (s *Service) WithFeedback(links *feedback.Links) *Service {

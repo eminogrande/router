@@ -218,7 +218,11 @@ func TestSubscriptionFundingBufferedAuxiliaryCannotClearGuard(t *testing.T) {
 	ctx := credentials.WithManagedSubscriptionCandidates(withClaudeCreditFallback(context.Background()), []*auth.SubscriptionAccount{{ID: "seat", Provider: auth.SubscriptionProviderClaude, Enabled: true, State: auth.SubscriptionAccountStateActive}})
 	ctx = credentials.ClearCredentials(svc.withSubscriptionFundingAuthorization(ctx, nil))
 	summarizer := newTestSummarizer(t, upstream, policy.HandoverSummaryDefaultModel, time.Second)
-	plan, err := summarizer.plans.Resolve(policy.ResolutionRequest{Purpose: inference.PurposeHandoverSummary, RouterRequest: router.Request{EnabledProviders: map[string]struct{}{providers.ProviderAnthropic: {}}}})
+	plan, err := summarizer.plans.Resolve(policy.ResolutionRequest{
+		Purpose:       inference.PurposeHandoverSummary,
+		RouterRequest: router.Request{EnabledProviders: map[string]struct{}{providers.ProviderAnthropic: {}}},
+		Selection:     policy.CandidateSelection{RosterID: policy.HandoverSummaryDefaultModel},
+	})
 	require.NoError(t, err)
 	transport := dispatch.Buffered{Prepare: func(prepareCtx context.Context, _ dispatch.Attempt) (providers.PreparedRequest, *http.Request, error) {
 		return providers.PreparedRequest{}, httptest.NewRequestWithContext(prepareCtx, http.MethodPost, "/v1/messages", nil), nil

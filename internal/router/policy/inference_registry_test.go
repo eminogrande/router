@@ -63,7 +63,7 @@ func TestInferenceRegistryRejectsMissingRequiredFields(t *testing.T) {
 
 func TestInferenceRegistryRejectsInvalidFixedPolicy(t *testing.T) {
 	specs := policy.DefaultRegistry().Specs()
-	index := policyIndex(t, specs, policy.PurposeHandoverSummary)
+	index := policyIndex(t, specs, policy.PurposePrecompactionSummary)
 
 	specs[index].FixedCatalogModels = nil
 	_, err := policy.NewRegistry(specs)
@@ -112,10 +112,10 @@ func TestInferenceRegistryRejectsInvalidFallbackAndOverridePrecedence(t *testing
 	require.ErrorContains(t, err, "declares alternatives for fallback kind")
 
 	specs = policy.DefaultRegistry().Specs()
-	fixedIndex := policyIndex(t, specs, policy.PurposeHandoverSummary)
+	fixedIndex := policyIndex(t, specs, policy.PurposePrecompactionSummary)
 	specs[fixedIndex].Fallback = policy.FallbackSpec{
 		Kind:         policy.FallbackKindPlanAlternatives,
-		Alternatives: []string{"claude-haiku-4-5"},
+		Alternatives: []string{"claude-sonnet-4-5"},
 	}
 	_, err = policy.NewRegistry(specs)
 	require.Error(t, err)
