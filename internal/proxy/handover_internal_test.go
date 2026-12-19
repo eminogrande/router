@@ -32,6 +32,7 @@ type fakeHandoverProvider struct {
 	respStatus  int
 	sleep       time.Duration
 	upstreamErr error
+	failModels  map[string]struct{}
 	calls       int
 	wireModels  []string
 	maxTokens   []int64
@@ -53,6 +54,11 @@ func (f *fakeHandoverProvider) Proxy(ctx context.Context, decision router.Decisi
 	if f.upstreamErr != nil {
 		return f.upstreamErr
 	}
+	if _, fails := f.failModels[decision.Model]; fails {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":"busy"}`)
+		return nil
+	}
 	if f.respStatus == 0 {
 		w.WriteHeader(http.StatusOK)
 	} else {
@@ -67,7 +73,8 @@ func (f *fakeHandoverProvider) Passthrough(_ context.Context, _ providers.Prepar
 }
 
 // newTestSummarizer wires fake as the only Anthropic client behind a plan
-// resolver whose deployed set contains model, mirroring composition.
+// resolver whose deployed set contains model, mirroring composition, and an
+// auto router that selects model.
 func newTestSummarizer(t *testing.T, fake providers.Client, model string, timeout time.Duration) *ProviderSummarizer {
 	t.Helper()
 	if model == "" {
@@ -80,7 +87,7 @@ func newTestSummarizer(t *testing.T, fake providers.Client, model string, timeou
 	require.NoError(t, err)
 	executor, err := dispatch.NewExecutor(dispatch.NewClients(map[string]providers.Client{providers.ProviderAnthropic: fake}))
 	require.NoError(t, err)
-	return NewProviderSummarizer(plans, executor, providers.ProviderAnthropic, model, timeout)
+	return NewProviderSummarizer(plans, executor, newHandoverTestService(model), handoverTestStrategy, timeout)
 }
 
 // sampleConversation is the test fixture used across the cases. Both
@@ -262,26 +269,61 @@ func TestProviderSummarizer_WireModelMatchesPlanTarget(t *testing.T) {
 	assert.Equal(t, providers.ProviderAnthropic, usage.Provider)
 }
 
-func TestProviderSummarizer_UnreviewedModelFailsBeforeIO(t *testing.T) {
+func TestProviderSummarizer_ModelOutsideDeploymentFailsBeforeIO(t *testing.T) {
 	t.Parallel()
 
 	env, err := translate.ParseAnthropic([]byte(sampleConversation))
 	require.NoError(t, err)
 
 	fake := &fakeHandoverProvider{respBody: canonicalAnthropicResponse, respStatus: http.StatusOK}
-	// claude-opus-4-7 is deployed but not in the handover policy's reviewed set.
-	s := newTestSummarizer(t, fake, "claude-opus-4-7", 200*time.Millisecond)
+	available := map[string]struct{}{providers.ProviderAnthropic: {}}
+	plans, err := policy.NewPlanResolver(policy.DefaultRegistry(), policy.NewResolver(
+		map[string]struct{}{policy.HandoverSummaryDefaultModel: {}}, available,
+		func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{}))
+	require.NoError(t, err)
+	executor, err := dispatch.NewExecutor(dispatch.NewClients(map[string]providers.Client{providers.ProviderAnthropic: fake}))
+	require.NoError(t, err)
+	// The router names a model this deployment cannot serve.
+	s := NewProviderSummarizer(plans, executor, newHandoverTestService("claude-opus-4-7"), handoverTestStrategy, 200*time.Millisecond)
 
 	got, _, err := s.Summarize(context.Background(), env, router.Request{})
 	require.Error(t, err)
 	var resolution *policy.ResolutionError
 	require.ErrorAs(t, err, &resolution)
-	assert.Equal(t, policy.ResolutionErrorInvalidOverride, resolution.Code)
+	assert.Equal(t, policy.ResolutionErrorUnknownSelection, resolution.Code)
 	assert.Empty(t, got)
 	assert.Equal(t, 0, fake.calls, "no upstream I/O after a failed plan resolution")
 }
 
-func TestProviderSummarizer_Non2xxIsNotRetried(t *testing.T) {
+func TestProviderSummarizer_FallsToAnotherCandidateWhenTheFirstFails(t *testing.T) {
+	t.Parallel()
+
+	env, err := translate.ParseAnthropic([]byte(sampleConversation))
+	require.NoError(t, err)
+
+	const failingModel, servingModel = policy.HandoverSummaryDefaultModel, "claude-sonnet-5-5"
+	fake := &fakeHandoverProvider{
+		respBody:   canonicalAnthropicResponse,
+		respStatus: http.StatusOK,
+		failModels: map[string]struct{}{failingModel: {}},
+	}
+	available := map[string]struct{}{providers.ProviderAnthropic: {}}
+	plans, err := policy.NewPlanResolver(policy.DefaultRegistry(), policy.NewResolver(
+		map[string]struct{}{failingModel: {}, servingModel: {}}, available,
+		func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{}))
+	require.NoError(t, err)
+	executor, err := dispatch.NewExecutor(dispatch.NewClients(map[string]providers.Client{providers.ProviderAnthropic: fake}))
+	require.NoError(t, err)
+	s := NewProviderSummarizer(plans, executor, newHandoverTestService(failingModel, servingModel), handoverTestStrategy, time.Second)
+
+	got, usage, err := s.Summarize(context.Background(), env, router.Request{})
+	require.NoError(t, err)
+	assert.Equal(t, "Refactor in progress: step 1 done, step 2 pending.", got)
+	assert.Equal(t, []string{failingModel, servingModel}, fake.wireModels, "a failed candidate must fall to another eligible model")
+	assert.Equal(t, servingModel, usage.Model)
+}
+
+func TestProviderSummarizer_FailedCandidateIsNotRetried(t *testing.T) {
 	t.Parallel()
 
 	env, err := translate.ParseAnthropic([]byte(sampleConversation))
@@ -292,7 +334,7 @@ func TestProviderSummarizer_Non2xxIsNotRetried(t *testing.T) {
 
 	_, _, err = s.Summarize(context.Background(), env, router.Request{})
 	require.Error(t, err)
-	assert.Equal(t, 1, fake.calls, "policy budget allows one attempt")
+	assert.Equal(t, 1, fake.calls, "a failed candidate must not be retried when no other model is eligible")
 }
 
 func TestProviderSummarizer_AttemptEventsCarryRequestID(t *testing.T) {
@@ -315,7 +357,7 @@ func TestProviderSummarizer_AttemptEventsCarryRequestID(t *testing.T) {
 		})),
 	)
 	require.NoError(t, err)
-	s := NewProviderSummarizer(plans, executor, providers.ProviderAnthropic, policy.HandoverSummaryDefaultModel, 200*time.Millisecond)
+	s := NewProviderSummarizer(plans, executor, newHandoverTestService(policy.HandoverSummaryDefaultModel), handoverTestStrategy, 200*time.Millisecond)
 
 	ctx := observability.WithRequestID(context.Background(), "req-handover-1")
 	_, _, err = s.Summarize(ctx, env, router.Request{})
@@ -341,9 +383,6 @@ func TestProviderSummarizer_RequestScopeExcludesSummaryModelBeforeIO(t *testing.
 		t.Run(name, func(t *testing.T) {
 			got, _, err := s.Summarize(context.Background(), env, scope)
 			require.Error(t, err)
-			var resolution *policy.ResolutionError
-			require.ErrorAs(t, err, &resolution)
-			assert.Equal(t, policy.PurposeHandoverSummary, resolution.Purpose)
 			assert.Empty(t, got)
 		})
 	}

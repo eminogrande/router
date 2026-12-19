@@ -1,6 +1,6 @@
 {
   "schema_version": "inference_policy_registry_v2",
-  "registry_revision": "sha256:eb2207b8007bef836b83917800697d0fdd568e5239269a41af564e12e0eeef09",
+  "registry_revision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8",
   "policies": [
     {
       "purpose": "agent_shadow_evaluation",
@@ -253,14 +253,11 @@
       "purpose": "handover_summary",
       "dispatch_class": "auxiliary_inference",
       "policy_id": "aux-handover-summary",
-      "policy_revision": "2",
+      "policy_revision": "3",
       "owner": "@steventohme",
-      "rationale": "Use the current inexpensive summarizer before a model switch; failure preserves the full prior history.",
-      "selection_strategy": "fixed_catalog",
-      "candidate_source": "fixed_catalog",
-      "fixed_catalog_models": [
-        "claude-haiku-4-5"
-      ],
+      "rationale": "Route the handover summary like an ordinary turn over the routable catalog, so a long session can move to a model with a different context window; failure preserves the full prior history.",
+      "selection_strategy": "router",
+      "candidate_source": "routable_catalog",
       "hard_constraints": [
         "catalog_binding",
         "context_window",
@@ -273,7 +270,7 @@
       ],
       "budget": {
         "source": "policy",
-        "max_attempts": 1,
+        "max_attempts": 2,
         "timeout_millis": 8000,
         "max_output_tokens": 800
       },

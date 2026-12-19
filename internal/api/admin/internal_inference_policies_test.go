@@ -100,10 +100,14 @@ func TestInternalInferencePolicies_DeploymentReportsBindings(t *testing.T) {
 	for _, entry := range body.Policies {
 		byPurpose[entry.Purpose] = entry
 	}
+	precompaction := byPurpose[policy.PurposePrecompactionSummary]
+	require.NotEmpty(t, precompaction.CandidateBindings)
+	assert.Equal(t, "claude-sonnet-5-5", precompaction.CandidateBindings[0].CatalogID)
+	assert.Equal(t, providers.ProviderAnthropic, precompaction.CandidateBindings[0].Provider)
+
 	handover := byPurpose[policy.PurposeHandoverSummary]
-	require.NotEmpty(t, handover.CandidateBindings)
-	assert.Equal(t, "claude-haiku-4-5", handover.CandidateBindings[0].CatalogID)
-	assert.Equal(t, providers.ProviderAnthropic, handover.CandidateBindings[0].Provider)
+	assert.Empty(t, handover.CandidateBindings, "the handover summary is routed like a turn")
+	assert.Equal(t, body.RoutableModels, handover.RoutableModels)
 
 	subAgent := byPurpose[policy.PurposeSubAgentDispatch]
 	require.NotNil(t, subAgent.DeploymentTarget)
@@ -118,14 +122,14 @@ func TestInternalInferencePolicies_DeploymentReportsBindings(t *testing.T) {
 func TestInternalInferencePolicies_ResolvePreviewsFixedPurpose(t *testing.T) {
 	engine := inferencePoliciesEngine(t)
 	rec := httptest.NewRecorder()
-	engine.ServeHTTP(rec, inspectionRequest(t, http.MethodPost, "/internal/v1/inference-policies/resolve", map[string]string{"purpose": string(policy.PurposeHandoverSummary)}))
+	engine.ServeHTTP(rec, inspectionRequest(t, http.MethodPost, "/internal/v1/inference-policies/resolve", map[string]string{"purpose": string(policy.PurposePrecompactionSummary)}))
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var body policy.PlanProjection
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, policy.PolicyID("aux-handover-summary"), body.PolicyID)
+	assert.Equal(t, policy.PolicyID("aux-precompaction-summary"), body.PolicyID)
 	assert.Equal(t, policy.DefaultRegistry().Revision(), body.RegistryRevision)
-	assert.Equal(t, "claude-haiku-4-5", body.SelectedTarget.CatalogID)
+	assert.Equal(t, "claude-sonnet-5-5", body.SelectedTarget.CatalogID)
 	assert.Equal(t, providers.ProviderAnthropic, body.SelectedTarget.Provider)
 	assert.Equal(t, policy.OverrideSourcePolicyDefault, body.Provenance.OverrideSource)
 	assert.LessOrEqual(t, len(body.Alternatives), 8)
@@ -180,7 +184,7 @@ func TestInternalInferencePolicies_ResolveFailsClosedWithStableCode(t *testing.T
 	}{
 		"unknown purpose":        {body: map[string]string{"purpose": "nonexistent"}, code: policy.ResolutionErrorUnknownPurpose},
 		"router without model":   {body: map[string]string{"purpose": string(policy.PurposeAnthropicMessages)}, code: policy.ResolutionErrorMissingSelection},
-		"override not permitted": {body: map[string]string{"purpose": string(policy.PurposeHandoverSummary), "model": "claude-haiku-4-5"}, code: policy.ResolutionErrorOverrideNotAllowed},
+		"override not permitted": {body: map[string]string{"purpose": string(policy.PurposeEscalationJudge), "model": "claude-haiku-4-5"}, code: policy.ResolutionErrorOverrideNotAllowed},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

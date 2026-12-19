@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"time"
 
+	"weave-os/router/internal/conversation"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/observability"
@@ -40,27 +41,21 @@ const DefaultCompactionMaxTokens = 4000
 type ProviderSummarizer struct {
 	plans     *policy.PlanResolver
 	executor  *dispatch.Executor
-	provider  string
-	model     string
+	service   *Service
+	strategy  router.Strategy
 	timeout   time.Duration
 	maxTokens int
 }
 
-func NewProviderSummarizer(plans *policy.PlanResolver, executor *dispatch.Executor, provider, model string, timeout time.Duration) *ProviderSummarizer {
-	if provider == "" {
-		provider = providers.ProviderAnthropic
-	}
-	if model == "" {
-		model = policy.HandoverSummaryDefaultModel
-	}
+func NewProviderSummarizer(plans *policy.PlanResolver, executor *dispatch.Executor, service *Service, strategy router.Strategy, timeout time.Duration) *ProviderSummarizer {
 	if timeout <= 0 {
 		timeout = DefaultHandoverTimeout
 	}
 	return &ProviderSummarizer{
 		plans:     plans,
 		executor:  executor,
-		provider:  provider,
-		model:     model,
+		service:   service,
+		strategy:  strategy,
 		timeout:   timeout,
 		maxTokens: DefaultHandoverMaxTokens,
 	}
@@ -74,21 +69,62 @@ func (s *ProviderSummarizer) WithMaxTokens(n int) *ProviderSummarizer {
 }
 
 func (s *ProviderSummarizer) Provider() string {
-	return s.provider
+	return ""
+}
+
+func (s *Service) WithSummarizer(summarizer handover.Summarizer) *Service {
+	if s.lifecycle == nil {
+		s.lifecycle = &conversation.Lifecycle{}
+	}
+	s.lifecycle.SetSummarizer(summarizer)
+	return s
 }
 
 var ErrEmptySummary = errors.New("handover: upstream returned no summary text")
 
 func (s *ProviderSummarizer) Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) (string, handover.Usage, error) {
-	plan, err := s.resolve(ctx, policy.ResolutionRequest{
+	request := policy.ResolutionRequest{
 		Purpose:       policy.PurposeHandoverSummary,
 		RouterRequest: summarizerRequest(scope, env),
-		Overrides:     []policy.TargetOverride{{Source: policy.OverrideSourceDeployment, CatalogID: s.model, Provider: s.provider}},
-	})
-	if err != nil {
-		return "", handover.Usage{}, err
 	}
-	return s.run(ctx, env, plan, handoverInstruction, s.maxTokens, s.timeout)
+	var summaryErr error
+	for attempt := 1; ; attempt++ {
+		plan, err := s.resolve(ctx, request)
+		if err != nil {
+			if summaryErr != nil {
+				return "", handover.Usage{}, summaryErr
+			}
+			return "", handover.Usage{}, err
+		}
+		text, usage, err := s.run(ctx, env, plan, handoverInstruction, s.maxTokens, s.timeout)
+		if err == nil {
+			return text, usage, nil
+		}
+		summaryErr = err
+		if attempt >= summarizerAttempts(plan) {
+			return "", handover.Usage{}, err
+		}
+		request.RouterRequest = excludingModel(request.RouterRequest, plan.SelectedTarget().CatalogID)
+	}
+}
+
+func summarizerAttempts(plan policy.ResolvedPlan) int {
+	if attempts := plan.Budget().MaxAttempts; attempts > 0 {
+		return attempts
+	}
+	return 1
+}
+
+func singleAttemptPerCandidate(dispatch.Attempt, error) bool { return true }
+
+func excludingModel(request router.Request, catalogID string) router.Request {
+	excluded := cloneStringSet(request.Candidates.ExcludedModels)
+	if excluded == nil {
+		excluded = make(map[string]struct{}, 1)
+	}
+	excluded[catalogID] = struct{}{}
+	request.Candidates.ExcludedModels = excluded
+	return request
 }
 
 func summarizerRequest(scope router.Request, env *translate.RequestEnvelope) router.Request {
@@ -97,10 +133,12 @@ func summarizerRequest(scope router.Request, env *translate.RequestEnvelope) rou
 		Candidates: router.Candidates{
 			ExcludedModels: scope.Candidates.ExcludedModels,
 		},
-		GatewayProviders:  scope.GatewayProviders,
-		CustomBindings:    scope.CustomBindings,
-		PreferredProvider: scope.PreferredProvider,
-		PlanProviders:     scope.PlanProviders,
+		GatewayProviders:     scope.GatewayProviders,
+		CustomBindings:       scope.CustomBindings,
+		PreferredProvider:    scope.PreferredProvider,
+		PlanProviders:        scope.PlanProviders,
+		ConversationMessages: scope.ConversationMessages,
+		PromptText:           scope.PromptText,
 	}
 	if env != nil {
 		request.EstimatedInputTokens = env.ContextOverflowTokenEstimate()
@@ -111,6 +149,9 @@ func summarizerRequest(scope router.Request, env *translate.RequestEnvelope) rou
 func (s *ProviderSummarizer) resolve(ctx context.Context, request policy.ResolutionRequest) (policy.ResolvedPlan, error) {
 	if s.plans == nil || s.executor == nil {
 		return policy.ResolvedPlan{}, errors.New("handover: summarizer has no plan resolver or executor")
+	}
+	if s.service == nil {
+		return policy.ResolvedPlan{}, errors.New("handover: summarizer has no serving strategy")
 	}
 	if subscriptionStateModelsEnabled(ctx) {
 		paidCtx := context.WithValue(ctx, subscriptionStateAllowedModelsKey{}, candidates.ModelSet(installationSubscriptionModelsWhenInactiveFromContext(ctx)))
@@ -125,6 +166,12 @@ func (s *ProviderSummarizer) resolve(ctx context.Context, request policy.Resolut
 			}
 		}
 	}
+	decision, err := s.service.routeWithStrategy(ctx, s.strategy, request.RouterRequest)
+	if err != nil {
+		observability.FromContext(ctx).Warn("Summarizer routing failed", "purpose", string(request.Purpose), "err", err)
+		return policy.ResolvedPlan{}, fmt.Errorf("handover: route summarizer: %w", err)
+	}
+	request.Selection = policy.CandidateSelection{RosterID: decision.Model}
 	plan, err := s.plans.Resolve(request)
 	if err != nil {
 		observability.FromContext(ctx).Warn("Summarizer plan resolution failed", "purpose", string(request.Purpose), "err", err)
@@ -161,6 +208,7 @@ func (s *ProviderSummarizer) run(ctx context.Context, env *translate.RequestEnve
 			return err
 		},
 	}.Transport()
+	transport.Terminal = singleAttemptPerCandidate
 	result, err := s.executor.Run(callCtx, inference.InvocationRequest{Purpose: plan.Purpose(), RequestID: observability.RequestIDFromContext(ctx)}, plan, transport)
 	if err != nil {
 		log.Warn("Summarizer upstream call failed", "purpose", string(plan.Purpose()), "err", err, "model", plan.SelectedTarget().CatalogID, "provider", plan.SelectedTarget().Provider, "fallback_reason", result.Summary.FallbackReason)

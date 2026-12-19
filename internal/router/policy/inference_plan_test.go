@@ -125,15 +125,15 @@ func TestPlanResolverRequiresTypedForceModelOverride(t *testing.T) {
 
 func TestPlanResolverRestrictsFixedPolicyToReviewedModels(t *testing.T) {
 	planResolver := newPlanResolver(t,
-		modelSet("claude-haiku-4-5", "gpt-5.6-luna"),
+		modelSet("claude-sonnet-5-5", "gpt-5.6-luna"),
 		providerSet(providers.ProviderAnthropic, providers.ProviderOpenAI),
 	)
-	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposeHandoverSummary})
+	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposePrecompactionSummary})
 	require.NoError(t, err)
-	assert.Equal(t, "claude-haiku-4-5", plan.SelectedBinding().CatalogID)
+	assert.Equal(t, "claude-sonnet-5-5", plan.SelectedBinding().CatalogID)
 
 	_, err = planResolver.Resolve(policy.ResolutionRequest{
-		Purpose: policy.PurposeHandoverSummary,
+		Purpose: policy.PurposePrecompactionSummary,
 		Overrides: []policy.TargetOverride{{
 			Source: policy.OverrideSourceDeployment, CatalogID: "gpt-5.6-luna",
 		}},
@@ -162,7 +162,7 @@ func TestPlanResolverDeclaresOnlyEligibleBindingFallbacks(t *testing.T) {
 
 func TestPlanResolverResolvesDeclaredModelFallbacks(t *testing.T) {
 	specs := policy.DefaultRegistry().Specs()
-	index := policyIndex(t, specs, policy.PurposeHandoverSummary)
+	index := policyIndex(t, specs, policy.PurposePrecompactionSummary)
 	specs[index].Fallback = policy.FallbackSpec{
 		Kind:         policy.FallbackKindPlanAlternatives,
 		Alternatives: []string{"gpt-5.6-luna"},
@@ -170,7 +170,7 @@ func TestPlanResolverResolvesDeclaredModelFallbacks(t *testing.T) {
 	registry, err := policy.NewRegistry(specs)
 	require.NoError(t, err)
 	candidateResolver := policy.NewResolver(
-		modelSet("claude-haiku-4-5", "gpt-5.6-luna"),
+		modelSet("claude-sonnet-5-5", "gpt-5.6-luna"),
 		providerSet(providers.ProviderAnthropic, providers.ProviderOpenAI),
 		func(model catalog.Model) string { return model.ID },
 		policy.ProviderPolicy{},
@@ -178,7 +178,7 @@ func TestPlanResolverResolvesDeclaredModelFallbacks(t *testing.T) {
 	planResolver, err := policy.NewPlanResolver(registry, candidateResolver)
 	require.NoError(t, err)
 
-	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposeHandoverSummary})
+	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposePrecompactionSummary})
 	require.NoError(t, err)
 	require.Len(t, plan.AlternativeBindings(), 1)
 	assert.Equal(t, "gpt-5.6-luna", plan.AlternativeBindings()[0].CatalogID)
@@ -186,7 +186,7 @@ func TestPlanResolverResolvesDeclaredModelFallbacks(t *testing.T) {
 
 func TestPlanResolverReportsMissingFixedTargetAsIneligible(t *testing.T) {
 	specs := policy.DefaultRegistry().Specs()
-	index := policyIndex(t, specs, policy.PurposeHandoverSummary)
+	index := policyIndex(t, specs, policy.PurposePrecompactionSummary)
 	specs[index].Fallback = policy.FallbackSpec{
 		Kind:         policy.FallbackKindPlanAlternatives,
 		Alternatives: []string{"gpt-5.6-luna"},
@@ -202,7 +202,7 @@ func TestPlanResolverReportsMissingFixedTargetAsIneligible(t *testing.T) {
 	planResolver, err := policy.NewPlanResolver(registry, candidateResolver)
 	require.NoError(t, err)
 
-	_, err = planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposeHandoverSummary})
+	_, err = planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposePrecompactionSummary})
 	assertResolutionErrorCode(t, err, policy.ResolutionErrorNoEligibleBinding)
 }
 
@@ -305,15 +305,15 @@ func TestPlanResolverDoesNotFallBackToRosterForStaleArm(t *testing.T) {
 
 func TestPlanResolverIncludesEveryAlternativeBinding(t *testing.T) {
 	specs := policy.DefaultRegistry().Specs()
-	index := policyIndex(t, specs, policy.PurposeHandoverSummary)
+	index := policyIndex(t, specs, policy.PurposePrecompactionSummary)
 	specs[index].Fallback = policy.FallbackSpec{
 		Kind:         policy.FallbackKindPlanAlternatives,
-		Alternatives: []string{"claude-sonnet-4-5"},
+		Alternatives: []string{"claude-haiku-4-5"},
 	}
 	registry, err := policy.NewRegistry(specs)
 	require.NoError(t, err)
 	candidateResolver := policy.NewResolver(
-		modelSet("claude-haiku-4-5", "claude-sonnet-4-5"),
+		modelSet("claude-sonnet-4-5", "claude-haiku-4-5"),
 		providerSet(providers.ProviderAnthropic, providers.ProviderAnthropicGateway),
 		func(model catalog.Model) string { return model.ID },
 		policy.ProviderPolicy{},
@@ -321,12 +321,12 @@ func TestPlanResolverIncludesEveryAlternativeBinding(t *testing.T) {
 	planResolver, err := policy.NewPlanResolver(registry, candidateResolver)
 	require.NoError(t, err)
 
-	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposeHandoverSummary})
+	plan, err := planResolver.Resolve(policy.ResolutionRequest{Purpose: policy.PurposePrecompactionSummary})
 	require.NoError(t, err)
 	alternatives := plan.AlternativeBindings()
 	require.Len(t, alternatives, 2)
 	for _, alternative := range alternatives {
-		assert.Equal(t, "claude-sonnet-4-5", alternative.CatalogID)
+		assert.Equal(t, "claude-haiku-4-5", alternative.CatalogID)
 	}
 	assert.NotEqual(t, alternatives[0].Provider, alternatives[1].Provider)
 }
