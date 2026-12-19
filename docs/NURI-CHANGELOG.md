@@ -2,6 +2,24 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.15 — 2026-12-19: Route the handover summarizer
+
+- The summarizer that shrinks a session on a model switch was pinned to one model on one
+  provider with a single attempt. On the deployment it never ran once: plan resolution
+  failed with "no catalog binding satisfies the request constraints" and every switch
+  preserved the full history. The pinned model also had a 200k window, too small to
+  summarise a long session.
+- Handover now selects its summarizer from the routable catalog like a normal turn and
+  takes a second attempt. The full-history fallback, the 800 token output cap and the
+  8 second timeout are unchanged.
+- The deployment override that pinned the summarizer and the `ROUTER_HANDOVER_MODEL` knob
+  are removed.
+- Behaviour change: the summarizer now runs only on deployment credentials. A
+  bring-your-own-key tenant falls back to full history instead of risking its key on
+  another provider.
+- Full `go test ./...` is green on the merged tree; `go vet`, `gofmt`, the inference
+  boundary and the architecture tests are clean.
+
 ## 402-v0.3.14 — 2026-12-18: Delete the provider cooldown and fix the context estimate
 
 - Delete the fork-only provider cooldown. A provider that returned 402 or 403 was put
