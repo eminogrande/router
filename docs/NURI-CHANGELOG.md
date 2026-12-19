@@ -2,6 +2,22 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.16 — 2026-12-19: Add the Synthetic provider and wire the summarizer to the sidecar
+
+- Add a Synthetic provider. Only one provider answered on the deployment, so a single
+  provider failure emptied the pool. Synthetic serves an OpenAI-compatible API at
+  `https://api.synthetic.new/openai/v1` and an Anthropic-compatible API at
+  `https://api.synthetic.new/anthropic/v1`, with a `SYNTHETIC_API_KEY` environment
+  variable. Catalog bindings use the fixed `hf:` upstream IDs; the `syn:` aliases are not
+  bound because they move over time, and the `infinite:` aliases are not bound because
+  they require streaming.
+- Wire the handover summarizer to the running policy sidecar. #73 made it ask the HMM
+  router, which is disabled on the deployment, so it switched itself off and every model
+  switch preserved the full history. It now falls back to the first configured policy
+  sidecar, which already routes normal turns. The HMM router still wins when present.
+- Full `go test ./...` is green on the merged tree; `go vet`, `gofmt`, the inference
+  boundary and the architecture tests are clean.
+
 ## 402-v0.3.15 — 2026-12-19: Route the handover summarizer
 
 - The summarizer that shrinks a session on a model switch was pinned to one model on one
