@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:9f8eaa4699a4c217",
+  "pricing_version": "catalog-sha256:401f17b216c7e2b3",
   "models": {
     "amazon/ergo-1.0": {
       "input_usd_per_million": 0.5,
@@ -755,6 +755,48 @@
       "input_usd_per_million": 1,
       "output_usd_per_million": 2.7,
       "cache_read_multiplier": 0.1,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/deepseek-v4.1-flash-1214": {
+      "input_usd_per_million": 0.15,
+      "output_usd_per_million": 0.6,
+      "cache_read_multiplier": 0.02,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/ergo": {
+      "input_usd_per_million": 0.5,
+      "output_usd_per_million": 1.5,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/glm-4.7-flash": {
+      "input_usd_per_million": 0.15,
+      "output_usd_per_million": 0.5,
+      "cache_read_multiplier": 0.2,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/glm-5.3": {
+      "input_usd_per_million": 1.4,
+      "output_usd_per_million": 4.4,
+      "cache_read_multiplier": 0.18571428571428572,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/inkling-2-mini": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 0.9,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/kimi-k3.1-pro": {
+      "input_usd_per_million": 2,
+      "output_usd_per_million": 10,
+      "cache_read_multiplier": 0.1,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/qwen3.8-27b": {
+      "input_usd_per_million": 0.2,
+      "output_usd_per_million": 2.5,
+      "cache_read_multiplier": 0.25,
       "cache_write_multiplier": 1.25
     },
     "tencent/hy4": {

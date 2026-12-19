@@ -7,7 +7,7 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:9f8eaa4699a4c217";
+export const PRICING_VERSION = "catalog-sha256:401f17b216c7e2b3";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
 	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
@@ -136,6 +136,13 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"qwen/qwen4-35b-a3b-abliterated": { inputUsdPerMillion: 0.05275, outputUsdPerMillion: 0.1688, cacheReadMultiplier: 0.15000947867298578 },
 	"qwen/qwen4-max": { inputUsdPerMillion: 1.413, outputUsdPerMillion: 4.24, cacheReadMultiplier: 0.05024769992922859 },
 	"stepfun/step-5": { inputUsdPerMillion: 1, outputUsdPerMillion: 2.7, cacheReadMultiplier: 0.1 },
+	"synthetic/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.02 },
+	"synthetic/ergo": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
+	"synthetic/glm-4.7-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
+	"synthetic/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
+	"synthetic/inkling-2-mini": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 0.9, cacheReadMultiplier: 0.5 },
+	"synthetic/kimi-k3.1-pro": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
+	"synthetic/qwen3.8-27b": { inputUsdPerMillion: 0.2, outputUsdPerMillion: 2.5, cacheReadMultiplier: 0.25 },
 	"tencent/hy4": { inputUsdPerMillion: 0.4, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.5 },
 	"tencent/hy4-flash": { inputUsdPerMillion: 0.07, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.04285714285714286 },
 	"thinkingmachines/inkling-2-small": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 0.9, cacheReadMultiplier: 0.5 },

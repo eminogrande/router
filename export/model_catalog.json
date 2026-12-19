@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:6c8cedf2fdd48eab",
+  "pricing_version": "catalog-sha256:954f850bcc84e937",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -2909,6 +2909,111 @@
         "cache_read_pico_usd_per_token": 100000,
         "cache_write_pico_usd_per_token": 1250000,
         "cache_write_1h_pico_usd_per_token": 1250000
+      }
+    },
+    {
+      "id": "synthetic/deepseek-v4.1-flash-1214",
+      "routable": true,
+      "tier": "low",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/deepseek-v4.1-flash-1214",
+      "price": {
+        "input_pico_usd_per_token": 150000,
+        "output_pico_usd_per_token": 600000,
+        "cache_read_pico_usd_per_token": 3000,
+        "cache_write_pico_usd_per_token": 187500,
+        "cache_write_1h_pico_usd_per_token": 187500
+      }
+    },
+    {
+      "id": "synthetic/ergo",
+      "routable": true,
+      "tier": "high",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/ergo",
+      "price": {
+        "input_pico_usd_per_token": 500000,
+        "output_pico_usd_per_token": 1500000,
+        "cache_read_pico_usd_per_token": 250000,
+        "cache_write_pico_usd_per_token": 625000,
+        "cache_write_1h_pico_usd_per_token": 625000
+      }
+    },
+    {
+      "id": "synthetic/glm-4.7-flash",
+      "routable": true,
+      "tier": "low",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/glm-4.7-flash",
+      "price": {
+        "input_pico_usd_per_token": 150000,
+        "output_pico_usd_per_token": 500000,
+        "cache_read_pico_usd_per_token": 30000,
+        "cache_write_pico_usd_per_token": 187500,
+        "cache_write_1h_pico_usd_per_token": 187500
+      }
+    },
+    {
+      "id": "synthetic/glm-5.3",
+      "routable": true,
+      "tier": "high",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/glm-5.3",
+      "price": {
+        "input_pico_usd_per_token": 1400000,
+        "output_pico_usd_per_token": 4400000,
+        "cache_read_pico_usd_per_token": 260000,
+        "cache_write_pico_usd_per_token": 1750000,
+        "cache_write_1h_pico_usd_per_token": 1750000
+      }
+    },
+    {
+      "id": "synthetic/inkling-2-mini",
+      "routable": true,
+      "tier": "mid",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/inkling-2-mini",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 900000,
+        "cache_read_pico_usd_per_token": 150000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
+      }
+    },
+    {
+      "id": "synthetic/kimi-k3.1-pro",
+      "routable": true,
+      "tier": "high",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/kimi-k3.1-pro",
+      "price": {
+        "input_pico_usd_per_token": 2000000,
+        "output_pico_usd_per_token": 10000000,
+        "cache_read_pico_usd_per_token": 200000,
+        "cache_write_pico_usd_per_token": 2500000,
+        "cache_write_1h_pico_usd_per_token": 2500000
+      }
+    },
+    {
+      "id": "synthetic/qwen3.8-27b",
+      "routable": true,
+      "tier": "mid",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/qwen3.8-27b",
+      "price": {
+        "input_pico_usd_per_token": 200000,
+        "output_pico_usd_per_token": 2500000,
+        "cache_read_pico_usd_per_token": 50000,
+        "cache_write_pico_usd_per_token": 250000,
+        "cache_write_1h_pico_usd_per_token": 250000
       }
     },
     {

@@ -36,6 +36,7 @@ func TestCatalog_BindingsReferenceCanonicalProviders(t *testing.T) {
 		providers.ProviderBedrock:                    {},
 		providers.ProviderMakora:                     {},
 		providers.ProviderMiniMax:                    {},
+		providers.ProviderSynthetic:                  {},
 		providers.ProviderTogether:                   {},
 		providers.ProviderXAI:                        {},
 		providers.ProviderMeta:                       {},
