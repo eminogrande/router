@@ -352,9 +352,10 @@ def score_candidates(
     table = table or default_capability_table()
     normalized = normalize_candidates(candidates, table=table)
     if isinstance(table, CapabilityTable) and table.disabled:
+        configured_ids = table.keys() | table.disabled
         normalized = [
             candidate for candidate in normalized
-            if not _canonical_name(_candidate_names(candidate), table.disabled)
+            if _canonical_name(_candidate_names(candidate), configured_ids) not in table.disabled
         ]
         if not normalized:
             raise ValueError("no eligible candidates after dropping disabled models")

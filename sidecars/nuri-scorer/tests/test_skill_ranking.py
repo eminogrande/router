@@ -127,6 +127,27 @@ def test_explicitly_disabled_model_cannot_reenter_as_untrained(tmp_path: Path) -
     assert set(decision.candidate_scores) == {enabled}
 
 
+@pytest.mark.parametrize("base_enabled", [False, True])
+def test_exact_variant_precedes_base_setting(tmp_path: Path, base_enabled: bool) -> None:
+    base, provider, arm = (uuid4().hex for _ in range(3))
+    exact, inherited = f"{base}:free", f"{base}:other"
+    enabled = {"provider": uuid4().hex, "capability": 0.7, "input_usd": 1, "output_usd": 1}
+    disabled = {"enabled": False}
+    models = {base: enabled if base_enabled else disabled, exact: disabled if base_enabled else enabled}
+    path = tmp_path / "models.json"
+    path.write_text(json.dumps({"models": models}), encoding="utf-8")
+    offered = [
+        {"roster_id": model, "provider": provider, "arm_id": arm + model}
+        for model in (exact, inherited)
+    ]
+    decision = score_candidates(0.5, extract_stage1({}), offered, table=load_capability_table(path))
+    expected = inherited if base_enabled else exact
+    assert set(decision.candidate_scores) == {expected}
+    assert decision.selected_roster_id == expected
+    assert decision.selected_arm_id == arm + expected
+    assert decision.provider == provider
+
+
 def test_configured_endpoint_breaks_only_same_model_price_ties() -> None:
     model, configured, alternate = (uuid4().hex for _ in range(3))
     table = {model: replace(capability(model), provider=configured)}
