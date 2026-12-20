@@ -18,12 +18,6 @@ import (
 // defaultAnthropicOutputTokens's adaptive floor reads modelMaxOutputTokens
 // directly and is outside this invariant.
 var uncappedOutputModels = map[string]struct{}{
-	// Synthetic models with no documented provider output limit yet; the 8192
-	// clamp is acceptable until a limit is confirmed. Reviewed 2026-12-19.
-	"synthetic/glm-5.3":        {},
-	"synthetic/glm-4.7-flash":  {},
-	"synthetic/inkling-2-mini": {},
-	"synthetic/ergo":           {},
 	// Anthropic models: native Messages bindings do not go through this clamp;
 	// the cap applies only on their OpenAI-chat style bindings.
 	"claude-sonnet-4-5": {},
