@@ -70,7 +70,7 @@ func OrderedBindings(req BindingRequest) []catalog.ProviderBinding {
 			return customerKeyedFirst(bindings, req.CustomerKeyedProviders)
 		}
 	}
-	return customerKeyedFirst(withPrimaryFirst(bindings, primary, primaryExcluded), req.CustomerKeyedProviders)
+	return customerKeyedFirst(req.withPrimaryFirst(bindings, primary, primaryExcluded), req.CustomerKeyedProviders)
 }
 
 func customerKeyedFirst(bindings []catalog.ProviderBinding, customerKeyed map[string]struct{}) []catalog.ProviderBinding {
@@ -148,7 +148,7 @@ func imageCapableBindings(indexedBindings []catalog.IndexedBinding, req BindingR
 	return nil, false, false
 }
 
-func withPrimaryFirst(bindings []catalog.ProviderBinding, primary catalog.ProviderBinding, primaryExcluded bool) []catalog.ProviderBinding {
+func (req BindingRequest) withPrimaryFirst(bindings []catalog.ProviderBinding, primary catalog.ProviderBinding, primaryExcluded bool) []catalog.ProviderBinding {
 	hydrated := primary
 	for _, b := range bindings {
 		if b.Provider == primary.Provider {
@@ -159,6 +159,12 @@ func withPrimaryFirst(bindings []catalog.ProviderBinding, primary catalog.Provid
 	if len(bindings) == 1 && !primaryExcluded {
 		if bindings[0].Provider == primary.Provider {
 			return []catalog.ProviderBinding{hydrated}
+		}
+		_, saved := req.CustomerKeyedProviders[primary.Provider]
+		_, deployed := req.DeploymentKeyedProviders[bindings[0].Provider]
+		_, overridden := req.CustomerKeyedProviders[bindings[0].Provider]
+		if saved && deployed && !overridden && !req.UserForced && !req.ForceModel && providers.CustomProtocol(primary.Provider) != "" {
+			return []catalog.ProviderBinding{primary, bindings[0]}
 		}
 		return []catalog.ProviderBinding{primary}
 	}

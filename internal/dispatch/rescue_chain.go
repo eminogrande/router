@@ -213,6 +213,12 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	if c.Credentials.ServedOnSubscription(ctx) {
 		return
 	}
+	if !c.SiblingViable && c.Auto != nil && c.Auto.Deployments != nil && !providers.IsUpstreamModelNotFound(c.ProxyErr) {
+		targets := c.Auto.takeNext(ctx)
+		c.customerKeyOnly = c.Auto.SavedKeys
+		c.armSiblingTargets(ctx, targets)
+		return
+	}
 	basis := c.Routing.RescueBasis(c.Decision, turn)
 	var targets []router.Decision
 	if !c.SiblingViable && c.HTTPRequest != nil && c.Routing.SiblingRescueAllowed(ctx, true) {
@@ -279,6 +285,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 	if c.customerKeyOnly {
 		creds := requestcontext.CredentialsFromContext(siblingCtx)
 		if creds == nil || creds.Source != requestcontext.SourceBYOK || len(siblingBindings) == 0 || siblingBindings[0].Provider != siblingDecision.Provider {
+			log.Info("Auto skipped unavailable route", "model", siblingDecision.Model, "provider", siblingDecision.Provider, "reason", "missing_saved_binding")
 			return
 		}
 		siblingBindings = siblingBindings[:1]
@@ -356,6 +363,7 @@ func (c *RescueChain) hideExhausted(ctx context.Context) {
 		"provider", c.Decision.Provider,
 		"primary_model", c.PrimaryModel,
 		"primary_provider", c.PrimaryProvider,
+		"output_committed", preludeCommitted(c.PreludeBuf),
 	}
 	if preludeCommitted(c.PreludeBuf) {
 		c.ProxyErr = ExhaustedCommitted(ctx, c.ProxyErr, attrs...)

@@ -105,6 +105,12 @@ func (t *AttemptTrace) unsentAfterSubscription(target inference.Target) bool {
 	return prior.Subscription && prior.Target.Provider == target.Provider && prior.Target.CatalogID == target.CatalogID
 }
 
+func (t *AttemptTrace) attemptCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.attempts)
+}
+
 func (t *AttemptTrace) LastFailure() (TracedAttempt, bool) {
 	if t == nil {
 		return TracedAttempt{}, false

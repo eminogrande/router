@@ -49,9 +49,9 @@ func TestBackupProbeDoesNotExpandRanking(t *testing.T) {
 		SiblingReady: func(context.Context, router.Decision, router.Decision) bool { return true },
 		Auto: &AutoRecovery{
 			Providers: func() map[string]string { return nil },
-			More: func(context.Context, map[string]struct{}, map[string]string) []router.Decision {
+			More: func(context.Context, map[string]struct{}, map[string]string) ([]router.Decision, bool) {
 				calls++
-				return []router.Decision{{}}
+				return []router.Decision{{}}, false
 			},
 		},
 	}

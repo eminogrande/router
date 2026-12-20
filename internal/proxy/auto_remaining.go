@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"maps"
 
 	"weave-os/router/internal/billing"
@@ -12,6 +13,7 @@ import (
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/policy"
 	"weave-os/router/internal/router/turntype"
 )
 
@@ -54,33 +56,52 @@ func (t *autoRoutes) autoRecovery(ctx context.Context) *dispatch.AutoRecovery {
 	if credentials.SubscriptionAttemptOnly(ctx) || len(credentials.SubscriptionServableProviders(ctx, t.HTTPRequest.Header)) != 0 {
 		return nil
 	}
-	saved := credentials.ServedOnCustomerKey(ctx)
-	if !t.s.siblingRescueAllowed(ctx, saved) || !saved && (credentials.CredentialsFromContext(ctx) != nil || len(credentials.ExternalKeysFromContext(ctx)) > 0) {
+	onKey := credentials.ServedOnCustomerKey(ctx)
+	if !t.s.siblingRescueAllowed(ctx, onKey) || !onKey && credentials.CredentialsFromContext(ctx) != nil {
 		return nil
 	}
-	return &dispatch.AutoRecovery{
+	saved := len(credentials.ExternalKeysFromContext(ctx)) > 0
+	recovery := &dispatch.AutoRecovery{
 		SavedKeys: saved,
 		Allowed:   t.authorizedSibling,
 		More:      t.remainingRoutes,
-		Providers: func() map[string]string {
-			available := map[string]string{}
-			if saved {
-				for provider, key := range (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.HTTPRequest.Header, "") {
-					available[provider] = key.ExternalKeyID
-				}
-			} else {
-				for provider := range t.s.keyedProvidersExcluding(t.s.excludedProvidersForRequest(ctx)) {
-					available[provider] = ""
-				}
-			}
-			maps.DeleteFunc(available, func(provider, _ string) bool {
-				_, enabled := t.Request.EnabledProviders[provider]
-				_, compatible := t.RouteRes.TranslationEnabledProviders[provider]
-				return !enabled || t.RouteRes.TranslationEnabledProviders != nil && !compatible || providers.IsGateway(provider) || !t.s.Clients().Has(provider)
-			})
-			return available
-		},
+		Providers: func() map[string]string { return t.recoveryProviders(ctx, saved) },
 	}
+	if saved && t.s.shouldFailover(ctx) && weaveCreditsCanFundFailover(ctx) {
+		recovery.Deployments = func() map[string]string { return t.recoveryProviders(ctx, false) }
+	}
+	return recovery
+}
+
+func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[string]string {
+	available := map[string]string{}
+	if saved {
+		port := rescueRoutingPort{t.s}
+		var keys map[string]*requestcontext.Credentials
+		if credentials.ServedOnCustomerKey(ctx) {
+			keys = port.customerRescueKeys(ctx, t.HTTPRequest.Header, "")
+		} else {
+			keys = port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)
+		}
+		for provider, key := range keys {
+			if credentials.UnfundedKeyFunds(ctx, key) {
+				available[provider] = key.ExternalKeyID
+			}
+		}
+	} else {
+		for provider := range t.s.keyedProvidersExcluding(t.s.excludedProvidersForRequest(ctx)) {
+			available[provider] = ""
+		}
+		for provider := range credentials.BuildCredentialsMap(credentials.ExternalKeysFromContext(ctx)) {
+			delete(available, provider)
+		}
+	}
+	maps.DeleteFunc(available, func(provider, _ string) bool {
+		_, enabled := t.Request.EnabledProviders[provider]
+		_, compatible := t.RouteRes.TranslationEnabledProviders[provider]
+		return !enabled || t.RouteRes.TranslationEnabledProviders != nil && !compatible || providers.IsGateway(provider) || !t.s.Clients().Has(provider)
+	})
+	return available
 }
 
 func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) bool {
@@ -89,7 +110,7 @@ func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) b
 		modelPermittedByAllowlist(ctx, d.Model) && modelInRequestSubset(ctx, d.Model)
 }
 
-func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) []router.Decision {
+func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) ([]router.Decision, bool) {
 	req := *t.Request
 	req.EnabledProviders = maps.Clone(req.EnabledProviders)
 	maps.DeleteFunc(req.EnabledProviders, func(provider string, _ struct{}) bool {
@@ -97,7 +118,8 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 		return !ok || requestcontext.TurnCreditBlocked(ctx, provider)
 	})
 	if len(req.EnabledProviders) == 0 {
-		return nil
+		t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_provider")
+		return nil, true
 	}
 	excluded := candidates.MergeExcludedModels(customToolExcludedModels(ctx), t.s.rescueExcludedModels(ctx))
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(candidates.MergeExcludedModels(req.Candidates.ExcludedModels, tried), excluded)
@@ -109,15 +131,25 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 		return excluded || belowPin || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
 			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model)
 	})
-	if len(eligible) == 0 {
-		return nil
-	}
 	req.Candidates.AllowedModels = eligible
-	next, err := t.s.routeFor(ctx, t.RouteRes.Strategy, req)
-	if err != nil || ctx.Err() != nil || !automaticRetry(ctx, req, next) {
-		return nil
+	for len(eligible) > 0 && ctx.Err() == nil {
+		next, err := t.s.routeFor(ctx, t.RouteRes.Strategy, req)
+		if err != nil || !automaticRetry(ctx, req, next) {
+			empty := errors.Is(err, policy.ErrNoRoutableModels) || errors.Is(err, policy.ErrNoEligibleArm) || policy.IsRequestLimitRejection(err)
+			t.Log.Info("Auto recovery ranking stopped", "saved_keys", t.Auto.SavedKeys, "no_eligible_target", empty, "remaining_models", len(eligible))
+			return nil, empty
+		}
+		if ready := t.checkedAutoRanking(ctx, req, next); len(ready) > 0 {
+			return ready, false
+		}
+		if _, ok := eligible[next.Model]; !ok {
+			return nil, false
+		}
+		t.Log.Info("Auto skipped unavailable route", "model", next.Model, "provider", next.Provider, "reason", "no_compatible_binding")
+		delete(eligible, next.Model)
 	}
-	return t.checkedAutoRanking(ctx, req, next)
+	t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_model")
+	return nil, true
 }
 
 func (t *autoRoutes) checkedAutoRanking(ctx context.Context, req router.Request, next router.Decision) []router.Decision {
@@ -173,23 +205,27 @@ func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next route
 	return len(bindings) > 0 && bindings[0].Provider == next.Provider
 }
 
-func prioritizeSavedEndpointsForSelectedModel(ctx context.Context, r *dispatch.RescueChain) {
-	req, d := r.Request, r.Decision
-	if !r.SiblingViable || r.Auto == nil || !r.Auto.SavedKeys || len(req.CustomBindings[d.Model]) == 0 {
-		return
+func withSavedEndpoints(ctx context.Context, r *dispatch.RescueChain, ranked []router.Decision) []router.Decision {
+	if r.Auto == nil || !r.Auto.SavedKeys || len(r.Request.CustomBindings) == 0 {
+		return ranked
 	}
 	available := r.Auto.Providers()
-	var peers []router.Decision
-	for _, provider := range req.CustomBindings[d.Model] {
-		if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
-			continue
-		}
-		next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
-		if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, r.OverflowEstimate, r.Env.SignatureTokenSavings(), r.OutputReserve) {
-			peers = append(peers, next)
+	var order []router.Decision
+	addPeers := func(d router.Decision) {
+		for _, provider := range r.Request.CustomBindings[d.Model] {
+			if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
+				continue
+			}
+			next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
+			if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, r.OverflowEstimate, r.Env.SignatureTokenSavings(), r.OutputReserve) {
+				order = append(order, next)
+			}
 		}
 	}
-	if len(peers) > 0 {
-		r.SiblingDecisions = append(peers, r.SiblingDecisions...)
+	addPeers(r.Decision)
+	for _, d := range ranked {
+		order = append(order, d)
+		addPeers(d)
 	}
+	return order
 }

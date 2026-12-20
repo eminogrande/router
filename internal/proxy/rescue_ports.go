@@ -104,13 +104,14 @@ func (p rescueRoutingPort) ShouldFailover(ctx context.Context) bool {
 }
 
 func (p rescueRoutingPort) SiblingFailoverDecisions(ctx context.Context, failed router.Decision, chain *dispatch.RescueChain) []router.Decision {
-	if failed.Metadata == nil {
-		return nil
+	var ranked []router.Decision
+	if failed.Metadata != nil {
+		order := rescueOrder{models: siblingCandidateOrder(failed.Metadata)}
+		order.endpoints = p.rankedEndpoints(ctx, failed, chain, order.models)
+		ranked = p.rescueDecisions(ctx, failed, order, ReasonSiblingFailover,
+			chain.OverflowEstimate, chain.Env.SignatureTokenSavings(), chain.OutputReserve)
 	}
-	order := rescueOrder{models: siblingCandidateOrder(failed.Metadata)}
-	order.endpoints = p.rankedEndpoints(ctx, failed, chain, order.models)
-	return p.rescueDecisions(ctx, failed, order, ReasonSiblingFailover,
-		chain.OverflowEstimate, chain.Env.SignatureTokenSavings(), chain.OutputReserve)
+	return withSavedEndpoints(ctx, chain, ranked)
 }
 
 func (p rescueRoutingPort) OverflowRescueDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision {

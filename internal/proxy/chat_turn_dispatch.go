@@ -293,7 +293,6 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
-	prioritizeSavedEndpointsForSelectedModel(ctx, t.rescue.RescueChain)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)
 	t.rescue.NotePrimaryFailure(ctx)

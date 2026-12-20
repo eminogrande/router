@@ -18,6 +18,7 @@ type PreludeBuffer struct {
 	committed      atomic.Bool
 	OnDiscard      func()
 	Primed         func() bool
+	HoldUntilSeal  bool
 }
 
 func NewPreludeBuffer(w http.ResponseWriter) *PreludeBuffer {
@@ -36,7 +37,7 @@ func (b *PreludeBuffer) Write(p []byte) (int, error) {
 	if b.committed.Load() {
 		return sse.WriteJSONChunk(b.inner, p)
 	}
-	if b.sealed || b.primed() {
+	if b.sealed || !b.HoldUntilSeal && b.primed() {
 		if err := b.commit(); err != nil {
 			return 0, err
 		}
@@ -69,6 +70,8 @@ func (b *PreludeBuffer) Flush() {
 func (b *PreludeBuffer) Seal() { b.sealed = true }
 
 func (b *PreludeBuffer) PreludeSent() bool { return b.preludeSent || b.primed() }
+
+func (b *PreludeBuffer) NoticesSent() bool { return b.preludeSent || !b.HoldUntilSeal && b.primed() }
 
 func (b *PreludeBuffer) primed() bool { return b.Primed != nil && b.Primed() }
 
@@ -116,7 +119,7 @@ func (b *PreludeBuffer) Discard() {
 	b.bufStatus = 0
 	b.bufBody.Reset()
 	if b.primed() {
-		b.sealed = true
+		b.sealed = !b.HoldUntilSeal
 		return
 	}
 	b.sealed = false

@@ -24,7 +24,7 @@ func TestAutoDeploymentFailureReachesSavedEndpoint(t *testing.T) {
 	pool := newBackupScorer(t).choices
 	primary, sibling := pool[0], pool[1]
 	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
-		for _, mode := range []string{"direct", "after sibling", "ranked roster", "outside roster", "policy pin", "other installation", "credential error", "missing alias", "disabled", "restricted", "unpayable fee"} {
+		for _, mode := range []string{"direct", "after sibling", "second endpoint", "ranked roster", "outside roster", "policy pin", "other installation", "credential error", "missing alias", "disabled", "restricted", "unpayable fee"} {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				checkDeploymentEndpointRescue(t, primary, sibling, path, mode)
 			})
@@ -58,6 +58,10 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 			selected.Metadata.RescueModels = []string{primary.Model}
 		}
 		policySpec.Router = &fakeRouter{decision: selected}
+	case "second endpoint":
+		keys, provider = testEndpointKeys(t, id, "same-model")
+		saved.winner = provider
+		policySpec.Router = shortRanking{choices: []router.Decision{primary, {Model: "a-new", Provider: keys[0].Provider}}}
 	case "after sibling":
 		clients[sibling.Provider] = other
 		keyed[sibling.Provider] = struct{}{}
@@ -90,6 +94,12 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 	rec := httptest.NewRecorder()
 	body := []byte(`{"model":"auto","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`)
 	err := serve(ctx, body, rec, req)
+	if mode == "second endpoint" {
+		require.NoError(t, err)
+		require.Equal(t, []string{keys[0].Provider, provider}, saved.tried)
+		require.Equal(t, keys[1].ID, saved.proxyCreds[1].ExternalKeyID)
+		return
+	}
 	if mode != "direct" && mode != "after sibling" && mode != "ranked roster" {
 		require.Error(t, err)
 		require.Empty(t, saved.tried)
