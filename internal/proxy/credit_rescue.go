@@ -19,7 +19,7 @@ import (
 	"weave-os/router/internal/router/policy"
 )
 
-func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header) []router.Decision {
+func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.Header) map[string]*requestcontext.Credentials {
 	keys := credentials.ExternalKeysFromContext(ctx)
 	active := credentials.CredentialsFromContext(ctx)
 	if len(keys) < 2 || !credentials.UnfundedKeyFunds(ctx, active) ||
@@ -38,13 +38,23 @@ func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy rout
 	}
 	excluded := p.s.excludedProvidersForRequest(ctx)
 	byProvider := credentials.BuildCredentialsMap(keys)
-	remaining := make(map[string]struct{}, len(byProvider))
 	for provider, key := range byProvider {
 		_, disabled := excluded[provider]
 		if disabled || !p.s.engine.Clients().Has(provider) || credentials.WeaveCreditsCannotFund(ctx, provider) ||
 			!credentials.CustomerKeyFunded(key) || key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID {
-			continue
+			delete(byProvider, provider)
 		}
+	}
+	return byProvider
+}
+
+func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header) []router.Decision {
+	byProvider := p.customerRescueKeys(ctx, headers)
+	if len(byProvider) == 0 {
+		return nil
+	}
+	remaining := make(map[string]struct{}, len(byProvider))
+	for provider := range byProvider {
 		remaining[provider] = struct{}{}
 	}
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, customToolExcludedModels(ctx))

@@ -40,7 +40,7 @@ func (s *savedKeyScorer) Route(_ context.Context, req router.Request) (router.De
 func TestSavedKeyRescuesSoftPin(t *testing.T) {
 	choices := backupPool(t, 3).choices
 	a, b, paid := choices[0], choices[1], choices[2]
-	for _, mode := range []string{"byokOnly", "creditsDenied", "excluded", "foreign", "shared", "unsupported", "subset", "disabled"} {
+	for _, mode := range []string{"byokOnly", "creditsDenied", "excluded", "foreign", "shared", "unsupported", "subset", "disabled", "overflow", "pinnedOverflow", "unrelated400"} {
 		t.Run(mode, func(t *testing.T) {
 			scorer := &savedKeyScorer{choices: choices}
 			first := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, a.Model) }}
@@ -88,17 +88,27 @@ func TestSavedKeyRescuesSoftPin(t *testing.T) {
 				body := []byte(`{"model":"auto","stream":true,"messages":[` + history + `]}`)
 				return rec, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
 			}
-			const start = `{"role":"user","content":"Name a tree."}`
-			_, err := turn(start)
-			require.NoError(t, err)
+			history := `{"role":"user","content":"Name a tree."}`
+			if mode != "overflow" && mode != "unrelated400" {
+				_, err := turn(history)
+				require.NoError(t, err)
+				history += `,{"role":"assistant","content":"Oak."},{"role":"user","content":"And its leaves?"}`
+			}
 			first.proxyResponse = nil
-			first.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
-			rec, err := turn(start + `,{"role":"assistant","content":"Oak."},{"role":"user","content":"And its leaves?"}`)
+			switch mode {
+			case "overflow", "pinnedOverflow":
+				first.proxyErr = overflowingProvider(`{"error":{"code":"context_length_exceeded"}}`).proxyErr
+			case "unrelated400":
+				first.proxyErr = overflowingProvider(`{"error":{"code":"invalid_request_error"}}`).proxyErr
+			default:
+				first.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+			}
+			rec, err := turn(history)
 			require.Empty(t, platform.proxyCreds)
-			if mode != "byokOnly" && mode != "creditsDenied" {
+			if mode != "byokOnly" && mode != "creditsDenied" && mode != "overflow" {
 				require.Error(t, err)
 				require.Empty(t, second.proxyCreds)
-				if mode == "unsupported" {
+				if mode == "unsupported" || mode == "unrelated400" || mode == "pinnedOverflow" {
 					require.Len(t, scorer.offers, 1)
 				}
 				return

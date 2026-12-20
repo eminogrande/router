@@ -32,6 +32,62 @@ func overflowingProvider(body string) *fakeProvider {
 	return &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(body)}}
 }
 
+func TestAutoUpstreamOverflowUsesEligibleSibling(t *testing.T) {
+	const overflow = `{"error":{"code":"context_length_exceeded"}}`
+	for _, tc := range []struct {
+		name                             string
+		reply                            string
+		explicit, forced, allFull, retry bool
+	}{
+		{name: "another model fits", reply: overflow, retry: true},
+		{name: "both full", reply: overflow, allFull: true, retry: true},
+		{name: "invalid request", reply: `{"error":{"code":"invalid_request_error"}}`},
+		{name: "explicit model", reply: overflow, explicit: true},
+		{name: "forced model", reply: overflow, forced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := slowSiblingDecision()
+			second := first.Metadata.CandidateProviders[slowSiblingModel]
+			model := router.ModelAutomaticAlias
+			if tc.explicit {
+				model = first.Model
+			}
+			if tc.forced {
+				first.Reason = router.ReasonUserForceModel
+			}
+			a := overflowingProvider(tc.reply)
+			b := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, slowSiblingModel) }}
+			if tc.allFull {
+				b = overflowingProvider(overflow)
+			}
+			svc := makeProxyService(first, map[string]providers.Client{first.Provider: a, second: b}).
+				WithDeploymentKeyedProviders(map[string]struct{}{first.Provider: {}, second: {}})
+			ctx := authedCtx(overflowInstallationID)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+			rec := httptest.NewRecorder()
+			body := []byte(fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"Explain a tree."}]}`, model))
+			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+			require.Len(t, a.proxyBodies, 1)
+			if !tc.retry {
+				require.Error(t, err)
+				require.Empty(t, b.proxyBodies)
+				return
+			}
+			require.Len(t, b.proxyBodies, 1)
+			if tc.allFull {
+				cls, ok := proxy.ClassifyDispatchError(err)
+				require.True(t, ok)
+				require.Equal(t, ingress.DispatchErrorContextWindowExceeded, cls.Kind)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, second, rec.Header().Get(requestcontext.HeaderRouterProvider))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
+			require.NotContains(t, rec.Body.String(), "context_length_exceeded")
+		})
+	}
+}
+
 // An upstream overflow must reach Claude Code as its native prompt-too-long,
 // never the upstream's own body: the handler renders the classified error.
 func TestProxyMessages_UpstreamOverflowIsLeftForNativeRendering(t *testing.T) {

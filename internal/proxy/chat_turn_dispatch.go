@@ -4,12 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
@@ -210,6 +212,39 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	return fundingCtx, nil
 }
 
+func (t *chatTurnDispatch) sameSiblingFunding(ctx context.Context, provider string) bool {
+	if len(credentials.ExternalKeysFromContext(ctx)) == 0 {
+		_, keyed := t.s.credentials.KeyedProviders[provider]
+		return keyed && credentials.CredentialsFromContext(ctx) == nil
+	}
+	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header)[provider] != nil
+}
+
+func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
+	turn, req, md := t.routeRes, t.routeRequest, t.decision.Metadata
+	if req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic {
+		return false
+	}
+	if t.isResponsesWriter || turn.StickyHit || turn.HardPinned || turn.UserForced || turn.AuthoritativePerTurn || turn.UsageBypass ||
+		subscriptionStateModelsEnabled(ctx) || billing.SubscriptionOnlyFromContext(ctx) || !automaticRetry(ctx, req, t.decision) {
+		return false
+	}
+	if md == nil || current.Model == next.Model || current.Provider == next.Provider ||
+		!slices.Contains(md.CandidateModels, next.Model) || md.CandidateProviders[next.Model] != next.Provider ||
+		!providers.IsOpenAICompat(next.Provider) || providers.IsGateway(next.Provider) {
+		return false
+	}
+	if !t.sameSiblingFunding(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
+		!rescueTargetAllowed(ctx, req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
+		return false
+	}
+	if _, err := t.s.Clients().Client(next.Provider); err != nil {
+		return false
+	}
+	bindings := t.s.resolveBindingsForDispatch(ctx, next)
+	return len(bindings) > 0 && bindings[0].Provider == next.Provider
+}
+
 func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (context.Context, error) {
 	attemptDeps := chatAttemptDeps{
 		request:              t.r,
@@ -273,6 +308,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 			Attempt:          t.attempt,
 			BuildAttempt:     t.buildAttempt,
 			Surface:          surfacePurpose,
+			SiblingReady:     t.rankedSiblingReady,
 			OverflowEstimate: t.overflowEstimateOAI,
 			OutputReserve:    t.outputReserveOAI,
 			RespSummary:      &t.respSummary,
