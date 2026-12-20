@@ -54,6 +54,28 @@ func TestIsUpstreamContextOverflow_ProviderShapes(t *testing.T) {
 	assert.True(t, isContextOverflow(fmt.Errorf("router: %w", policy.ErrContextWindowExceeded)))
 }
 
+func TestInputContextLengthRequiresBadRequestAndOverrun(t *testing.T) {
+	const msg = "The input (800021 tokens) is longer than the model's context length (524288 tokens)."
+	overflow := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(msg)}
+	tokens, limit, ok := promptTooLongCounts(overflow)
+	require.True(t, ok)
+	require.Equal(t, 800021, tokens)
+	require.Equal(t, 524288, limit)
+	for _, status := range []int{401, 403, 429, 503} {
+		err := &providers.UpstreamErrorResponse{Status: status, Body: []byte(msg)}
+		require.False(t, isUpstreamContextOverflow(err))
+	}
+	for _, body := range []string{
+		"rate limit: " + msg,
+		strings.Replace(msg, "800021", "524288", 1),
+		strings.Replace(msg, "524288", "0", 1),
+		strings.Replace(msg, "800021", strings.Repeat("9", 50), 1),
+	} {
+		err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(body)}
+		require.False(t, isUpstreamContextOverflow(err))
+	}
+}
+
 func TestClassifyDispatchError_ContextOverflowIsNative(t *testing.T) {
 	for name, err := range map[string]error{
 		"router":   fmt.Errorf("wrapped: %w", policy.ErrContextWindowExceeded),

@@ -34,12 +34,20 @@ func overflowingProvider(body string) *fakeProvider {
 
 func TestAutoUpstreamOverflowUsesEligibleSibling(t *testing.T) {
 	const overflow = `{"error":{"code":"context_length_exceeded"}}`
+	const report = `{"error":{"message":"The input (800021 tokens) is longer than the model's context length (524288 tokens)."}}`
 	for _, tc := range []struct {
 		name                             string
 		reply                            string
 		explicit, forced, allFull, retry bool
 	}{
 		{name: "another model fits", reply: overflow, retry: true},
+		{name: "reported context", reply: report, retry: true},
+		{name: "reported context plain", reply: `The input (800021 tokens) is longer than the model's context length (524288 tokens).`, retry: true},
+		{name: "reported explicit", reply: report, explicit: true},
+		{name: "reported forced", reply: report, forced: true},
+		{name: "ordinary output length", reply: `{"error":{"message":"The requested output (800021 tokens) is longer than the model's context length (524288 tokens)."}}`},
+		{name: "inverted counts", reply: `{"error":{"message":"The input (100 tokens) is longer than the model's context length (524288 tokens)."}}`},
+		{name: "generic malformed input", reply: `{"error":{"message":"The input is longer than the field limit."}}`},
 		{name: "both full", reply: overflow, allFull: true, retry: true},
 		{name: "invalid request", reply: `{"error":{"code":"invalid_request_error"}}`},
 		{name: "explicit model", reply: overflow, explicit: true},
