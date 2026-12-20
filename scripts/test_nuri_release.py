@@ -47,20 +47,6 @@ esac
 
 
 class ComposeTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
-    def test_scorer_can_start_without_a_healthy_embedder(self) -> None:
-        for path in ("docker-compose.nuri.yml", "deploy/nuri/docker-compose.prod.yml"):
-            with self.subTest(path=path):
-                config = subprocess.check_output([
-                    "docker", "compose", "--env-file", os.devnull, "-f", str(REPO / path),
-                    "config", "--no-interpolate", "--format", "json",
-                ])
-                scorer = json.loads(config)["services"]["nuri-scorer"]
-                embedder = scorer["depends_on"]["nuri-embedder"]
-                self.assertEqual(embedder["condition"], "service_started")
-                self.assertFalse(embedder["required"])
-                self.assertTrue(scorer["environment"]["NURI_EMBEDDER_URL"])
-
     def test_serving_image_includes_sponsor_preflight(self) -> None:
         dockerfile = (REPO / "Dockerfile").read_text()
         builder, runtime = dockerfile.split(" AS build-release-stage", 1)

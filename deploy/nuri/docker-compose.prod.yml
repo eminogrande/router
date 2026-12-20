@@ -98,9 +98,7 @@ services:
     logging: *logging
     depends_on:
       nuri-embedder:
-        # The scorer can use request features while embeddings are unavailable.
-        condition: service_started
-        required: false
+        condition: service_healthy
     environment:
       PORT: "8090"
       NURI_ARTIFACT_VERSION: v0.3.0
