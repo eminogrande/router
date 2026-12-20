@@ -39,7 +39,7 @@ func (t *chatTurnDispatch) autoRecovery(ctx context.Context) *dispatch.AutoRecov
 		Providers: func() map[string]string {
 			available := map[string]string{}
 			if saved {
-				for provider, key := range (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header) {
+				for provider, key := range (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header, "") {
 					available[provider] = key.ExternalKeyID
 				}
 			} else {
@@ -113,4 +113,25 @@ func (t *chatTurnDispatch) checkedAutoRanking(ctx context.Context, req router.Re
 		}
 	}
 	return ready
+}
+
+func (t *chatTurnDispatch) prioritizeSavedEndpointsForSelectedModel(ctx context.Context) {
+	r, req, d := t.rescue, t.routeRequest, t.decision
+	if !r.SiblingViable || r.Auto == nil || !r.Auto.SavedKeys || len(req.CustomBindings[d.Model]) == 0 {
+		return
+	}
+	available := r.Auto.Providers()
+	var peers []router.Decision
+	for _, provider := range req.CustomBindings[d.Model] {
+		if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
+			continue
+		}
+		next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
+		if t.authorizedChatSibling(ctx, next) && siblingFitsContext(nil, next.Model, provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
+			peers = append(peers, next)
+		}
+	}
+	if len(peers) > 0 {
+		r.SiblingDecisions = append(peers, r.SiblingDecisions...)
+	}
 }

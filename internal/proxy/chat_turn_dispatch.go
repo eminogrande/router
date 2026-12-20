@@ -215,7 +215,7 @@ func (t *chatTurnDispatch) sameSiblingFunding(ctx context.Context, provider stri
 		_, keyed := t.s.credentials.KeyedProviders[provider]
 		return keyed && credentials.CredentialsFromContext(ctx) == nil
 	}
-	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header)[provider] != nil
+	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header, "")[provider] != nil
 }
 
 func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
@@ -324,6 +324,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
+	t.prioritizeSavedEndpointsForSelectedModel(ctx)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)
 	t.rescue.NotePrimaryFailure(ctx)
