@@ -116,6 +116,17 @@ func finalizeResponsesAttempt(err error, writer *translate.ResponsesWriter, buff
 	return finalizeAfterProxy(err, writer.Finalize)
 }
 
+func (deps chatAttemptDeps) guardBlankChat(attempt dispatch.UpstreamAttempt) dispatch.UpstreamAttempt {
+	if deps.isResponses || deps.env.Stream() || deps.routeRes.CallerModelPassthrough || deps.routeRes.HardPinned {
+		return attempt
+	}
+	model := deps.env.Model()
+	if model != router.ModelAutomaticAlias && !router.IsRoutingModel(model) {
+		return attempt
+	}
+	return dispatch.RequireChatOutput(attempt)
+}
+
 func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.Decision, targetOpts translate.EmitOptions, targetMarker string, fundingCtx context.Context) (dispatch.UpstreamAttempt, error) {
 	targetNotice := routerNoticeForDecision(withOwnCodexRejectionNudge(ctx, deps.request.Header, deps.svc.credentials.UsageObserver), deps.request.Header, target, targetMarker)
 	targetNotice = withFirstRoutedPromptPrefix(addRoutingFundingSource(fundingCtx, seatAdmissionOf(deps.svc), target.Provider, target.Model, targetNotice), deps.firstRouted, deps.env.Stream(), deps.isResponses)
@@ -299,7 +310,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 
 			return err
 		}
-		return func(actx context.Context, d router.Decision, p dispatch.Upstream) error {
+		return deps.guardBlankChat(func(actx context.Context, d router.Decision, p dispatch.Upstream) error {
 			surface := deps.responseSwitch.surface(d.Provider, credentials.ServedOnCodexSubscription(actx))
 			gatewayKey := gatewayResponsesKey(actx, d.Provider)
 			stripPromptCacheKey := deps.svc.engine.GatewayCaps().RejectsPromptCacheKey(gatewayKey)
@@ -332,7 +343,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				deps.preludeBuf.Discard()
 			}
 			return dispatchOpenAI(actx, d, p, surfaceChat, stripPromptCacheKey)
-		}, nil
+		}), nil
 	case providers.FamilyGemini:
 		*deps.crossFormat = true
 		prep, emitErr := deps.env.PrepareGemini(deps.request.Header, targetOpts)
