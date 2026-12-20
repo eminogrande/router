@@ -31,17 +31,82 @@ func (in *FailoverInputs) switchRoute(err error) bool {
 	return in.auto.keyFailure(err) || in.automatic && autoRouteFailure(err)
 }
 
-func upstreamDenial(e *providers.UpstreamErrorResponse) bool {
+func denialReason(e *providers.UpstreamErrorResponse) string {
 	text := strings.ReplaceAll(strings.ToLower(string(e.Body)), "_", " ")
-	return strings.Contains(text, "policy") || strings.Contains(text, "content filter") || strings.Contains(text, "safety") ||
-		strings.Contains(text, "access denied") || strings.Contains(text, "permission denied") || strings.Contains(text, "permission error") ||
-		providers.IsUpstreamCyberPolicyRefusal(e)
+	if strings.Contains(text, "policy") || strings.Contains(text, "content filter") || strings.Contains(text, "safety") || providers.IsUpstreamCyberPolicyRefusal(e) {
+		return "policy"
+	}
+	if strings.Contains(text, "access denied") || strings.Contains(text, "permission denied") || strings.Contains(text, "permission error") {
+		return "permission"
+	}
+	return ""
+}
+
+func upstreamDenial(e *providers.UpstreamErrorResponse) bool {
+	return denialReason(e) != ""
+}
+
+func ForbiddenReason(err error) string {
+	var e *providers.UpstreamErrorResponse
+	if !errors.As(err, &e) || e.Status != http.StatusForbidden || isNonRetryableRouterRejection(err) {
+		return "router_rejection"
+	}
+	if e.BodyCapped || e.Rejection.Kind != "" {
+		return "incomplete_or_rejected"
+	}
+	if providers.IsUpstreamProviderBillingBlocked(err) {
+		return "billing"
+	}
+	detail := gjson.ParseBytes(e.Body)
+	if child := detail.Get("error"); child.IsObject() {
+		detail = child
+	}
+	if detail.Get("param").String() != "" {
+		return "request_field"
+	}
+	reason := denialReason(e)
+	if reason == "policy" {
+		return reason
+	}
+	if gjson.ValidBytes(e.Body) {
+		if strings.EqualFold(detail.Get("code").Str, "invalid_api_key") {
+			return "provider_key"
+		}
+		if modelAccessFailure(detail) {
+			return "model_access"
+		}
+	}
+	if reason != "" {
+		return reason
+	}
+	return "upstream_forbidden"
+}
+
+func modelAccessFailure(detail gjson.Result) bool {
+	switch strings.ToLower(detail.Get("code").Str) {
+	case "model_access_denied", "model_permission_denied":
+		return true
+	case "", "permission_error", "permission_denied":
+		msg := strings.ToLower(detail.Get("message").Str)
+		for _, subject := range []string{"api key", "account", "subscription"} {
+			if strings.Contains(msg, subject+" does not have access to this model") || strings.Contains(msg, subject+" does not have access to model ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func autoRouteFailure(err error) bool {
 	var e *providers.UpstreamErrorResponse
-	if !errors.As(err, &e) || (e.Status != http.StatusBadRequest && e.Status != http.StatusForbidden) ||
-		e.BodyCapped || e.Rejection.Kind != "" || isNonRetryableRouterRejection(err) || upstreamDenial(e) {
+	if !errors.As(err, &e) {
+		return false
+	}
+	if e.Status == http.StatusForbidden {
+		reason := ForbiddenReason(err)
+		return reason == "upstream_forbidden" || reason == "model_access" || reason == "provider_key"
+	}
+	if e.Status != http.StatusBadRequest || e.BodyCapped || e.Rejection.Kind != "" || isNonRetryableRouterRejection(err) || upstreamDenial(e) {
 		return false
 	}
 	body := gjson.ParseBytes(e.Body)
@@ -52,7 +117,7 @@ func autoRouteFailure(err error) bool {
 	if body.Get("param").String() != "" {
 		return false
 	}
-	if e.Status == http.StatusForbidden || providers.IsRetryableStatus(chatFailureStatus(code)) || providers.IsRetryableStatus(chatFailureStatus(kind)) {
+	if providers.IsRetryableStatus(chatFailureStatus(code)) || providers.IsRetryableStatus(chatFailureStatus(kind)) {
 		return true
 	}
 	message := strings.ToLower(body.Get("message").Str)

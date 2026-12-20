@@ -2,6 +2,15 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.25 — 2026-12-20: Keep Auto trying when a provider key lacks model access
+
+- When an upstream 403 identifies an invalid provider key or missing model access,
+  try another eligible route before output begins in Chat and Messages.
+- Log a fixed reason for each 403 without including raw upstream replies.
+- Preserve caller restrictions, policy refusals and unclassified permission denials.
+
+Only the router image changes. No migration, scorer rebuild or settings change is needed.
+
 ## 402-v0.3.24 — 2026-12-20: Keep Auto trying across saved endpoints and server providers
 
 - Before an answer starts, ask Auto to rank the remaining eligible routes when the first

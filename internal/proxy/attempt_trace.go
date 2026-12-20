@@ -93,6 +93,9 @@ func logAttemptFailure(ctx context.Context, attempt dispatch.Attempt, err error,
 		"body_translated", diagnosis.BodyTranslated,
 		"err", err,
 	}
+	if upstreamStatus(err) == http.StatusForbidden {
+		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
+	}
 	level, msg := slog.LevelInfo, "Upstream attempt failed"
 	if turnrecord.FailureOwner(diagnosis.FailureOwner) == turnrecord.FailureOwnerUnknown {
 		level, msg = slog.LevelWarn, "Upstream attempt failed with unknown failure owner"
