@@ -100,7 +100,7 @@ func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) conte
 	c.rescueBlocked = rescueBlocked
 	env := c.Env
 	ctx = c.Funding.WithSiblingFunding(ctx, c.Decision)
-	siblings := c.Routing.SiblingFailoverDecisions(ctx, c.Routing.RescueBasis(c.Decision, c.RouteRes), c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve)
+	siblings := c.Routing.SiblingFailoverDecisions(ctx, c.Routing.RescueBasis(c.Decision, c.RouteRes), c)
 	c.OverflowRescue = c.Routing.OverflowRescueDecisions(ctx, c.Decision, c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve)
 	c.OverflowRescueViable = len(c.OverflowRescue) > 0 &&
 		!rescueBlocked &&

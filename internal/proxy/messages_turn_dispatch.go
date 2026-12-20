@@ -320,6 +320,7 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 		FastServed:  &t.fastServed,
 		CrossFormat: &t.crossFormat,
 	}
+	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.agentShadowMode || t.routeRes.UserForced)
 	t.rescue.FlushErr = t.rescue.FlushErrAsAnthropic
 	t.rescue.ArmBaseline(ctx)
 	t.rescue.ArmSubscriptionRetry(ctx)

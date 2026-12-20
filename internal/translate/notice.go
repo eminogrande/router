@@ -272,6 +272,17 @@ func (d *NoticeDelivery) emitDeferredOnCommit() error {
 func (d *NoticeDelivery) ResetAttempt(retainNotices bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.resetAttempt(retainNotices)
+}
+
+func (d *NoticeDelivery) ResetAttemptContext(ctx context.Context, retainNotices bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ctx = ctx
+	d.resetAttempt(retainNotices)
+}
+
+func (d *NoticeDelivery) resetAttempt(retainNotices bool) {
 	if !retainNotices {
 		d.sink.ResetNotices()
 		d.seen = make(map[string]struct{})

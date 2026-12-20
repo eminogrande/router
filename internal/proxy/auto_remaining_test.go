@@ -23,7 +23,9 @@ import (
 )
 
 type shortRanking struct {
-	choices []router.Decision
+	choices   []router.Decision
+	messages  bool
+	allRanked bool
 }
 
 func (s shortRanking) Route(_ context.Context, req router.Request) (router.Decision, error) {
@@ -41,7 +43,7 @@ func (s shortRanking) Route(_ context.Context, req router.Request) (router.Decis
 		}
 		md.CandidateModels = append(md.CandidateModels, d.Model)
 		md.CandidateProviders[d.Model] = d.Provider
-		if len(md.CandidateModels) == 2 {
+		if len(md.CandidateModels) == 2 && !s.allRanked {
 			break
 		}
 	}
@@ -68,6 +70,12 @@ func (s shortRanking) turn(ctx context.Context, stubs []*fakeProvider, model str
 	ctx = router.WithStrategy(ctx, strategy)
 	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, uuid.NewString())
 	rec := httptest.NewRecorder()
+	if s.messages {
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+		body := []byte(`{"model":"` + model + `","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`)
+		err := svc.ProxyMessages(ctx, body, rec, req)
+		return rec, repo.recordedDebits(), err
+	}
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 	body := []byte(`{"model":"` + model + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
@@ -75,16 +83,36 @@ func (s shortRanking) turn(ctx context.Context, stubs []*fakeProvider, model str
 }
 
 func TestAutoChatShortRanking(t *testing.T) {
-	s := shortRanking{choices: newBackupScorer(t).choices}
-	for _, mode := range []string{"third serves", "excluded", "all down", "cancelled", "committed", "policy denied", "unconfirmed rejection"} {
+	testAutoShortRanking(t, false, "data: [DONE]")
+}
+
+func TestAutoMessagesShortRanking(t *testing.T) {
+	testAutoShortRanking(t, true, "event: message_stop")
+}
+
+func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
+	t.Helper()
+	choices := newBackupScorer(t).choices
+	for _, mode := range []string{"third serves", "upstream then forbidden", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(authedCtx(uuid.NewString()), 5*time.Second)
+			s := shortRanking{choices: choices, messages: messages, allRanked: mode == "content policy"}
+			id := uuid.NewString()
+			ctx, cancel := context.WithTimeout(authedCtx(id), 5*time.Second)
 			defer cancel()
 			busy := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
 			a := &fakeProvider{proxyErr: busy}
 			b := &fakeProvider{proxyErr: busy}
 			c := scriptedStream([]string{openAIChatSSE(s.choices[2].Model)})
 			switch mode {
+			case "upstream then forbidden":
+				a.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"upstream request failed"}}`)}
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{}`)}
+			case "saved":
+				var keys []*auth.ExternalAPIKey
+				for _, d := range s.choices {
+					keys = append(keys, &auth.ExternalAPIKey{ID: uuid.NewString(), InstallationID: id, Provider: d.Provider, Plaintext: []byte("synthetic")})
+				}
+				ctx = credentials.WithExternalKeys(ctx, keys, nil)
 			case "excluded":
 				ctx = context.WithValue(ctx, requestcontext.RequestAllowedModelsContextKey{}, proxy.RequestAllowedModels{Effective: []string{s.choices[0].Model, s.choices[1].Model}})
 			case "all down":
@@ -95,34 +123,55 @@ func TestAutoChatShortRanking(t *testing.T) {
 				b.proxyResponse = func(w http.ResponseWriter) { writeOpenAISuccess(w, s.choices[1].Model) }
 			case "policy denied":
 				b.proxyErr = dispatch.ErrAuthorizationDenied
+			case "content policy":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"content policy violation"}}`)}
 			case "unconfirmed rejection":
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusUnauthorized}
 			}
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b, c}, router.ModelAutomaticAlias)
 			require.Len(t, a.proxyBodies, 1)
-			if mode == "third serves" {
+			switch mode {
+			case "third serves", "upstream then forbidden", "saved":
 				require.NoError(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Len(t, c.proxyBodies, 1)
-				require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
+				if mode == "saved" {
+					require.NotNil(t, c.proxyCreds[0])
+					require.Equal(t, requestcontext.SourceBYOK, c.proxyCreds[0].Source)
+				}
+				if messages {
+					require.Contains(t, string(c.proxyBodies[0]), "lookup")
+				}
+				require.Equal(t, 1, strings.Count(rec.Body.String(), terminal))
 				require.Len(t, debits, 1)
 				require.Equal(t, s.choices[2].Model, debits[0].RouterModel)
-				return
-			}
-			if mode == "all down" {
+			case "all down":
 				require.Error(t, err)
 				require.NotEmpty(t, c.proxyBodies)
 				require.LessOrEqual(t, len(c.proxyBodies), 1+dispatch.MaxSameBindingRetries)
 				require.Empty(t, debits)
-				return
+			case "content policy":
+				require.Error(t, err)
+				require.Len(t, b.proxyBodies, 1)
+				require.Empty(t, c.proxyBodies)
+			default:
+				require.Empty(t, c.proxyBodies)
 			}
-			require.Empty(t, c.proxyBodies)
 		})
 	}
 }
 
 func TestAutoChatProviderKeyFailure(t *testing.T) {
-	s := shortRanking{choices: newBackupScorer(t).choices[:2]}
+	testAutoProviderKeyFailure(t, false, "data: [DONE]")
+}
+
+func TestAutoMessagesProviderKeyFailure(t *testing.T) {
+	testAutoProviderKeyFailure(t, true, "event: message_stop")
+}
+
+func testAutoProviderKeyFailure(t *testing.T, messages bool, terminal string) {
+	t.Helper()
+	s := shortRanking{choices: newBackupScorer(t).choices[:2], messages: messages}
 	for _, mode := range []string{"saved", "deployment", "unconfirmed", "message only", "policy", "shared key", "mixed funding", "explicit", "caller", "oauth", "committed"} {
 		t.Run(mode, func(t *testing.T) {
 			id := uuid.NewString()
@@ -171,7 +220,7 @@ func TestAutoChatProviderKeyFailure(t *testing.T) {
 				require.NotNil(t, b.proxyCreds[0])
 				require.Equal(t, keys[1].ID, b.proxyCreds[0].ExternalKeyID)
 			}
-			require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
+			require.Equal(t, 1, strings.Count(rec.Body.String(), terminal))
 			require.NotContains(t, rec.Body.String(), "invalid_api_key")
 			require.Len(t, debits, 1)
 			require.Equal(t, s.choices[1].Model, debits[0].RouterModel)

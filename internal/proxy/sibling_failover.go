@@ -71,6 +71,16 @@ func (s *Service) rescueDecision(ctx context.Context, failed router.Decision, ca
 }
 
 func (s *Service) rescueDecisions(ctx context.Context, failed router.Decision, candidates []string, reason string, est, sigSavings, outputReserve int) []router.Decision {
+	return (rescueRoutingPort{s}).rescueDecisions(ctx, failed, rescueOrder{models: candidates}, reason, est, sigSavings, outputReserve)
+}
+
+type rescueOrder struct {
+	models    []string
+	endpoints map[string]string
+}
+
+func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.Decision, order rescueOrder, reason string, est, sigSavings, outputReserve int) []router.Decision {
+	s, candidates := p.s, order.models
 	if gw := s.gatewayProvidersForRequest(ctx); len(gw) > 0 {
 		return s.gatewayRescueDecisions(ctx, failed, candidates, reason, gw, est, sigSavings, outputReserve)
 	}
@@ -87,6 +97,9 @@ func (s *Service) rescueDecisions(ctx context.Context, failed router.Decision, c
 	imageCount := requestcontext.RequestImageCountFromContext(ctx)
 	preferredProvider, planProviders := preferredProviderForRequest(ctx), planProvidersForRequest(ctx, s, nil)
 	providerFor := func(id string) (string, bool) {
+		if endpoint := order.endpoints[id]; endpoint != "" {
+			return endpoint, true
+		}
 		return siblingProvider(id, candidateProviders, available, imageCount, catalog.PreferredProviderFor(id, preferredProvider, planProviders))
 	}
 	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, excludedModels, automaticExcluded, est, sigSavings, outputReserve, providerFor)

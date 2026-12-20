@@ -12,20 +12,46 @@ import (
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/turntype"
 )
 
-func (t *chatTurnDispatch) automaticChat(ctx context.Context) bool {
-	turn, req := t.routeRes, t.routeRequest
+type autoRoutes struct {
+	*dispatch.RescueChain
+	s *Service
+}
+
+func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked bool) {
+	if blocked || !automaticTurn(ctx, chain) {
+		return
+	}
+	t := &autoRoutes{chain, s}
+	if fixedRescueOrder(chain.Decision.Metadata) || chain.RouteRes.StickyHit && fixedRescueOrder(chain.RouteRes.FreshMetadata) {
+		if len(chain.Request.CustomBindings) > 0 && credentials.CredentialsFromContext(ctx) == nil {
+			chain.SiblingReady = func(ctx context.Context, current, next router.Decision) bool {
+				return providers.CustomProtocol(next.Provider) != "" && t.rankedSiblingReady(ctx, current, next)
+			}
+		}
+		return
+	}
+	chain.SiblingReady = t.rankedSiblingReady
+	chain.Auto = t.autoRecovery(ctx)
+}
+
+func automaticTurn(ctx context.Context, chain *dispatch.RescueChain) bool {
+	turn, req := chain.RouteRes, *chain.Request
 	if req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic {
 		return false
 	}
-	return !t.isResponsesWriter && !turn.StickyHit && !turn.HardPinned && !turn.UserForced && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
+	if turn.StickyHit && (turn.TurnType != turntype.MainLoop || !automaticSibling(ctx, req, router.Decision{Metadata: turn.FreshMetadata})) {
+		return false
+	}
+	return !turn.HardPinned && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
 		!turn.CallerModelPassthrough && !subscriptionStateModelsEnabled(ctx) && !billing.SubscriptionOnlyFromContext(ctx) &&
-		automaticRetry(ctx, req, t.decision)
+		automaticSibling(ctx, req, chain.Decision)
 }
 
-func (t *chatTurnDispatch) autoRecovery(ctx context.Context) *dispatch.AutoRecovery {
-	if !t.automaticChat(ctx) || credentials.SubscriptionAttemptOnly(ctx) || len(credentials.SubscriptionServableProviders(ctx, t.r.Header)) != 0 {
+func (t *autoRoutes) autoRecovery(ctx context.Context) *dispatch.AutoRecovery {
+	if credentials.SubscriptionAttemptOnly(ctx) || len(credentials.SubscriptionServableProviders(ctx, t.HTTPRequest.Header)) != 0 {
 		return nil
 	}
 	saved := credentials.ServedOnCustomerKey(ctx)
@@ -34,12 +60,12 @@ func (t *chatTurnDispatch) autoRecovery(ctx context.Context) *dispatch.AutoRecov
 	}
 	return &dispatch.AutoRecovery{
 		SavedKeys: saved,
-		Allowed:   t.authorizedChatSibling,
-		More:      t.remainingChatRoutes,
+		Allowed:   t.authorizedSibling,
+		More:      t.remainingRoutes,
 		Providers: func() map[string]string {
 			available := map[string]string{}
 			if saved {
-				for provider, key := range (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header, "") {
+				for provider, key := range (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.HTTPRequest.Header, "") {
 					available[provider] = key.ExternalKeyID
 				}
 			} else {
@@ -48,23 +74,23 @@ func (t *chatTurnDispatch) autoRecovery(ctx context.Context) *dispatch.AutoRecov
 				}
 			}
 			maps.DeleteFunc(available, func(provider, _ string) bool {
-				_, enabled := t.routeRequest.EnabledProviders[provider]
-				_, compatible := t.routeRes.TranslationEnabledProviders[provider]
-				return !enabled || t.routeRes.TranslationEnabledProviders != nil && !compatible || providers.IsGateway(provider) || !t.s.Clients().Has(provider)
+				_, enabled := t.Request.EnabledProviders[provider]
+				_, compatible := t.RouteRes.TranslationEnabledProviders[provider]
+				return !enabled || t.RouteRes.TranslationEnabledProviders != nil && !compatible || providers.IsGateway(provider) || !t.s.Clients().Has(provider)
 			})
 			return available
 		},
 	}
 }
 
-func (t *chatTurnDispatch) authorizedChatSibling(ctx context.Context, d router.Decision) bool {
-	req := t.routeRequest
+func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) bool {
+	req := *t.Request
 	return rescueTargetAllowed(ctx, req, d) && !req.Candidates.AutomaticallyExcludes(d.Model) && catalog.PermittedBy(req.ProductEligibility, d.Model) &&
 		modelPermittedByAllowlist(ctx, d.Model) && modelInRequestSubset(ctx, d.Model)
 }
 
-func (t *chatTurnDispatch) remainingChatRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) []router.Decision {
-	req := t.routeRequest
+func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) []router.Decision {
+	req := *t.Request
 	req.EnabledProviders = maps.Clone(req.EnabledProviders)
 	maps.DeleteFunc(req.EnabledProviders, func(provider string, _ struct{}) bool {
 		_, ok := available[provider]
@@ -79,21 +105,22 @@ func (t *chatTurnDispatch) remainingChatRoutes(ctx context.Context, tried map[st
 	catalog.AddEndpointModels(eligible, req.EnabledProviders, req.CustomBindings)
 	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
 		_, excluded := req.Candidates.HardFilterViolation(model)
-		return excluded || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
+		belowPin := t.RouteRes.StickyHit && catalog.TierFor(model) < catalog.TierFor(t.PrimaryDecision.Model)
+		return excluded || belowPin || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
 			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model)
 	})
 	if len(eligible) == 0 {
 		return nil
 	}
 	req.Candidates.AllowedModels = eligible
-	next, err := t.s.routeFor(ctx, t.strategy, req)
+	next, err := t.s.routeFor(ctx, t.RouteRes.Strategy, req)
 	if err != nil || ctx.Err() != nil || !automaticRetry(ctx, req, next) {
 		return nil
 	}
 	return t.checkedAutoRanking(ctx, req, next)
 }
 
-func (t *chatTurnDispatch) checkedAutoRanking(ctx context.Context, req router.Request, next router.Decision) []router.Decision {
+func (t *autoRoutes) checkedAutoRanking(ctx context.Context, req router.Request, next router.Decision) []router.Decision {
 	order := []router.Decision{next}
 	if next.Metadata != nil {
 		for _, model := range siblingCandidateOrder(next.Metadata) {
@@ -108,11 +135,42 @@ func (t *chatTurnDispatch) checkedAutoRanking(ctx context.Context, req router.Re
 	}
 	var ready []router.Decision
 	for _, d := range endpointAlternatives(ctx, req, order, req.EnabledProviders) {
-		if rescueTargetAllowed(ctx, req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
+		if rescueTargetAllowed(ctx, req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
 			ready = append(ready, d)
 		}
 	}
 	return ready
+}
+
+func (t *autoRoutes) siblingFunded(ctx context.Context, provider string) bool {
+	if len(credentials.ExternalKeysFromContext(ctx)) == 0 {
+		_, keyed := t.s.credentials.KeyedProviders[provider]
+		return keyed && credentials.CredentialsFromContext(ctx) == nil
+	}
+	port := rescueRoutingPort{t.s}
+	if credentials.CredentialsFromContext(ctx) == nil {
+		return providers.CustomProtocol(provider) != "" && credentials.UnfundedKeyFunds(ctx, port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)[provider])
+	}
+	return port.customerRescueKeys(ctx, t.HTTPRequest.Header, "")[provider] != nil
+}
+
+func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
+	req, md := *t.Request, t.PrimaryDecision.Metadata
+	if next.Metadata != nil {
+		md = next.Metadata
+	}
+	if !isRankedBackup(req, md, current, next) {
+		return false
+	}
+	if !t.siblingFunded(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
+		!rescueTargetAllowed(ctx, req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
+		return false
+	}
+	if _, err := t.s.Clients().Client(next.Provider); err != nil {
+		return false
+	}
+	bindings := t.s.resolveBindingsForDispatch(ctx, next)
+	return len(bindings) > 0 && bindings[0].Provider == next.Provider
 }
 
 func (t *chatTurnDispatch) prioritizeSavedEndpointsForSelectedModel(ctx context.Context) {
@@ -127,7 +185,7 @@ func (t *chatTurnDispatch) prioritizeSavedEndpointsForSelectedModel(ctx context.
 			continue
 		}
 		next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
-		if t.authorizedChatSibling(ctx, next) && siblingFitsContext(nil, next.Model, provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
+		if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
 			peers = append(peers, next)
 		}
 	}
