@@ -127,15 +127,15 @@ func (c *RescueChain) HoldPrimary() {
 	c.PickedMarker = c.Marker
 }
 
-func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.Decision) func(context.Context) bool {
+func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.Decision) siblingProbe {
 	if !c.SiblingViable || c.SubscriptionOnlySibling || c.SiblingReady == nil {
 		return nil
 	}
 	if len(remaining) == 0 && (!c.SiblingRescueRan || c.Auto == nil) {
 		return nil
 	}
-	return func(ctx context.Context) bool {
-		if len(remaining) == 0 {
+	return func(ctx context.Context, allowMore bool) bool {
+		if allowMore && len(remaining) == 0 {
 			remaining = c.Auto.next(ctx)
 		}
 		return len(remaining) != 0 && c.SiblingReady(ctx, current, remaining[0])

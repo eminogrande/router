@@ -21,7 +21,7 @@ func (in *FailoverInputs) hasBackup(ctx context.Context, a Attempt, remaining []
 	if key := requestcontext.CredentialsFromContext(ctx); key != nil && key.Source != requestcontext.SourceBYOK {
 		return false
 	}
-	if in.siblingReady != nil && a.Target.Provider == in.InitialDecision.Provider && in.siblingReady(ctx) {
+	if in.siblingReady != nil && a.Target.Provider == in.InitialDecision.Provider && in.siblingReady(ctx, false) {
 		return true
 	}
 	req := in.SubscriptionStateRequest

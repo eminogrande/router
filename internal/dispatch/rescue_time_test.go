@@ -3,11 +3,13 @@ package dispatch
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/router"
 
 	"github.com/stretchr/testify/require"
 )
@@ -38,4 +40,29 @@ func TestRescueReserveLimit(t *testing.T) {
 			cancel()
 		}
 	})
+}
+
+func TestBackupProbeDoesNotExpandRanking(t *testing.T) {
+	var calls int
+	chain := RescueChain{
+		SiblingViable: true, SiblingRescueRan: true,
+		SiblingReady: func(context.Context, router.Decision, router.Decision) bool { return true },
+		Auto: &AutoRecovery{
+			Providers: func() map[string]string { return nil },
+			More: func(context.Context, map[string]struct{}, map[string]string) []router.Decision {
+				calls++
+				return []router.Decision{{}}
+			},
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	in := FailoverInputs{Prelude: NewPreludeBuffer(httptest.NewRecorder()), siblingReady: chain.siblingCheck(router.Decision{}, nil)}
+	require.False(t, in.hasBackup(ctx, Attempt{}, nil, nil))
+	require.Zero(t, calls)
+	err := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+	require.True(t, preferSibling(ctx, in.siblingReady, err))
+	require.Equal(t, 1, calls)
+	require.True(t, in.hasBackup(ctx, Attempt{}, nil, nil))
+	require.Equal(t, 1, calls)
 }
