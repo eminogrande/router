@@ -158,8 +158,14 @@ func testEndpointKeys(t *testing.T, id, mode string) ([]*auth.ExternalAPIKey, st
 }
 
 func TestMixedEndpointAuto(t *testing.T) {
+	testMixedEndpointAuto(t, "/v1/chat/completions")
+	testMixedEndpointAuto(t, "/v1/messages")
+}
+
+func testMixedEndpointAuto(t *testing.T, path string) {
+	t.Helper()
 	for _, mode := range []string{"saved", "deployment", "disabled"} {
-		t.Run(mode, func(t *testing.T) {
+		t.Run(path+"/"+mode, func(t *testing.T) {
 			id := uuid.NewString()
 			keys, b := testEndpointKeys(t, id, "same-model")
 			client := &endpointTransport{winner: b}
@@ -184,8 +190,12 @@ func TestMixedEndpointAuto(t *testing.T) {
 			}
 			ctx := credentials.WithExternalKeys(router.WithStrategy(authedCtx(id), strategy), keys, nil)
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
-			err := svc.ProxyOpenAIChatCompletion(ctx, []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`), rec, req)
+			serve := svc.ProxyOpenAIChatCompletion
+			if path == "/v1/messages" {
+				serve = svc.ProxyMessages
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+			err := serve(ctx, []byte(`{"model":"auto","max_tokens":512,"stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`), rec, req)
 			require.NoError(t, err)
 			require.Equal(t, want, rec.Header().Get(requestcontext.HeaderRouterProvider))
 			if mode == "disabled" {

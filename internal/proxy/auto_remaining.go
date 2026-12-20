@@ -173,8 +173,8 @@ func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next route
 	return len(bindings) > 0 && bindings[0].Provider == next.Provider
 }
 
-func (t *chatTurnDispatch) prioritizeSavedEndpointsForSelectedModel(ctx context.Context) {
-	r, req, d := t.rescue, t.routeRequest, t.decision
+func prioritizeSavedEndpointsForSelectedModel(ctx context.Context, r *dispatch.RescueChain) {
+	req, d := r.Request, r.Decision
 	if !r.SiblingViable || r.Auto == nil || !r.Auto.SavedKeys || len(req.CustomBindings[d.Model]) == 0 {
 		return
 	}
@@ -185,7 +185,7 @@ func (t *chatTurnDispatch) prioritizeSavedEndpointsForSelectedModel(ctx context.
 			continue
 		}
 		next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
-		if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
+		if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, r.OverflowEstimate, r.Env.SignatureTokenSavings(), r.OutputReserve) {
 			peers = append(peers, next)
 		}
 	}
