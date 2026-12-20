@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"weave-os/router/internal/auth"
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
@@ -24,7 +25,7 @@ func TestAutoDeploymentFailureReachesSavedEndpoint(t *testing.T) {
 	pool := newBackupScorer(t).choices
 	primary, sibling := pool[0], pool[1]
 	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
-		for _, mode := range []string{"direct", "after sibling", "ranked roster", "outside roster", "policy pin", "other installation", "credential error", "missing alias", "disabled", "restricted", "unpayable fee"} {
+		for _, mode := range []string{"direct", "after sibling", "second endpoint", "prefer saved", "deployment last", "ranked roster", "outside roster", "policy pin", "other installation", "credential error", "missing alias", "disabled", "restricted", "unpayable fee"} {
 			t.Run(path+"/"+mode, func(t *testing.T) {
 				checkDeploymentEndpointRescue(t, primary, sibling, path, mode)
 			})
@@ -58,6 +59,23 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 			selected.Metadata.RescueModels = []string{primary.Model}
 		}
 		policySpec.Router = &fakeRouter{decision: selected}
+	case "prefer saved", "deployment last":
+		keys, provider = testEndpointKeys(t, id, "same-model")
+		for _, key := range keys {
+			key.ModelAliases = map[string]string{sibling.Model: "wire-model"}
+		}
+		other = scriptedStream([]string{openAIChatSSE(sibling.Model)})
+		clients[sibling.Provider] = other
+		keyed[sibling.Provider] = struct{}{}
+		saved.winner = provider
+		if mode == "deployment last" {
+			saved.winner = ""
+		}
+		policySpec.Router = shortRanking{choices: []router.Decision{primary, {Model: sibling.Model, Provider: keys[0].Provider}}}
+	case "second endpoint":
+		keys, provider = testEndpointKeys(t, id, "same-model")
+		saved.winner = provider
+		policySpec.Router = shortRanking{choices: []router.Decision{primary, {Model: "a-new", Provider: keys[0].Provider}}}
 	case "after sibling":
 		clients[sibling.Provider] = other
 		keyed[sibling.Provider] = struct{}{}
@@ -90,6 +108,11 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 	rec := httptest.NewRecorder()
 	body := []byte(`{"model":"auto","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`)
 	err := serve(ctx, body, rec, req)
+	if mode == "deployment last" || mode == "prefer saved" || mode == "second endpoint" {
+		require.NoError(t, err)
+		checkSharedWinner(t, mode, saved, other, keys, sibling.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+		return
+	}
 	if mode != "direct" && mode != "after sibling" && mode != "ranked roster" {
 		require.Error(t, err)
 		require.Empty(t, saved.tried)
@@ -107,4 +130,23 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 	require.NotNil(t, saved.proxyCreds[0])
 	require.Equal(t, keys[0].ID, saved.proxyCreds[0].ExternalKeyID)
 	require.Equal(t, provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+}
+
+func checkSharedWinner(t *testing.T, mode string, saved *endpointTransport, other *fakeProvider, keys []*auth.ExternalAPIKey, deployment, winner string) {
+	t.Helper()
+	if mode == "second endpoint" {
+		require.Equal(t, []string{keys[0].Provider, keys[1].Provider}, saved.tried)
+		require.Equal(t, keys[1].ID, saved.proxyCreds[1].ExternalKeyID)
+		return
+	}
+	require.Contains(t, saved.tried, keys[0].Provider)
+	require.Contains(t, saved.tried, keys[1].Provider)
+	if mode == "deployment last" {
+		require.Len(t, other.proxyCreds, 1)
+		require.Nil(t, other.proxyCreds[0])
+		require.Equal(t, deployment, winner)
+		return
+	}
+	require.Empty(t, other.proxyCreds)
+	require.Equal(t, keys[1].Provider, winner)
 }

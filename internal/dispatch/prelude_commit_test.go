@@ -157,3 +157,30 @@ func TestPreludeBuffer_PrimedDiscardKeepsHeaders(t *testing.T) {
 	assert.Equal(t, "sibling", rec.Body.String())
 	assert.True(t, buf.Committed())
 }
+
+func TestPreludeBuffer_PrimedRetryHoldsNoticesUntilProviderOutput(t *testing.T) {
+	rec := httptest.NewRecorder()
+	buf := dispatch.NewPreludeBuffer(rec)
+	buf.Primed = func() bool { return true }
+	buf.HoldUntilSeal = true
+
+	buf.Seal()
+	buf.Discard()
+	_, err := buf.Write([]byte("failed-start"))
+	require.NoError(t, err)
+	buf.Seal()
+	require.True(t, buf.PreludeSent())
+	require.False(t, buf.NoticesSent())
+	require.False(t, buf.Committed())
+	require.Empty(t, rec.Body.String())
+
+	buf.Discard()
+	_, err = buf.Write([]byte("winner-start"))
+	require.NoError(t, err)
+	buf.Seal()
+	_, err = buf.Write([]byte("answer"))
+	require.NoError(t, err)
+	require.True(t, buf.NoticesSent())
+	require.True(t, buf.Committed())
+	require.Equal(t, "winner-startanswer", rec.Body.String())
+}

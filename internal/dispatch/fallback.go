@@ -269,6 +269,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	}
 
 	if trace := f.Diagnostics.Trace(ctx); trace != nil {
+		transport.trace = trace
 		transport.Describe = func(attempt Attempt, err error) inference.AttemptDiagnosis {
 			return f.Diagnostics.Describe(ctx, trace, attempt, err)
 		}

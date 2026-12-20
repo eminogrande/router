@@ -135,6 +135,7 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 	t.prepareSinks(ctx, clientSink)
 	if t.prime != nil {
 		t.preludeBuf.Primed = t.prime.Primed
+		t.preludeBuf.HoldUntilSeal = true
 	}
 	t.proxyStart = t.s.clock.Now()
 	t.inferenceParentCtx = ctx
@@ -325,7 +326,6 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 	t.rescue.ArmBaseline(ctx)
 	t.rescue.ArmSubscriptionRetry(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
-	prioritizeSavedEndpointsForSelectedModel(ctx, t.rescue.RescueChain)
 	t.rescue.ArmEarlyStop(ctx)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)

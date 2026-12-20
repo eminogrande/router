@@ -19,6 +19,8 @@ type Attempt struct {
 }
 
 type Transport struct {
+	trace *AttemptTrace
+
 	Attempt     AttemptFunc
 	Committed   func() bool
 	Reset       func()
@@ -150,7 +152,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			Provenance:    provenance,
 			RequestID:     req.RequestID,
 			OperationID:   operationID,
-			AttemptIndex:  result.Outcome.AttemptCount - 1,
+			AttemptIndex:  transport.trace.nextAttemptIndex(result.Outcome.AttemptCount - 1),
 			Target:        attempt.Target,
 			Outcome:       outcome,
 			FailureReason: reason,
@@ -324,6 +326,7 @@ func (e *Executor) recordAttempt(ctx context.Context, event inference.AttemptEve
 		event.Latency = e.now().Sub(started)
 	}
 	if describe != nil {
+		attempt.Index = event.AttemptIndex
 		event.Diagnosis = describe(attempt, err)
 	}
 	if e.sink == nil {

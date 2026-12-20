@@ -53,7 +53,7 @@ func (s *requestNoticeStream) prepare(ctx context.Context, sink http.ResponseWri
 			return slowStartNotice(ctx, trace, slowStarts, s.now())
 		})
 	}
-	retainNotices := prelude == nil || prelude.PreludeSent()
+	retainNotices := prelude == nil || prelude.NoticesSent()
 	s.prelude = prelude
 	s.delivery.ResetAttemptContext(ctx, retainNotices)
 	if !retainNotices {
@@ -79,7 +79,7 @@ func (s *requestNoticeStream) selectModel(model string) {
 }
 
 func (s *requestNoticeStream) discardUncommitted() {
-	if s == nil || s.delivery == nil || (s.prelude != nil && s.prelude.PreludeSent()) {
+	if s == nil || s.delivery == nil || (s.prelude != nil && s.prelude.NoticesSent()) {
 		return
 	}
 	s.delivery.ResetAttempt(false)
@@ -88,7 +88,7 @@ func (s *requestNoticeStream) discardUncommitted() {
 }
 
 func (s *requestNoticeStream) shownMarker() string {
-	if s == nil || s.delivery == nil || s.prelude != nil && !s.prelude.PreludeSent() && !s.prelude.Committed() {
+	if s == nil || s.delivery == nil || s.prelude != nil && !s.prelude.NoticesSent() && !s.prelude.Committed() {
 		return ""
 	}
 	return s.delivery.ShownModelSelection()
@@ -108,7 +108,7 @@ func (s *requestNoticeStream) showsSelection(notice translate.RouterNotice) bool
 }
 
 func (s *requestNoticeStream) withheldSelection(notice translate.RouterNotice, prelude *preludeBuffer) translate.RouterNotice {
-	if s.showsSelection(notice) && (prelude == nil || prelude.PreludeSent()) {
+	if s.showsSelection(notice) && (prelude == nil || prelude.NoticesSent()) {
 		return s.lastNotice
 	}
 	return notice

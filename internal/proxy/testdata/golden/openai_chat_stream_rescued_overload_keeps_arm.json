@@ -171,6 +171,7 @@
           "UpstreamStatusCode": 529
         },
         {
+          "AttemptIndex": 3,
           "Diagnosis": {
             "BodyTranslated": true
           },

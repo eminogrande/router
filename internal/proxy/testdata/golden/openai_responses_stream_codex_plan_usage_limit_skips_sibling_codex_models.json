@@ -301,6 +301,7 @@
           "UpstreamStatusCode": 429
         },
         {
+          "AttemptIndex": 1,
           "Diagnosis": {
             "BodyTranslated": true
           },

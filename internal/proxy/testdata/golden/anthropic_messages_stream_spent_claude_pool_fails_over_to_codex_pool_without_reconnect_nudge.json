@@ -206,6 +206,7 @@
           }
         },
         {
+          "AttemptIndex": 1,
           "Diagnosis": {
             "BodyTranslated": true
           },

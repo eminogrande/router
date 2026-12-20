@@ -778,6 +778,7 @@
           "UpstreamStatusCode": 502
         },
         {
+          "AttemptIndex": 1,
           "Diagnosis": {
             "ErrorClass": "funding_refused",
             "FailureOwner": "client"
@@ -797,6 +798,7 @@
           }
         },
         {
+          "AttemptIndex": 2,
           "Diagnosis": {
             "BodyTranslated": true
           },

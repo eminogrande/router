@@ -2,6 +2,18 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.24 — 2026-12-20: Keep Auto trying across saved endpoints and server providers
+
+- Before an answer starts, ask Auto to rank the remaining eligible routes when the first
+  list fails. Preserve the original input and keep each provider's credentials separate.
+- Keep other connections for the same model available when a custom endpoint fails.
+- Let Messages keep the stream alive during retries without sending a failed attempt's
+  message start. Never replay output or tool calls already sent to the client.
+- Keep attempt numbers distinct across model switches so the router can record failures
+  and the eventual winner under one request ID. Log why a recovery pool ran out.
+
+Only the router image changes from 402-v0.3.23. No migration, scorer rebuild or settings change is needed.
+
 ## 402-v0.3.23 — 2026-12-20: Keep Auto trying eligible routes before the first answer
 
 - Retry the original request on another eligible route when a gateway reports an upstream

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/tidwall/gjson"
 
@@ -13,16 +14,20 @@ import (
 )
 
 type AutoRecovery struct {
-	Providers func() map[string]string
-	More      func(context.Context, map[string]struct{}, map[string]string) []router.Decision
-	Allowed   func(context.Context, router.Decision) bool
-	SavedKeys bool
-	enabled   map[string]string
-	tried     map[string]struct{}
-	pending   []router.Decision
-	rejected  bool
-	extended  bool
-	disabled  bool
+	Providers   func() map[string]string
+	Deployments func() map[string]string
+
+	More          func(context.Context, map[string]struct{}, map[string]string) (routes []router.Decision, exhausted bool)
+	Allowed       func(context.Context, router.Decision) bool
+	SavedKeys     bool
+	SavedModels   []string
+	enabled       map[string]string
+	tried         map[string]struct{}
+	deployedTried map[string]struct{}
+	pending       []router.Decision
+	rejected      bool
+	extended      bool
+	disabled      bool
 }
 
 func (a *AutoRecovery) respectBudget(limit int) {
@@ -56,10 +61,18 @@ func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) 
 		return
 	}
 	a.mark(attempt.Target.CatalogID)
+	key := requestcontext.CredentialsFromContext(ctx)
+	if a.Deployments != nil && key == nil {
+		if a.deployedTried == nil {
+			a.deployedTried = make(map[string]struct{})
+		}
+		a.deployedTried[attempt.Target.CatalogID] = struct{}{}
+	} else if a.Deployments != nil && providers.CustomProtocol(attempt.Target.Provider) != "" && !slices.Contains(a.SavedModels, attempt.Target.CatalogID) {
+		a.SavedModels = append(a.SavedModels, attempt.Target.CatalogID)
+	}
 	if !invalidProviderKey(err) || ctx.Err() != nil || isNonRetryableRouterRejection(err) {
 		return
 	}
-	key := requestcontext.CredentialsFromContext(ctx)
 	if a.SavedKeys && (key == nil || key.Source != requestcontext.SourceBYOK || key.OAuth || key.CredentialError != nil) ||
 		!a.SavedKeys && key != nil {
 		a.disabled = true
@@ -102,12 +115,27 @@ func (a *AutoRecovery) next(ctx context.Context) []router.Decision {
 		return nil
 	}
 	if a.pending == nil {
-		a.pending = a.More(ctx, a.tried, a.providers())
-		if len(a.pending) == 0 {
+		var exhausted bool
+		a.pending, exhausted = a.More(ctx, a.tried, a.providers())
+		if len(a.pending) == 0 && !exhausted {
 			a.disabled = true
 		}
 	}
 	return a.pending
+}
+
+func (a *AutoRecovery) takeNext(ctx context.Context) []router.Decision {
+	order := a.next(ctx)
+	if len(order) == 0 && !a.disabled && !a.rejected && a.Deployments != nil && ctx.Err() == nil {
+		a.enabled = a.Deployments()
+		a.Deployments = nil
+		a.SavedKeys = false
+		a.tried = a.deployedTried
+		order, _ = a.More(ctx, a.tried, a.enabled)
+	}
+	a.pending = nil
+	a.extended = true
+	return order
 }
 
 func (c *RescueChain) canTrySibling(ctx context.Context) bool {
@@ -133,19 +161,18 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 				return
 			}
 			if c.Auto.skipSibling(ctx, d) {
+				c.Log.Info("Auto skipped unavailable route", "model", d.Model, "provider", d.Provider, "reason", "ineligible_credential")
 				continue
 			}
-			if c.Auto != nil && (c.Auto.rejected || c.Auto.extended) && c.Auto.SavedKeys {
-				c.customerKeyOnly = true
+			if c.Auto != nil && (c.Auto.rejected || c.Auto.extended) {
+				c.customerKeyOnly = c.Auto.SavedKeys
 			}
 			c.dispatchSibling(ctx, d, order[i+1:])
 		}
 		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || !c.canExtendAuto(ctx) {
 			return
 		}
-		order = c.Auto.next(ctx)
-		c.Auto.pending = nil
-		c.Auto.extended = true
+		order = c.Auto.takeNext(ctx)
 	}
 }
 
