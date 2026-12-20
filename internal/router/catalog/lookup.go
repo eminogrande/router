@@ -170,8 +170,8 @@ func customProvidersFor(id string, available map[string]struct{}, custom map[str
 		return nil
 	}
 	m, known := ByID(id)
-	if !known {
-		return nil
+	if !known || m.ID != id && len(custom[id]) != 0 {
+		return endpointProviders(id, available, custom)
 	}
 	bound := make(map[string]struct{}, len(m.Providers))
 	for _, b := range RoutableBindings(m) {

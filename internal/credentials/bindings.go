@@ -33,18 +33,26 @@ func AliasedBindings(keys []*auth.ExternalAPIKey, includeRetired bool) map[strin
 			continue
 		}
 		for model := range key.ModelAliases {
-			m, known := catalog.ByID(model)
-			if !known || (m.Tier == catalog.TierUnknown && !includeRetired) {
+			id, ok := bindingID(key.Provider, model, includeRetired)
+			if !ok {
 				continue
 			}
 			if out == nil {
 				out = make(map[string][]string)
 			}
-			out[m.ID] = append(out[m.ID], key.Provider)
+			out[id] = append(out[id], key.Provider)
 		}
 	}
 	for _, provs := range out {
 		sort.Strings(provs)
 	}
 	return out
+}
+
+func bindingID(provider, id string, retired bool) (string, bool) {
+	model, known := catalog.ByID(id)
+	if providers.CustomProtocol(provider) != "" {
+		return id, !known || model.ID != id || !model.ForceModelOnly && model.Tier != catalog.TierUnknown
+	}
+	return model.ID, known && (retired || model.Tier != catalog.TierUnknown)
 }

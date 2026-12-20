@@ -76,6 +76,7 @@ func (t *chatTurnDispatch) remainingChatRoutes(ctx context.Context, tried map[st
 	excluded := candidates.MergeExcludedModels(customToolExcludedModels(ctx), t.s.rescueExcludedModels(ctx))
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(candidates.MergeExcludedModels(req.Candidates.ExcludedModels, tried), excluded)
 	eligible := catalog.AutoRecoveryModels(req.EnabledProviders)
+	catalog.AddEndpointModels(eligible, req.EnabledProviders, req.CustomBindings)
 	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
 		_, excluded := req.Candidates.HardFilterViolation(model)
 		return excluded || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||

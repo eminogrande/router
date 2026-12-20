@@ -12,6 +12,7 @@ import (
 	"weave-os/router/internal/sqlc"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type ExternalAPIKeyRepo struct {
@@ -23,7 +24,34 @@ func NewExternalAPIKeyRepo(tx sqlc.DBTX, encryptor auth.Encryptor) *ExternalAPIK
 	return &ExternalAPIKeyRepo{tx: tx, encryptor: encryptor}
 }
 
+func (r *ExternalAPIKeyRepo) replaceEndpoint(ctx context.Context, params auth.CreateExternalAPIKeyParams) (*auth.ExternalAPIKey, error) {
+	var key *auth.ExternalAPIKey
+	err := pgx.BeginFunc(ctx, dbbudget.NewDBTX(r.tx), func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+UPDATE router.model_router_external_api_keys
+SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE installation_id = $1 AND id = $2 AND provider = $3 AND base_url = $4 AND deleted_at IS NULL`,
+			params.InstallationID, params.ReplacesID, params.Provider, params.BaseURL)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return auth.ErrExternalAPIKeyNotFound
+		}
+		params.ReplacesID = ""
+		key, err = NewExternalAPIKeyRepo(tx, r.encryptor).Create(ctx, params)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 func (r *ExternalAPIKeyRepo) Create(ctx context.Context, params auth.CreateExternalAPIKeyParams) (*auth.ExternalAPIKey, error) {
+	if params.ReplacesID != "" {
+		return r.replaceEndpoint(ctx, params)
+	}
 	installationUUID, err := uuid.Parse(params.InstallationID)
 	if err != nil {
 		return nil, err
@@ -79,6 +107,14 @@ func (r *ExternalAPIKeyRepo) Create(ctx context.Context, params auth.CreateExter
 }
 
 func (r *ExternalAPIKeyRepo) GetForInstallation(ctx context.Context, installationID string) ([]*auth.ExternalAPIKey, error) {
+	return r.listForInstallation(ctx, installationID, true)
+}
+
+func (r *ExternalAPIKeyRepo) GetMetadataForInstallation(ctx context.Context, installationID string) ([]*auth.ExternalAPIKey, error) {
+	return r.listForInstallation(ctx, installationID, false)
+}
+
+func (r *ExternalAPIKeyRepo) listForInstallation(ctx context.Context, installationID string, decrypt bool) ([]*auth.ExternalAPIKey, error) {
 	installationUUID, err := uuid.Parse(installationID)
 	if err != nil {
 		return nil, err
@@ -96,7 +132,7 @@ func (r *ExternalAPIKeyRepo) GetForInstallation(ctx context.Context, installatio
 		if err != nil {
 			return nil, err
 		}
-		if len(row.KeyCiphertext) > 0 {
+		if decrypt && len(row.KeyCiphertext) > 0 {
 			plaintext, err := r.encryptor.Decrypt(row.KeyCiphertext, row.ExternalID, row.Provider)
 			if err != nil {
 				return nil, err

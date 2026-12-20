@@ -158,6 +158,7 @@ func DeleteAPIKeyHandler(authSvc *auth.Service) gin.HandlerFunc {
 }
 
 type externalKeyResponse struct {
+	Protocol               string            `json:"protocol,omitempty"`
 	ID                     string            `json:"id"`
 	Provider               string            `json:"provider"`
 	Name                   *string           `json:"name"`
@@ -180,6 +181,7 @@ type externalKeyResponse struct {
 }
 
 type upsertExternalKeyRequest struct {
+	Protocol               string                          `json:"protocol"`
 	Provider               string                          `json:"provider" binding:"required"`
 	Key                    string                          `json:"key"`
 	Name                   *string                         `json:"name"`
@@ -198,6 +200,7 @@ type upsertExternalKeyRequest struct {
 
 func toExternalKeyResponse(k *auth.ExternalAPIKey) externalKeyResponse {
 	return externalKeyResponse{
+		Protocol:               providers.CustomProtocol(k.Provider),
 		ID:                     k.ID,
 		Provider:               k.Provider,
 		Name:                   k.Name,
@@ -259,12 +262,13 @@ func UpsertExternalKeyHandler(authSvc *auth.Service, models HMMRosterSource, cfg
 			c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "Provider already configured via deployment environment variable. Remove the env var before adding a dashboard key."})
 			return
 		}
-		allowed, err := deployedModelIDs(c.Request.Context(), models)
+		allowed, err := keyModelIDs(c.Request.Context(), models, req.Provider, req.ModelAliases)
 		if err != nil {
 			abortRosterUnavailable(c, err)
 			return
 		}
 		key, err := authSvc.UpsertExternalAPIKey(c.Request.Context(), installation.ID, auth.UpsertExternalAPIKeyParams{
+			Protocol:      req.Protocol,
 			Provider:      req.Provider,
 			RawKey:        req.Key,
 			Name:          req.Name,
@@ -284,23 +288,7 @@ func UpsertExternalKeyHandler(authSvc *auth.Service, models HMMRosterSource, cfg
 			FundingPriority:  req.FundingPriority,
 		})
 		if err != nil {
-			if errors.Is(err, auth.ErrUnknownModel) || errors.Is(err, auth.ErrInvalidModelAlias) ||
-				errors.Is(err, auth.ErrInvalidIdentityHeader) || errors.Is(err, auth.ErrInvalidForwardedHeader) ||
-				errors.Is(err, auth.ErrInvalidKeypairAuth) ||
-				errors.Is(err, auth.ErrInvalidEntraAuth) || errors.Is(err, auth.ErrInvalidAnthropicFederation) ||
-				errors.Is(err, auth.ErrInvalidFundingPriority) {
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			if errors.Is(err, auth.ErrInvalidBaseURL) {
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Base URL must be an absolute http(s) URL."})
-				return
-			}
-			if errors.Is(err, auth.ErrBaseURLRequired) {
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "This provider requires a base URL — it has no default endpoint."})
-				return
-			}
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to save provider key."})
+			abortExternalKeyWrite(c, err)
 			return
 		}
 		c.JSON(http.StatusCreated, toExternalKeyResponse(key))
@@ -327,7 +315,15 @@ func UpdateExternalKeyAliasesHandler(authSvc *auth.Service, models HMMRosterSour
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid request body."})
 			return
 		}
-		allowed, err := deployedModelIDs(c.Request.Context(), models)
+		allowed, err := aliasUpdateModels(c.Request.Context(), authSvc, installation.ID, id, models, req.ModelAliases)
+		if errors.Is(err, auth.ErrInvalidModelAlias) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, auth.ErrExternalAPIKeyNotFound) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "Provider key not found."})
+			return
+		}
 		if err != nil {
 			abortRosterUnavailable(c, err)
 			return
@@ -418,4 +414,54 @@ func DeleteExternalKeyHandler(authSvc *auth.Service) gin.HandlerFunc {
 		}
 		c.Status(http.StatusNoContent)
 	}
+}
+
+func keyModelIDs(ctx context.Context, models HMMRosterSource, provider string, aliases map[string]string) (map[string]struct{}, error) {
+	if len(aliases) == 0 || provider == auth.CustomEndpoint || auth.InCustomEndpointNamespace(provider) {
+		return nil, nil
+	}
+	return deployedModelIDs(ctx, models)
+}
+
+func aliasUpdateModels(ctx context.Context, svc *auth.Service, installationID, id string, models HMMRosterSource, aliases map[string]string) (map[string]struct{}, error) {
+	if len(aliases) == 0 {
+		return nil, nil
+	}
+	keys, err := svc.ListExternalAPIKeys(ctx, installationID)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		if key.ID == id {
+			if providers.CustomProtocol(key.Provider) != "" {
+				return nil, auth.ValidateEndpointAliases(aliases)
+			}
+			return deployedModelIDs(ctx, models)
+		}
+	}
+	return nil, auth.ErrExternalAPIKeyNotFound
+}
+
+func abortExternalKeyWrite(c *gin.Context, err error) {
+	if errors.Is(err, auth.ErrExternalAPIKeyNotFound) {
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "Provider key not found."})
+		return
+	}
+	if errors.Is(err, auth.ErrInvalidEndpoint) || errors.Is(err, auth.ErrUnknownModel) || errors.Is(err, auth.ErrInvalidModelAlias) ||
+		errors.Is(err, auth.ErrInvalidIdentityHeader) || errors.Is(err, auth.ErrInvalidForwardedHeader) ||
+		errors.Is(err, auth.ErrInvalidKeypairAuth) ||
+		errors.Is(err, auth.ErrInvalidEntraAuth) || errors.Is(err, auth.ErrInvalidAnthropicFederation) ||
+		errors.Is(err, auth.ErrInvalidFundingPriority) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if errors.Is(err, auth.ErrInvalidBaseURL) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Base URL must be an absolute http(s) URL."})
+		return
+	}
+	if errors.Is(err, auth.ErrBaseURLRequired) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "This provider requires a base URL — it has no default endpoint."})
+		return
+	}
+	c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to save provider key."})
 }

@@ -37,6 +37,7 @@ type ExternalAPIKey struct {
 }
 
 type CreateExternalAPIKeyParams struct {
+	ReplacesID             string
 	InstallationID         string
 	ExternalID             string
 	Provider               string
@@ -388,6 +389,23 @@ func trimmedValue(s *string) string {
 		return ""
 	}
 	return strings.TrimSpace(*s)
+}
+
+func (p *UpsertExternalAPIKeyParams) normalizeForwardingHeaders() error {
+	var err error
+	p.IdentityHeader, p.IdentityHeaderFormat, err = NormalizeIdentityHeader(p.IdentityHeader, p.IdentityHeaderFormat)
+	if err != nil {
+		return err
+	}
+	p.ForwardedClientHeaders, err = NormalizeForwardedClientHeaders(p.ForwardedClientHeaders)
+	if err != nil {
+		return err
+	}
+	p.BaggageHeader, err = NormalizeBaggageHeader(p.BaggageHeader)
+	if err != nil {
+		return err
+	}
+	return ValidateForwardingHeaderConfiguration(p.ForwardedClientHeaders, trimmedValue(p.BaggageHeader), trimmedValue(p.IdentityHeader))
 }
 
 type ExternalAPIKeyRepository interface {

@@ -23,9 +23,10 @@ func (c Config) deploymentProviderKey(provider string) bool {
 }
 
 type configResponse struct {
-	StickyDecisionTTL string   `json:"sticky_decision_ttl_ms"`
-	OtelEnabled       bool     `json:"otel_enabled"`
-	EnvProviderKeys   []string `json:"env_provider_keys"`
+	SupportsCustomEndpoints bool     `json:"supports_custom_endpoints"`
+	StickyDecisionTTL       string   `json:"sticky_decision_ttl_ms"`
+	OtelEnabled             bool     `json:"otel_enabled"`
+	EnvProviderKeys         []string `json:"env_provider_keys"`
 }
 
 func ConfigHandler(cfg Config) gin.HandlerFunc {
@@ -46,9 +47,10 @@ func ConfigHandler(cfg Config) gin.HandlerFunc {
 			stickyTTL = "0"
 		}
 		c.JSON(http.StatusOK, configResponse{
-			StickyDecisionTTL: stickyTTL,
-			OtelEnabled:       cfg.OtelEnabled,
-			EnvProviderKeys:   envKeyed,
+			SupportsCustomEndpoints: true,
+			StickyDecisionTTL:       stickyTTL,
+			OtelEnabled:             cfg.OtelEnabled,
+			EnvProviderKeys:         envKeyed,
 		})
 	}
 }

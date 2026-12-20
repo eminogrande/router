@@ -45,6 +45,7 @@ func TestConfigHandler_EnvProviderKeys_IncludesEveryDeployedProvider(t *testing.
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Contains(t, body.EnvProviderKeys, providers.ProviderMakora)
 	require.Contains(t, body.EnvProviderKeys, providers.ProviderBedrock)
+	require.Contains(t, rec.Body.String(), `"supports_custom_endpoints":true`)
 	require.NotContains(t, rec.Body.String(), "cluster_version")
 }
 
@@ -59,5 +60,5 @@ func TestConfigHandlerZeroConfigReportsDefaultStickyTTL(t *testing.T) {
 	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/config", nil))
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.JSONEq(t, `{"sticky_decision_ttl_ms":"0","otel_enabled":false,"env_provider_keys":[]}`, rec.Body.String())
+	assert.JSONEq(t, `{"sticky_decision_ttl_ms":"0","otel_enabled":false,"env_provider_keys":[],"supports_custom_endpoints":true}`, rec.Body.String())
 }

@@ -14,6 +14,7 @@ import (
 )
 
 type discoverModelsRequest struct {
+	Protocol string  `json:"protocol"`
 	Provider string  `json:"provider" binding:"required"`
 	Key      string  `json:"key" binding:"required"`
 	BaseURL  *string `json:"base_url"`
@@ -29,6 +30,16 @@ func DiscoverModelsHandler(lister dispatch.UpstreamModelLister) gin.HandlerFunc 
 		baseURL, err := auth.NormalizeBaseURL(req.BaseURL)
 		if err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		if req.Provider == auth.CustomEndpoint {
+			req.Provider, err = providers.NewCustomID(req.Protocol)
+			if err != nil || baseURL == nil || providers.ValidateCustomBaseURL(*baseURL) != nil {
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": auth.ErrInvalidEndpoint.Error()})
+				return
+			}
+		} else if req.Protocol != "" || auth.InCustomEndpointNamespace(req.Provider) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": auth.ErrInvalidEndpoint.Error()})
 			return
 		}
 		key := &auth.ExternalAPIKey{Provider: req.Provider, Plaintext: []byte(req.Key)}

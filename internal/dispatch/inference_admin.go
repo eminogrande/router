@@ -39,6 +39,9 @@ func (e *Engine) InspectInferencePlan(request policy.InspectionRequest) (policy.
 }
 
 func (e *Engine) ListUpstreamModels(ctx context.Context, provider string, creds *requestcontext.Credentials) ([]string, error) {
+	if providers.CustomProtocol(provider) != "" && (creds == nil || creds.Provider != provider || creds.Source != requestcontext.SourceBYOK) {
+		return nil, ErrProviderNotConfigured
+	}
 	client, err := e.Clients().Client(provider)
 	if err != nil {
 		return nil, err

@@ -96,6 +96,7 @@ func rewriteModelField(body []byte, modelIDMap map[string]string) []byte {
 }
 
 type Client struct {
+	fixedEndpoint        bool
 	apiKey               string
 	baseURL              string
 	http                 *http.Client
@@ -115,6 +116,13 @@ type Client struct {
 }
 
 func (c *Client) SupportsSubscriptions() bool { return c.authScheme == AuthAPIKeyHeader }
+
+func NewCustomClient(client *http.Client) *Client {
+	return &Client{
+		http: client, modelHTTP: client, fixedEndpoint: true, authScheme: AuthResolvedAPIKey,
+		protectedHeaders: http.Header{"Anthropic-Version": {anthropicVersion}},
+	}
+}
 
 func NewClient(apiKey, baseURL string, opts ...Option) *Client {
 	c := &Client{
@@ -293,6 +301,9 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 		body = ensureClaudeCodeIdentity(body)
 	}
 
+	if c.fixedEndpoint {
+		return c.proxyTo(ctx, cancel, baseURL+"/v1/messages", body, decision, prep, w, r)
+	}
 	urls := c.versionMemo.URLs(baseURL, "/v1/messages")
 	firstErr := c.proxyTo(ctx, cancel, urls[0], body, decision, prep, w, r)
 	if len(urls) == 1 || !providers.IsUpstreamModelNotFound(firstErr) {

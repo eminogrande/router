@@ -69,6 +69,7 @@ func BedrockMantleBaseURL(region string) string {
 }
 
 type Client struct {
+	fixedEndpoint        bool
 	apiKey               string
 	baseURL              string
 	http                 *http.Client
@@ -95,6 +96,10 @@ func WithModelListHTTPClient(client *http.Client) Option {
 		}
 		c.modelHTTP = client
 	}
+}
+
+func NewCustomClient(client *http.Client) *Client {
+	return &Client{http: client, modelHTTP: client, fixedEndpoint: true}
 }
 
 func NewClient(apiKey, baseURL string, opts ...Option) *Client {
@@ -234,8 +239,11 @@ func stripSnowflakeCortexUnsupportedResponsesFields(body []byte, baseURL string,
 }
 
 func (c *Client) effectiveBaseURL(ctx context.Context) string {
-	base := providers.NormalizeAzureOpenAIBaseURL(requestcontext.EffectiveBaseURL(ctx, c.baseURL))
-	return providers.NormalizeCortexOpenAIBaseURL(base)
+	base := requestcontext.EffectiveBaseURL(ctx, c.baseURL)
+	if c.fixedEndpoint {
+		return base
+	}
+	return providers.NormalizeCortexOpenAIBaseURL(providers.NormalizeAzureOpenAIBaseURL(base))
 }
 
 func (c *Client) setAuth(ctx context.Context, upstream *http.Request) {
@@ -252,7 +260,6 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 	body := rewriteModelField(prep.Body, c.modelIDMap)
 	body = requestcontext.ApplyModelAlias(ctx, body, decision.Model)
 	baseURL := c.effectiveBaseURL(ctx)
-	body = stripSnowflakeCortexUnsupportedResponsesFields(body, baseURL, prep.Endpoint)
 
 	suffix := "/chat/completions"
 	if prep.Endpoint == providers.EndpointResponses {
@@ -266,6 +273,10 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 			return errors.New("free chat requires its direct included model")
 		}
 	}
+	if c.fixedEndpoint {
+		return c.proxyTo(ctx, baseURL+suffix, baseURL, body, decision, prep, w, r)
+	}
+	body = stripSnowflakeCortexUnsupportedResponsesFields(body, baseURL, prep.Endpoint)
 	urls := c.versionMemo.URLs(baseURL, suffix)
 	firstErr := c.proxyTo(ctx, urls[0], baseURL, body, decision, prep, w, r)
 	if sponsor != nil || len(urls) == 1 || !providers.IsUpstreamModelNotFound(firstErr) {

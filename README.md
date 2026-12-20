@@ -20,14 +20,16 @@ the whole decision inside the router.
 1. **Keep the session alive.** Your agent sends one request. If a provider runs out of credit, stops responding
    or returns no usable answer, the router should retry the same task with the next suitable model and provider
    on the same client connection. Keep trying while a safe route remains within your time and spending limits.
+   Keep the original request for the whole turn. Each retry should start from that source. Only shorten older
+   history when no eligible route can take it in full. Keep the original goal, instructions and latest request intact.
 2. **Choose for the job.** A quick edit and a difficult debugging session need different strengths. Choose among
    the available models that meet the task’s quality requirements, then weigh price and speed.
 3. **Make providers interchangeable.** Adding a compatible provider or model should take configuration alone.
    Changing a name should never change a routing decision. Adding twenty offline routes to three working
    routes should still leave the agent with an answer.
 
-**Where we are today.** Auto can switch routes before an answer starts. [Recovery with one working route](https://github.com/eminogrande/router/issues/201)
-is still a goal. Once an agent has received text or acted on a tool call, a blind retry can duplicate output or actions.
+**Where we are today.** Auto can switch routes before an answer starts. [Recovery with one working route](https://github.com/eminogrande/router/issues/230)
+is the test we use. Once an agent has received text or acted on a tool call, a blind retry can duplicate output or actions.
 
 We build on the upstream Go proxy and keep fork changes small so updates stay easy to merge.
 See the [agent blueprint](docs/agent-blueprint/README.md) for the contribution workflow.
@@ -162,8 +164,10 @@ ROUTER_PAYMENT_EDGE_ENABLED=false docker compose -f docker-compose.nuri.yml up -
 
 ## Add or remove models
 
-First check that the Go proxy knows the model and has an authorized provider for it. Editing the scorer file alone
-cannot register a new provider. See [provider setup](docs/CONFIGURATION.md#provider-api-keys).
+In the dashboard, go to **Settings → Provider API keys → Add custom endpoint**. Give each connection a name,
+a compatible API protocol, a public HTTPS base URL and its own key. Discover models or type their IDs. Save a
+connection with no models while it is offline and add IDs later. A connection without models receives no traffic.
+See [custom endpoint setup](docs/CONFIGURATION.md#custom-endpoints) for protocol details and removal.
 
 In [the model pool](config/nuri-models.yaml), set `enabled: false` to disable a model. To add an existing catalog
 model, copy a block and fill in its ID, provider, tier, capability, difficulty center, skills and prices per million

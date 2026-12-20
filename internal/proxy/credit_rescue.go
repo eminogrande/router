@@ -12,6 +12,7 @@ import (
 
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
@@ -59,9 +60,14 @@ func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy rout
 	}
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, customToolExcludedModels(ctx))
 	targets := p.repickAuto(ctx, strategy, req, failed, nil, remaining)
+	targets = endpointAlternatives(ctx, req, targets, remaining)
 	seen := map[string]bool{}
 	return slices.DeleteFunc(targets, func(d router.Decision) bool {
-		id := byProvider[d.Provider].ExternalKeyID
+		key := byProvider[d.Provider]
+		if key == nil {
+			return true
+		}
+		id := key.ExternalKeyID
 		repeated := id != "" && seen[id]
 		seen[id] = true
 		return repeated
@@ -87,9 +93,12 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 		return nil
 	}
 	req.EnabledProviders = remaining
-	req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
+	if !hasCustomBackup(req, failed.Model) {
+		req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
+	}
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, p.s.rescueExcludedModels(ctx))
 	eligible := catalog.AutoRecoveryModels(remaining)
+	catalog.AddEndpointModels(eligible, remaining, req.CustomBindings)
 	if len(siblings) > 0 {
 		models := make(map[string]struct{}, len(siblings))
 		for _, sibling := range siblings {
@@ -179,8 +188,20 @@ func automaticRetry(ctx context.Context, req router.Request, failed router.Decis
 func rescueTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
 	_, enabled := req.EnabledProviders[next.Provider]
 	_, excluded := req.Candidates.HardFilterViolation(next.Model)
+	if providers.CustomProtocol(next.Provider) != "" {
+		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model) && !paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+	}
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
 	source, _ := catalog.SourceFor(next.Model)
 	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount) &&
 		!paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+}
+
+func hasCustomBackup(req router.Request, model string) bool {
+	for _, p := range req.CustomBindings[model] {
+		if _, ok := req.EnabledProviders[p]; ok && providers.CustomProtocol(p) != "" {
+			return true
+		}
+	}
+	return false
 }

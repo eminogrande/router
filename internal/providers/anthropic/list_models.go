@@ -71,7 +71,7 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
 		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound && page == 0 {
+		if !c.fixedEndpoint && resp.StatusCode == http.StatusNotFound && page == 0 {
 			return c.listGatewayModels(ctx, baseURL)
 		}
 		if resp.StatusCode >= 400 {

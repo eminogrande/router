@@ -40,8 +40,30 @@ admission, inference limits, caching/failure semantics and staged-model validati
 
 ## Provider API keys
 
-The router registers each upstream provider only when its API key is present
-in the environment. Anthropic is special: when `ANTHROPIC_API_KEY` is unset,
+### Custom endpoints
+
+Open `/ui/settings/providers` and choose **Add custom endpoint**. Use a provider you trust with the
+request and its history. Each saved connection has its own key, even when two accounts use the same host.
+
+1. Choose **OpenAI-compatible** for Chat Completions with bearer authentication or **Anthropic-compatible**
+   for Messages with an API key. Use the public HTTPS API base. For example, use `https://example.org/v1`
+   for a service that exposes `/v1/chat/completions`. Do not paste a complete chat URL or put the key in the URL.
+2. Choose **Discover models** or enter endpoint model IDs manually. Leave the router ID blank to keep the
+   exact model ID. Set the same router ID on two connections only if both serve that model.
+3. Choose **Save endpoint**. Discovery can fail without blocking the save. An empty list keeps the connection
+   out of Auto. Use the saved row to edit the list or remove the connection. To change hosts, add a new
+   connection with its own key, verify it and remove the old one.
+
+New model IDs are scoped to the installation. Access rules, allowed models and exclusive gateways still apply.
+A successful model listing does not verify inference capacity. Custom endpoints reject redirects and private
+network destinations. A sign-in subscription requires its own enrollment flow.
+
+**Upgrade** Apply migration 0183 with the matching router and dashboard build. Later connections need no
+deployment. Rolling back the migration retains custom rows and prevents edits to them until it is reapplied.
+
+### Built-in providers
+
+The router can also register built-in upstream providers from environment keys. Anthropic is special: when `ANTHROPIC_API_KEY` is unset,
 the router still registers the provider but forwards Anthropic auth headers
 (`Authorization` / `x-api-key`) to `api.anthropic.com` directly. This lets
 Claude Code keep using the user's logged-in plan.
