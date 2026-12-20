@@ -44,7 +44,14 @@ func isUpstreamContextOverflow(err error) bool {
 			return true
 		}
 	}
-	return strings.Contains(body, "input token count") && strings.Contains(body, "exceeds the maximum")
+	if strings.Contains(body, "input token count") && strings.Contains(body, "exceeds the maximum") {
+		return true
+	}
+	if resp.Status == http.StatusBadRequest && strings.Contains(body, "context") {
+		_, _, ok := promptTooLongCounts(err)
+		return ok
+	}
+	return false
 }
 
 func isContextOverflow(err error) bool {
@@ -139,18 +146,23 @@ func compactionUnservableClassFor(unservable *CompactionUnservableError) ingress
 
 var upstreamPromptTooLongCounts = regexp.MustCompile(`(?i)prompt is too long[^0-9]*(\d+)\s*tokens?\s*(?:>|\\u003e)\s*(\d+)`)
 
+var upstreamInputWindowCounts = regexp.MustCompile(`(?i)\binput\s*\((\d+)\s+tokens?\)\s+is\s+longer\s+than\s+(?:the\s+)?model(?:(?:['’]|\\u0027)s)?\s+context\s+(?:length|window)\s*\((\d+)\s+tokens?\)`)
+
 func promptTooLongCounts(err error) (tokens, limit int, ok bool) {
 	var resp *providers.UpstreamErrorResponse
 	if !errors.As(err, &resp) {
 		return 0, 0, false
 	}
 	m := upstreamPromptTooLongCounts.FindSubmatch(resp.Body)
+	if m == nil && resp.Status == http.StatusBadRequest {
+		m = upstreamInputWindowCounts.FindSubmatch(resp.Body)
+	}
 	if m == nil {
 		return 0, 0, false
 	}
-	tokens, _ = strconv.Atoi(string(m[1]))
-	limit, _ = strconv.Atoi(string(m[2]))
-	return tokens, limit, limit > 0 && tokens > limit
+	tokens, tokErr := strconv.Atoi(string(m[1]))
+	limit, limitErr := strconv.Atoi(string(m[2]))
+	return tokens, limit, tokErr == nil && limitErr == nil && limit > 0 && tokens > limit
 }
 
 func withClientTrimCounts(ctx context.Context, err, primaryErr error) error {
