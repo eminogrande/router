@@ -76,6 +76,7 @@
           "UpstreamStatusCode": 429
         },
         {
+          "AttemptIndex": 2,
           "Diagnosis": {
             "ErrorClass": "funding_refused",
             "FailureOwner": "client"

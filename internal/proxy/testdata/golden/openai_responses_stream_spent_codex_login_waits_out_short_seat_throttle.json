@@ -152,6 +152,7 @@
           "UpstreamStatusCode": 429
         },
         {
+          "AttemptIndex": 2,
           "Outcome": "served",
           "Provenance": {
             "PolicyID": "main-openai-responses",

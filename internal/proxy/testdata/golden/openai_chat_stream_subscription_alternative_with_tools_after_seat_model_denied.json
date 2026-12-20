@@ -103,6 +103,7 @@
           "UpstreamStatusCode": 404
         },
         {
+          "AttemptIndex": 2,
           "Diagnosis": {
             "BodyTranslated": true
           },

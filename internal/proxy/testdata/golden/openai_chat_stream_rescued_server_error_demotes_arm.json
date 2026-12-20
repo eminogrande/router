@@ -171,6 +171,7 @@
           "UpstreamStatusCode": 503
         },
         {
+          "AttemptIndex": 3,
           "Diagnosis": {
             "BodyTranslated": true
           },

@@ -391,6 +391,7 @@
           "UpstreamStatusCode": 503
         },
         {
+          "AttemptIndex": 4,
           "Outcome": "served",
           "Provenance": {
             "PolicyID": "main-openai-responses",

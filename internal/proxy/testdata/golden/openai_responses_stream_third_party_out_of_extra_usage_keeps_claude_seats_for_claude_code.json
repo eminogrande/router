@@ -284,6 +284,7 @@
           "UpstreamStatusCode": 400
         },
         {
+          "AttemptIndex": 3,
           "Diagnosis": {
             "BodyTranslated": true
           },

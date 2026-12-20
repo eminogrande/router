@@ -82,6 +82,7 @@
           "UpstreamStatusCode": 429
         },
         {
+          "AttemptIndex": 2,
           "Diagnosis": {
             "ErrorClass": "funding_refused",
             "FailureOwner": "router"
@@ -101,6 +102,7 @@
           }
         },
         {
+          "AttemptIndex": 3,
           "Diagnosis": {
             "BodyTranslated": true
           },
