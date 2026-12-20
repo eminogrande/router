@@ -133,7 +133,6 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 	}
 	feats, promptText, embedInput = preRoute.feats, preRoute.promptText, preRoute.embedInput
 	taskArm, req, routeStart, outputReserve, overflowEstimate := preRoute.taskArm, preRoute.req, preRoute.routeStart, preRoute.outputReserve, preRoute.overflowEstimate
-	inboundSpiralSignals, inboundSpiralReasons, inboundSpiralComputed := preRoute.inboundSpiralSignals, preRoute.inboundSpiralReasons, preRoute.inboundSpiralComputed
 	inboundLastUser, inboundUserPrompt, inboundLatestToolCalls := preRoute.inboundLastUser, preRoute.inboundUserPrompt, preRoute.inboundLatestToolCalls
 	routeRes, _, routeErr := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
 		Request: req, Header: r.Header, ResponseHeader: w.Header(),
@@ -210,6 +209,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		return err
 	}
 
+	env, overflowEstimate = (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, req, &routeRes, overflowEstimate, outputReserve, agentShadowMode)
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
 	setDecisionHeaders(w.Header(), decision)
@@ -241,8 +241,8 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 	ctx, err = dispatchMessagesTurn(ctx, credentialCtx, &messagesTurnDispatch{
 		s: s, w: w, r: r, body: body, requestStart: requestStart, facts: facts, rateLimit: rateLimit, log: log, env: env, sessionKey: sessionKey,
 		feats: feats, promptText: promptText, embedInput: embedInput, strategy: strategy, taskArm: taskArm, inboundLastUser: inboundLastUser,
-		inboundUserPrompt: inboundUserPrompt, inboundLatestToolCalls: inboundLatestToolCalls, inboundSpiralSignals: inboundSpiralSignals,
-		inboundSpiralReasons: inboundSpiralReasons, inboundSpiralComputed: inboundSpiralComputed, req: req, routeRes: routeRes, routeMs: routeMs,
+		inboundUserPrompt: inboundUserPrompt, inboundLatestToolCalls: inboundLatestToolCalls, inboundSpiralSignals: preRoute.inboundSpiralSignals,
+		inboundSpiralReasons: preRoute.inboundSpiralReasons, inboundSpiralComputed: preRoute.inboundSpiralComputed, req: req, routeRes: routeRes, routeMs: routeMs,
 		decision: decision, tt: tt, stickyHit: stickyHit, pinAgeSec: pinAgeSec, reqPricing: reqPricing, actPricing: actPricing, effortServed: effortServed,
 		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, agentShadowMode: agentShadowMode, responseBuffer: responseBuffer,
 		overflowEstimate: overflowEstimate, outputReserve: outputReserve,

@@ -78,15 +78,22 @@ func (t turnServing) BandSwap(ctx context.Context, turnType turntype.TurnType, p
 }
 
 func (t turnServing) Handover(ctx context.Context, req router.Request, pinModel, freshModel string) (handover.Outcome, int, bool) {
-	outcome, rewritten := conversation.ModelSwitchSummary{
-		Summarizer: t.s.lifecycle.Summarizer(),
-		Access:     summarizerAccess{s: t.s, headers: t.headers},
-		Now:        t.s.clock.Now,
-	}.Run(ctx, t.env, req, pinModel, freshModel)
+	if autoHistory(req.RequestedModel) && (t.env.SourceFormat() == translate.FormatOpenAI || t.env.SourceFormat() == translate.FormatAnthropic) {
+		return handover.Outcome{}, 0, false
+	}
+	outcome, rewritten := t.summary().Run(ctx, t.env, req, pinModel, freshModel)
 	if !rewritten {
 		return outcome, 0, false
 	}
 	return outcome, t.env.ContextOverflowTokenEstimate(), true
+}
+
+func (t turnServing) summary() conversation.ModelSwitchSummary {
+	return conversation.ModelSwitchSummary{
+		Summarizer: t.s.lifecycle.Summarizer(),
+		Access:     summarizerAccess{s: t.s, headers: t.headers},
+		Now:        t.s.clock.Now,
+	}
 }
 
 func (t turnServing) TryServeScorerFallback(ctx context.Context, res *routingpolicy.TurnRoute, err error, req router.Request) bool {

@@ -25,10 +25,12 @@ type Transport struct {
 	Prepare     func(ctx context.Context, attempt Attempt) (context.Context, error)
 	Terminal    func(attempt Attempt, err error) bool
 	Bound       func(attempt Attempt, err error) bool
+	switchKey   func(error) bool
 	RetryDelay  func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
 	Cooling     func(provider string) bool
 	OperationID string
 	Describe    func(attempt Attempt, err error) inference.AttemptDiagnosis
+	hasBackup   func(context.Context, Attempt, []indexedTarget, *Clients) bool
 }
 
 type AttemptSink interface {
@@ -76,6 +78,7 @@ type Executor struct {
 	sink    AttemptSink
 	now     func() time.Time
 	sleep   func(context.Context, time.Duration) error
+	reserve time.Duration
 }
 
 type Option func(*Executor)
@@ -213,7 +216,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 				}
 				return fail(prepErr, FailureReasonPrepare)
 			}
-			attemptErr = transport.Attempt(attemptCtx, attempt, client)
+			attemptErr = e.runAttempt(attemptCtx, attempt, client, transport, targets[position+1:])
 			if attemptErr == nil {
 				record(attempt, inference.AttemptOutcomeServed, "", nil, started)
 				result.Outcome.ServedTarget = target
@@ -369,7 +372,7 @@ func (e *Executor) waitBeforeRetry(ctx, attemptCtx context.Context, delay time.D
 func canFailover(transport Transport, attempt Attempt, err error) bool {
 	allowed := isRetryableDispatchFailure(err) ||
 		providers.IsUpstreamModelNotFound(err) ||
-		providers.IsUpstreamProviderBillingBlocked(err)
+		providers.IsUpstreamProviderBillingBlocked(err) || transport.switchKey != nil && transport.switchKey(err)
 	if transport.Terminal != nil && transport.Terminal(attempt, err) {
 		return false
 	}

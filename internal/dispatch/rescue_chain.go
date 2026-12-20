@@ -73,6 +73,7 @@ type RescueChain struct {
 	ExplicitRequestedModel  bool
 	SiblingDecisions        []router.Decision
 	SiblingViable           bool
+	Auto                    *AutoRecovery
 	SiblingReady            func(ctx context.Context, current, next router.Decision) bool
 	rescueBlocked           bool
 	customerKeyOnly         bool
@@ -127,10 +128,18 @@ func (c *RescueChain) HoldPrimary() {
 }
 
 func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.Decision) func(context.Context) bool {
-	if !c.SiblingViable || c.SubscriptionOnlySibling || c.SiblingReady == nil || len(remaining) == 0 {
+	if !c.SiblingViable || c.SubscriptionOnlySibling || c.SiblingReady == nil {
 		return nil
 	}
-	return func(ctx context.Context) bool { return c.SiblingReady(ctx, current, remaining[0]) }
+	if len(remaining) == 0 && (!c.SiblingRescueRan || c.Auto == nil) {
+		return nil
+	}
+	return func(ctx context.Context) bool {
+		if len(remaining) == 0 {
+			remaining = c.Auto.next(ctx)
+		}
+		return len(remaining) != 0 && c.SiblingReady(ctx, current, remaining[0])
+	}
 }
 
 func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush bool) {
@@ -169,6 +178,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		OnSubscriptionStatePaidTarget: func(target router.Decision, _ []catalog.ProviderBinding) {
 			c.SubscriptionStatePaidTargetAttempted = true
 		},
+		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
 		Bindings:               c.Bindings,
 		Attempt:                c.Attempt,
@@ -186,7 +196,7 @@ func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
 	billingBlocked := providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) && requestcontext.TurnCreditBlocked(ctx, c.Decision.Provider)
 	if billingBlocked || !c.SiblingViable && (isRetryableDispatchFailure(c.ProxyErr) ||
-		providers.IsUpstreamModelNotFound(c.ProxyErr) || c.autoUpstreamOverflow(ctx)) {
+		providers.IsUpstreamModelNotFound(c.ProxyErr) || c.Auto.keyFailure(c.ProxyErr) || c.autoUpstreamOverflow(ctx)) {
 		c.prepareAutoRescue(ctx)
 	}
 	if (c.Credentials.ServedOnSubscription(ctx) || c.SubscriptionOnlySibling) && !c.PreludeBuf.Committed() {
@@ -241,13 +251,8 @@ func (c *RescueChain) SiblingRescue(ctx context.Context) {
 			c.Credentials.IsSubscriptionPoolError(c.ProxyErr) ||
 			c.CrossBindingRejected ||
 			c.Overflow.RescuesCompactionOverflow(c.RouteRes.TurnType, c.ProxyErr) ||
-			overflowRescued || c.autoUpstreamOverflow(ctx)) {
-		for i, siblingDecision := range rescueOrder {
-			if c.ProxyErr == nil || preludeBuf.Committed() || ctx.Err() != nil || isNonRetryableRouterRejection(c.ProxyErr) {
-				break
-			}
-			c.dispatchSibling(ctx, siblingDecision, rescueOrder[i+1:])
-		}
+			overflowRescued || c.Auto.keyFailure(c.ProxyErr) || c.autoUpstreamOverflow(ctx)) {
+		c.trySiblings(ctx, rescueOrder, overflowRescued)
 	}
 }
 
@@ -328,6 +333,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		Writer:                 c.ContentSink,
 		Prelude:                c.PreludeBuf,
 		InitialDecision:        siblingDecision,
+		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(siblingDecision, remaining),
 		Bindings:               siblingBindings,
 		Attempt:                siblingAttempt,

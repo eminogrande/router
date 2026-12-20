@@ -155,7 +155,6 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	})
 	inboundLastUser := env.LastUserMessage()
 	inboundUserPromptOpenAI := routingEndsWithUserPrompt(ctx, env)
-	overflowEstimateOAI := prefiltered.OverflowEstimate
 	feats, routingPromptText, routingMessages := routingTurnInputForRequest(ctx, env, feats, promptText)
 	routeRequest := preRouteRequest(ctx, s, preRouteRequestInput{
 		env: env, feats: feats, forceModel: forceModel, forceCluster: forceCluster,
@@ -194,6 +193,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	pinAgeSec := routeRes.PinAgeSec
 	logPlannerOutcome(ctx, s.strategyPorts, routeRes)
 
+	env, overflowEstimateOAI := (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, routeRequest, &routeRes, prefiltered.OverflowEstimate, outputReserveOAI, isResponsesWriter)
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
 	if _, err := s.provider(decision.Provider); err != nil {

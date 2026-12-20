@@ -21,6 +21,7 @@ type FailoverInputs struct {
 	FlushErr                        func(w http.ResponseWriter, err error)
 	DeferFlushOnExhaustion          bool
 	DeferExhaustion                 bool
+	auto                            *AutoRecovery
 	siblingReady                    func(context.Context) bool
 	Purpose                         inference.Purpose
 	Origin                          policy.OverrideSource
