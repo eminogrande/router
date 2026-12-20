@@ -243,3 +243,51 @@ func TestAutoCreditRepickInSession(t *testing.T) {
 	require.Len(t, store.usages, 3)
 	require.Equal(t, providers.ProviderFireworks, store.usages[1].ServedProvider)
 }
+
+func TestAutoPinRepickUsesFreshBackups(t *testing.T) {
+	const strategy router.Strategy = "test-auto"
+	pool := backupPool(t, 5).choices
+	clients := map[string]providers.Client{}
+	keyed := map[string]struct{}{}
+	ranking := &router.RoutingMetadata{CandidateProviders: map[string]string{}}
+	for _, d := range pool {
+		clients[d.Provider] = &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}}
+		keyed[d.Provider] = struct{}{}
+		if d.Model != pool[0].Model {
+			ranking.CandidateModels = append(ranking.CandidateModels, d.Model)
+			ranking.CandidateProviders[d.Model] = d.Provider
+		}
+	}
+	first, last := pool[0], pool[len(pool)-1]
+	start := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, first.Model) }}
+	clients[first.Provider] = start
+	clients[last.Provider] = &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, last.Model) }}
+	scorer := &fakeRouter{decision: first}
+	svc := proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(clients), nil, newProviderRescuePinStore(), false, "", "", nil), hmm.ServingPorts()).
+		WithDeploymentKeyedProviders(keyed).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer}).WithRetrySleep(noRetrySleep)
+	svc.EditContinuityConfig(func(c *continuity.Config) { c.PlannerEnabled = false })
+	ctx := router.WithStrategy(authedCtx("11111111-1111-1111-1111-111111111111"), strategy)
+	ctx = context.WithValue(ctx, proxy.ClientIdentityContextKey{}, requestcontext.ClientIdentity{SessionID: rescuedSessionID})
+	turn := func(messages string, want router.Decision) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+		body := []byte(`{"model":"auto","stream":true,"messages":[` + messages + `]}`)
+		require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
+		require.Equal(t, want.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+	}
+	const prompt = `{"role":"user","content":"Name a tree."}`
+	turn(prompt, first)
+	start.proxyResponse = nil
+	start.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}
+	scorer.decision = pool[1]
+	scorer.decision.Metadata = ranking
+	turn(prompt+`,{"role":"assistant","content":"Oak."},{"role":"user","content":"Describe its leaves."}`, last)
+	require.Len(t, start.proxyBodies, 2)
+	require.NotContains(t, scorer.capturedReq.EnabledProviders, first.Provider)
+	for _, d := range pool[1:] {
+		stub, ok := clients[d.Provider].(*fakeProvider)
+		require.True(t, ok)
+		require.Len(t, stub.proxyBodies, 1)
+	}
+}

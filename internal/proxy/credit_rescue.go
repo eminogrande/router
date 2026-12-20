@@ -57,6 +57,9 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 			return catalog.PermittedBy(req.ProductEligibility, model)
 		})
 	}
+	if len(siblings) == 0 && failed.Metadata == nil && automaticRetry(ctx, req, next) {
+		siblings = p.s.siblingFailoverDecisions(ctx, next, 0, 0, 0)
+	}
 	targets := make([]router.Decision, 0, len(siblings)+1)
 	var promoted string
 	if rescueTargetAllowed(ctx, req, next) {
