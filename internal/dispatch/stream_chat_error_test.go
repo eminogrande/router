@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"weave-os/router/internal/providers"
 
@@ -66,4 +67,38 @@ func TestExplicitChatStreamKeepsProviderError(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, o.Finalize())
 	require.Equal(t, frame, rec.Body.String())
+}
+
+func TestChatBodyRateLimit(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"known", "rate_limit_exceeded"}, {"unknown", "internal_error"},
+	} {
+		for _, stream := range []bool{true, false} {
+			name := tc.name + "/json"
+			protocol := NativeNonStreamOpenAIChat
+			body := `{"error":{"type":"rate_limit_error","code":"` + tc.code + `"}}`
+			if stream {
+				name = tc.name + "/stream"
+				protocol = NativeStreamOpenAIChat
+				body = "data: " + body + "\n\ndata: [DONE]\n\n"
+			}
+			t.Run(name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				obs := NewStreamTerminalObserver(rec, protocol)
+				obs.recoverChatError = true
+				obs.Header().Set("Retry-After", "17")
+				obs.WriteHeader(http.StatusOK)
+				_, err := obs.Write([]byte(body))
+				if err == nil {
+					err = obs.Finalize()
+				}
+				require.True(t, providers.IsUpstreamRateLimited(err))
+				obs.Header().Del("Retry-After")
+				delay, ok := providers.RetryAfter(err, time.Time{})
+				require.True(t, ok)
+				require.Equal(t, 17*time.Second, delay)
+				require.Empty(t, rec.Body.String())
+			})
+		}
+	}
 }

@@ -46,6 +46,8 @@ func TestAutoInvalidChatBeforeOutput(t *testing.T) {
 		{"rejected provider key", `{"error":{"code":"invalid_api_key"}}`, false, false, true},
 		{"stream rejected key", `{"error":{"code":"invalid_api_key"}}`, true, false, true},
 		{"permission takes priority", `{"error":{"type":"permission_error","code":"server_error"}}`, false, false, false},
+		{"policy beats type", `{"error":{"code":"content_policy_violation","type":"rate_limit_error"}}`, true, false, false},
+		{"caller beats type", `{"error":{"code":"invalid_request_error","type":"api_error"}}`, false, false, false},
 		{"unknown", `{"error":{"code":"unknown"}}`, false, false, false},
 		{"stream server error", serverError, true, false, true},
 		{"visible text", serverError, true, true, false},

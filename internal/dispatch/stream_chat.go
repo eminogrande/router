@@ -35,7 +35,7 @@ func (o *StreamTerminalObserver) observeChatFrame(payload []byte) {
 func (o *StreamTerminalObserver) observeChatError(frame gjson.Result) {
 	o.state.MarkEnded()
 	if o.recoverChatError && !o.released && !o.hasOutput && (o.status == 0 || o.status == http.StatusOK) {
-		o.chatErr = chatProviderError(frame)
+		o.chatErr = chatProviderError(frame, o.Header())
 	}
 	o.hasOutput = true
 }

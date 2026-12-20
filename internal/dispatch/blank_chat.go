@@ -22,7 +22,7 @@ func RequireChatOutput(attempt UpstreamAttempt) UpstreamAttempt {
 	}
 }
 
-func chatProviderError(frame gjson.Result) error {
+func chatProviderError(frame gjson.Result, headers http.Header) error {
 	e := frame.Get("error")
 	if !e.IsObject() || frame.Get("choices.0").Exists() {
 		return nil
@@ -35,28 +35,41 @@ func chatProviderError(frame gjson.Result) error {
 	if code == "invalid_api_key" {
 		return &providers.UpstreamErrorResponse{Status: http.StatusUnauthorized, Body: []byte(`{"error":{"code":"invalid_api_key"}}`)}
 	}
-	if code == "" {
-		code = kind
-	}
-	status, _ := strconv.Atoi(code)
-	switch code {
-	case "server_error", "overloaded_error", "service_unavailable", "api_error":
-		status = http.StatusServiceUnavailable
-	case "rate_limit_exceeded", "rate_limit_error", "insufficient_quota":
-		status = http.StatusTooManyRequests
+	status := chatFailureStatus(code)
+	if status == 0 {
+		status = chatFailureStatus(kind)
 	}
 	if !providers.IsRetryableStatus(status) {
 		return nil
 	}
-	return &providers.UpstreamErrorResponse{Status: status}
+	failure := &providers.UpstreamErrorResponse{Status: status}
+	if delay := headers.Get("Retry-After"); status == http.StatusTooManyRequests && delay != "" {
+		failure.Headers = http.Header{"Retry-After": {delay}}
+	}
+	return failure
 }
 
-func chatCompletionFailure(body []byte) error {
+func chatFailureStatus(code string) int {
+	switch code {
+	case "server_error", "overloaded_error", "service_unavailable", "api_error":
+		return http.StatusServiceUnavailable
+	case "rate_limit_exceeded", "rate_limit_error", "insufficient_quota":
+		return http.StatusTooManyRequests
+	case "content_policy_violation", "content_filter", "permission_denied", "permission_error":
+		return http.StatusForbidden
+	case "invalid_request_error", "invalid_request", "authentication_error", "model_not_found", "not_found_error":
+		return http.StatusBadRequest
+	}
+	status, _ := strconv.Atoi(code)
+	return status
+}
+
+func chatCompletionFailure(body []byte, headers http.Header) error {
 	if !gjson.ValidBytes(body) {
 		return errBlankChatCompletion
 	}
 	root := gjson.ParseBytes(body)
-	if err := chatProviderError(root); err != nil {
+	if err := chatProviderError(root, headers); err != nil {
 		return err
 	}
 	if blankChatCompletion(root) {

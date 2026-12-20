@@ -155,7 +155,7 @@ func (o *StreamTerminalObserver) FinalizeWithDeliveryOutcome() (streamErr, deliv
 func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
 	if o.protocol == NativeNonStreamOpenAIChat {
 		if !o.released && (o.status == http.StatusOK || o.status == 0 && o.withheld.Len() > 0) {
-			if err := chatCompletionFailure(o.withheld.Bytes()); err != nil {
+			if err := chatCompletionFailure(o.withheld.Bytes(), o.Header()); err != nil {
 				return err, nil
 			}
 		}
