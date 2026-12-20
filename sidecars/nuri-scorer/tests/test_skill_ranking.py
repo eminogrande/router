@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -62,6 +64,81 @@ def test_domain_skill_overrides_uncalibrated_capability() -> None:
     )
     assert decision.model == "specialist"
     assert decision.domain == "coding"
+
+
+@pytest.mark.parametrize("difficulty", [0.2, 0.95])
+def test_eligible_untrained_model_keeps_its_roster_identity(difficulty: float) -> None:
+    known, roster, endpoint = (uuid4().hex for _ in range(3))
+    table = {known: replace(capability(known, skill=0.1), provider=uuid4().hex)}
+    offered = candidates(table)
+    newcomer = {
+        "roster_id": roster,
+        "catalog_id": uuid4().hex,
+        "provider": endpoint,
+        "capabilities": {"tier": "frontier"},
+        "effective_input_usd_per_1m": 0.0,
+        "effective_output_usd_per_1m": 0.0,
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    baseline = score_candidates(difficulty, features, offered, table=table)
+    mixed = score_candidates(difficulty, features, [*offered, newcomer], table=table)
+    assert set(baseline.candidate_scores) == {known}
+    assert set(mixed.candidate_scores) == {known, roster}
+    assert mixed.candidate_scores[known] == baseline.candidate_scores[known]
+    assert mixed.selected_roster_id == mixed.model == roster
+    assert mixed.provider == endpoint
+
+
+def test_changed_providers_do_not_drop_otherwise_eligible_models() -> None:
+    ids = [uuid4().hex for _ in range(23)]
+    table = {
+        model: replace(
+            capability(model, skill=0.95 if model == ids[-1] else 0.4),
+            provider=uuid4().hex,
+        )
+        for model in ids
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    offered = candidates(table)
+    before = score_candidates(0.5, features, offered, table=table)
+    for candidate in offered[-3:]:
+        candidate["provider"] = uuid4().hex
+    after = score_candidates(0.5, features, offered, table=table)
+    assert set(after.candidate_scores) == set(ids)
+    assert after.candidate_scores == before.candidate_scores
+    assert after.model == before.model == ids[-1]
+    assert after.provider == offered[-1]["provider"]
+
+
+def test_explicitly_disabled_model_cannot_reenter_as_untrained(tmp_path: Path) -> None:
+    enabled, disabled, provider = (uuid4().hex for _ in range(3))
+    path = tmp_path / "models.json"
+    models = {
+        enabled: {"capability": 0.5, "provider": provider, "input_usd": 1, "output_usd": 1},
+        disabled: {"enabled": False},
+    }
+    path.write_text(json.dumps({"models": models}), encoding="utf-8")
+    table = load_capability_table(path)
+    features = extract_stage1({})
+    blocked = {"roster_id": disabled, "provider": provider}
+    with pytest.raises(ValueError, match="no eligible candidates"):
+        score_candidates(0.5, features, [blocked], table=table)
+    decision = score_candidates(0.5, features, [blocked, *candidates(table)], table=table)
+    assert set(decision.candidate_scores) == {enabled}
+
+
+def test_configured_endpoint_breaks_only_same_model_price_ties() -> None:
+    model, configured, alternate = (uuid4().hex for _ in range(3))
+    table = {model: replace(capability(model), provider=configured)}
+    original = candidates(table)[0]
+    other = dict(original, provider=alternate)
+    features = extract_stage1({"estimated_input_tokens": 100})
+    assert score_candidates(0.5, features, [other, original], table=table).provider == configured
+    free = dict(other, input_usd_per_1m=0.0, output_usd_per_1m=0.0)
+    for offered in ([original, free], [free, original]):
+        decision = score_candidates(0.5, features, offered, table=table)
+        assert decision.provider == alternate
+        assert decision.candidate_scores[model] == decision.score
 
 
 def test_near_tie_two_percent_selects_cheapest_only_inside_band() -> None:

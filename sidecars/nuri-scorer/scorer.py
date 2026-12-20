@@ -11,7 +11,7 @@ import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from typing import Any, Container, Mapping, Sequence
 
 import httpx
 import numpy as np
@@ -21,6 +21,7 @@ from artifacts import LoadedArtifact
 from capability_table import (
     DEFAULT_MODEL,
     DEFAULT_ROUTING_PREFS,
+    CapabilityTable,
     ModelCapability,
     RoutingPrefs,
     default_capability_table,
@@ -181,7 +182,7 @@ def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
-def _canonical_name(names: Sequence[str], table: Mapping[str, ModelCapability]) -> str:
+def _canonical_name(names: Sequence[str], table: Container[str]) -> str:
     """Resolve a candidate id to its configured pool entry, ignoring variant suffixes."""
     for name in names:
         if name in table:
@@ -351,6 +352,13 @@ def score_candidates(
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
     normalized = normalize_candidates(candidates, table=table)
+    if isinstance(table, CapabilityTable) and table.disabled:
+        normalized = [
+            candidate for candidate in normalized
+            if not _canonical_name(_candidate_names(candidate), table.disabled)
+        ]
+        if not normalized:
+            raise ValueError("no eligible candidates after dropping disabled models")
     normalized = [
         candidate
         for candidate in normalized
@@ -385,24 +393,6 @@ def score_candidates(
         ]
         if preferred_candidates:
             normalized = preferred_candidates
-    elif not forced_model:
-        # Restrict automatic routing to our configured open-model pool whenever
-        # at least one pool model is present in Go's candidate list.
-        pool_candidates = [
-            candidate
-            for candidate in normalized
-            if _canonical_name(_candidate_names(candidate), table)
-        ]
-        if pool_candidates:
-            # Prefer the exact provider configured in nuri-models.yaml (e.g. CodeFast
-            # subscription or MiniMax M Plan) over pay-per-token OpenRouter fallbacks.
-            preferred_provider_candidates = []
-            for candidate in pool_candidates:
-                canonical = _canonical_name(_candidate_names(candidate), table)
-                want_provider = table[canonical].provider if canonical else ""
-                if not want_provider or str(candidate.get("provider") or "") == want_provider:
-                    preferred_provider_candidates.append(candidate)
-            normalized = preferred_provider_candidates or pool_candidates
     difficulty = min(1.0, max(0.0, float(difficulty)))
     try:
         bias = float(quality_price_bias)
@@ -491,7 +481,7 @@ def score_candidates(
                 - collapse_penalty,
             ),
         )
-        scores[identity] = utility
+        scores[identity] = max(scores.get(identity, 0.0), utility)
         ranking_quality.append(quality + speed_bonus - collapse_penalty)
         utilities.append(
             (utility, quality, estimated_cost, index, candidate, capability, canonical)
@@ -545,6 +535,17 @@ def score_candidates(
         )
 
     utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
+    configured = table.get(canonical)
+    if not (forced_model or preferred) and configured and capability.provider != configured.provider:
+        for _, _, cost, _, endpoint, peer, model in selectable:
+            if (
+                model == canonical
+                and peer.model == capability.model
+                and peer.provider == configured.provider
+                and cost == estimated_cost
+            ):
+                candidate, capability = endpoint, peer
+                break
     return ScoreDecision(
         model=canonical,
         selected_roster_id=capability.model,
