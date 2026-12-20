@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:954f850bcc84e937",
+  "pricing_version": "catalog-sha256:79800de287c71e91",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -2919,11 +2919,11 @@
       "vendor": "synthetic",
       "roster_id": "synthetic/deepseek-v4.1-flash-1214",
       "price": {
-        "input_pico_usd_per_token": 150000,
-        "output_pico_usd_per_token": 600000,
-        "cache_read_pico_usd_per_token": 3000,
-        "cache_write_pico_usd_per_token": 187500,
-        "cache_write_1h_pico_usd_per_token": 187500
+        "input_pico_usd_per_token": 600000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 30000,
+        "cache_write_pico_usd_per_token": 750000,
+        "cache_write_1h_pico_usd_per_token": 750000
       }
     },
     {
@@ -2934,11 +2934,11 @@
       "vendor": "synthetic",
       "roster_id": "synthetic/ergo",
       "price": {
-        "input_pico_usd_per_token": 500000,
-        "output_pico_usd_per_token": 1500000,
-        "cache_read_pico_usd_per_token": 250000,
-        "cache_write_pico_usd_per_token": 625000,
-        "cache_write_1h_pico_usd_per_token": 625000
+        "input_pico_usd_per_token": 1000000,
+        "output_pico_usd_per_token": 3000000,
+        "cache_read_pico_usd_per_token": 30000,
+        "cache_write_pico_usd_per_token": 1250000,
+        "cache_write_1h_pico_usd_per_token": 1250000
       }
     },
     {
@@ -2949,11 +2949,11 @@
       "vendor": "synthetic",
       "roster_id": "synthetic/glm-4.7-flash",
       "price": {
-        "input_pico_usd_per_token": 150000,
+        "input_pico_usd_per_token": 100000,
         "output_pico_usd_per_token": 500000,
-        "cache_read_pico_usd_per_token": 30000,
-        "cache_write_pico_usd_per_token": 187500,
-        "cache_write_1h_pico_usd_per_token": 187500
+        "cache_read_pico_usd_per_token": 20000,
+        "cache_write_pico_usd_per_token": 125000,
+        "cache_write_1h_pico_usd_per_token": 125000
       }
     },
     {
@@ -2979,11 +2979,11 @@
       "vendor": "synthetic",
       "roster_id": "synthetic/inkling-2-mini",
       "price": {
-        "input_pico_usd_per_token": 300000,
-        "output_pico_usd_per_token": 900000,
-        "cache_read_pico_usd_per_token": 150000,
-        "cache_write_pico_usd_per_token": 375000,
-        "cache_write_1h_pico_usd_per_token": 375000
+        "input_pico_usd_per_token": 80000,
+        "output_pico_usd_per_token": 400000,
+        "cache_read_pico_usd_per_token": 20000,
+        "cache_write_pico_usd_per_token": 100000,
+        "cache_write_1h_pico_usd_per_token": 100000
       }
     },
     {
@@ -3009,11 +3009,11 @@
       "vendor": "synthetic",
       "roster_id": "synthetic/qwen3.8-27b",
       "price": {
-        "input_pico_usd_per_token": 200000,
-        "output_pico_usd_per_token": 2500000,
-        "cache_read_pico_usd_per_token": 50000,
-        "cache_write_pico_usd_per_token": 250000,
-        "cache_write_1h_pico_usd_per_token": 250000
+        "input_pico_usd_per_token": 450000,
+        "output_pico_usd_per_token": 2200000,
+        "cache_read_pico_usd_per_token": 90000,
+        "cache_write_pico_usd_per_token": 562500,
+        "cache_write_1h_pico_usd_per_token": 562500
       }
     },
     {
