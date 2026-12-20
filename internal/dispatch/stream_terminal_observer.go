@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/providers"
@@ -20,6 +21,7 @@ const (
 	NativeStreamAnthropic NativeStreamProtocol = iota
 	NativeStreamOpenAIChat
 	NativeNonStreamAnthropic
+	NativeNonStreamOpenAIChat
 )
 
 const (
@@ -37,6 +39,7 @@ type StreamTerminalObserver struct {
 	state           ingress.StreamTerminalState
 	openChoices     map[int64]struct{}
 	finishedChoices map[int64]struct{}
+	markReasoning   func()
 	status          int
 	released        bool
 	hasOutput       bool
@@ -59,6 +62,15 @@ func (o *StreamTerminalObserver) WriteHeader(status int) {
 }
 
 func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
+	if o.protocol == NativeNonStreamOpenAIChat {
+		if !o.released && len(p) <= providers.MaxBufferedErrorBytes-o.withheld.Len() {
+			return o.withheld.Write(p)
+		}
+		if err := o.release(); err != nil {
+			return 0, err
+		}
+		return o.inner.Write(p)
+	}
 	o.state.NoteWrite(p)
 	o.buf.Write(p)
 	if !o.released {
@@ -106,6 +118,10 @@ func (o *StreamTerminalObserver) ArmOutputProgress(mark func()) bool {
 }
 
 func (o *StreamTerminalObserver) ArmReasoningProgress(mark func()) bool {
+	if o.protocol == NativeStreamOpenAIChat {
+		o.markReasoning = mark
+		return true
+	}
 	arm, ok := o.inner.(providers.ReasoningProgressArmer)
 	if !ok {
 		return false
@@ -131,6 +147,12 @@ func (o *StreamTerminalObserver) FinalizeWithDeliveryOutcome() (streamErr, deliv
 }
 
 func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
+	if o.protocol == NativeNonStreamOpenAIChat {
+		if !o.released && (o.status == 0 || o.status == http.StatusOK) && blankChatCompletion(o.withheld.Bytes()) {
+			return errBlankChatCompletion, nil
+		}
+		return nil, o.release()
+	}
 	if o.protocol == NativeNonStreamAnthropic {
 		return o.finalizeNonStream()
 	}
@@ -139,7 +161,7 @@ func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
 		o.state.MarkEnded()
 	}
 	streamErr, deliveryErr = o.releaseAtEOF()
-	if deliveryErr != nil || ending == "" {
+	if streamErr != nil || deliveryErr != nil || ending == "" {
 		return streamErr, deliveryErr
 	}
 	written, err := o.inner.Write([]byte(ending))
@@ -234,11 +256,9 @@ func (o *StreamTerminalObserver) acceptTail() string {
 func (o *StreamTerminalObserver) observeEvent(event []byte) {
 	eventType, payload := sse.ParseJSONEvent(event)
 	o.state.NoteFrame(event, eventType, payload)
-	if nativeEventIsWellFormed(o.protocol, string(eventType), payload) {
-		o.wellFormed = true
-	}
-	if nativeEventHasUsableOutput(o.protocol, string(eventType), payload) {
-		o.hasOutput = true
+	if !o.released && !o.hasOutput {
+		o.wellFormed = o.wellFormed || nativeEventIsWellFormed(o.protocol, string(eventType), payload)
+		o.hasOutput = nativeEventHasUsableOutput(o.protocol, string(eventType), payload, o.markReasoning)
 	}
 	switch o.protocol {
 	case NativeStreamAnthropic:
@@ -263,7 +283,7 @@ func (o *StreamTerminalObserver) observeEvent(event []byte) {
 			return
 		}
 		if string(bytes.TrimSpace(payload)) == ingress.OpenAIChatDoneSentinel {
-			o.state.MarkEnded()
+			o.observeChatDone()
 			return
 		}
 		o.state.MarkStarted()
@@ -280,6 +300,11 @@ func (o *StreamTerminalObserver) observeEvent(event []byte) {
 		}
 		o.observeChatChoices(frame)
 	}
+}
+
+func (o *StreamTerminalObserver) observeChatDone() {
+	o.wellFormed = o.wellFormed || errors.Is(o.state.Err(), translate.ErrStreamEmpty)
+	o.state.MarkEnded()
 }
 
 func (o *StreamTerminalObserver) observeChatChoices(frame gjson.Result) {
@@ -353,7 +378,7 @@ func nativeBodyIsWellFormed(protocol NativeStreamProtocol, body []byte) bool {
 	}
 }
 
-func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string, payload []byte) bool {
+func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string, payload []byte, markReasoning func()) bool {
 	if !gjson.ValidBytes(payload) {
 		return false
 	}
@@ -377,7 +402,11 @@ func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string,
 	case NativeStreamOpenAIChat:
 		found := false
 		root.Get("choices").ForEach(func(_, choice gjson.Result) bool {
-			if chatMessageHasUsableOutput(choice.Get("delta")) {
+			delta := choice.Get("delta")
+			if markReasoning != nil && (delta.Get("reasoning_content").Str != "" || delta.Get("reasoning").Str != "") {
+				markReasoning()
+			}
+			if choice.Get("finish_reason").Str == "content_filter" || chatMessageHasUsableOutput(delta) {
 				found = true
 				return false
 			}
@@ -411,7 +440,8 @@ func nativeBodyHasUsableOutput(protocol NativeStreamProtocol, body []byte) bool 
 	case NativeStreamOpenAIChat:
 		found := false
 		root.Get("choices").ForEach(func(_, choice gjson.Result) bool {
-			if chatMessageHasUsableOutput(choice.Get("message")) {
+			message := choice.Get("message")
+			if chatMessageHasUsableOutput(message) || message.Get("reasoning_content").String() != "" {
 				found = true
 				return false
 			}
@@ -453,7 +483,6 @@ func anthropicDeltaHasUsableOutput(delta gjson.Result) bool {
 
 func chatMessageHasUsableOutput(message gjson.Result) bool {
 	if chatContentHasText(message.Get("content")) ||
-		message.Get("reasoning_content").String() != "" ||
 		message.Get("refusal").String() != "" {
 		return true
 	}
@@ -470,14 +499,14 @@ func chatMessageHasUsableOutput(message gjson.Result) bool {
 
 func chatContentHasText(content gjson.Result) bool {
 	if content.Type == gjson.String {
-		return content.String() != ""
+		return strings.TrimSpace(content.Str) != ""
 	}
 	if !content.IsArray() {
 		return false
 	}
 	found := false
 	content.ForEach(func(_, part gjson.Result) bool {
-		if part.Get("text").Type == gjson.String && part.Get("text").String() != "" {
+		if text := part.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.Str) != "" {
 			found = true
 			return false
 		}

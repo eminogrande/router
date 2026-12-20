@@ -178,6 +178,47 @@ func TestProxyOpenAIChatCompletion_EmptyNativeStreamRetriedBeforeCommit(t *testi
 	assert.NotContains(t, rec.Body.String(), `{"error":`)
 }
 
+func TestProxyOpenAIChatCompletion_EmptyAutoStreamSwitchesProvider(t *testing.T) {
+	const thinking = `data: {"choices":[{"index":0,"delta":{"reasoning_content":"private"}}]}` + "\n\n"
+	const done = "data: [DONE]\n\n"
+	for _, tc := range []struct {
+		name, stream string
+		keepPrimary  bool
+	}{
+		{"done only", done, false},
+		{"blank text", `data: {"choices":[{"index":0,"delta":{"content":" "},"finish_reason":"stop"}]}` + "\n\n" + done, false},
+		{"reasoning only", thinking + `data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}` + "\n\n" + done, false},
+		{"reasoning then text", thinking + `data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"length"}]}` + "\n\n" + done, true},
+		{"reasoning then tool", thinking + `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"read"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" + done, true},
+		{"content filter", thinking + `data: {"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}` + "\n\n" + done, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := slowSiblingDecision()
+			other := decision.Metadata.CandidateProviders[slowSiblingModel]
+			primary := scriptedStream([]string{tc.stream})
+			backup := scriptedStream([]string{openAIChatSSE(decision.Model)})
+			svc := makeProxyService(decision, map[string]providers.Client{
+				decision.Provider: primary, other: backup,
+			}).WithDeploymentKeyedProviders(map[string]struct{}{decision.Provider: {}, other: {}})
+			rec := httptest.NewRecorder()
+			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
+			require.NoError(t, svc.ProxyOpenAIChatCompletion(authedCtx(uuid.NewString()), body, rec, req))
+			require.Len(t, primary.proxyBodies, 1)
+			if tc.keepPrimary {
+				require.Empty(t, backup.proxyBodies)
+				assert.Contains(t, rec.Body.String(), tc.stream)
+				return
+			}
+			assert.NotContains(t, rec.Body.String(), "private")
+			require.Len(t, backup.proxyBodies, 1)
+			assert.Contains(t, rec.Body.String(), `"content":"hi"`)
+			assert.NotContains(t, rec.Body.String(), `"content":" "`)
+			assert.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
+		})
+	}
+}
+
 func TestProxyOpenAIResponses_NativeStreamWithoutTerminalFailsInStream(t *testing.T) {
 	provider := scriptedStream(responsesCutFrames)
 	svc := nativeSurfaceService(provider, providers.ProviderOpenAI, nativeResponsesModel)

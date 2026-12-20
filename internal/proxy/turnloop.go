@@ -89,13 +89,13 @@ func isHMMDecision(ports continuity.StrategyPorts, dec router.Decision) bool {
 const policyDeadlineFallbackReason = "policy_deadline_last_known_good"
 
 func isPolicyDeadlineErr(err error) bool {
-	if err == nil {
+	if err == nil || policy.IsPolicyRejection(err) {
 		return false
 	}
-	if !errors.Is(err, router.ErrHMMUnavailable) {
-		return false
+	if errors.Is(err, router.ErrStrategyUnavailable) {
+		return errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
 	}
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	return errors.Is(err, router.ErrHMMUnavailable) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 }
 
 var utilityPurposes = map[turntype.TurnType]inference.Purpose{

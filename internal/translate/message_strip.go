@@ -3,7 +3,6 @@ package translate
 import (
 	"bytes"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
 )
@@ -11,7 +10,6 @@ import (
 const (
 	messageFeedbackFooterMarker = "_Weave Router feedback:_ "
 	legacyRoutingMarkerPrefix   = "✦ **Weave Router** → "
-	messageJSONHexDigits        = "0123456789abcdef"
 )
 
 var (
@@ -328,65 +326,5 @@ func (rw *bodySpanRewriter) finish() []byte {
 }
 
 func appendMessageJSONStringNoHTMLEscape(dst []byte, s string) []byte {
-	dst = append(dst, '"')
-	start := 0
-	for i := 0; i < len(s); {
-		if b := s[i]; b < utf8.RuneSelf {
-			if b >= 0x20 && b != '\\' && b != '"' {
-				i++
-				continue
-			}
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = appendMessageJSONEscapedASCII(dst, b)
-			i++
-			start = i
-			continue
-		}
-		c, size := utf8.DecodeRuneInString(s[i:])
-		if c == utf8.RuneError && size == 1 {
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = append(dst, `\ufffd`...)
-			i += size
-			start = i
-			continue
-		}
-		if c == '\u2028' || c == '\u2029' {
-			if start < i {
-				dst = append(dst, s[start:i]...)
-			}
-			dst = append(dst, `\u202`...)
-			dst = append(dst, messageJSONHexDigits[c&0xf])
-			i += size
-			start = i
-			continue
-		}
-		i += size
-	}
-	if start < len(s) {
-		dst = append(dst, s[start:]...)
-	}
-	return append(dst, '"')
-}
-
-func appendMessageJSONEscapedASCII(dst []byte, b byte) []byte {
-	switch b {
-	case '\\', '"':
-		return append(dst, '\\', b)
-	case '\b':
-		return append(dst, '\\', 'b')
-	case '\f':
-		return append(dst, '\\', 'f')
-	case '\n':
-		return append(dst, '\\', 'n')
-	case '\r':
-		return append(dst, '\\', 'r')
-	case '\t':
-		return append(dst, '\\', 't')
-	default:
-		return append(dst, '\\', 'u', '0', '0', messageJSONHexDigits[b>>4], messageJSONHexDigits[b&0xf])
-	}
+	return appendJSONStringNoHTMLEscape(dst, s)
 }

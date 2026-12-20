@@ -11,7 +11,8 @@ import (
 )
 
 type Upstream struct {
-	client providers.Client
+	client            providers.Client
+	requireChatOutput bool
 }
 
 func NewUpstream(client providers.Client) Upstream {
@@ -26,7 +27,15 @@ func (u Upstream) Proxy(ctx context.Context, decision router.Decision, prep prov
 	if sponsor != nil && !sponsor.Claim(ctx, decision.Model, decision.Provider) {
 		return ErrAuthorizationDenied
 	}
+	var terminal *StreamTerminalObserver
+	if u.requireChatOutput && prep.Endpoint == providers.EndpointChatCompletions {
+		terminal = NewStreamTerminalObserver(w, NativeNonStreamOpenAIChat)
+		w = terminal
+	}
 	err := u.client.Proxy(ctx, decision, prep, w, r)
+	if err == nil && terminal != nil {
+		err = terminal.Finalize()
+	}
 	if sponsor != nil && providers.IsUpstreamRateLimited(err) {
 		delay, _ := providers.RetryAfter(err, time.Now())
 		sponsor.NoteRateLimit(delay)

@@ -31,9 +31,10 @@ func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
 			{providers.ProviderCodeFastUnlimitedAnthropic, "https://api.codefast.app/core/packages/unlimited", providers.FamilyAnthropic},
 		} {
 			t.Run(route.provider, func(t *testing.T) {
-				client, ok := clients[route.provider]
+				require.Contains(t, clients, route.provider)
+				client, ok := clients[route.provider].(interface{ BaseURL() string })
 				require.True(t, ok)
-				require.Equal(t, route.baseURL, client.(interface{ BaseURL() string }).BaseURL())
+				require.Equal(t, route.baseURL, client.BaseURL())
 				require.Equal(t, route.family, providers.FamilyFor(route.provider))
 				require.Equal(t, "CODEFAST_API_KEY", providers.APIKeyEnvVar(route.provider))
 				_, enabled := keyed[route.provider]
