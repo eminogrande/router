@@ -57,6 +57,14 @@ class ModelCapability:
     refusal_only: bool = False
 
 
+class CapabilityTable(dict[str, ModelCapability]):
+    """Keep explicit exclusions separate from models without measurements."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.disabled: set[str] = set()
+
+
 _DEFAULTS = (
     ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20, speed_score=0.55),
     ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85, speed_score=0.45),
@@ -123,11 +131,12 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
         raw_models = {entry.get("model"): entry for entry in raw_models if isinstance(entry, Mapping)}
     if not isinstance(raw_models, Mapping) or not raw_models:
         raise ValueError("capability table must contain a non-empty models mapping")
-    table: dict[str, ModelCapability] = {}
+    table = CapabilityTable()
     for model, raw in raw_models.items():
         if not isinstance(model, str) or not model or not isinstance(raw, Mapping):
             raise ValueError("invalid capability table entry")
         if raw.get("enabled") is False:
+            table.disabled.add(model)
             continue
         center_default = next((entry.difficulty_center for entry in _DEFAULTS if entry.model == model), 0.55)
         skills, overall = _skills(raw, model)
