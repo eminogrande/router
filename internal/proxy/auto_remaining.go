@@ -107,7 +107,7 @@ func (t *chatTurnDispatch) checkedAutoRanking(ctx context.Context, req router.Re
 		}
 	}
 	var ready []router.Decision
-	for _, d := range order {
+	for _, d := range endpointAlternatives(ctx, req, order, req.EnabledProviders) {
 		if rescueTargetAllowed(ctx, req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.overflowEstimateOAI, t.env.SignatureTokenSavings(), t.outputReserveOAI) {
 			ready = append(ready, d)
 		}

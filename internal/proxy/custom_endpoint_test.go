@@ -48,7 +48,7 @@ func (f *endpointTransport) Proxy(ctx context.Context, d router.Decision, p prov
 }
 
 func TestCustomEndpointAuto(t *testing.T) {
-	for _, mode := range []string{"single", "alternate-model", "same-model", "last-of-21", "new-models", "disabled", "restricted"} {
+	for _, mode := range []string{"single", "alternate-model", "same-model", "last-of-21", "new-models", "short-rank", "disabled", "restricted"} {
 		t.Run(mode, func(t *testing.T) {
 			id := uuid.NewString()
 			keys, b := testEndpointKeys(t, id, mode)
@@ -58,7 +58,11 @@ func TestCustomEndpointAuto(t *testing.T) {
 			const strategy router.Strategy = "test-auto"
 			resolver := policy.NewResolver(nil, nil, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
 			scorer := policy.NewSidecarRouter(policy.SidecarRouterConfig{Strategy: strategy}, firstAvailable{}, resolver)
-			svc.WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer})
+			spec := policy.StrategySpec{Strategy: strategy, Router: scorer}
+			if mode == "short-rank" {
+				spec.Router = shortRanking{choices: []router.Decision{{Model: "a-new", Provider: keys[0].Provider}, {Model: "b-new", Provider: keys[1].Provider}, {Model: "c-new", Provider: keys[2].Provider}, {Model: "d-new", Provider: keys[3].Provider}}}
+			}
+			svc.WithPolicyStrategy(spec)
 			proxy.WithDeps(svc, proxy.Deps{BYOKOnly: true, DeploymentKeyedProviders: map[string]struct{}{}, Dispatch: &dispatch.Config{Rescue: dispatch.RescueConfig{SiblingFailover: true}}})
 			svc.WithRetrySleep(noRetrySleep).EditContinuityConfig(func(c *continuity.Config) { c.PlannerEnabled = false })
 			if mode == "disabled" {
@@ -129,6 +133,14 @@ func testEndpointKeys(t *testing.T, id, mode string) ([]*auth.ExternalAPIKey, st
 			b = p
 			keys = append(keys, &auth.ExternalAPIKey{ID: uuid.NewString(), Provider: p, InstallationID: id, Plaintext: []byte("synthetic"), ModelAliases: map[string]string{fmt.Sprintf("model-%02d", i): "wire"}})
 		}
+	}
+	if mode == "short-rank" {
+		for _, model := range []string{"c-new", "d-new", "d-new"} {
+			provider, err := providers.NewCustomID("openai")
+			require.NoError(t, err)
+			keys = append(keys, &auth.ExternalAPIKey{ID: uuid.NewString(), Provider: provider, InstallationID: id, Plaintext: []byte("synthetic"), ModelAliases: map[string]string{model: "wire"}})
+		}
+		b = keys[4].Provider
 	}
 	return keys, b
 }
