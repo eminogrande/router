@@ -30,6 +30,11 @@ type backupScorer struct {
 
 func newBackupScorer(t *testing.T) *backupScorer {
 	t.Helper()
+	return backupPool(t, 3)
+}
+
+func backupPool(t *testing.T, size int) *backupScorer {
+	t.Helper()
 	s := &backupScorer{}
 	for _, model := range catalog.Models {
 		bindings := catalog.RoutableBindings(model)
@@ -48,18 +53,18 @@ func newBackupScorer(t *testing.T) *backupScorer {
 			continue
 		}
 		s.choices = append(s.choices, router.Decision{Provider: p, Model: model.ID, Reason: "auto"})
-		if len(s.choices) == 3 {
-			return s
+		if len(s.choices) == size {
+			break
 		}
 	}
-	t.Fatal("need three independent chat bindings for Auto")
-	return nil
+	require.GreaterOrEqual(t, len(s.choices), 3, "need three independent chat bindings for Auto")
+	return s
 }
 
-func (s *backupScorer) Route(_ context.Context, _ router.Request) (router.Decision, error) {
+func (s *backupScorer) Route(_ context.Context, req router.Request) (router.Decision, error) {
 	s.calls++
 	a, b, c := s.choices[0], s.choices[1], s.choices[2]
-	if s.calls > 1 {
+	if _, enabled := req.EnabledProviders[a.Provider]; !enabled {
 		return b, s.repickErr
 	}
 	a.Metadata = &router.RoutingMetadata{
@@ -67,10 +72,18 @@ func (s *backupScorer) Route(_ context.Context, _ router.Request) (router.Decisi
 		CandidateProviders: map[string]string{a.Model: a.Provider, b.Model: b.Provider, c.Model: c.Provider},
 		CandidateScores:    map[string]float32{b.Model: 0.9, c.Model: 0.1},
 	}
+	for _, d := range s.choices[3:] {
+		a.Metadata.CandidateModels = append(a.Metadata.CandidateModels, d.Model)
+		a.Metadata.CandidateProviders[d.Model] = d.Provider
+	}
 	return a, nil
 }
 
 func (s *backupScorer) turn(stubs [3]*fakeProvider) (*httptest.ResponseRecorder, []billing.DebitParams, error) {
+	return s.turns(stubs[:])()
+}
+
+func (s *backupScorer) turns(stubs []*fakeProvider) func() (*httptest.ResponseRecorder, []billing.DebitParams, error) {
 	const strategy router.Strategy = "test-auto"
 	clients := map[string]providers.Client{}
 	keyed := map[string]struct{}{}
@@ -85,11 +98,43 @@ func (s *backupScorer) turn(stubs [3]*fakeProvider) (*httptest.ResponseRecorder,
 	}).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: s})
 	ctx := router.WithStrategy(authedCtx(uuid.NewString()), strategy)
 	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, uuid.NewString())
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
-	body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Explain a tree."}]}`)
-	err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
-	return rec, repo.recordedDebits(), err
+	return func() (*httptest.ResponseRecorder, []billing.DebitParams, error) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+		body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Explain a tree."}]}`)
+		err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+		return rec, repo.recordedDebits(), err
+	}
+}
+
+func TestAutoRecoversCreditOnNextTurn(t *testing.T) {
+	scorer := backupPool(t, 5)
+	n := len(scorer.choices)
+	t.Logf("rotating credit across %d independent bindings", n)
+	stubs := make([]*fakeProvider, n)
+	for i := range stubs {
+		stubs[i] = &fakeProvider{}
+	}
+	turn := scorer.turns(stubs)
+	for step := range n + 2 {
+		winner := (step + n - 1) % n
+		for i, d := range scorer.choices {
+			if i == winner {
+				stubs[i].proxyErr = nil
+				stubs[i].proxyResponse = func(w http.ResponseWriter) { writeOpenAISuccess(w, d.Model) }
+			} else {
+				stubs[i].proxyResponse = nil
+				stubs[i].proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}
+			}
+		}
+		rec, debits, err := turn()
+		require.NoError(t, err, "turn %d", step)
+		require.Equal(t, scorer.choices[winner].Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+		require.Equal(t, 1, strings.Count(rec.Body.String(), `"content":"hi"`))
+		require.NotContains(t, rec.Body.String(), "error")
+		require.Len(t, debits, step+1)
+		require.Equal(t, scorer.choices[winner].Model, debits[step].RouterModel)
+	}
 }
 
 func TestAutoOneSurvivor(t *testing.T) {
