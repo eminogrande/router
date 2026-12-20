@@ -10,6 +10,7 @@ import (
 
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 
 	"github.com/stretchr/testify/require"
 )
@@ -65,4 +66,17 @@ func TestBackupProbeDoesNotExpandRanking(t *testing.T) {
 	require.Equal(t, 1, calls)
 	require.True(t, in.hasBackup(ctx, Attempt{}, nil, nil))
 	require.Equal(t, 1, calls)
+}
+
+func TestAutoSavedPeerPrecedesMultipleDeployments(t *testing.T) {
+	first, err := providers.NewCustomID("openai")
+	require.NoError(t, err)
+	second, err := providers.NewCustomID("openai")
+	require.NoError(t, err)
+	chain := &RescueChain{Auto: &AutoRecovery{Deployments: func() map[string]string { return nil }}}
+	pick := router.Decision{Model: "shared", Provider: first}
+	peers := []router.Decision{{Model: pick.Model, Provider: second}}
+	bindings := []catalog.ProviderBinding{{Provider: first}, {Provider: "server-a"}, {Provider: "server-b"}}
+	require.Equal(t, bindings[:1], chain.beforeSavedPeer(pick, bindings, peers))
+	require.Equal(t, bindings, chain.beforeSavedPeer(pick, bindings, nil))
 }

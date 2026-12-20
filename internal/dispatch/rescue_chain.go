@@ -142,6 +142,15 @@ func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.D
 	}
 }
 
+func (c *RescueChain) beforeSavedPeer(current router.Decision, bindings []catalog.ProviderBinding, remaining []router.Decision) []catalog.ProviderBinding {
+	if c.Auto != nil && c.Auto.Deployments != nil && len(bindings) > 1 && len(remaining) > 0 &&
+		bindings[0].Provider == current.Provider && providers.CustomProtocol(current.Provider) != "" &&
+		remaining[0].Model == current.Model && providers.CustomProtocol(remaining[0].Provider) != "" {
+		return bindings[:1]
+	}
+	return bindings
+}
+
 func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush bool) {
 	r := c.HTTPRequest
 	routeRes := c.RouteRes
@@ -181,7 +190,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		auto:                   c.Auto,
 		automatic:              c.automaticRoute(ctx),
 		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
-		Bindings:               c.Bindings,
+		Bindings:               c.beforeSavedPeer(c.Decision, c.Bindings, c.SiblingDecisions),
 		Attempt:                c.Attempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: deferFlush,
@@ -213,17 +222,19 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	if c.Credentials.ServedOnSubscription(ctx) {
 		return
 	}
-	if !c.SiblingViable && c.Auto != nil && c.Auto.Deployments != nil && !providers.IsUpstreamModelNotFound(c.ProxyErr) {
-		targets := c.Auto.takeNext(ctx)
+	mixed := !c.SiblingViable && c.Auto != nil && c.Auto.Deployments != nil
+	missing := providers.IsUpstreamModelNotFound(c.ProxyErr)
+	basis := c.Routing.RescueBasis(c.Decision, turn)
+	var targets []router.Decision
+	if !c.SiblingViable && (!mixed || missing) && c.HTTPRequest != nil && c.Routing.SiblingRescueAllowed(ctx, true) {
+		targets = c.Routing.CustomerAutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.HTTPRequest.Header, missing)
+		c.customerKeyOnly = len(targets) > 0
+	}
+	if mixed && len(targets) == 0 {
+		targets = c.Auto.takeNext(ctx)
 		c.customerKeyOnly = c.Auto.SavedKeys
 		c.armSiblingTargets(ctx, targets)
 		return
-	}
-	basis := c.Routing.RescueBasis(c.Decision, turn)
-	var targets []router.Decision
-	if !c.SiblingViable && c.HTTPRequest != nil && c.Routing.SiblingRescueAllowed(ctx, true) {
-		targets = c.Routing.CustomerAutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.HTTPRequest.Header, providers.IsUpstreamModelNotFound(c.ProxyErr))
-		c.customerKeyOnly = len(targets) > 0
 	}
 	if !c.customerKeyOnly {
 		if !c.Routing.ShouldFailover(ctx) || !c.Routing.SiblingRescueAllowed(ctx, false) {
@@ -332,7 +343,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		auto:                   c.Auto,
 		automatic:              c.automaticRoute(siblingCtx),
 		siblingReady:           c.siblingCheck(siblingDecision, remaining),
-		Bindings:               siblingBindings,
+		Bindings:               c.beforeSavedPeer(siblingDecision, siblingBindings, remaining),
 		Attempt:                siblingAttempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: true,

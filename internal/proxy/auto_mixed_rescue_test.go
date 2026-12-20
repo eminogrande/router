@@ -35,7 +35,7 @@ func (m mixedRanking) Route(ctx context.Context, req router.Request) (router.Dec
 }
 
 func TestAutoMixedRescue(t *testing.T) {
-	for _, mode := range []string{"buffered", "ping first", "ping before last", "excluded", "no siblings", "same model", "chat", "BYOK only"} {
+	for _, mode := range []string{"buffered", "ping first", "ping before last", "excluded", "no siblings", "same model", "same model missing", "chat", "BYOK only"} {
 		t.Run(mode, func(t *testing.T) {
 			checkMixedRescue(t, mode)
 		})
@@ -48,18 +48,22 @@ func checkMixedRescue(t *testing.T, mode string) {
 	keys, endpoint := testEndpointKeys(t, id, "single")
 	pool := newBackupScorer(t).choices
 	primary := router.Decision{Model: "b-new", Provider: endpoint}
-	if mode == "same model" {
+	if strings.HasPrefix(mode, "same model") {
 		primary.Model = pool[2].Model
 		keys[0].ModelAliases = map[string]string{primary.Model: "wire-b"}
 	}
 	ranking := mixedRanking{shortRanking{choices: append([]router.Decision{primary}, pool...), allRanked: true}, 3}
-	if mode == "same model" {
+	if strings.HasPrefix(mode, "same model") {
 		ranking.choices = ranking.choices[:1]
+		ranking.limit = 1
 	}
-	if mode == "no siblings" || mode == "same model" {
+	if mode == "no siblings" {
 		ranking.limit = 1
 	}
 	limited := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: 429}}
+	if mode == "same model missing" {
+		limited.proxyErr = &providers.UpstreamErrorResponse{Status: 404, Body: []byte(`{"error":{"code":"model_not_found"}}`)}
+	}
 	empty := &providers.UpstreamErrorResponse{Status: 402, Body: []byte(`{"error":{"type":"api_error","message":"Service temporarily unavailable."}}`)}
 	first, second := &fakeProvider{proxyErr: empty}, &fakeProvider{proxyErr: empty}
 	winner := scriptedStream([]string{openAIChatSSE(pool[2].Model)})
@@ -112,7 +116,7 @@ func checkMixedRescue(t *testing.T, mode string) {
 		require.Empty(t, winner.proxyBodies)
 		return
 	}
-	if mode != "same model" {
+	if !strings.HasPrefix(mode, "same model") {
 		require.Len(t, first.proxyBodies, 1)
 		require.Len(t, second.proxyBodies, 1)
 	}
