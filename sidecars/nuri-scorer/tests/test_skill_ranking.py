@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -62,6 +63,44 @@ def test_domain_skill_overrides_uncalibrated_capability() -> None:
     )
     assert decision.model == "specialist"
     assert decision.domain == "coding"
+
+
+@pytest.mark.parametrize(("size", "moved"), [(2, 1), (23, 3)])
+def test_provider_changes_keep_all_eligible_models_scored(size: int, moved: int) -> None:
+    models = [uuid4().hex for _ in range(size)]
+    table = {
+        model: replace(
+            capability(model, skill=0.95 if model == models[-1] else 0.4),
+            provider=uuid4().hex,
+        )
+        for model in models
+    }
+    features = extract_stage1({"estimated_input_tokens": 100})
+    offered = candidates(table)
+    before = score_candidates(0.5, features, offered, table=table)
+    for endpoint in offered[-moved:]:
+        endpoint["provider"] = uuid4().hex
+    after = score_candidates(0.5, features, offered, table=table)
+    assert set(after.candidate_scores) == set(table)
+    assert after.candidate_scores == before.candidate_scores
+    assert after.model == before.model == models[-1]
+    assert after.provider == offered[-1]["provider"]
+
+
+def test_provider_preference_breaks_ties_only_for_the_same_model() -> None:
+    model, configured, alternate = (uuid4().hex for _ in range(3))
+    table = {model: replace(capability(model), provider=configured)}
+    original = candidates(table)[0]
+    other = dict(original, provider=alternate)
+    features = extract_stage1({"estimated_input_tokens": 100})
+    tied = score_candidates(0.5, features, [other, original], table=table)
+    assert tied.provider == configured
+
+    free = dict(other, input_usd_per_1m=0.0, output_usd_per_1m=0.0)
+    for offered in ([original, free], [free, original]):
+        decision = score_candidates(0.5, features, offered, table=table)
+        assert decision.provider == alternate
+        assert decision.candidate_scores[model] == decision.score
 
 
 def test_near_tie_two_percent_selects_cheapest_only_inside_band() -> None:

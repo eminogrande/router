@@ -394,15 +394,7 @@ def score_candidates(
             if _canonical_name(_candidate_names(candidate), table)
         ]
         if pool_candidates:
-            # Prefer the exact provider configured in nuri-models.yaml (e.g. CodeFast
-            # subscription or MiniMax M Plan) over pay-per-token OpenRouter fallbacks.
-            preferred_provider_candidates = []
-            for candidate in pool_candidates:
-                canonical = _canonical_name(_candidate_names(candidate), table)
-                want_provider = table[canonical].provider if canonical else ""
-                if not want_provider or str(candidate.get("provider") or "") == want_provider:
-                    preferred_provider_candidates.append(candidate)
-            normalized = preferred_provider_candidates or pool_candidates
+            normalized = pool_candidates
     difficulty = min(1.0, max(0.0, float(difficulty)))
     try:
         bias = float(quality_price_bias)
@@ -491,7 +483,7 @@ def score_candidates(
                 - collapse_penalty,
             ),
         )
-        scores[identity] = utility
+        scores[identity] = max(scores.get(identity, 0.0), utility)
         ranking_quality.append(quality + speed_bonus - collapse_penalty)
         utilities.append(
             (utility, quality, estimated_cost, index, candidate, capability, canonical)
@@ -545,6 +537,18 @@ def score_candidates(
         )
 
     utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
+    if not preferred and not forced_model and canonical in table:
+        preferred_provider = table[canonical].provider
+        if capability.provider != preferred_provider:
+            for _, _, cost, _, endpoint, peer, model in selectable:
+                if (
+                    model == canonical
+                    and peer.model == capability.model
+                    and peer.provider == preferred_provider
+                    and cost == estimated_cost
+                ):
+                    candidate, capability = endpoint, peer
+                    break
     return ScoreDecision(
         model=canonical,
         selected_roster_id=capability.model,
