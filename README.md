@@ -2,15 +2,33 @@
 
 ![402 Router](docs/assets/402-router-logo.svg)
 
-**402 Router** routes coding-agent and API traffic to a pool of open-weight models instead of one closed vendor. It
-keeps the upstream Go proxy — protocol translation, streaming, tools, BYOK, dashboard, telemetry — and adds a locally
-trained auto router, a pay-per-call payment edge, refusal and exception paths, a daily self-improvement loop and a Pi
-plugin.
+**402 Router** is an open-source router you can self-host. Bring your own keys (BYOK), connect compatible
+inference providers, and give your coding agent or app one endpoint. Auto uses a local scorer to choose among
+your available open-weight models. The selected provider generates the answer.
 
-**Start here:** [onboarding](docs/ONBOARDING.md) · [status board](docs/STATUS.md) · [changelog](docs/NURI-CHANGELOG.md) · [upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [issue tracker](https://github.com/eminogrande/router/issues)
+[Run it](#run-it) · [Connect providers](docs/CONFIGURATION.md#provider-api-keys) · [Configure models](#add-or-remove-models) · [Onboarding](docs/ONBOARDING.md) · [Status](docs/STATUS.md) · [Changelog](docs/NURI-CHANGELOG.md) · [Upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [Issues](https://github.com/eminogrande/router/issues)
 
-**Working on this repository:** [agent blueprint](docs/agent-blueprint/README.md) — the answer style, the four skills, the
-dispatch and review rules, and how to install the same setup on a new machine. Read it before taking a task here.
+## Vision and mission
+
+**Our vision is “connect and forget.”** Point your agent at one endpoint and get back to building.
+Models and providers can change without your agent needing to know.
+
+**Our mission is to finish every task that a compatible, authorized model can complete.** Auto should handle
+the whole decision inside the router.
+
+1. **Keep the session alive.** Your agent sends one request. If a provider runs out of credit, stops responding
+   or returns no usable answer, the router should retry the same task with the next suitable model and provider
+   on the same client connection. Keep trying while a safe route remains within your time and spending limits.
+2. **Choose for the job.** A quick edit and a difficult debugging session need different strengths. Among
+   reliable models that meet the task’s quality requirements, choose the best balance of price and speed.
+3. **Make providers interchangeable.** Adding a compatible provider or model should take configuration alone.
+   Changing a name should never change a routing decision.
+
+**Where we are today.** Auto can switch routes before an answer starts. [Recovery with one working route](https://github.com/eminogrande/router/issues/201)
+is still a goal. Once an agent has received text or acted on a tool call, a blind retry can duplicate output or actions.
+
+We build on the upstream Go proxy and keep fork changes small so updates stay easy to merge.
+See the [agent blueprint](docs/agent-blueprint/README.md) for the contribution workflow.
 
 ## What reaches a model?
 
@@ -76,15 +94,14 @@ key, an x402 v2 exact Base USDC payment verified and settled through PayAI (0.00
 Lightning L402/MPP credential. Anything else gets HTTP 402 with a base64 `PAYMENT-REQUIRED` challenge. Payment pays the
 router operator; the selected upstream model still needs its own credential.
 
-**Open-model pool.** `config/nuri-models.yaml` holds six enabled general models (MiniMax M4, Kimi K3.1, GLM-5.4,
-Qwen4 Max, DeepSeek V4.1 Flash, Ergo 1.0), two disabled ones (HY4, Qwen4 35B-A3B), Inkling 2 Small disabled after a
-provider stream error, and seven refusal-only models. No closed model is required.
+**Open-model pool.** See [the current configuration](config/nuri-models.yaml) for enabled models, provider
+mappings, skills and prices. A model also needs a compatible, authorized route in the Go proxy.
 
-**Refusal and exception paths.** Refusal-only models never win ordinary traffic: they need
-`{"refusal": {"detected": true, "confidence": >= 0.80}}` or `{"previous_refusal": true}`, and the check fails closed.
-Other exceptions: image turns go only to image-capable models; a model with a measured 0.0 win rate is dropped; if the
-embedder is unavailable the scorer continues with Stage-1 features alone; if the scorer fails or misses Go's sidecar
-deadline, the configured MiniMax fallback serves the turn; a malformed config reload keeps the last valid pool.
+**Routing limits.** Image requests need an image-capable model. The scorer currently excludes models with a
+measured win rate of zero. Refusal-only models require an explicit signal such as
+`{"previous_refusal": true}` or `{"refusal": {"detected": true, "confidence": 0.80}}`. If embedding fails during a request,
+the scorer can use request features alone. A scorer timeout can still [miss the configured fallback](https://github.com/eminogrande/router/issues/113).
+A malformed configuration update leaves the last valid pool in place.
 
 **Self-improvement loop.** `deploy/nuri/auto-improve.sh` runs daily: probe every enabled model (disable after three
 failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
@@ -142,9 +159,12 @@ ROUTER_PAYMENT_EDGE_ENABLED=false docker compose -f docker-compose.nuri.yml up -
 
 ## Add or remove models
 
-Edit `config/nuri-models.yaml`: set `enabled: false` to remove a model, or copy a block and fill in catalog model ID,
-provider, tier, capability, difficulty center, skills and per-million-token prices to add one. The scorer reloads
-the file when its mtime changes and keeps the last valid pool after a malformed edit. Retraining is not required.
+First check that the Go proxy knows the model and has an authorized provider for it. Editing the scorer file alone
+cannot register a new provider. See [provider setup](docs/CONFIGURATION.md#provider-api-keys).
+
+In [the model pool](config/nuri-models.yaml), set `enabled: false` to disable a model. To add an existing catalog
+model, copy a block and fill in its ID, provider, tier, capability, difficulty center, skills and prices per million
+tokens. The scorer reloads valid edits without retraining.
 
 ```sh
 python3 bench/nuri/eval_model.py --all-enabled --dry-run   # offline contract check, no provider spend

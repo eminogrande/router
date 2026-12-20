@@ -375,6 +375,13 @@ Cross-provider failover with provider cooldown, the error journal, client-timeou
 
 **Not measured:** Live recovery and rollout. The [earlier funded chat replay](https://github.com/eminogrande/router/issues/37#issuecomment-7655579674) was a separate test. The current sponsor denial, credential rotation, provider balance checks and payer login remain unverified or unfinished. No model change or training was part of this round.
 
+## Round 7 — 2026-12-20 — Auto routing vision and mission
+
+The [README](../README.md#vision-and-mission) explains how a self-hosted router should keep sessions alive,
+match models to tasks and let operators change providers. It also describes current limits on failover and setup.
+
+**Measured effect** — Not measured. This round changes documentation only.
+
 ## How to add an entry
 
 **Rule: every future Nuri round must append an entry here as part of that round's changes, before the round is pushed.** Put the new round after the latest round and before this section. Use plain English, include the date and reason for the work, and name the exact measurement and sample size when available. Write "Not measured" rather than inventing a result. Clearly mark unmerged or unfinished work. Do not silently rewrite an old measurement; add a dated correction instead.
