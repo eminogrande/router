@@ -80,6 +80,7 @@ func preludeCommitted(b *PreludeBuffer) bool {
 func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx int, err error) {
 	ctx = f.Coverage.Begin(ctx, in)
 	if in.SubscriptionStateRequest != nil && f.Coverage.StateModelsEnabled(ctx) && in.BuildAlternative != nil {
+		in.siblingReady = nil
 		return f.Lanes.ServeStateModels(ctx, in)
 	}
 	if f.Coverage.StateModelsEnabled(ctx) && !f.Coverage.AttemptOnly(ctx) {
@@ -94,6 +95,7 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 		}
 	}
 	if len(in.Alternatives) > 0 && in.BuildAlternative != nil {
+		in.siblingReady = nil
 		return f.dispatchAlternatives(ctx, in)
 	}
 	if len(in.Purpose) == 0 {
@@ -190,6 +192,18 @@ func (f Fallback) dispatchAlternatives(ctx context.Context, in FailoverInputs) (
 	return f.Dispatch(apiCtx, in)
 }
 
+func preferSibling(ctx context.Context, ready func(context.Context) bool, err error) bool {
+	if ready == nil {
+		return false
+	}
+	switch providers.UpstreamStatus(err) {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return ready(ctx)
+	}
+	failure := ClassifyStreamFailure(err, "")
+	return (failure == StreamFailureUpstreamReset || failure == StreamFailureUpstreamEOF) && ready(ctx)
+}
+
 func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan inference.ResolvedPlan) (winnerIdx int, err error) {
 	executor, err := f.Executor()
 	if err != nil {
@@ -226,6 +240,9 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
 			if binding.DirectFailover || requestcontext.TurnCreditBlocked(ctx, attempt.Target.Provider) || errors.Is(err, errBlankChatCompletion) {
+				return 0, false
+			}
+			if !accounts.Bound() && attempt.Target.Provider == in.InitialDecision.Provider && preferSibling(ctx, in.siblingReady, err) {
 				return 0, false
 			}
 			delay := ThrottleLedgerFromContext(ctx).RetryDelay(f.Now)
