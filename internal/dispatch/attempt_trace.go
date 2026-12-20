@@ -21,6 +21,7 @@ type AttemptTrace struct {
 	firstAttemptAt     time.Time
 	attemptAt          time.Time
 	attempts           []TracedAttempt
+	executorAttempts   int
 	hideRouterDetails  bool
 	slowStartMuted     bool
 }
@@ -105,10 +106,15 @@ func (t *AttemptTrace) unsentAfterSubscription(target inference.Target) bool {
 	return prior.Subscription && prior.Target.Provider == target.Provider && prior.Target.CatalogID == target.CatalogID
 }
 
-func (t *AttemptTrace) attemptCount() int {
+func (t *AttemptTrace) nextAttemptIndex(local int) int {
+	if t == nil {
+		return local
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.attempts)
+	index := t.executorAttempts
+	t.executorAttempts++
+	return index
 }
 
 func (t *AttemptTrace) LastFailure() (TracedAttempt, bool) {

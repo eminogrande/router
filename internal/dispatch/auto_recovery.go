@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/tidwall/gjson"
 
@@ -16,15 +17,17 @@ type AutoRecovery struct {
 	Providers   func() map[string]string
 	Deployments func() map[string]string
 
-	More      func(context.Context, map[string]struct{}, map[string]string) (routes []router.Decision, exhausted bool)
-	Allowed   func(context.Context, router.Decision) bool
-	SavedKeys bool
-	enabled   map[string]string
-	tried     map[string]struct{}
-	pending   []router.Decision
-	rejected  bool
-	extended  bool
-	disabled  bool
+	More          func(context.Context, map[string]struct{}, map[string]string) (routes []router.Decision, exhausted bool)
+	Allowed       func(context.Context, router.Decision) bool
+	SavedKeys     bool
+	SavedModels   []string
+	enabled       map[string]string
+	tried         map[string]struct{}
+	deployedTried map[string]struct{}
+	pending       []router.Decision
+	rejected      bool
+	extended      bool
+	disabled      bool
 }
 
 func (a *AutoRecovery) respectBudget(limit int) {
@@ -58,10 +61,18 @@ func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) 
 		return
 	}
 	a.mark(attempt.Target.CatalogID)
+	key := requestcontext.CredentialsFromContext(ctx)
+	if a.Deployments != nil && key == nil {
+		if a.deployedTried == nil {
+			a.deployedTried = make(map[string]struct{})
+		}
+		a.deployedTried[attempt.Target.CatalogID] = struct{}{}
+	} else if a.Deployments != nil && providers.CustomProtocol(attempt.Target.Provider) != "" && !slices.Contains(a.SavedModels, attempt.Target.CatalogID) {
+		a.SavedModels = append(a.SavedModels, attempt.Target.CatalogID)
+	}
 	if !invalidProviderKey(err) || ctx.Err() != nil || isNonRetryableRouterRejection(err) {
 		return
 	}
-	key := requestcontext.CredentialsFromContext(ctx)
 	if a.SavedKeys && (key == nil || key.Source != requestcontext.SourceBYOK || key.OAuth || key.CredentialError != nil) ||
 		!a.SavedKeys && key != nil {
 		a.disabled = true
@@ -119,6 +130,7 @@ func (a *AutoRecovery) takeNext(ctx context.Context) []router.Decision {
 		a.enabled = a.Deployments()
 		a.Deployments = nil
 		a.SavedKeys = false
+		a.tried = a.deployedTried
 		order, _ = a.More(ctx, a.tried, a.enabled)
 	}
 	a.pending = nil

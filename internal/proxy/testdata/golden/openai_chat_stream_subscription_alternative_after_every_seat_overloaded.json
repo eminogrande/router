@@ -128,7 +128,7 @@
           "UpstreamStatusCode": 502
         },
         {
-          "AttemptIndex": 3,
+          "AttemptIndex": 1,
           "Diagnosis": {
             "BodyTranslated": true
           },

@@ -19,7 +19,7 @@ type Attempt struct {
 }
 
 type Transport struct {
-	attemptOffset int
+	trace *AttemptTrace
 
 	Attempt     AttemptFunc
 	Committed   func() bool
@@ -152,7 +152,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			Provenance:    provenance,
 			RequestID:     req.RequestID,
 			OperationID:   operationID,
-			AttemptIndex:  transport.attemptOffset + result.Outcome.AttemptCount - 1,
+			AttemptIndex:  transport.trace.nextAttemptIndex(result.Outcome.AttemptCount - 1),
 			Target:        attempt.Target,
 			Outcome:       outcome,
 			FailureReason: reason,

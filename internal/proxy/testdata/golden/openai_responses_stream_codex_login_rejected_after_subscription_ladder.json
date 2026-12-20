@@ -505,7 +505,7 @@
           "UpstreamStatusCode": 401
         },
         {
-          "AttemptIndex": 2,
+          "AttemptIndex": 1,
           "Diagnosis": {
             "ErrorClass": "funding_refused",
             "FailureOwner": "router"
@@ -525,7 +525,7 @@
           }
         },
         {
-          "AttemptIndex": 3,
+          "AttemptIndex": 2,
           "Diagnosis": {
             "ErrorClass": "auth_rejected",
             "FailureOwner": "router"
@@ -546,7 +546,7 @@
           "UpstreamStatusCode": 401
         },
         {
-          "AttemptIndex": 5,
+          "AttemptIndex": 3,
           "Diagnosis": {
             "BodyTranslated": true
           },

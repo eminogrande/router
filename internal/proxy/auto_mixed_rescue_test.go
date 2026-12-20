@@ -53,6 +53,9 @@ func checkMixedRescue(t *testing.T, mode string) {
 		keys[0].ModelAliases = map[string]string{primary.Model: "wire-b"}
 	}
 	ranking := mixedRanking{shortRanking{choices: append([]router.Decision{primary}, pool...), allRanked: true}, 3}
+	if mode == "same model" {
+		ranking.choices = ranking.choices[:1]
+	}
 	if mode == "no siblings" || mode == "same model" {
 		ranking.limit = 1
 	}

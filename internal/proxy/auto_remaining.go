@@ -132,6 +132,19 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model)
 	})
 	req.Candidates.AllowedModels = eligible
+	if !t.Auto.SavedKeys {
+		for _, model := range t.Auto.SavedModels {
+			if _, ok := eligible[model]; !ok {
+				continue
+			}
+			preference := catalog.PreferredProviderFor(model, req.PreferredProvider, req.PlanProviders)
+			provider, ok := siblingProvider(model, nil, req.EnabledProviders, req.ImageCount, preference)
+			next := rescueDecisionFor(t.PrimaryDecision, model, provider, ReasonSiblingFailover)
+			if ok && rescueTargetAllowed(ctx, req, next) && siblingFitsContext(nil, model, provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
+				return []router.Decision{next}, false
+			}
+		}
+	}
 	for len(eligible) > 0 && ctx.Err() == nil {
 		next, err := t.s.routeFor(ctx, t.RouteRes.Strategy, req)
 		if err != nil || !automaticRetry(ctx, req, next) {
