@@ -15,7 +15,6 @@ from typing import Any, Container, Mapping, Sequence
 
 import httpx
 import numpy as np
-import xgboost as xgb
 
 from artifacts import LoadedArtifact
 from capability_table import (
