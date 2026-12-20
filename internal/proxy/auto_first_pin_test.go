@@ -46,6 +46,7 @@ func TestAutoFirstPinFollowsSuccessfulDispatch(t *testing.T) {
 }
 
 func testAutoFirstPin(t *testing.T, path string, planner bool, mode string) {
+	t.Helper()
 	id := uuid.NewString()
 	keys, winner := testEndpointKeys(t, id, mode)
 	client := &endpointTransport{winner: winner}
