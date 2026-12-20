@@ -93,7 +93,7 @@ func TestAutoMessagesShortRanking(t *testing.T) {
 func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 	t.Helper()
 	choices := newBackupScorer(t).choices
-	for _, mode := range []string{"third serves", "upstream then forbidden", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
+	for _, mode := range []string{"third serves", "upstream then forbidden", "model access", "key rejected", "access code", "model policy", "caller permission", "caller code", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
 		t.Run(mode, func(t *testing.T) {
 			s := shortRanking{choices: choices, messages: messages, allRanked: mode == "content policy"}
 			id := uuid.NewString()
@@ -107,6 +107,18 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			case "upstream then forbidden":
 				a.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"upstream request failed"}}`)}
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{}`)}
+			case "model access":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","message":"This API key does not have access to this model"}}`)}
+			case "key rejected":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","code":"invalid_api_key"}}`)}
+			case "access code":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","code":"MODEL_ACCESS_DENIED"}}`)}
+			case "model policy":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","code":"model_access_denied","message":"content policy violation"}}`)}
+			case "caller code":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"code":"caller_access_denied","message":"The caller does not have access to the account that owns this model."}}`)}
+			case "caller permission":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","message":"Permission denied"}}`)}
 			case "saved":
 				var keys []*auth.ExternalAPIKey
 				for _, d := range s.choices {
@@ -131,7 +143,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b, c}, router.ModelAutomaticAlias)
 			require.Len(t, a.proxyBodies, 1)
 			switch mode {
-			case "third serves", "upstream then forbidden", "saved":
+			case "third serves", "upstream then forbidden", "model access", "key rejected", "access code", "saved":
 				require.NoError(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Len(t, c.proxyBodies, 1)
@@ -150,7 +162,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 				require.NotEmpty(t, c.proxyBodies)
 				require.LessOrEqual(t, len(c.proxyBodies), 1+dispatch.MaxSameBindingRetries)
 				require.Empty(t, debits)
-			case "content policy":
+			case "content policy", "model policy", "caller permission", "caller code":
 				require.Error(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Empty(t, c.proxyBodies)
