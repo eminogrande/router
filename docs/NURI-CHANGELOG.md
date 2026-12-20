@@ -2,6 +2,17 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.18 — 2026-12-20: Keep Auto backups available when providers fail
+
+- Keep eligible alternatives after a provider runs out of credit, even when the next choice fails.
+  Recover the prior ranking on a transient scoring connection failure. Reuse the initial context limit check.
+- Leave time for another attempt when a Chat provider sends only pings or stalls after a 503.
+- Retry empty Chat streams and blank Auto JSON replies before they reach the agent. Hold reasoning until usable
+  output arrives or the existing 1 MiB stream limit is reached. This can delay reasoning display.
+  JSON validation covers small replies up to 64 KiB.
+- Use an eligible pin or configured default on a registered scorer timeout when fallback is enabled.
+- The database, model pool, production Compose file and sidecars are unchanged.
+
 ## 402-v0.3.17 — 2026-12-19: Pass the Synthetic key into the router container
 
 - 402-v0.3.16 added the Synthetic provider, but `deploy/nuri/docker-compose.prod.yml`
@@ -381,6 +392,18 @@ The [README](../README.md#vision-and-mission) explains how a self-hosted router 
 match models to tasks and let operators change providers. It also describes current limits on failover and setup.
 
 **Measured effect** — Not measured. This round changes documentation only.
+
+## Round 8 — 2026-12-20 — Auto recovery under changing availability
+
+A live review task exposed HTTP 200 replies with no visible answer. We reproduced the failure with synthetic
+providers and exercised the fixes above. One test changes which of five providers has credit on every turn.
+All seven unpinned turns returned one answer and recorded one debit, including a turn with four credit failures.
+
+**Measured effect** — In a local stress test of the initial patches, 1,096 of 1,100 recoverable requests
+succeeded, up from 300 on the original fork. Four stalled error responses missed the two-second client deadline
+under load. A repeat recovered all 1,100. Each run also included 100 cuts after visible output, with no replay.
+These deliberately selected failures do not estimate production uptime. Saved routes and BYOK-only recovery
+need more work. A router cannot retract text or tool calls already delivered to an agent.
 
 ## How to add an entry
 
