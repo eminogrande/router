@@ -3,11 +3,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
 	"weave-os/router/internal/billing"
@@ -177,7 +179,11 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 		body = frame.classifiedBody(cls)
 	case errors.As(err, &resp):
 		status = resp.Status
-		body = attributedErrorBody(frame.translateUpstream(resp.Body), err)
+		candidate := attributedErrorBody(frame.translateUpstream(resp.Body), err)
+		var singleLine bytes.Buffer
+		if gjson.GetBytes(candidate, "error").IsObject() && json.Compact(&singleLine, candidate) == nil {
+			body = singleLine.Bytes()
+		}
 	case classified:
 		status = cls.Status
 		body = frame.classifiedBody(cls)

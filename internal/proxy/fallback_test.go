@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/billing"
@@ -1229,6 +1231,24 @@ func TestEmitOpenAISSEErrorEvent_GenericFailureTerminatesStream(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `data: {"error":`)
 	assert.Contains(t, rec.Body.String(), `"type":"server_error"`)
 	assert.NotContains(t, rec.Body.String(), "connection reset")
+}
+
+func TestTerminalSSEErrorIsOneJSONFrame(t *testing.T) {
+	for _, emit := range []func(http.ResponseWriter, error) error{emitOpenAISSEErrorEvent, emitAnthropicSSEErrorEvent} {
+		for _, raw := range []string{"Permission denied", "<html>temporary</html>", "", "{}", "null", `{"error":"offline"}`, "no service\n\ndata: injected", "{\n  \"error\": {\"message\": \"problem\"}\n}"} {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "text/event-stream")
+			err := emit(rec, &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(raw)})
+			require.Equal(t, http.StatusForbidden, providers.UpstreamStatus(err))
+			_, payload, ok := strings.Cut(rec.Body.String(), "data: ")
+			require.True(t, ok)
+			payload = strings.TrimSuffix(payload, "\n\n")
+			require.NotContains(t, payload, "\n")
+			require.True(t, gjson.Valid(payload), "expected one JSON error event")
+			require.Contains(t, payload, `"error"`)
+			require.NotContains(t, payload, "injected")
+		}
+	}
 }
 
 type fakeFlushTracker struct {

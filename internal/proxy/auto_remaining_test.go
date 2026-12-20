@@ -93,7 +93,7 @@ func TestAutoMessagesShortRanking(t *testing.T) {
 func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 	t.Helper()
 	choices := newBackupScorer(t).choices
-	for _, mode := range []string{"third serves", "upstream then forbidden", "model access", "key rejected", "access code", "model policy", "caller permission", "caller code", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
+	for _, mode := range []string{"third serves", "upstream then forbidden", "model access", "key rejected", "access code", "model policy", "caller permission", "caller code", "plain policy", "plain caller", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
 		t.Run(mode, func(t *testing.T) {
 			s := shortRanking{choices: choices, messages: messages, allRanked: mode == "content policy"}
 			id := uuid.NewString()
@@ -117,6 +117,10 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","code":"model_access_denied","message":"content policy violation"}}`)}
 			case "caller code":
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"code":"caller_access_denied","message":"The caller does not have access to the account that owns this model."}}`)}
+			case "plain policy":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte("Access denied by policy")}
+			case "plain caller":
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte("Permission denied for caller")}
 			case "caller permission":
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","message":"Permission denied"}}`)}
 			case "saved":
@@ -162,7 +166,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 				require.NotEmpty(t, c.proxyBodies)
 				require.LessOrEqual(t, len(c.proxyBodies), 1+dispatch.MaxSameBindingRetries)
 				require.Empty(t, debits)
-			case "content policy", "model policy", "caller permission", "caller code":
+			case "content policy", "model policy", "caller permission", "caller code", "plain policy", "plain caller":
 				require.Error(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Empty(t, c.proxyBodies)

@@ -76,7 +76,11 @@ func ForbiddenReason(err error) string {
 			return "model_access"
 		}
 	}
-	if reason != "" {
+	if reason == "permission" {
+		switch strings.ToLower(strings.TrimSpace(string(e.Body))) {
+		case "permission denied", "access denied":
+			return "gateway_forbidden"
+		}
 		return reason
 	}
 	return "upstream_forbidden"
@@ -104,7 +108,7 @@ func autoRouteFailure(err error) bool {
 	}
 	if e.Status == http.StatusForbidden {
 		reason := ForbiddenReason(err)
-		return reason == "upstream_forbidden" || reason == "model_access" || reason == "provider_key"
+		return reason == "upstream_forbidden" || reason == "gateway_forbidden" || reason == "model_access" || reason == "provider_key"
 	}
 	if e.Status != http.StatusBadRequest || e.BodyCapped || e.Rejection.Kind != "" || isNonRetryableRouterRejection(err) || upstreamDenial(e) {
 		return false

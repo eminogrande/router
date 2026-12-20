@@ -2,6 +2,15 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.26 — 2026-12-20: Recover from bare gateway 403s and keep streams readable
+
+- In Auto, a bare upstream access denial can move to another eligible connection
+  before output. Explicit caller, policy and router rejections still stop.
+- Keep the final error event valid JSON if a gateway sends plain text, HTML or a
+  multiline body and no route can deliver an answer.
+
+Only the router image changes. No migration, scorer rebuild or settings change is needed.
+
 ## 402-v0.3.25 — 2026-12-20: Keep Auto trying when a provider key lacks model access
 
 - When an upstream 403 identifies an invalid provider key or missing model access,
