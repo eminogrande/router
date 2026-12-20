@@ -34,6 +34,7 @@ func NewProtocolNoticeSink(w http.ResponseWriter, capabilities NoticeCapabilitie
 		sink.ResponseWriter = sink.anthropic
 	case FormatOpenAI:
 		sink.chat = NewOpenAIRoutingMarkerWriter(w, "", "")
+		sink.chat.Streaming = capabilities.Streaming
 		sink.ResponseWriter = sink.chat
 	case FormatGemini:
 		sink.gemini = NewGeminiRoutingMarkerWriter(w, "")
