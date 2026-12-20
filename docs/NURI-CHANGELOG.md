@@ -2,6 +2,21 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.22 — 2026-12-20: Add custom endpoints and recover from errors before Chat output
+
+- Add or remove independent Chat Completions and Messages endpoints in Settings → Provider keys.
+  Discover models or enter their IDs by hand. An empty list keeps the connection idle.
+- Let Auto rank eligible models even when the scorer has no training row for them.
+- Retry eligible provider errors inside HTTP 200 responses before Auto Chat sends visible output.
+  Keep the original request and the existing safeguards against duplicate text and tool calls.
+- Correct Synthetic context limits, output caps and pricing in the router catalog.
+
+**Operator action required.** Back up the database, apply migration 0183 and deploy the matching
+scorer. The signed image includes the dashboard. The host timer cannot upgrade this stack by itself.
+Follow the [operator guide](https://github.com/eminogrande/router/blob/402-v0.3.22/deploy/nuri/README.md#automatic-releases-from-github)
+and verify the new baseline before resuming automatic updates. Remove custom connections before
+downgrading the schema.
+
 ## 402-v0.3.21 — 2026-12-20: Start the last ready backup without waiting for another ranking
 
 - Auto Chat can start the last scheduled provider without calling the scorer to check the deadline.
