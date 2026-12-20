@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"weave-os/router/cmd/sponsorconfig"
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/config"
 	"weave-os/router/internal/paymentedge"
@@ -25,7 +26,7 @@ func runMain() int {
 	paidKey := strings.TrimSpace(os.Getenv("ROUTER_INTERNAL_ROUTER_KEY"))
 	model := config.FreeChatModel()
 	allowPaused := len(os.Args) == 2 && os.Args[1] == "--allow-paused"
-	paused := !config.IncludedCodeFastGateway()
+	paused := !sponsorconfig.IncludedCodeFastGateway()
 	if (!allowPaused && (len(os.Args) != 1 || paused)) || dsn == "" || model == "" ||
 		!routerCredential(sponsorKey) || !routerCredential(paidKey) || sponsorKey == paidKey {
 		fmt.Fprintln(os.Stderr, "sponsor-preflight: invalid or incomplete configuration")
