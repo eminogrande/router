@@ -289,8 +289,12 @@ func (s *goldenPinStore) Upsert(_ context.Context, p sessionpin.Pin) error {
 	s.rec.mu.Lock()
 	defer s.rec.mu.Unlock()
 	if prior, ok := s.pins[pinKey(p.SessionKey, p.Role)]; ok {
+		if p.InsertOnly {
+			return sessionpin.ErrUsageSuperseded
+		}
 		preservePinHistory(&p, prior)
 	}
+	p.InsertOnly = false // Write precondition, not part of the stored row.
 	s.pins[pinKey(p.SessionKey, p.Role)] = p
 	s.event("upsert", p.Role, p)
 	return nil

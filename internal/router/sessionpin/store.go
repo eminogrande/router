@@ -16,6 +16,7 @@ const SessionKeyLen = 16
 const DefaultRole = "default"
 
 type Pin struct {
+	InsertOnly                bool `json:"-"`
 	SessionKey                [SessionKeyLen]byte
 	Role                      string
 	InstallationID            uuid.UUID

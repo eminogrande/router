@@ -61,7 +61,7 @@ RETURNING *;
 -- consecutive_downgrade_votes and consecutive_upgrade_votes also take the incoming value: unlike the error
 -- counters above it is computed by the turn loop from the pin it just read,
 -- which knows whether this turn confirmed, upgraded, or held the pin.
--- name: UpsertSessionPin :exec
+-- name: UpsertSessionPin :execrows
 INSERT INTO router.session_pins (
   session_key, role, installation_id, pinned_provider,
   pinned_model, pinned_effort, forced_thread_key, paired_provider, paired_model,
@@ -199,7 +199,8 @@ ON CONFLICT (session_key, role) DO UPDATE SET
     WHEN router.session_pins.routing_strategy = EXCLUDED.routing_strategy
       THEN router.session_pins.demotion_cooldowns
     ELSE '{}'::jsonb
-  END;
+  END
+WHERE NOT @insert_only::boolean;
 
 -- Records the previous turn's upstream token usage on an existing pin
 -- row. Fired off the request path after the upstream response

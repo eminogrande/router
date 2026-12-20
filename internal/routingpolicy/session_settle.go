@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/continuity"
 )
@@ -14,10 +15,21 @@ func (t SessionTurn) SettleFresh(ctx context.Context, res *TurnRoute) (TurnRoute
 	}
 	if !t.Settings.PlannerEnabled {
 		res.Decision = t.Fresh
-		t.Pins.WriteNew(ctx, t.InstallationID, res.SessionKey, res.PinRole, t.Fresh)
+		t.pinFresh(ctx, res)
 		return *res, nil
 	}
 	return t.plan(ctx, res), nil
+}
+
+func (t SessionTurn) pinFresh(ctx context.Context, res *TurnRoute) {
+	req := t.Request
+	auto := req.RequestedModel == router.ModelAutomaticAlias || router.CanonicalRoutingModel(req.RequestedModel) == router.ModelAutomatic
+	if auto && res.SessionFirstTurn && !req.DecisionOnly && !res.HardPinned && !res.UserForced &&
+		req.ForceModel == "" && req.ForceCluster == "" && len(req.PlanProviders) == 0 {
+		res.pendingAutoPin = true
+		return
+	}
+	t.Pins.WriteNew(ctx, t.InstallationID, res.SessionKey, res.PinRole, res.Decision)
 }
 
 func (t SessionTurn) reanchor(ctx context.Context, res *TurnRoute) (TurnRoute, bool) {
@@ -82,6 +94,6 @@ func (t SessionTurn) plan(ctx context.Context, res *TurnRoute) TurnRoute {
 	if outcome.PinTier != "" {
 		res.PinTier = outcome.PinTier
 	}
-	t.Pins.WriteNew(ctx, t.InstallationID, res.SessionKey, res.PinRole, fresh)
+	t.pinFresh(ctx, res)
 	return *res
 }

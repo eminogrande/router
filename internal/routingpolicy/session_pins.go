@@ -2,6 +2,7 @@ package routingpolicy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -174,14 +175,29 @@ func (sp SessionPins) RefreshVotes(ctx context.Context, installationID uuid.UUID
 }
 
 func (sp SessionPins) WriteNew(ctx context.Context, installationID uuid.UUID, sessionKey [sessionpin.SessionKeyLen]byte, role string, chosen router.Decision) {
+	sp.writeNew(ctx, installationID, sessionKey, role, chosen, false)
+}
+
+func (sp SessionPins) CommitAutoPin(ctx context.Context, res TurnRoute, served router.Decision) bool {
+	if ctx.Err() != nil || served.Model == "" || served.Provider == "" {
+		return false
+	}
+	if served.Model != res.Decision.Model {
+		served.Metadata = nil
+	}
+	return sp.writeNew(ctx, res.InstallationID, res.SessionKey, res.PinRole, served, true)
+}
+
+func (sp SessionPins) writeNew(ctx context.Context, installationID uuid.UUID, sessionKey [sessionpin.SessionKeyLen]byte, role string, chosen router.Decision, insertOnly bool) bool {
 	log := observability.FromContext(ctx)
 	pairedProvider, pairedModel := repairedBandPair(chosen)
 	log.Info("writeNewPin called", "installation_id", installationID.String(), "role", role, "model", chosen.Model, "paired_model", pairedModel, "paired_provider", pairedProvider, "session_key_hex", fmt.Sprintf("%x", sessionKey))
 	if installationID == uuid.Nil {
 		log.Info("writeNewPin: skipping because installationID is uuid.Nil")
-		return
+		return false
 	}
 	p := sessionpin.Pin{
+		InsertOnly:     insertOnly,
 		SessionKey:     sessionKey,
 		Role:           role,
 		InstallationID: installationID,
@@ -195,7 +211,7 @@ func (sp SessionPins) WriteNew(ctx context.Context, installationID uuid.UUID, se
 		TurnCount:      1,
 		PinnedUntil:    PinExpiry(chosen.Reason, sp.now()),
 	}
-	sp.Upsert(ctx, pinstate.WithColumns(p, sessionpin.StrategyColumns{PolicyGroup: DecisionPolicyGroup(chosen)}))
+	return sp.Upsert(ctx, pinstate.WithColumns(p, sessionpin.StrategyColumns{PolicyGroup: DecisionPolicyGroup(chosen)}))
 }
 
 func (sp SessionPins) WriteRepin(ctx context.Context, installationID uuid.UUID, sessionKey [sessionpin.SessionKeyLen]byte, role, provider, model, reason string) error {
@@ -212,17 +228,20 @@ func (sp SessionPins) WriteRepin(ctx context.Context, installationID uuid.UUID, 
 	})
 }
 
-func (sp SessionPins) Upsert(ctx context.Context, p sessionpin.Pin) {
+func (sp SessionPins) Upsert(ctx context.Context, p sessionpin.Pin) bool {
 	log := observability.FromContext(ctx)
 	p = withoutCollapsedBandPair(p)
 	if p.Strategy == "" {
 		p.Strategy = sp.strategy
 	}
 	if err := sp.store.Upsert(context.WithoutCancel(ctx), p); err != nil {
-		log.Error("session pin upsert failed", "err", err)
-		return
+		if !errors.Is(err, sessionpin.ErrUsageSuperseded) {
+			log.Error("session pin upsert failed", "err", err)
+		}
+		return false
 	}
 	log.Debug("session pin upsert ok", "installation_id", p.InstallationID.String(), "role", p.Role, "model", p.Model)
+	return true
 }
 
 const (
