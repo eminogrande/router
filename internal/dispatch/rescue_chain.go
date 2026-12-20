@@ -73,7 +73,9 @@ type RescueChain struct {
 	ExplicitRequestedModel  bool
 	SiblingDecisions        []router.Decision
 	SiblingViable           bool
+	SiblingReady            func(ctx context.Context, current, next router.Decision) bool
 	rescueBlocked           bool
+	customerKeyOnly         bool
 	SubscriptionOnlySibling bool
 	OverflowRescue          []router.Decision
 	OverflowRescueViable    bool
@@ -110,7 +112,7 @@ func (c *RescueChain) armSiblingTargets(ctx context.Context, targets []router.De
 	c.SiblingDecisions = c.Funding.PaidRescueDecisions(ctx, targets)
 	c.SiblingViable = len(c.SiblingDecisions) > 0 &&
 		!c.rescueBlocked &&
-		c.Routing.SiblingRescueAllowed(ctx, c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]))
+		c.Routing.SiblingRescueAllowed(ctx, c.customerKeyOnly || c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]))
 	c.SubscriptionOnlySibling = c.SiblingViable && !c.Routing.ShouldFailover(ctx) &&
 		!c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]) && c.Credentials.SubscriptionSiblingAllowed(ctx)
 	c.RescueArmed = c.SiblingViable || c.OverflowRescueViable
@@ -122,6 +124,13 @@ func (c *RescueChain) HoldPrimary() {
 	c.PrimaryModel = c.Decision.Model
 	c.PrimaryDecision = c.Decision
 	c.PickedMarker = c.Marker
+}
+
+func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.Decision) func(context.Context) bool {
+	if !c.SiblingViable || c.SubscriptionOnlySibling || c.SiblingReady == nil || len(remaining) == 0 {
+		return nil
+	}
+	return func(ctx context.Context) bool { return c.SiblingReady(ctx, current, remaining[0]) }
 }
 
 func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush bool) {
@@ -160,6 +169,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		OnSubscriptionStatePaidTarget: func(target router.Decision, _ []catalog.ProviderBinding) {
 			c.SubscriptionStatePaidTargetAttempted = true
 		},
+		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
 		Bindings:               c.Bindings,
 		Attempt:                c.Attempt,
 		FlushErr:               c.FlushErr,
@@ -175,7 +185,8 @@ func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimaryFailureErr = c.ProxyErr
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
 	billingBlocked := providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) && requestcontext.TurnCreditBlocked(ctx, c.Decision.Provider)
-	if billingBlocked || (!c.SiblingViable && (isRetryableDispatchFailure(c.ProxyErr) || providers.IsUpstreamModelNotFound(c.ProxyErr))) {
+	if billingBlocked || !c.SiblingViable && (isRetryableDispatchFailure(c.ProxyErr) ||
+		providers.IsUpstreamModelNotFound(c.ProxyErr) || c.autoUpstreamOverflow(ctx)) {
 		c.prepareAutoRescue(ctx)
 	}
 	if (c.Credentials.ServedOnSubscription(ctx) || c.SubscriptionOnlySibling) && !c.PreludeBuf.Committed() {
@@ -189,11 +200,21 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 		turn.UsageBypass || turn.CallerModelPassthrough || c.DeferredErrFlushed || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil {
 		return
 	}
-	if !c.Routing.ShouldFailover(ctx) || !c.Routing.SiblingRescueAllowed(ctx, false) || c.Credentials.ServedOnSubscription(ctx) {
+	if c.Credentials.ServedOnSubscription(ctx) {
 		return
 	}
 	basis := c.Routing.RescueBasis(c.Decision, turn)
-	targets := c.Routing.AutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
+	var targets []router.Decision
+	if !c.SiblingViable && c.HTTPRequest != nil && c.Routing.SiblingRescueAllowed(ctx, true) {
+		targets = c.Routing.CustomerAutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.HTTPRequest.Header)
+		c.customerKeyOnly = len(targets) > 0
+	}
+	if !c.customerKeyOnly {
+		if !c.Routing.ShouldFailover(ctx) || !c.Routing.SiblingRescueAllowed(ctx, false) {
+			return
+		}
+		targets = c.Routing.AutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
+	}
 	targets = slices.DeleteFunc(targets, func(target router.Decision) bool {
 		return !c.Routing.SiblingFitsContext(nil, target.Model, target.Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve)
 	})
@@ -220,17 +241,40 @@ func (c *RescueChain) SiblingRescue(ctx context.Context) {
 			c.Credentials.IsSubscriptionPoolError(c.ProxyErr) ||
 			c.CrossBindingRejected ||
 			c.Overflow.RescuesCompactionOverflow(c.RouteRes.TurnType, c.ProxyErr) ||
-			overflowRescued) {
-		for _, siblingDecision := range rescueOrder {
+			overflowRescued || c.autoUpstreamOverflow(ctx)) {
+		for i, siblingDecision := range rescueOrder {
 			if c.ProxyErr == nil || preludeBuf.Committed() || ctx.Err() != nil || isNonRetryableRouterRejection(c.ProxyErr) {
 				break
 			}
-			c.DispatchSibling(ctx, siblingDecision)
+			c.dispatchSibling(ctx, siblingDecision, rescueOrder[i+1:])
 		}
 	}
 }
 
-func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision router.Decision) {
+func (c *RescueChain) autoUpstreamOverflow(ctx context.Context) bool {
+	req, turn := c.Request, c.RouteRes
+	if req == nil || providers.UpstreamStatus(c.ProxyErr) != http.StatusBadRequest ||
+		!c.Overflow.IsContextOverflow(c.ProxyErr) || isNonRetryableRouterRejection(c.ProxyErr) {
+		return false
+	}
+	_, pinned := router.HonouredPolicyPin(ctx)
+	model := router.CanonicalRoutingModel(req.RequestedModel)
+	return (req.RequestedModel == router.ModelAutomaticAlias || model == router.ModelAutomatic || router.UsesAssignedProfile(model)) &&
+		!pinned && !turn.StickyHit && !turn.HardPinned && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
+		!turn.CallerModelPassthrough && !c.ExplicitRequestedModel && !c.Decision.UserForcedModel() &&
+		req.ForceModel == "" && req.ForceCluster == "" && len(req.GatewayProviders) == 0 &&
+		ctx.Err() == nil && !c.Credentials.ServedOnSubscription(ctx) && c.canRescueOverflow(ctx)
+}
+
+func (c *RescueChain) canRescueOverflow(ctx context.Context) bool {
+	if c.SiblingViable {
+		return c.customerKeyOnly || c.Routing.ShouldFailover(ctx)
+	}
+	key := requestcontext.CredentialsFromContext(ctx)
+	return key != nil && key.Source == requestcontext.SourceBYOK
+}
+
+func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision router.Decision, remaining []router.Decision) {
 	r := c.HTTPRequest
 	log := c.Log
 	routeRes := c.RouteRes
@@ -238,6 +282,13 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 	siblingCtx := c.Credentials.ResolveCredentials(c.Funding.PaidRescueContext(c.Credentials.RescueCredentialContext(ctx, siblingDecision.Provider), siblingDecision.Model), siblingDecision.Provider, siblingDecision.Model, r.Header)
 	siblingOpts.FastMode = c.Attempts.FastMode(siblingCtx, siblingDecision.Model, siblingDecision.Provider)
 	siblingBindings := c.Routing.ResolveBindingsForDispatch(siblingCtx, siblingDecision)
+	if c.customerKeyOnly {
+		creds := requestcontext.CredentialsFromContext(siblingCtx)
+		if creds == nil || creds.Source != requestcontext.SourceBYOK || len(siblingBindings) == 0 || siblingBindings[0].Provider != siblingDecision.Provider {
+			return
+		}
+		siblingBindings = siblingBindings[:1]
+	}
 	siblingMarker := c.Markers.WithFailureDetail(ctx, c.Markers.Sibling(ctx, c.Decision.Model, siblingDecision.Model))
 	siblingAttempt, siblingBuildErr := c.BuildAttempt(siblingDecision, siblingOpts, siblingMarker, siblingCtx)
 	if siblingBuildErr != nil {
@@ -277,6 +328,7 @@ func (c *RescueChain) DispatchSibling(ctx context.Context, siblingDecision route
 		Writer:                 c.ContentSink,
 		Prelude:                c.PreludeBuf,
 		InitialDecision:        siblingDecision,
+		siblingReady:           c.siblingCheck(siblingDecision, remaining),
 		Bindings:               siblingBindings,
 		Attempt:                siblingAttempt,
 		FlushErr:               c.FlushErr,

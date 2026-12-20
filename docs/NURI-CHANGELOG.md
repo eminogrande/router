@@ -2,6 +2,16 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.19 — 2026-12-20: Reach working backups with saved provider keys
+
+- Auto can re-rank compatible models on the same installation's other direct keys when it has no usable backup.
+  Keep the winning key with its own provider and account for the answer once.
+- On ordinary unpinned Auto Chat, move on after a confirmed provider context limit rejection.
+  Skip repeat waits for 429, 503 and disconnects when another ranked provider has a usable binding.
+  Preserve normal retries on the final route.
+- Keep explicit choices, exclusive gateways, billing rules and the boundary after visible output.
+  No changes to the database, model pool, Compose or sidecars.
+
 ## 402-v0.3.18 — 2026-12-20: Keep Auto backups available when providers fail
 
 - Keep eligible alternatives after a provider runs out of credit, even when the next choice fails.

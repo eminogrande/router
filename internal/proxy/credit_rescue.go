@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
+	"slices"
 	"syscall"
 
+	"github.com/google/uuid"
+
+	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -14,11 +19,66 @@ import (
 	"weave-os/router/internal/router/policy"
 )
 
+func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.Header) map[string]*requestcontext.Credentials {
+	keys := credentials.ExternalKeysFromContext(ctx)
+	active := credentials.CredentialsFromContext(ctx)
+	if len(keys) < 2 || !credentials.UnfundedKeyFunds(ctx, active) ||
+		len(credentials.GatewayProviders(keys)) > 0 || len(credentials.SubscriptionServableProviders(ctx, headers)) > 0 ||
+		billing.SubscriptionOnlyFromContext(ctx) || credentials.SubscriptionAttemptOnly(ctx) {
+		return nil
+	}
+	id := requestcontext.InstallationIDFromContext(ctx)
+	if id == uuid.Nil {
+		return nil
+	}
+	for _, key := range keys {
+		if key.InstallationID != id.String() {
+			return nil
+		}
+	}
+	excluded := p.s.excludedProvidersForRequest(ctx)
+	byProvider := credentials.BuildCredentialsMap(keys)
+	for provider, key := range byProvider {
+		_, disabled := excluded[provider]
+		if disabled || !p.s.engine.Clients().Has(provider) || credentials.WeaveCreditsCannotFund(ctx, provider) ||
+			!credentials.CustomerKeyFunded(key) || key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID {
+			delete(byProvider, provider)
+		}
+	}
+	return byProvider
+}
+
+func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header) []router.Decision {
+	byProvider := p.customerRescueKeys(ctx, headers)
+	if len(byProvider) == 0 {
+		return nil
+	}
+	remaining := make(map[string]struct{}, len(byProvider))
+	for provider := range byProvider {
+		remaining[provider] = struct{}{}
+	}
+	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, customToolExcludedModels(ctx))
+	targets := p.repickAuto(ctx, strategy, req, failed, nil, remaining)
+	seen := map[string]bool{}
+	return slices.DeleteFunc(targets, func(d router.Decision) bool {
+		id := byProvider[d.Provider].ExternalKeyID
+		repeated := id != "" && seen[id]
+		seen[id] = true
+		return repeated
+	})
+}
+
 func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision {
+	if len(credentials.ExternalKeysFromContext(ctx)) > 0 || credentials.CredentialsFromContext(ctx) != nil {
+		return siblings
+	}
+	return p.repickAuto(ctx, strategy, req, failed, siblings, p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx)))
+}
+
+func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision, remaining map[string]struct{}) []router.Decision {
 	if !automaticRetry(ctx, req, failed) {
 		return siblings
 	}
-	remaining := p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx))
 	maps.DeleteFunc(remaining, func(provider string, _ struct{}) bool {
 		_, enabled := req.EnabledProviders[provider]
 		return !enabled || provider == failed.Provider || requestcontext.TurnCreditBlocked(ctx, provider)
@@ -57,9 +117,7 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 			return catalog.PermittedBy(req.ProductEligibility, model)
 		})
 	}
-	if len(siblings) == 0 && failed.Metadata == nil && automaticRetry(ctx, req, next) {
-		siblings = p.s.siblingFailoverDecisions(ctx, next, 0, 0, 0)
-	}
+	siblings = p.rankedAutoSiblings(ctx, req, failed, next, siblings)
 	targets := make([]router.Decision, 0, len(siblings)+1)
 	var promoted string
 	if rescueTargetAllowed(ctx, req, next) {
@@ -74,6 +132,29 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 		}
 	}
 	return targets
+}
+
+func (p rescueRoutingPort) rankedAutoSiblings(ctx context.Context, req router.Request, failed, next router.Decision, siblings []router.Decision) []router.Decision {
+	if len(siblings) > 0 || next.Metadata == nil || !automaticRetry(ctx, req, next) {
+		return siblings
+	}
+	if !credentials.ServedOnCustomerKey(ctx) {
+		if failed.Metadata == nil {
+			return p.s.siblingFailoverDecisions(ctx, next, 0, 0, 0)
+		}
+		return nil
+	}
+	for _, model := range siblingCandidateOrder(next.Metadata) {
+		if model == next.Model {
+			continue
+		}
+		preference := catalog.PreferredProviderFor(model, req.PreferredProvider, req.PlanProviders)
+		provider, ok := siblingProvider(model, next.Metadata.CandidateProviders, req.EnabledProviders, req.ImageCount, preference)
+		if ok {
+			siblings = append(siblings, rescueDecisionFor(next, model, provider, ReasonSiblingFailover))
+		}
+	}
+	return siblings
 }
 
 func transientRepickFailure(err error) bool {
@@ -92,8 +173,7 @@ func automaticRetry(ctx context.Context, req router.Request, failed router.Decis
 	}
 	return (req.RequestedModel == "" || req.RequestedModel == router.ModelAutomaticAlias || router.IsRoutingModel(req.RequestedModel)) &&
 		req.ForceModel == "" && req.ForceCluster == "" && !failed.UserForcedModel() && requestcontext.ChatSponsor(ctx) == nil &&
-		len(req.GatewayProviders) == 0 && len(credentials.ExternalKeysFromContext(ctx)) == 0 &&
-		credentials.CredentialsFromContext(ctx) == nil
+		len(req.GatewayProviders) == 0
 }
 
 func rescueTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
