@@ -45,6 +45,9 @@ type StreamTerminalObserver struct {
 	hasOutput       bool
 	wellFormed      bool
 	deliveryErr     error
+
+	recoverChatError bool
+	chatErr          error
 }
 
 func NewStreamTerminalObserver(inner http.ResponseWriter, protocol NativeStreamProtocol) *StreamTerminalObserver {
@@ -89,6 +92,9 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 		o.framing.Reset()
 	}
 	if !o.released {
+		if o.chatErr != nil {
+			return 0, o.chatErr
+		}
 		if !o.hasOutput && o.withheld.Len() <= streamOutputGateCap {
 			return len(p), nil
 		}
@@ -148,8 +154,10 @@ func (o *StreamTerminalObserver) FinalizeWithDeliveryOutcome() (streamErr, deliv
 
 func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
 	if o.protocol == NativeNonStreamOpenAIChat {
-		if !o.released && (o.status == 0 || o.status == http.StatusOK) && blankChatCompletion(o.withheld.Bytes()) {
-			return errBlankChatCompletion, nil
+		if !o.released && (o.status == http.StatusOK || o.status == 0 && o.withheld.Len() > 0) {
+			if err := chatCompletionFailure(o.withheld.Bytes(), o.Header()); err != nil {
+				return err, nil
+			}
 		}
 		return nil, o.release()
 	}
@@ -188,6 +196,9 @@ func (o *StreamTerminalObserver) finalizeNonStream() (streamErr, deliveryErr err
 }
 
 func (o *StreamTerminalObserver) releaseAtEOF() (streamErr, deliveryErr error) {
+	if o.chatErr != nil {
+		return o.chatErr, nil
+	}
 	stateErr := o.state.Err()
 	if o.released {
 		return stateErr, nil
@@ -279,26 +290,7 @@ func (o *StreamTerminalObserver) observeEvent(event []byte) {
 			}
 		}
 	case NativeStreamOpenAIChat:
-		if len(payload) == 0 {
-			return
-		}
-		if string(bytes.TrimSpace(payload)) == ingress.OpenAIChatDoneSentinel {
-			o.observeChatDone()
-			return
-		}
-		o.state.MarkStarted()
-		if !gjson.ValidBytes(payload) {
-			return
-		}
-		frame := gjson.ParseBytes(payload)
-		if !frame.IsObject() {
-			return
-		}
-		if isOpenAIChatTerminalError(frame.Get("error")) {
-			o.state.MarkEnded()
-			return
-		}
-		o.observeChatChoices(frame)
+		o.observeChatFrame(payload)
 	}
 }
 
@@ -483,7 +475,8 @@ func anthropicDeltaHasUsableOutput(delta gjson.Result) bool {
 
 func chatMessageHasUsableOutput(message gjson.Result) bool {
 	if chatContentHasText(message.Get("content")) ||
-		message.Get("refusal").String() != "" {
+		message.Get("refusal").String() != "" ||
+		message.Get("function_call.name").String() != "" || message.Get("function_call.arguments").String() != "" {
 		return true
 	}
 	found := false
@@ -513,10 +506,6 @@ func chatContentHasText(content gjson.Result) bool {
 		return true
 	})
 	return found
-}
-
-func isOpenAIChatTerminalError(upstreamErr gjson.Result) bool {
-	return upstreamErr.Exists() && (upstreamErr.IsObject() || (upstreamErr.Type == gjson.String && upstreamErr.Str != ""))
 }
 
 func IsStreamTerminalMissing(err error) bool {

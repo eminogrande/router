@@ -29,8 +29,12 @@ func (u Upstream) Proxy(ctx context.Context, decision router.Decision, prep prov
 	}
 	var terminal *StreamTerminalObserver
 	if u.requireChatOutput && prep.Endpoint == providers.EndpointChatCompletions {
-		terminal = NewStreamTerminalObserver(w, NativeNonStreamOpenAIChat)
-		w = terminal
+		if stream, ok := w.(*StreamTerminalObserver); ok && stream.protocol == NativeStreamOpenAIChat {
+			stream.recoverChatError = true
+		} else {
+			terminal = NewStreamTerminalObserver(w, NativeNonStreamOpenAIChat)
+			w = terminal
+		}
 	}
 	err := u.client.Proxy(ctx, decision, prep, w, r)
 	if err == nil && terminal != nil {
