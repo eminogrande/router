@@ -123,11 +123,11 @@ func TestAutoChatSkipsBackoffOnlyForIndependentSavedKey(t *testing.T) {
 			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
 			if mode != "independent" {
-				require.Equal(t, 1+dispatch.MaxSameBindingRetries, len(primary.proxyBodies))
+				require.Len(t, primary.proxyBodies, 1+dispatch.MaxSameBindingRetries)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, 1, len(primary.proxyBodies))
+			require.Len(t, primary.proxyBodies, 1)
 			require.Len(t, backup.proxyCreds, 1)
 			require.NotNil(t, backup.proxyCreds[0])
 			require.Equal(t, keys[1].ID, backup.proxyCreds[0].ExternalKeyID)
