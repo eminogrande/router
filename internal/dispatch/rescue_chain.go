@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
@@ -193,9 +194,9 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	}
 	basis := c.Routing.RescueBasis(c.Decision, turn)
 	targets := c.Routing.AutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
-	if len(targets) == 1 && !c.Routing.SiblingFitsContext(nil, targets[0].Model, targets[0].Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve) {
-		targets = nil
-	}
+	targets = slices.DeleteFunc(targets, func(target router.Decision) bool {
+		return !c.Routing.SiblingFitsContext(nil, target.Model, target.Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve)
+	})
 	c.armSiblingTargets(ctx, targets)
 }
 
@@ -221,7 +222,7 @@ func (c *RescueChain) SiblingRescue(ctx context.Context) {
 			c.Overflow.RescuesCompactionOverflow(c.RouteRes.TurnType, c.ProxyErr) ||
 			overflowRescued) {
 		for _, siblingDecision := range rescueOrder {
-			if c.SiblingRescueRan && (c.ProxyErr == nil || preludeBuf.Committed() || ctx.Err() != nil) {
+			if c.ProxyErr == nil || preludeBuf.Committed() || ctx.Err() != nil || isNonRetryableRouterRejection(c.ProxyErr) {
 				break
 			}
 			c.DispatchSibling(ctx, siblingDecision)

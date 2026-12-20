@@ -352,7 +352,7 @@ func siblingFitsContext(cortexGateways map[string]struct{}, model, provider stri
 	if est <= 0 {
 		return true
 	}
-	needed := est + outputReserve
+	needed := est + candidatefilter.OutputReserveFor(model, outputReserve)
 	if sigSavings > 0 && candidatefilter.StripsAnthropicSignatures(model) {
 		needed -= sigSavings
 	}

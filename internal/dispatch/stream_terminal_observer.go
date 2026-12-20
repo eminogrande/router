@@ -20,6 +20,7 @@ const (
 	NativeStreamAnthropic NativeStreamProtocol = iota
 	NativeStreamOpenAIChat
 	NativeNonStreamAnthropic
+	NativeNonStreamOpenAIChat
 )
 
 const (
@@ -59,6 +60,15 @@ func (o *StreamTerminalObserver) WriteHeader(status int) {
 }
 
 func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
+	if o.protocol == NativeNonStreamOpenAIChat {
+		if !o.released && len(p) <= providers.MaxBufferedErrorBytes-o.withheld.Len() {
+			return o.withheld.Write(p)
+		}
+		if err := o.release(); err != nil {
+			return 0, err
+		}
+		return o.inner.Write(p)
+	}
 	o.state.NoteWrite(p)
 	o.buf.Write(p)
 	if !o.released {
@@ -131,6 +141,12 @@ func (o *StreamTerminalObserver) FinalizeWithDeliveryOutcome() (streamErr, deliv
 }
 
 func (o *StreamTerminalObserver) finalize() (streamErr, deliveryErr error) {
+	if o.protocol == NativeNonStreamOpenAIChat {
+		if !o.released && (o.status == 0 || o.status == http.StatusOK) && blankChatCompletion(o.withheld.Bytes()) {
+			return errBlankChatCompletion, nil
+		}
+		return nil, o.release()
+	}
 	if o.protocol == NativeNonStreamAnthropic {
 		return o.finalizeNonStream()
 	}

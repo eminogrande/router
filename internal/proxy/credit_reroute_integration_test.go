@@ -2,10 +2,13 @@ package proxy_test
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,6 +79,56 @@ func TestAutoCreditRepickUsesPolicyNotCatalogOrder(t *testing.T) {
 		require.Equal(t, creditAlternate, rec.Header().Get(requestcontext.HeaderRouterModel))
 		require.NotContains(t, scorer.requests[1].EnabledProviders, providers.ProviderOpenRouter)
 		require.Equal(t, scorer.requests[0].PromptText, scorer.requests[1].PromptText)
+	}
+}
+
+func TestAutoCreditRepickKeepsEligibleBackups(t *testing.T) {
+	disconnected := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	for _, tc := range []struct {
+		name      string
+		repickErr error
+		stop      bool
+		denied    bool
+	}{
+		{name: "repick"},
+		{name: "scorer disconnected", repickErr: errors.Join(router.ErrStrategyUnavailable, disconnected)},
+		{name: "funding denied on repick", denied: true},
+		{name: "policy rejection", repickErr: errors.Join(policy.ErrNoEligibleArm, disconnected), stop: true},
+		{name: "invalid result", repickErr: router.ErrStrategyUnavailable, stop: true},
+		{name: "cancelled", repickErr: errors.Join(context.Canceled, disconnected), stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}}
+			b := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}}
+			if tc.denied {
+				b.proxyErr = dispatch.ErrAuthorizationDenied
+			}
+			scorer := newBackupScorer(t)
+			scorer.repickErr = tc.repickErr
+			last := scorer.choices[2]
+			c := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, last.Model) }}
+			rec, _, err := scorer.turn([3]*fakeProvider{a, b, c})
+			require.Equal(t, 2, scorer.calls)
+			require.Len(t, a.proxyBodies, 1)
+			if tc.stop {
+				require.Error(t, err)
+				require.Empty(t, b.proxyBodies)
+				require.Empty(t, c.proxyBodies)
+				return
+			}
+			require.NotEmpty(t, b.proxyBodies)
+			if tc.denied {
+				require.ErrorIs(t, err, dispatch.ErrAuthorizationDenied)
+				require.Empty(t, c.proxyBodies)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, c.proxyBodies, 1)
+			require.Equal(t, last.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+			require.Equal(t, last.Model, rec.Header().Get(requestcontext.HeaderRouterModel))
+			require.Contains(t, rec.Body.String(), `"content":"hi"`)
+			require.NotContains(t, rec.Body.String(), "error")
+		})
 	}
 }
 
