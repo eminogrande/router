@@ -12,6 +12,8 @@ import (
 
 type UpstreamAttempt func(ctx context.Context, decision router.Decision, p Upstream) error
 
+type siblingProbe func(ctx context.Context, allowMore bool) bool
+
 type FailoverInputs struct {
 	Writer                          http.ResponseWriter
 	Prelude                         *PreludeBuffer
@@ -22,7 +24,7 @@ type FailoverInputs struct {
 	DeferFlushOnExhaustion          bool
 	DeferExhaustion                 bool
 	auto                            *AutoRecovery
-	siblingReady                    func(context.Context) bool
+	siblingReady                    siblingProbe
 	Purpose                         inference.Purpose
 	Origin                          policy.OverrideSource
 	SubscriptionStateRequest        *router.Request

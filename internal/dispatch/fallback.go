@@ -194,16 +194,16 @@ func (f Fallback) dispatchAlternatives(ctx context.Context, in FailoverInputs) (
 	return f.Dispatch(apiCtx, in)
 }
 
-func preferSibling(ctx context.Context, ready func(context.Context) bool, err error) bool {
+func preferSibling(ctx context.Context, ready siblingProbe, err error) bool {
 	if ready == nil {
 		return false
 	}
 	switch providers.UpstreamStatus(err) {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-		return ready(ctx)
+		return ready(ctx, true)
 	}
 	failure := ClassifyStreamFailure(err, "")
-	return (failure == StreamFailureUpstreamReset || failure == StreamFailureUpstreamEOF) && ready(ctx)
+	return (failure == StreamFailureUpstreamReset || failure == StreamFailureUpstreamEOF) && ready(ctx, true)
 }
 
 func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan inference.ResolvedPlan) (winnerIdx int, err error) {
