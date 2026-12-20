@@ -80,6 +80,7 @@ func preludeCommitted(b *PreludeBuffer) bool {
 func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx int, err error) {
 	ctx = f.Coverage.Begin(ctx, in)
 	if in.SubscriptionStateRequest != nil && f.Coverage.StateModelsEnabled(ctx) && in.BuildAlternative != nil {
+		in.auto = nil
 		in.siblingReady = nil
 		return f.Lanes.ServeStateModels(ctx, in)
 	}
@@ -95,6 +96,7 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 		}
 	}
 	if len(in.Alternatives) > 0 && in.BuildAlternative != nil {
+		in.auto = nil
 		in.siblingReady = nil
 		return f.dispatchAlternatives(ctx, in)
 	}
@@ -210,11 +212,13 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		return -1, err
 	}
 
+	in.auto.respectBudget(plan.Budget().MaxAttempts)
 	lastIdx := 0
 	lastProvider := in.InitialDecision.Provider
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)
 	transport := Transport{
 		OperationID: string(in.Purpose),
+		hasBackup:   in.hasBackup,
 		Committed:   func() bool { return preludeCommitted(in.Prelude) },
 		Reset: func() {
 			if in.Prelude != nil {
@@ -233,9 +237,10 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			var abort Abort
 			return requestcontext.ChatSponsor(ctx) != nil || errors.As(err, &abort)
 		},
-		Bound: func(Attempt, error) bool { return accounts.Bound() },
+		Bound:     func(Attempt, error) bool { return accounts.Bound() },
+		switchKey: in.auto.keyFailure,
 		Cooling: func(provider string) bool {
-			return requestcontext.TurnCreditBlocked(ctx, provider)
+			return in.auto.cooling(ctx, provider)
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
@@ -255,6 +260,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
 		if err != nil && !accounts.Bound() {
+			in.auto.observe(attemptCtx, attempt, err)
 			recordTurnCreditBlock(attemptCtx, attempt.Target.Provider, err)
 		}
 		return err

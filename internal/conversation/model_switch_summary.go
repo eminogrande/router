@@ -17,22 +17,31 @@ type ModelSwitchSummary struct {
 }
 
 func (m ModelSwitchSummary) Run(ctx context.Context, env *translate.RequestEnvelope, scope router.Request, pinModel, freshModel string) (handover.Outcome, bool) {
+	outcome, summary := m.Summarize(ctx, env, scope, pinModel, freshModel)
+	if summary == "" {
+		return outcome, false
+	}
+	handover.RewriteEnvelope(env, summary)
+	return outcome, true
+}
+
+func (m ModelSwitchSummary) Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request, pinModel, freshModel string) (handover.Outcome, string) {
 	if scope.DecisionOnly {
-		return handover.Outcome{}, false
+		return handover.Outcome{}, ""
 	}
 	log := observability.FromContext(ctx)
 	out := handover.Outcome{Invoked: true}
 	if m.Summarizer == nil {
 		out.FallbackToFullHistory = true
 		log.Info("Handover summarizer not wired; preserved full history instead", "pin_model", pinModel, "fresh_model", freshModel)
-		return out, false
+		return out, ""
 	}
 	sumProvider := m.Summarizer.Provider()
 	summaryCtx, allowed := m.Access.SummaryContext(ctx, sumProvider)
 	if !allowed {
 		out.FallbackToFullHistory = true
 		log.Info("Handover summarizer skipped to preserve tenant boundary; preserved full history instead", "pin_model", pinModel, "fresh_model", freshModel, "sum_provider", sumProvider)
-		return out, false
+		return out, ""
 	}
 	start := m.Now()
 	summary, summaryUsage, sumErr := m.Summarizer.Summarize(summaryCtx, env, scope)
@@ -45,10 +54,9 @@ func (m ModelSwitchSummary) Run(ctx context.Context, env *translate.RequestEnvel
 		out.FallbackToFullHistory = true
 		log.Warn("Handover summarizer returned empty summary; preserved full history instead", "pin_model", pinModel, "fresh_model", freshModel)
 	default:
-		handover.RewriteEnvelope(env, summary)
 		out.SummaryTokens = EstimateSummaryTokens(summary)
 		out.SummaryUsage = summaryUsage
-		return out, true
+		return out, summary
 	}
-	return out, false
+	return out, ""
 }

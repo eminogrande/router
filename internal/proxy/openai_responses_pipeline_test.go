@@ -120,7 +120,7 @@ func TestService_ProxyMessages_HandoverSwitchToOpenAIEmitsResponses(t *testing.T
 		"the client must still get an Anthropic message")
 }
 
-func TestService_ProxyOpenAIChatCompletion_HandoverUsesResponsesEndpoint(t *testing.T) {
+func TestService_ProxyOpenAIChatCompletion_AutoHandoverKeepsFullPromptOnResponsesEndpoint(t *testing.T) {
 	store := newFakePinStore()
 	store.hasPin = true
 	store.pin = sessionpin.Pin{
@@ -149,10 +149,11 @@ func TestService_ProxyOpenAIChatCompletion_HandoverUsesResponsesEndpoint(t *test
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 
 	require.NoError(t, svc.ProxyOpenAIChatCompletion(authedCtx(uuid.New().String()), []byte(body), rec, req))
-	require.Equal(t, int32(1), summarizer.calls.Load(), "the switch must invoke the summarizer")
+	require.Zero(t, summarizer.calls.Load(), "the full prompt fits the new model")
 	require.Len(t, openAI.proxyEndpoints, 1)
 	assert.Equal(t, providers.EndpointResponses, openAI.proxyEndpoints[0])
-	assert.Contains(t, string(openAI.proxyBodies[0]), "HANDOVER SUMMARY MARKER")
+	assert.NotContains(t, string(openAI.proxyBodies[0]), "HANDOVER SUMMARY MARKER")
+	assert.Contains(t, string(openAI.proxyBodies[0]), strings.Repeat("aaaa ", 8000))
 }
 
 func proxyContextWithExternalID(t *testing.T, externalID string) context.Context {

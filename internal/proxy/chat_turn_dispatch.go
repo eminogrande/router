@@ -221,13 +221,12 @@ func (t *chatTurnDispatch) sameSiblingFunding(ctx context.Context, provider stri
 }
 
 func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
-	turn, req, md := t.routeRes, t.routeRequest, t.decision.Metadata
-	if req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic {
+	if !t.automaticChat(ctx) {
 		return false
 	}
-	if t.isResponsesWriter || turn.StickyHit || turn.HardPinned || turn.UserForced || turn.AuthoritativePerTurn || turn.UsageBypass ||
-		subscriptionStateModelsEnabled(ctx) || billing.SubscriptionOnlyFromContext(ctx) || !automaticRetry(ctx, req, t.decision) {
-		return false
+	req, md := t.routeRequest, t.decision.Metadata
+	if next.Metadata != nil {
+		md = next.Metadata
 	}
 	if md == nil || current.Model == next.Model || current.Provider == next.Provider ||
 		!slices.Contains(md.CandidateModels, next.Model) || md.CandidateProviders[next.Model] != next.Provider ||
@@ -309,6 +308,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 			BuildAttempt:     t.buildAttempt,
 			Surface:          surfacePurpose,
 			SiblingReady:     t.rankedSiblingReady,
+			Auto:             t.autoRecovery(ctx),
 			OverflowEstimate: t.overflowEstimateOAI,
 			OutputReserve:    t.outputReserveOAI,
 			RespSummary:      &t.respSummary,
