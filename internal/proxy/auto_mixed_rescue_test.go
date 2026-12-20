@@ -35,7 +35,7 @@ func (m mixedRanking) Route(ctx context.Context, req router.Request) (router.Dec
 }
 
 func TestAutoMixedRescue(t *testing.T) {
-	for _, mode := range []string{"buffered", "permission", "ping first", "ping before last", "excluded", "no siblings", "same model", "same model missing", "chat", "BYOK only"} {
+	for _, mode := range []string{"buffered", "permission", "plain chat", "plain messages", "ping first", "ping before last", "excluded", "no siblings", "same model", "same model missing", "chat", "BYOK only"} {
 		t.Run(mode, func(t *testing.T) {
 			checkMixedRescue(t, mode)
 		})
@@ -65,8 +65,9 @@ func checkMixedRescue(t *testing.T, mode string) {
 	repo := &capturingBillingRepo{}
 	clients := map[string]providers.Client{providers.CustomOpenAIAdapter: limited, pool[0].Provider: first, pool[1].Provider: second, pool[2].Provider: winner}
 	keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}, pool[2].Provider: {}}
-	rejected := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: 403, Body: []byte(`{"error":{"type":"permission_error","message":"The API key does not have access to this model"}}`)}}
-	if mode == "permission" {
+	rejected := &fakeProvider{}
+	if hasMixedDenial(mode) {
+		rejected.proxyErr = mixedDenial(mode)
 		clients[pool[3].Provider] = rejected
 		keyed[pool[3].Provider] = struct{}{}
 	}
@@ -89,7 +90,7 @@ func checkMixedRescue(t *testing.T, mode string) {
 	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, uuid.NewString())
 	ctx = credentials.WithExternalKeys(ctx, keys, nil)
 	path, serve := "/v1/messages", svc.ProxyMessages
-	if mode == "chat" {
+	if mode == "chat" || mode == "plain chat" {
 		path, serve = "/v1/chat/completions", svc.ProxyOpenAIChatCompletion
 	}
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
@@ -126,7 +127,7 @@ func checkMixedRescue(t *testing.T, mode string) {
 	require.Len(t, repo.recordedDebits(), 1)
 	require.Equal(t, pool[2].Model, repo.recordedDebits()[0].RouterModel)
 	checkMixedAnswer(t, mode, rec.Body.String(), string(winner.proxyBodies[0]))
-	if mode == "permission" {
+	if hasMixedDenial(mode) {
 		require.Len(t, limited.proxyBodies, 3)
 		require.Len(t, rejected.proxyBodies, 1)
 		require.Len(t, sink.events, 7)
@@ -141,7 +142,7 @@ func checkMixedRescue(t *testing.T, mode string) {
 func checkMixedAnswer(t *testing.T, mode, stream, body string) {
 	t.Helper()
 	require.NotContains(t, stream, "Service temporarily unavailable.")
-	if mode == "chat" {
+	if mode == "chat" || mode == "plain chat" {
 		require.Equal(t, 1, strings.Count(stream, "data: [DONE]"))
 		return
 	}
@@ -163,7 +164,7 @@ func mixedRankingFor(mode string, primary router.Decision, pool []router.Decisio
 	if mode == "no siblings" {
 		ranking.limit = 1
 	}
-	if mode == "permission" {
+	if hasMixedDenial(mode) {
 		ranking.choices[3], ranking.choices[4] = ranking.choices[4], ranking.choices[3]
 	}
 	return ranking
@@ -177,4 +178,19 @@ func delayMixedAttempt(mode string, limited, second *fakeProvider) {
 	if mode == "ping before last" {
 		second.proxyResponse = pause
 	}
+}
+
+func hasMixedDenial(mode string) bool {
+	return mode == "permission" || strings.HasPrefix(mode, "plain ")
+}
+
+func mixedDenial(mode string) error {
+	body := []byte("Permission denied")
+	if mode == "plain messages" {
+		body = []byte("Access denied\n")
+	}
+	if mode == "permission" {
+		body = []byte(`{"error":{"type":"permission_error","message":"The API key does not have access to this model"}}`)
+	}
+	return &providers.UpstreamErrorResponse{Status: 403, Body: body}
 }
