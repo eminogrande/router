@@ -24,6 +24,7 @@ type FailoverInputs struct {
 	DeferFlushOnExhaustion          bool
 	DeferExhaustion                 bool
 	auto                            *AutoRecovery
+	automatic                       bool
 	siblingReady                    siblingProbe
 	Purpose                         inference.Purpose
 	Origin                          policy.OverrideSource

@@ -60,6 +60,10 @@ func testChannel(t *testing.T, target router.Decision, status int, calls *atomic
 			w.WriteHeader(status)
 			if status == 200 {
 				_, _ = io.WriteString(w, `{"id":"msg","type":"message","role":"assistant","content":[],"stop_reason":"max_tokens","usage":{"input_tokens":20,"output_tokens":1}}`)
+			} else if status == http.StatusForbidden {
+				_, _ = io.WriteString(w, `{"error":{"type":"permission_error","message":"Permission denied"}}`)
+			} else if status == http.StatusBadRequest {
+				_, _ = io.WriteString(w, `{"error":{"type":"invalid_request_error","message":"Expected a messages array"}}`)
 			} else {
 				_, _ = io.WriteString(w, `{"error":{"message":"synthetic upstream failure"}}`)
 			}
