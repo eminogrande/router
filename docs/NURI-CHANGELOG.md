@@ -2,6 +2,12 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.21 — 2026-12-20: Start the last ready backup without waiting for another ranking
+
+- Auto Chat can start the last scheduled provider without calling the scorer to check the deadline.
+- If that attempt fails, ask for more eligible routes and reuse the result. Keep the original request,
+  existing spending limits and stream safeguards. No changes to the database, dashboard or scorer.
+
 ## 402-v0.3.20 — 2026-12-20: Preserve the original task when Auto switches routes
 
 - Keep Auto Chat and Messages history intact through model switches. When no eligible route fits the
