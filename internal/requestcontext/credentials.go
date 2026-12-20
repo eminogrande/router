@@ -27,6 +27,7 @@ const (
 )
 
 type Credentials struct {
+	Provider               string
 	SubscriptionPlan       providers.SubscriptionPlan
 	SubscriptionAccountID  string
 	APIKey                 []byte
@@ -110,24 +111,12 @@ func ApplyModelAlias(ctx context.Context, body []byte, model string) []byte {
 }
 
 func ExtractClientCredentials(provider string, headers http.Header) *Credentials {
+	if providers.CustomProtocol(provider) != "" {
+		return nil
+	}
 	family := providers.FamilyFor(provider)
 	if family == providers.FamilyAnthropic {
-		if key := strings.TrimSpace(headers.Get("x-api-key")); key != "" &&
-			!auth.HasAPIKeyPrefix(key) && strings.HasPrefix(key, "sk-ant-") {
-			return &Credentials{APIKey: []byte(key), Source: SourceClient}
-		}
-		if raw, found := strings.CutPrefix(headers.Get("Authorization"), "Bearer "); found {
-			key := strings.TrimSpace(raw)
-			if !auth.HasAPIKeyPrefix(key) {
-				if strings.HasPrefix(key, "sk-ant-api-") {
-					return &Credentials{APIKey: []byte(key), Source: SourceClient}
-				}
-				if sub := SubscriptionCredsFromToken(key); sub != nil {
-					return sub
-				}
-			}
-		}
-		return nil
+		return anthropicClientCredentials(headers)
 	}
 	if family != providers.FamilyOpenAICompat && family != providers.FamilyGemini {
 		return nil
@@ -202,4 +191,23 @@ func ApplyWIFTokenType(ctx context.Context, upstream *http.Request) {
 		return
 	}
 	upstream.Header.Set(auth.WIFTokenTypeHeader, auth.WIFTokenTypeValue)
+}
+
+func anthropicClientCredentials(headers http.Header) *Credentials {
+	if key := strings.TrimSpace(headers.Get("x-api-key")); key != "" &&
+		!auth.HasAPIKeyPrefix(key) && strings.HasPrefix(key, "sk-ant-") {
+		return &Credentials{APIKey: []byte(key), Source: SourceClient}
+	}
+	if raw, found := strings.CutPrefix(headers.Get("Authorization"), "Bearer "); found {
+		key := strings.TrimSpace(raw)
+		if !auth.HasAPIKeyPrefix(key) {
+			if strings.HasPrefix(key, "sk-ant-api-") {
+				return &Credentials{APIKey: []byte(key), Source: SourceClient}
+			}
+			if sub := SubscriptionCredsFromToken(key); sub != nil {
+				return sub
+			}
+		}
+	}
+	return nil
 }

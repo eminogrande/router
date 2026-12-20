@@ -216,7 +216,7 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	basis := c.Routing.RescueBasis(c.Decision, turn)
 	var targets []router.Decision
 	if !c.SiblingViable && c.HTTPRequest != nil && c.Routing.SiblingRescueAllowed(ctx, true) {
-		targets = c.Routing.CustomerAutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.HTTPRequest.Header)
+		targets = c.Routing.CustomerAutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.HTTPRequest.Header, providers.IsUpstreamModelNotFound(c.ProxyErr))
 		c.customerKeyOnly = len(targets) > 0
 	}
 	if !c.customerKeyOnly {

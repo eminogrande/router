@@ -15,10 +15,11 @@ import { Command } from "@/shared/components/molecules/Command";
 import { Popover } from "@/shared/components/molecules/Popover";
 import { Appearance, Intent } from "@/shared/components/types";
 
-import { ChevronDown, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2 } from "lucide-react";
 
 import { useEffect, useRef, useState } from "react";
 
+import { CustomEndpointForm, PROTOCOL_LABEL } from "./CustomEndpointForm";
 import { EmptyHint, ErrorBanner } from "./shared";
 
 const PROVIDERS = [
@@ -272,6 +273,8 @@ function ModelAliasEditor({
 
 export function ProviderKeysPanel() {
   const [keys, setKeys] = useState<ExternalKey[]>([]);
+  const [supportsEndpoints, setSupportsEndpoints] = useState(false);
+  const [addingEndpoint, setAddingEndpoint] = useState(false);
   const [envKeyed, setEnvKeyed] = useState<Provider[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pickedProvider, setPickedProvider] = useState<Provider | null>(null);
@@ -318,6 +321,7 @@ export function ProviderKeysPanel() {
     api.config
       .get()
       .then(cfg => {
+        setSupportsEndpoints(cfg.supports_custom_endpoints === true);
         const set = (cfg.env_provider_keys ?? []).filter((p): p is Provider =>
           (PROVIDERS as readonly string[]).includes(p),
         );
@@ -533,10 +537,44 @@ export function ProviderKeysPanel() {
     <>
       {error && <ErrorBanner>{error}</ErrorBanner>}
 
-      {available.length > 0 && provider != null ? (
+      {supportsEndpoints && (addingEndpoint || provider == null) ? (
         <Card>
           <Card.Header>
+            <Card.Title variant="h4">Add custom endpoint</Card.Title>
+            <Card.Description className="text-xs">
+              Each endpoint has its own key and models. You can add several with the same protocol.
+            </Card.Description>
+          </Card.Header>
+          <Card.Content>
+            <CustomEndpointForm
+              models={catalogModels}
+              onCancel={provider == null ? undefined : () => setAddingEndpoint(false)}
+              onSaved={() => {
+                setAddingEndpoint(false);
+                load();
+              }}
+            />
+          </Card.Content>
+        </Card>
+      ) : available.length > 0 && provider != null ? (
+        <Card>
+          <Card.Header className="flex-row flex-wrap items-center justify-between">
             <Card.Title variant="h4">Add a key</Card.Title>
+            {supportsEndpoints && (
+              <Button
+                type="button"
+                size="sm"
+                appearance={Appearance.Hollow}
+                disabled={saving}
+                onClick={() => {
+                  setKeyValue("");
+                  setError(null);
+                  setAddingEndpoint(true);
+                }}
+              >
+                <Plus className="size-3.5" /> Add custom endpoint
+              </Button>
+            )}
           </Card.Header>
           <Card.Content>
             <form onSubmit={handleSave} className="space-y-3" autoComplete="off">
@@ -783,23 +821,33 @@ export function ProviderKeysPanel() {
               ))}
               {keys.map(k => (
                 <li key={k.id} className="px-5 py-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 break-words">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-medium text-foreground">
-                          {PROVIDER_LABEL[k.provider as Provider] ?? k.provider}
+                          {k.protocol
+                            ? k.name
+                            : (PROVIDER_LABEL[k.provider as Provider] ?? k.provider)}
                         </span>
-                        {k.name != null && (
-                          <span className="text-2xs text-muted-foreground">· {k.name}</span>
+                        {k.protocol ? (
+                          <span className="text-2xs text-muted-foreground">
+                            {PROTOCOL_LABEL[k.protocol]}
+                          </span>
+                        ) : (
+                          k.name != null && (
+                            <span className="text-2xs text-muted-foreground">· {k.name}</span>
+                          )
                         )}
                       </div>
                       <p className="mt-0.5 font-mono text-2xs text-muted-foreground">
-                        {k.auth_type === "anthropic_wif"
-                          ? "Anthropic workload identity"
-                          : k.auth_type === "wif"
-                            ? "Workload identity"
-                            : `${k.key_prefix}…${k.key_suffix}`}
-                        {k.base_url != null && k.base_url !== "" && (
+                        {k.protocol
+                          ? k.base_url
+                          : k.auth_type === "anthropic_wif"
+                            ? "Anthropic workload identity"
+                            : k.auth_type === "wif"
+                              ? "Workload identity"
+                              : `${k.key_prefix}…${k.key_suffix}`}
+                        {!k.protocol && k.base_url != null && k.base_url !== "" && (
                           <span className="ml-2 font-sans">· {k.base_url}</span>
                         )}
                       </p>
@@ -812,9 +860,13 @@ export function ProviderKeysPanel() {
                       )}
                       <p className="mt-0.5 text-2xs text-muted-foreground">
                         {Object.keys(k.model_aliases ?? {}).length === 0
-                          ? "No model aliases"
+                          ? k.protocol
+                            ? "No models selected"
+                            : "No model aliases"
                           : Object.entries(k.model_aliases ?? {})
-                              .map(([model, alias]) => `${model} → ${alias}`)
+                              .map(([model, alias]) =>
+                                model === alias ? model : `${model} → ${alias}`,
+                              )
                               .join(", ")}
                       </p>
                     </div>
@@ -843,7 +895,11 @@ export function ProviderKeysPanel() {
                           }
                         }}
                       >
-                        {editingAliases === k.id ? "Cancel" : "Edit aliases"}
+                        {editingAliases === k.id
+                          ? "Cancel"
+                          : k.protocol
+                            ? "Edit models"
+                            : "Edit aliases"}
                       </Button>
                       <Button
                         appearance={Appearance.Hollow}
@@ -851,13 +907,25 @@ export function ProviderKeysPanel() {
                         size="icon"
                         onClick={() => handleDelete(k.id)}
                         disabled={deleting === k.id}
-                        title="Revoke key."
+                        title={k.protocol ? `Remove ${k.name}` : "Revoke key."}
                       >
                         <Trash2 className="size-3.5" />
                       </Button>
                     </div>
                   </div>
-                  {editingAliases === k.id && (
+                  {editingAliases === k.id && k.protocol && (
+                    <div className="mt-3 border-t border-border pt-3">
+                      <CustomEndpointForm
+                        endpoint={k}
+                        models={catalogModels}
+                        onSaved={() => {
+                          setEditingAliases(null);
+                          load();
+                        }}
+                      />
+                    </div>
+                  )}
+                  {editingAliases === k.id && !k.protocol && (
                     <div className="mt-3 flex flex-col gap-2 border-t border-border pt-3">
                       <ModelAliasEditor
                         rows={editAliasRows}

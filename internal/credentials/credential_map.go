@@ -15,6 +15,7 @@ func BuildCredentialsMap(keys []*auth.ExternalAPIKey) map[string]*requestcontext
 			continue
 		}
 		m[key.Provider] = &requestcontext.Credentials{
+			Provider:     key.Provider,
 			APIKey:       key.Plaintext,
 			Source:       requestcontext.SourceBYOK,
 			BaseURL:      key.BaseURL,

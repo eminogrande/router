@@ -9,6 +9,7 @@ import type {
   AnthropicFederationConfig,
   APIKey,
   APIKeyScope,
+  EndpointProtocol,
   ExcludedModelsResponse,
   ExcludedProvidersResponse,
   ExternalKey,
@@ -140,6 +141,17 @@ export const api = {
   },
   providerKeys: {
     list: () => request<{ keys: ExternalKey[] }>("/provider-keys"),
+    createEndpoint: (endpoint: {
+      protocol: EndpointProtocol;
+      name: string;
+      key: string;
+      base_url: string;
+      model_aliases: Record<string, string>;
+    }) =>
+      request<ExternalKey>("/provider-keys", {
+        method: "POST",
+        body: JSON.stringify({ provider: "custom", ...endpoint }),
+      }),
     upsert: (
       provider: string,
       key: string,
@@ -180,10 +192,15 @@ export const api = {
       request<{ models: string[] }>(`/provider-keys/${id}/models`),
     // Lists an endpoint's models before the key is saved; the credential is
     // used for the one upstream call and never persisted.
-    discoverModels: (provider: string, key: string, baseURL?: string) =>
+    discoverModels: (
+      provider: string,
+      key: string,
+      baseURL?: string,
+      protocol?: EndpointProtocol,
+    ) =>
       request<{ models: string[] }>("/provider-keys/discover-models", {
         method: "POST",
-        body: JSON.stringify({ provider, key, base_url: baseURL }),
+        body: JSON.stringify({ provider, key, base_url: baseURL, protocol }),
       }),
   },
   config: {

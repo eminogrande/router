@@ -92,6 +92,7 @@ export interface IssueAPIKeyResponse {
 // "azure_entra" stores an Entra client secret and mints a short-lived token.
 // "anthropic_wif" exchanges workload assertions using per-key federation settings.
 export type ProviderAuthType = "bearer" | "keypair_jwt" | "wif" | "azure_entra" | "anthropic_wif";
+export type EndpointProtocol = "openai" | "anthropic";
 
 export interface AnthropicFederationConfig {
   federation_rule_id: string;
@@ -104,6 +105,7 @@ export interface AnthropicFederationConfig {
 export interface ExternalKey {
   id: string;
   provider: string;
+  protocol?: EndpointProtocol;
   name: string | null;
   key_prefix: string;
   key_suffix: string;
@@ -128,6 +130,7 @@ export interface ExternalKey {
 }
 
 export interface RouterConfig {
+  supports_custom_endpoints?: boolean;
   sticky_decision_ttl_ms: string;
   otel_enabled: boolean;
   dev_mode: boolean;

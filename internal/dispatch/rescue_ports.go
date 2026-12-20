@@ -47,7 +47,7 @@ type RescueRouting interface {
 	ExcludedProvidersForRequest(ctx context.Context) map[string]struct{}
 	ShouldFailover(ctx context.Context) bool
 	SiblingFailoverDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision
-	CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header) []router.Decision
+	CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header, missingModel bool) []router.Decision
 	AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision
 	OverflowRescueDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision
 	SiblingRescueAllowed(ctx context.Context, gatewayHeld bool) bool

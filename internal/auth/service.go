@@ -363,10 +363,16 @@ func (s *Service) DeleteAPIKey(ctx context.Context, installationID, id string) e
 }
 
 func (s *Service) ListExternalAPIKeys(ctx context.Context, installationID string) ([]*ExternalAPIKey, error) {
+	if metadata, ok := s.externalKeys.(interface {
+		GetMetadataForInstallation(context.Context, string) ([]*ExternalAPIKey, error)
+	}); ok {
+		return metadata.GetMetadataForInstallation(ctx, installationID)
+	}
 	return s.externalKeys.GetForInstallation(ctx, installationID)
 }
 
 type UpsertExternalAPIKeyParams struct {
+	Protocol               string
 	Provider               string
 	RawKey                 string
 	Name                   *string
@@ -386,36 +392,20 @@ type UpsertExternalAPIKeyParams struct {
 }
 
 func (s *Service) UpsertExternalAPIKey(ctx context.Context, installationID string, params UpsertExternalAPIKeyParams) (*ExternalAPIKey, error) {
-	provider, rawKey := params.Provider, params.RawKey
 	normalizedBaseURL, err := NormalizeBaseURL(params.BaseURL)
 	if err != nil {
 		return nil, err
 	}
+	replacesID, err := s.prepareEndpoint(ctx, installationID, &params, normalizedBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	provider, rawKey := params.Provider, params.RawKey
 	normalizedAliases, err := NormalizeModelAliases(params.ModelAliases, params.AllowedModels)
 	if err != nil {
 		return nil, err
 	}
-	identityHeader, identityFormat, err := NormalizeIdentityHeader(params.IdentityHeader, params.IdentityHeaderFormat)
-	if err != nil {
-		return nil, err
-	}
-	forwardedHeaders, err := NormalizeForwardedClientHeaders(params.ForwardedClientHeaders)
-	if err != nil {
-		return nil, err
-	}
-	baggageHeader, err := NormalizeBaggageHeader(params.BaggageHeader)
-	if err != nil {
-		return nil, err
-	}
-	baggageName := ""
-	if baggageHeader != nil {
-		baggageName = *baggageHeader
-	}
-	identityName := ""
-	if identityHeader != nil {
-		identityName = *identityHeader
-	}
-	if err := ValidateForwardingHeaderConfiguration(forwardedHeaders, baggageName, identityName); err != nil {
+	if err := params.normalizeForwardingHeaders(); err != nil {
 		return nil, err
 	}
 	authType, authAccount, authUser, err := NormalizeAuthType(params.AuthType, params.AuthAccount, params.AuthUser)
@@ -470,10 +460,13 @@ func (s *Service) UpsertExternalAPIKey(ctx context.Context, installationID strin
 		}
 		hash, prefix, suffix = APITokenFingerprint(rawKey)
 	}
-	if err := s.externalKeys.SoftDeleteByProvider(ctx, installationID, provider); err != nil {
-		return nil, err
+	if providers.CustomProtocol(provider) == "" {
+		if err := s.externalKeys.SoftDeleteByProvider(ctx, installationID, provider); err != nil {
+			return nil, err
+		}
 	}
 	key, err := s.externalKeys.Create(ctx, CreateExternalAPIKeyParams{
+		ReplacesID:     replacesID,
 		InstallationID: installationID,
 		ExternalID:     externalID,
 		Provider:       provider,
@@ -485,10 +478,10 @@ func (s *Service) UpsertExternalAPIKey(ctx context.Context, installationID strin
 		BaseURL:        normalizedBaseURL,
 		ModelAliases:   normalizedAliases,
 
-		IdentityHeader:         identityHeader,
-		IdentityHeaderFormat:   identityFormat,
-		ForwardedClientHeaders: forwardedHeaders,
-		BaggageHeader:          baggageHeader,
+		IdentityHeader:         params.IdentityHeader,
+		IdentityHeaderFormat:   params.IdentityHeaderFormat,
+		ForwardedClientHeaders: params.ForwardedClientHeaders,
+		BaggageHeader:          params.BaggageHeader,
 
 		FederationConfig: federation,
 		AuthType:         authType,

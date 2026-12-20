@@ -12,6 +12,7 @@ import (
 
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
@@ -19,10 +20,10 @@ import (
 	"weave-os/router/internal/router/policy"
 )
 
-func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.Header) map[string]*requestcontext.Credentials {
+func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.Header, reuse string) map[string]*requestcontext.Credentials {
 	keys := credentials.ExternalKeysFromContext(ctx)
 	active := credentials.CredentialsFromContext(ctx)
-	if len(keys) < 2 || !credentials.UnfundedKeyFunds(ctx, active) ||
+	if len(keys) == 0 || !credentials.UnfundedKeyFunds(ctx, active) ||
 		len(credentials.GatewayProviders(keys)) > 0 || len(credentials.SubscriptionServableProviders(ctx, headers)) > 0 ||
 		billing.SubscriptionOnlyFromContext(ctx) || credentials.SubscriptionAttemptOnly(ctx) {
 		return nil
@@ -41,15 +42,21 @@ func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.
 	for provider, key := range byProvider {
 		_, disabled := excluded[provider]
 		if disabled || !p.s.engine.Clients().Has(provider) || credentials.WeaveCreditsCannotFund(ctx, provider) ||
-			!credentials.CustomerKeyFunded(key) || key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID {
+			!credentials.CustomerKeyFunded(key) || key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID && provider != reuse {
 			delete(byProvider, provider)
 		}
 	}
 	return byProvider
 }
 
-func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header) []router.Decision {
-	byProvider := p.customerRescueKeys(ctx, headers)
+func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header, missingModel bool) []router.Decision {
+	var reuse string
+	if missingModel && providers.CustomProtocol(failed.Provider) != "" && slices.Contains(req.CustomBindings[failed.Model], failed.Provider) {
+		reuse = failed.Provider
+		req.CustomBindings = maps.Clone(req.CustomBindings)
+		req.CustomBindings[failed.Model] = slices.DeleteFunc(slices.Clone(req.CustomBindings[failed.Model]), func(p string) bool { return p == reuse })
+	}
+	byProvider := p.customerRescueKeys(ctx, headers, reuse)
 	if len(byProvider) == 0 {
 		return nil
 	}
@@ -58,10 +65,18 @@ func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy rout
 		remaining[provider] = struct{}{}
 	}
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, customToolExcludedModels(ctx))
+	if reuse == "" {
+		delete(remaining, failed.Provider)
+	}
 	targets := p.repickAuto(ctx, strategy, req, failed, nil, remaining)
+	targets = endpointAlternatives(ctx, req, targets, remaining)
 	seen := map[string]bool{}
 	return slices.DeleteFunc(targets, func(d router.Decision) bool {
-		id := byProvider[d.Provider].ExternalKeyID
+		key := byProvider[d.Provider]
+		if key == nil {
+			return true
+		}
+		id := key.ExternalKeyID
 		repeated := id != "" && seen[id]
 		seen[id] = true
 		return repeated
@@ -72,7 +87,9 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 	if len(credentials.ExternalKeysFromContext(ctx)) > 0 || credentials.CredentialsFromContext(ctx) != nil {
 		return siblings
 	}
-	return p.repickAuto(ctx, strategy, req, failed, siblings, p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx)))
+	remaining := p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx))
+	delete(remaining, failed.Provider)
+	return p.repickAuto(ctx, strategy, req, failed, siblings, remaining)
 }
 
 func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision, remaining map[string]struct{}) []router.Decision {
@@ -81,15 +98,18 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 	}
 	maps.DeleteFunc(remaining, func(provider string, _ struct{}) bool {
 		_, enabled := req.EnabledProviders[provider]
-		return !enabled || provider == failed.Provider || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !enabled || requestcontext.TurnCreditBlocked(ctx, provider)
 	})
 	if len(remaining) == 0 {
 		return nil
 	}
 	req.EnabledProviders = remaining
-	req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
+	if !hasCustomBackup(req, failed.Model) {
+		req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
+	}
 	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, p.s.rescueExcludedModels(ctx))
 	eligible := catalog.AutoRecoveryModels(remaining)
+	catalog.AddEndpointModels(eligible, remaining, req.CustomBindings)
 	if len(siblings) > 0 {
 		models := make(map[string]struct{}, len(siblings))
 		for _, sibling := range siblings {
@@ -179,8 +199,20 @@ func automaticRetry(ctx context.Context, req router.Request, failed router.Decis
 func rescueTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
 	_, enabled := req.EnabledProviders[next.Provider]
 	_, excluded := req.Candidates.HardFilterViolation(next.Model)
+	if providers.CustomProtocol(next.Provider) != "" {
+		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model) && !paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+	}
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
 	source, _ := catalog.SourceFor(next.Model)
 	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount) &&
 		!paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+}
+
+func hasCustomBackup(req router.Request, model string) bool {
+	for _, p := range req.CustomBindings[model] {
+		if _, ok := req.EnabledProviders[p]; ok && providers.CustomProtocol(p) != "" {
+			return true
+		}
+	}
+	return false
 }

@@ -1,8 +1,6 @@
 package policy
 
 import (
-	"sort"
-
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
@@ -238,20 +236,14 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 	}
 	gateways := req.GatewayProviders
 
-	deployedIDs := make([]string, 0, len(r.deployed))
-	for id := range r.deployed {
-		deployedIDs = append(deployedIDs, id)
-	}
-	sort.Strings(deployedIDs)
-
-	for _, id := range deployedIDs {
+	for _, id := range r.modelIDs(req) {
 		if req.Candidates.AllowedModels != nil {
 			if _, allowed := req.Candidates.AllowedModels[id]; !allowed {
 				diagnostics = append(diagnostics, Diagnostic{CatalogID: id, Reason: ExclusionNotAllowlisted})
 				continue
 			}
 		}
-		model, ok := catalog.ByID(id)
+		model, ok := modelForRequest(id, req)
 		if !ok {
 			diagnostics = append(diagnostics, Diagnostic{CatalogID: id, Reason: ExclusionUnknownCatalogModel})
 			continue

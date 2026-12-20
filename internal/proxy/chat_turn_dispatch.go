@@ -4,14 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/ingress"
-	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
@@ -217,7 +215,7 @@ func (t *chatTurnDispatch) sameSiblingFunding(ctx context.Context, provider stri
 		_, keyed := t.s.credentials.KeyedProviders[provider]
 		return keyed && credentials.CredentialsFromContext(ctx) == nil
 	}
-	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header)[provider] != nil
+	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header, "")[provider] != nil
 }
 
 func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
@@ -228,9 +226,7 @@ func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next
 	if next.Metadata != nil {
 		md = next.Metadata
 	}
-	if md == nil || current.Model == next.Model || current.Provider == next.Provider ||
-		!slices.Contains(md.CandidateModels, next.Model) || md.CandidateProviders[next.Model] != next.Provider ||
-		!providers.IsOpenAICompat(next.Provider) || providers.IsGateway(next.Provider) {
+	if !isRankedBackup(req, md, current, next) {
 		return false
 	}
 	if !t.sameSiblingFunding(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
@@ -328,6 +324,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
+	t.prioritizeSavedEndpointsForSelectedModel(ctx)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)
 	t.rescue.NotePrimaryFailure(ctx)

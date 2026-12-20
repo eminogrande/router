@@ -37,7 +37,7 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 	for _, listURL := range listURLs {
 		var status int
 		ids, status, listErr = c.listModelsAt(ctx, listURL)
-		if status != http.StatusNotFound {
+		if c.fixedEndpoint || status != http.StatusNotFound {
 			return ids, listErr
 		}
 	}

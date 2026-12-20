@@ -94,10 +94,6 @@ var ProviderFamilies = map[string]TranslationFamily{
 	ProviderOpenAIGateway:        FamilyOpenAICompat,
 }
 
-func FamilyFor(provider string) TranslationFamily {
-	return ProviderFamilies[provider]
-}
-
 func IsOpenAICompat(provider string) bool {
 	return FamilyFor(provider) == FamilyOpenAICompat
 }
@@ -112,7 +108,7 @@ func IsGateway(provider string) bool {
 }
 
 func SupportsAnthropicServerTools(provider string) bool {
-	return FamilyFor(provider) == FamilyAnthropic && !IsGateway(provider) && provider != ProviderConcentrateAnthropic && !IsCodeFastProvider(provider)
+	return FamilyFor(provider) == FamilyAnthropic && CustomProtocol(provider) == "" && !IsGateway(provider) && provider != ProviderConcentrateAnthropic && !IsCodeFastProvider(provider)
 }
 
 func AllProviders() []string {

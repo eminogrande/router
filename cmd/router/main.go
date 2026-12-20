@@ -410,11 +410,9 @@ func main() {
 			})
 	}
 
-	availableProviders := make(map[string]struct{}, len(providerMap))
-	for name := range providerMap {
-		availableProviders[name] = struct{}{}
-	}
-	inferenceExecutor, err := dispatch.NewExecutor(dispatch.NewClients(providerMap),
+	inferenceClients := inferenceProviders(providerMap)
+	availableProviders := inferenceClients.NameSet()
+	inferenceExecutor, err := dispatch.NewExecutor(inferenceClients,
 		dispatch.WithAttemptSink(proxy.NewAttemptSink(repo.Telemetry, logger)))
 	if err != nil {
 		panic(fmt.Sprintf("inference executor: %v", err))
@@ -929,7 +927,7 @@ func main() {
 			return subscriptionCandidateSignal(snapshot, now)
 		})
 	}
-	proxySvc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(providerMap), telemetryEmitter, pinStore, hardPinExplore, hardPinProvider, hardPinModel, repo.Telemetry), hmm.ServingPorts()), proxy.Deps{
+	proxySvc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(nil, inferenceClients, telemetryEmitter, pinStore, hardPinExplore, hardPinProvider, hardPinModel, repo.Telemetry), hmm.ServingPorts()), proxy.Deps{
 		ErrorJournal: errorJournal,
 		Telemetry: proxy.TelemetryDeps{Clock: time.Now, SessionTurnClock: sessionTurnClock, ContentCapture: captureMode, ContentCaptureMaxBytes: captureMaxBytes, Billing: billingSvc, Flags: &proxy.TelemetryFlags{
 			TurnSignalCapture: turnSignalCaptureEnabled, NativeAnthropicResponseSignals: nativeAnthropicResponseSignals, NativeOpenAIResponseSignals: nativeOpenAIResponseSignals}},
