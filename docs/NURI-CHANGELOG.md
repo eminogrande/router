@@ -2,6 +2,18 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.20 — 2026-12-20: Preserve the original task when Auto switches routes
+
+- Keep Auto Chat and Messages history intact through model switches. When no eligible route fits the
+  estimated input, summarize older plain dialogue only if the smaller request fits. Keep the initial
+  goal, instructions, current task and tool exchanges.
+- Ask the existing scorer for more candidates when an ordinary Auto Chat ranking runs out. A confirmed
+  upstream key rejection can move to another authorized account. Keep caller authentication errors terminal.
+- If a backup is ready, leave it time to answer before the caller deadline. Stop the timer at usable output.
+  Recognize reported input token counts above the actual context window on HTTP 400.
+- Keep committed responses, tool effects and spending limits protected. This release leaves the database,
+  model catalog, deployment configuration and scorer unchanged.
+
 ## 402-v0.3.19 — 2026-12-20: Reach working backups with saved provider keys
 
 - Auto can re-rank compatible models on the same installation's other direct keys when it has no usable backup.
