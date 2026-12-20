@@ -88,6 +88,8 @@ func TestAutoUpstreamFailureUsesNextBinding(t *testing.T) {
 		{"upstream failed", `{"error":{"message":"synthetic upstream failure"}}`, http.StatusBadRequest, true},
 		{"server code", `{"error":{"type":"server_error"}}`, http.StatusBadRequest, true},
 		{"opaque", "Forbidden", http.StatusForbidden, true},
+		{"access code", `{"error":{"code":"access_denied"}}`, http.StatusForbidden, false},
+		{"permission message", `{"error":{"message":"Permission denied"}}`, http.StatusForbidden, false},
 		{"field", `{"error":{"param":"tools","message":"upstream validation failed"}}`, http.StatusBadRequest, false},
 		{"schema", `{"error":{"message":"upstream schema validation failed"}}`, http.StatusBadRequest, false},
 		{"policy", `{"error":{"message":"request blocked by content policy"}}`, http.StatusForbidden, false},

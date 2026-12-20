@@ -32,9 +32,10 @@ func (in *FailoverInputs) switchRoute(err error) bool {
 }
 
 func upstreamDenial(e *providers.UpstreamErrorResponse) bool {
-	text := strings.ToLower(string(e.Body))
-	return strings.Contains(text, "policy") || strings.Contains(text, "content_filter") || strings.Contains(text, "safety") ||
-		strings.Contains(text, "permission_denied") || strings.Contains(text, "permission_error") || providers.IsUpstreamCyberPolicyRefusal(e)
+	text := strings.ReplaceAll(strings.ToLower(string(e.Body)), "_", " ")
+	return strings.Contains(text, "policy") || strings.Contains(text, "content filter") || strings.Contains(text, "safety") ||
+		strings.Contains(text, "access denied") || strings.Contains(text, "permission denied") || strings.Contains(text, "permission error") ||
+		providers.IsUpstreamCyberPolicyRefusal(e)
 }
 
 func autoRouteFailure(err error) bool {
