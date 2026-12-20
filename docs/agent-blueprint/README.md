@@ -13,7 +13,7 @@ Copy this folder into a new repository to start with the same working style.
 
 | Path | What it is |
 |---|---|
-| `AGENTS.md` | The host-level answer-style file. Short pointer, not an encyclopedia. |
+| `AGENTS.md.example` | Example answer style for a new machine. |
 | `skills/human-triage-numbered-decisions/SKILL.md` | How every answer is shaped. |
 | `skills/file-micro-issues-immediately/SKILL.md` | Capturing side findings without losing the focus. |
 | `skills/github-issue-one-at-a-time/SKILL.md` | How one issue is written. |
@@ -22,7 +22,7 @@ Copy this folder into a new repository to start with the same working style.
 
 ## Install on a new machine
 
-1. Copy `AGENTS.md` to the agent's own configuration directory.
+1. Copy `AGENTS.md.example` to the agent's own configuration directory as `AGENTS.md`.
 2. Copy `skills/*` into the agent's skills directory.
 3. Tell the agent to read `AGENTS.md` before the first answer.
 4. Point the agent at this folder whenever it starts a new repository.
