@@ -2,6 +2,18 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.23 — 2026-12-20: Keep Auto trying eligible routes before the first answer
+
+- Retry the original request on another eligible route when a gateway reports an upstream
+  failure as HTTP 400 or returns an unexplained 403. Explicit denials still stop the request.
+- Let Chat and Messages reach eligible saved endpoints and ask Auto for more choices when a
+  short ranking runs out. A canceled attempt no longer cancels the next stream writer.
+- Save the first Auto session pin after a successful answer, using the model and provider
+  that served it. Preserve a pin already saved by a concurrent turn.
+
+From 402-v0.3.22 only the router image changes. No database migration, scorer rebuild or
+configuration change is required. The router does not replay text or tool calls already delivered.
+
 ## 402-v0.3.22 — 2026-12-20: Add custom endpoints and recover from errors before Chat output
 
 - Add or remove independent Chat Completions and Messages endpoints in Settings → Provider keys.
