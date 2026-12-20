@@ -235,13 +235,14 @@ class EvalModelTests(unittest.TestCase):
             ]
         )
 
-    def test_failed_requests_count_as_zero_quality_in_win_rates(self):
+    def test_outages_reduce_total_success_but_not_learned_skill(self):
         rows = [
             {
                 "model": "a",
                 "domain": "coding",
                 "quality": 1.0,
                 "error": None,
+                "cost_usd": 0.125,
                 "latency_ms": 1.0,
             }
         ] + [
@@ -249,19 +250,42 @@ class EvalModelTests(unittest.TestCase):
                 "model": "a",
                 "domain": "coding",
                 "quality": 0.0,
-                "error": "request failed",
+                "error": "connection failed",
                 "latency_ms": 1.0,
             }
             for _ in range(3)
         ]
         summary = eval_model.summarize_results(rows, ["a"])["a"]
+        self.assertEqual(summary["requests"], 4)
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["errors"], 3)
+        self.assertEqual(summary["total_cost_usd"], 0.125)
         self.assertEqual(summary["overall_win_rate"], 0.25)
-        self.assertEqual(summary["skill_win_rates"], {"coding": 0.25})
+        self.assertEqual(summary["skill_win_rates"], {"coding": 1.0})
         config = {"models": {"a": self.entry(0.8, 1.0)}}
         self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
-        self.assertEqual(config["models"]["a"]["capability"], 0.25)
-        self.assertEqual(config["models"]["a"]["skills"]["coding"], 0.25)
-        self.assertEqual(config["models"]["a"]["skills"]["overall_win_rate"], 0.25)
+        self.assertEqual(config["models"]["a"]["capability"], 1.0)
+        self.assertEqual(config["models"]["a"]["skills"]["coding"], 1.0)
+        self.assertEqual(config["models"]["a"]["skills"]["overall_win_rate"], 1.0)
+
+        rows[1]["error"] = None
+        self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
+        self.assertEqual(config["models"]["a"]["skills"]["coding"], 0.5)
+        summary = eval_model.summarize_results(rows, ["a"])["a"]
+        self.assertEqual(summary["skill_win_rates"], {"coding": 0.5})
+
+    def test_ungraded_domains_retain_prior_skill(self):
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        row = {"model": "a", "domain": "general", "latency_ms": 1.0}
+        rows = [dict(row, error="judge failed", quality=0.0), dict(row, quality=None)]
+        self.assertEqual(eval_model.update_config_skills(config, rows), [])
+        self.assertEqual(config["models"]["a"], self.entry(0.8, 1.0))
+
+        rows.append(dict(row, domain="coding", quality=1.0))
+        self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
+        self.assertEqual(config["models"]["a"]["skills"]["general"], 0.8)
+        summary = eval_model.summarize_results(rows, ["a"])["a"]
+        self.assertEqual(summary["skill_win_rates"], {"coding": 1.0})
 
     def test_zero_judged_quality_is_calibrated_as_zero_winner(self):
         config = {"models": {"a": self.entry(0.8, 1.0)}}

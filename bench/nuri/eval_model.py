@@ -496,6 +496,10 @@ def quality_cost_score(mean_quality: float, total_cost_usd: float, requests: int
     return mean_quality / (1 + 1000 * total_cost_usd / requests)
 
 
+def _has_grade(row: Mapping[str, Any]) -> bool:
+    return not row.get("error") and math.isfinite(_finite_unit(row.get("quality"), math.nan))
+
+
 def summarize_results(
     results: Sequence[Mapping[str, Any]], models: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
@@ -504,17 +508,12 @@ def summarize_results(
         rows = [row for row in results if row["model"] == model]
         successful = [row for row in rows if not row.get("error")]
         total_cost = sum(float(row.get("cost_usd") or 0.0) for row in rows)
-        qualities = [
-            0.0 if row.get("error") else float(row.get("quality") or 0.0) for row in rows
-        ]
-        mean_quality = statistics.fmean(qualities) if qualities else 0.0
+        graded = [row for row in successful if _has_grade(row)]
+        total_quality = math.fsum(float(row["quality"]) for row in graded)
+        mean_quality = total_quality / len(rows) if rows else 0.0
         domain_scores = {}
         for domain in DOMAINS:
-            values = [
-                quality
-                for row, quality in zip(rows, qualities)
-                if row["domain"] == domain and math.isfinite(quality)
-            ]
+            values = [float(row["quality"]) for row in graded if row["domain"] == domain]
             if values:
                 domain_scores[domain] = statistics.fmean(values)
         summaries[model] = {
@@ -591,10 +590,8 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        if row["model"] not in AUTO_MODELS:
-            quality = 0.0 if row.get("error") else float(row.get("quality") or 0.0)
-            if math.isfinite(quality) and 0 <= quality <= 1:
-                grouped[str(row["model"])].append(row)
+        if row["model"] not in AUTO_MODELS and _has_grade(row):
+            grouped[str(row["model"])].append(row)
     updated = []
     for model, rows in grouped.items():
         raw = (config.get("models") or {}).get(model)
