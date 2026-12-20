@@ -21,6 +21,7 @@ import (
 
 type TurnRoute struct {
 	classifierSkippedForcePin bool
+	pendingAutoPin            bool
 	EscalationShadowMarked    bool
 	EscalationScope           [32]byte
 	EscalationOrdinal         int64
@@ -116,6 +117,8 @@ func (r *TurnRoute) ServeForceModelPin(forceModelPin sessionpin.Pin) {
 }
 
 func (r *TurnRoute) MarkClassifierForcePinSkipped() { r.classifierSkippedForcePin = true }
+
+func (r TurnRoute) PendingAutoPin() bool { return r.pendingAutoPin }
 
 func (r TurnRoute) ClassifierSkippedForcePin() bool { return r.classifierSkippedForcePin }
 

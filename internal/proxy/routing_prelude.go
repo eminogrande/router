@@ -55,7 +55,7 @@ func (s *requestNoticeStream) prepare(ctx context.Context, sink http.ResponseWri
 	}
 	retainNotices := prelude == nil || prelude.PreludeSent()
 	s.prelude = prelude
-	s.delivery.ResetAttempt(retainNotices)
+	s.delivery.ResetAttemptContext(ctx, retainNotices)
 	if !retainNotices {
 		s.lastNotice = translate.RouterNotice{}
 		s.modelShown = false

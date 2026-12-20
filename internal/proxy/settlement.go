@@ -109,7 +109,16 @@ func recordSettlementUpstream(ctx context.Context, s *Service, f settlementUpstr
 		telemetry.Flush(ctx)
 	}
 	if !f.shadowMode {
-		s.recordTurnUsage(ctx, withServedCacheWriteTTL(*f.routeRes, f.extractor), f.finalProvider, f.decision.ServedIdentity(), f.usage.in, f.usage.out, f.usage.cacheCreation, f.usage.cacheRead, f.extractor.OutputLimitReached())
+		writeUsage := true
+		if f.routeRes.PendingAutoPin() {
+			served := f.decision
+			served.Provider = f.finalProvider
+			pins := routingpolicy.NewSessionPins(s.pinStore, s.clock.Now, f.strategy)
+			writeUsage = f.proxyErr == nil && pins.CommitAutoPin(ctx, *f.routeRes, served)
+		}
+		if writeUsage {
+			s.recordTurnUsage(ctx, withServedCacheWriteTTL(*f.routeRes, f.extractor), f.finalProvider, f.decision.ServedIdentity(), f.usage.in, f.usage.out, f.usage.cacheCreation, f.usage.cacheRead, f.extractor.OutputLimitReached())
+		}
 		clearRecoveredCooldown(ctx, s, *f.routeRes, f.decision.Model, f.proxyErr)
 	}
 	return obs

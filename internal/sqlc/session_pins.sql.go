@@ -930,7 +930,7 @@ func (q *Queries) UpdateSessionPinUsage(ctx context.Context, arg UpdateSessionPi
 	return result.RowsAffected(), nil
 }
 
-const upsertSessionPin = `-- name: UpsertSessionPin :exec
+const upsertSessionPin = `-- name: UpsertSessionPin :execrows
 INSERT INTO router.session_pins (
   session_key, role, installation_id, pinned_provider,
   pinned_model, pinned_effort, forced_thread_key, paired_provider, paired_model,
@@ -1069,6 +1069,7 @@ ON CONFLICT (session_key, role) DO UPDATE SET
       THEN router.session_pins.demotion_cooldowns
     ELSE '{}'::jsonb
   END
+WHERE NOT $17::boolean
 `
 
 type UpsertSessionPinParams struct {
@@ -1088,6 +1089,7 @@ type UpsertSessionPinParams struct {
 	PinnedUntil               pgtype.Timestamp
 	ConsecutiveDowngradeVotes int32
 	ConsecutiveUpgradeVotes   int32
+	InsertOnly                bool
 }
 
 // Upserts a pin, refreshing pinned_until on every hit (sliding TTL).
@@ -1266,8 +1268,9 @@ type UpsertSessionPinParams struct {
 //	      THEN router.session_pins.demotion_cooldowns
 //	    ELSE '{}'::jsonb
 //	  END
-func (q *Queries) UpsertSessionPin(ctx context.Context, arg UpsertSessionPinParams) error {
-	_, err := q.db.Exec(ctx, upsertSessionPin,
+//	WHERE NOT $17::boolean
+func (q *Queries) UpsertSessionPin(ctx context.Context, arg UpsertSessionPinParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertSessionPin,
 		arg.SessionKey,
 		arg.Role,
 		arg.InstallationID,
@@ -1284,6 +1287,10 @@ func (q *Queries) UpsertSessionPin(ctx context.Context, arg UpsertSessionPinPara
 		arg.PinnedUntil,
 		arg.ConsecutiveDowngradeVotes,
 		arg.ConsecutiveUpgradeVotes,
+		arg.InsertOnly,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

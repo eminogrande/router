@@ -21,9 +21,22 @@ import (
 )
 
 func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.Header, reuse string) map[string]*requestcontext.Credentials {
-	keys := credentials.ExternalKeysFromContext(ctx)
 	active := credentials.CredentialsFromContext(ctx)
-	if len(keys) == 0 || !credentials.UnfundedKeyFunds(ctx, active) ||
+	if !credentials.UnfundedKeyFunds(ctx, active) {
+		return nil
+	}
+	byProvider := p.eligibleRescueKeys(ctx, headers)
+	for provider, key := range byProvider {
+		if key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID && provider != reuse {
+			delete(byProvider, provider)
+		}
+	}
+	return byProvider
+}
+
+func (p rescueRoutingPort) eligibleRescueKeys(ctx context.Context, headers http.Header) map[string]*requestcontext.Credentials {
+	keys := credentials.ExternalKeysFromContext(ctx)
+	if len(keys) == 0 ||
 		len(credentials.GatewayProviders(keys)) > 0 || len(credentials.SubscriptionServableProviders(ctx, headers)) > 0 ||
 		billing.SubscriptionOnlyFromContext(ctx) || credentials.SubscriptionAttemptOnly(ctx) {
 		return nil
@@ -42,7 +55,7 @@ func (p rescueRoutingPort) customerRescueKeys(ctx context.Context, headers http.
 	for provider, key := range byProvider {
 		_, disabled := excluded[provider]
 		if disabled || !p.s.engine.Clients().Has(provider) || credentials.WeaveCreditsCannotFund(ctx, provider) ||
-			!credentials.CustomerKeyFunded(key) || key.ExternalKeyID != "" && key.ExternalKeyID == active.ExternalKeyID && provider != reuse {
+			!credentials.CustomerKeyFunded(key) {
 			delete(byProvider, provider)
 		}
 	}
@@ -186,9 +199,17 @@ func transientRepickFailure(err error) bool {
 }
 
 func automaticRetry(ctx context.Context, req router.Request, failed router.Decision) bool {
+	return !fixedRescueOrder(failed.Metadata) && automaticSibling(ctx, req, failed)
+}
+
+func fixedRescueOrder(md *router.RoutingMetadata) bool {
+	return md != nil && (md.RosterFailover || len(md.RescueModels) > 0)
+}
+
+func automaticSibling(ctx context.Context, req router.Request, failed router.Decision) bool {
 	_, pinned := router.HonouredPolicyPin(ctx)
 	md := failed.Metadata
-	if pinned || md != nil && (md.RosterFailover || len(md.RescueModels) > 0 || md.PolicyPinHonoured) {
+	if pinned || md != nil && md.PolicyPinHonoured {
 		return false
 	}
 	return (req.RequestedModel == "" || req.RequestedModel == router.ModelAutomaticAlias || router.IsRoutingModel(req.RequestedModel)) &&

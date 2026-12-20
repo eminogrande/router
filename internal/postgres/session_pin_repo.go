@@ -67,7 +67,7 @@ func (r *SessionPinRepo) Consume(ctx context.Context, sessionKey [sessionpin.Ses
 func (r *SessionPinRepo) Upsert(ctx context.Context, p sessionpin.Pin) error {
 	q := dbbudget.Queries(r.tx)
 	columns := r.columns.Columns(p)
-	return q.UpsertSessionPin(ctx, sqlc.UpsertSessionPinParams{
+	rows, err := q.UpsertSessionPin(ctx, sqlc.UpsertSessionPinParams{
 		SessionKey:                p.SessionKey[:],
 		Role:                      p.Role,
 		InstallationID:            p.InstallationID,
@@ -84,7 +84,12 @@ func (r *SessionPinRepo) Upsert(ctx context.Context, p sessionpin.Pin) error {
 		PinnedUntil:               pgtype.Timestamp{Time: p.PinnedUntil.UTC(), Valid: true},
 		ConsecutiveDowngradeVotes: int32(columns.ConsecutiveDowngradeVotes),
 		ConsecutiveUpgradeVotes:   int32(columns.ConsecutiveUpgradeVotes),
+		InsertOnly:                p.InsertOnly,
 	})
+	if err == nil && p.InsertOnly && rows == 0 {
+		return sessionpin.ErrUsageSuperseded
+	}
+	return err
 }
 
 func (r *SessionPinRepo) UpdateUsage(ctx context.Context, sessionKey [sessionpin.SessionKeyLen]byte, role string, usage sessionpin.Usage) error {

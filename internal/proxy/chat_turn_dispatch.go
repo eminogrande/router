@@ -210,36 +210,6 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	return fundingCtx, nil
 }
 
-func (t *chatTurnDispatch) sameSiblingFunding(ctx context.Context, provider string) bool {
-	if len(credentials.ExternalKeysFromContext(ctx)) == 0 {
-		_, keyed := t.s.credentials.KeyedProviders[provider]
-		return keyed && credentials.CredentialsFromContext(ctx) == nil
-	}
-	return (rescueRoutingPort{t.s}).customerRescueKeys(ctx, t.r.Header, "")[provider] != nil
-}
-
-func (t *chatTurnDispatch) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
-	if !t.automaticChat(ctx) {
-		return false
-	}
-	req, md := t.routeRequest, t.decision.Metadata
-	if next.Metadata != nil {
-		md = next.Metadata
-	}
-	if !isRankedBackup(req, md, current, next) {
-		return false
-	}
-	if !t.sameSiblingFunding(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
-		!rescueTargetAllowed(ctx, req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
-		return false
-	}
-	if _, err := t.s.Clients().Client(next.Provider); err != nil {
-		return false
-	}
-	bindings := t.s.resolveBindingsForDispatch(ctx, next)
-	return len(bindings) > 0 && bindings[0].Provider == next.Provider
-}
-
 func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (context.Context, error) {
 	attemptDeps := chatAttemptDeps{
 		request:              t.r,
@@ -303,8 +273,6 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 			Attempt:          t.attempt,
 			BuildAttempt:     t.buildAttempt,
 			Surface:          surfacePurpose,
-			SiblingReady:     t.rankedSiblingReady,
-			Auto:             t.autoRecovery(ctx),
 			OverflowEstimate: t.overflowEstimateOAI,
 			OutputReserve:    t.outputReserveOAI,
 			RespSummary:      &t.respSummary,
@@ -320,11 +288,12 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		CyberRetryArmed:      &t.cyberRetryArmed,
 		PreOutputRescueArmed: &t.preOutputRescueArmed,
 	}
+	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.isResponsesWriter || t.routeRes.UserForced)
 	t.rescue.FlushErr = t.rescue.FlushErrAsOpenAI
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
-	t.prioritizeSavedEndpointsForSelectedModel(ctx)
+	prioritizeSavedEndpointsForSelectedModel(ctx, t.rescue.RescueChain)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)
 	t.rescue.NotePrimaryFailure(ctx)
