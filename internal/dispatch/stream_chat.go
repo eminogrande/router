@@ -1,0 +1,45 @@
+package dispatch
+
+import (
+	"bytes"
+	"net/http"
+
+	"weave-os/router/internal/ingress"
+
+	"github.com/tidwall/gjson"
+)
+
+func (o *StreamTerminalObserver) observeChatFrame(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	if string(bytes.TrimSpace(payload)) == ingress.OpenAIChatDoneSentinel {
+		o.observeChatDone()
+		return
+	}
+	o.state.MarkStarted()
+	if !gjson.ValidBytes(payload) {
+		return
+	}
+	frame := gjson.ParseBytes(payload)
+	if !frame.IsObject() {
+		return
+	}
+	if isOpenAIChatTerminalError(frame.Get("error")) {
+		o.observeChatError(frame)
+		return
+	}
+	o.observeChatChoices(frame)
+}
+
+func (o *StreamTerminalObserver) observeChatError(frame gjson.Result) {
+	o.state.MarkEnded()
+	if o.recoverChatError && !o.released && !o.hasOutput && (o.status == 0 || o.status == http.StatusOK) {
+		o.chatErr = chatProviderError(frame)
+	}
+	o.hasOutput = true
+}
+
+func isOpenAIChatTerminalError(upstreamErr gjson.Result) bool {
+	return upstreamErr.Exists() && (upstreamErr.IsObject() || (upstreamErr.Type == gjson.String && upstreamErr.Str != ""))
+}

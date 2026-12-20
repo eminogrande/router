@@ -116,8 +116,8 @@ func finalizeResponsesAttempt(err error, writer *translate.ResponsesWriter, buff
 	return finalizeAfterProxy(err, writer.Finalize)
 }
 
-func (deps chatAttemptDeps) guardBlankChat(attempt dispatch.UpstreamAttempt) dispatch.UpstreamAttempt {
-	if deps.isResponses || deps.env.Stream() || deps.routeRes.CallerModelPassthrough || deps.routeRes.HardPinned {
+func (deps chatAttemptDeps) guardAutoChatOutput(attempt dispatch.UpstreamAttempt) dispatch.UpstreamAttempt {
+	if deps.isResponses || deps.routeRes.CallerModelPassthrough || deps.routeRes.HardPinned {
 		return attempt
 	}
 	model := deps.env.Model()
@@ -310,7 +310,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 
 			return err
 		}
-		return deps.guardBlankChat(func(actx context.Context, d router.Decision, p dispatch.Upstream) error {
+		return deps.guardAutoChatOutput(func(actx context.Context, d router.Decision, p dispatch.Upstream) error {
 			surface := deps.responseSwitch.surface(d.Provider, credentials.ServedOnCodexSubscription(actx))
 			gatewayKey := gatewayResponsesKey(actx, d.Provider)
 			stripPromptCacheKey := deps.svc.engine.GatewayCaps().RejectsPromptCacheKey(gatewayKey)
