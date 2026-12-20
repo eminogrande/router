@@ -11,7 +11,8 @@ your available open-weight models. The selected provider generates the answer.
 ## Vision and mission
 
 **Our vision is “connect and forget.”** Point your agent at one endpoint and get back to building.
-Models and providers can change without your agent needing to know.
+Providers can slow down, lose connectivity or exhaust their credits between two requests.
+Availability is a property of this attempt. The same provider may be the best choice again on the next turn.
 
 **Our mission is to finish every task that a compatible, authorized model can complete.** Auto should handle
 the whole decision inside the router.
@@ -19,10 +20,11 @@ the whole decision inside the router.
 1. **Keep the session alive.** Your agent sends one request. If a provider runs out of credit, stops responding
    or returns no usable answer, the router should retry the same task with the next suitable model and provider
    on the same client connection. Keep trying while a safe route remains within your time and spending limits.
-2. **Choose for the job.** A quick edit and a difficult debugging session need different strengths. Among
-   reliable models that meet the task’s quality requirements, choose the best balance of price and speed.
+2. **Choose for the job.** A quick edit and a difficult debugging session need different strengths. Choose among
+   the available models that meet the task’s quality requirements, then weigh price and speed.
 3. **Make providers interchangeable.** Adding a compatible provider or model should take configuration alone.
-   Changing a name should never change a routing decision.
+   Changing a name should never change a routing decision. Adding twenty offline routes to three working
+   routes should still leave the agent with an answer.
 
 **Where we are today.** Auto can switch routes before an answer starts. [Recovery with one working route](https://github.com/eminogrande/router/issues/201)
 is still a goal. Once an agent has received text or acted on a tool call, a blind retry can duplicate output or actions.
@@ -100,7 +102,8 @@ mappings, skills and prices. A model also needs a compatible, authorized route i
 **Routing limits.** Image requests need an image-capable model. The scorer currently excludes models with a
 measured win rate of zero. Refusal-only models require an explicit signal such as
 `{"previous_refusal": true}` or `{"refusal": {"detected": true, "confidence": 0.80}}`. If embedding fails during a request,
-the scorer can use request features alone. A scorer timeout can still [miss the configured fallback](https://github.com/eminogrande/router/issues/113).
+the scorer can use request features alone. When deadline fallback is enabled, a scorer timeout can use an eligible
+session choice or the configured default. [Other eligible routes can still be missed](https://github.com/eminogrande/router/issues/200).
 A malformed configuration update leaves the last valid pool in place.
 
 **Self-improvement loop.** `deploy/nuri/auto-improve.sh` runs daily: probe every enabled model (disable after three

@@ -2,10 +2,13 @@ package proxy_test
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,6 +79,56 @@ func TestAutoCreditRepickUsesPolicyNotCatalogOrder(t *testing.T) {
 		require.Equal(t, creditAlternate, rec.Header().Get(requestcontext.HeaderRouterModel))
 		require.NotContains(t, scorer.requests[1].EnabledProviders, providers.ProviderOpenRouter)
 		require.Equal(t, scorer.requests[0].PromptText, scorer.requests[1].PromptText)
+	}
+}
+
+func TestAutoCreditRepickKeepsEligibleBackups(t *testing.T) {
+	disconnected := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	for _, tc := range []struct {
+		name      string
+		repickErr error
+		stop      bool
+		denied    bool
+	}{
+		{name: "repick"},
+		{name: "scorer disconnected", repickErr: errors.Join(router.ErrStrategyUnavailable, disconnected)},
+		{name: "funding denied on repick", denied: true},
+		{name: "policy rejection", repickErr: errors.Join(policy.ErrNoEligibleArm, disconnected), stop: true},
+		{name: "invalid result", repickErr: router.ErrStrategyUnavailable, stop: true},
+		{name: "cancelled", repickErr: errors.Join(context.Canceled, disconnected), stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}}
+			b := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}}
+			if tc.denied {
+				b.proxyErr = dispatch.ErrAuthorizationDenied
+			}
+			scorer := newBackupScorer(t)
+			scorer.repickErr = tc.repickErr
+			last := scorer.choices[2]
+			c := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, last.Model) }}
+			rec, _, err := scorer.turn([3]*fakeProvider{a, b, c})
+			require.Equal(t, 2, scorer.calls)
+			require.Len(t, a.proxyBodies, 1)
+			if tc.stop {
+				require.Error(t, err)
+				require.Empty(t, b.proxyBodies)
+				require.Empty(t, c.proxyBodies)
+				return
+			}
+			require.NotEmpty(t, b.proxyBodies)
+			if tc.denied {
+				require.ErrorIs(t, err, dispatch.ErrAuthorizationDenied)
+				require.Empty(t, c.proxyBodies)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, c.proxyBodies, 1)
+			require.Equal(t, last.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+			require.Equal(t, last.Model, rec.Header().Get(requestcontext.HeaderRouterModel))
+			require.Contains(t, rec.Body.String(), `"content":"hi"`)
+			require.NotContains(t, rec.Body.String(), "error")
+		})
 	}
 }
 
@@ -189,4 +242,52 @@ func TestAutoCreditRepickInSession(t *testing.T) {
 	defer store.mu.Unlock()
 	require.Len(t, store.usages, 3)
 	require.Equal(t, providers.ProviderFireworks, store.usages[1].ServedProvider)
+}
+
+func TestAutoPinRepickUsesFreshBackups(t *testing.T) {
+	const strategy router.Strategy = "test-auto"
+	pool := backupPool(t, 5).choices
+	clients := map[string]providers.Client{}
+	keyed := map[string]struct{}{}
+	ranking := &router.RoutingMetadata{CandidateProviders: map[string]string{}}
+	for _, d := range pool {
+		clients[d.Provider] = &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}}
+		keyed[d.Provider] = struct{}{}
+		if d.Model != pool[0].Model {
+			ranking.CandidateModels = append(ranking.CandidateModels, d.Model)
+			ranking.CandidateProviders[d.Model] = d.Provider
+		}
+	}
+	first, last := pool[0], pool[len(pool)-1]
+	start := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, first.Model) }}
+	clients[first.Provider] = start
+	clients[last.Provider] = &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, last.Model) }}
+	scorer := &fakeRouter{decision: first}
+	svc := proxy.WithStrategyPorts(proxy.NewService(nil, dispatch.NewClients(clients), nil, newProviderRescuePinStore(), false, "", "", nil), hmm.ServingPorts()).
+		WithDeploymentKeyedProviders(keyed).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer}).WithRetrySleep(noRetrySleep)
+	svc.EditContinuityConfig(func(c *continuity.Config) { c.PlannerEnabled = false })
+	ctx := router.WithStrategy(authedCtx("11111111-1111-1111-1111-111111111111"), strategy)
+	ctx = context.WithValue(ctx, proxy.ClientIdentityContextKey{}, requestcontext.ClientIdentity{SessionID: rescuedSessionID})
+	turn := func(messages string, want router.Decision) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+		body := []byte(`{"model":"auto","stream":true,"messages":[` + messages + `]}`)
+		require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
+		require.Equal(t, want.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+	}
+	const prompt = `{"role":"user","content":"Name a tree."}`
+	turn(prompt, first)
+	start.proxyResponse = nil
+	start.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}
+	scorer.decision = pool[1]
+	scorer.decision.Metadata = ranking
+	turn(prompt+`,{"role":"assistant","content":"Oak."},{"role":"user","content":"Describe its leaves."}`, last)
+	require.Len(t, start.proxyBodies, 2)
+	require.NotContains(t, scorer.capturedReq.EnabledProviders, first.Provider)
+	for _, d := range pool[1:] {
+		stub, ok := clients[d.Provider].(*fakeProvider)
+		require.True(t, ok)
+		require.Len(t, stub.proxyBodies, 1)
+	}
 }

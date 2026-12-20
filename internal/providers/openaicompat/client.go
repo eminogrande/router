@@ -249,9 +249,6 @@ func (c *Client) setAuth(ctx context.Context, upstream *http.Request) {
 }
 
 func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep providers.PreparedRequest, w http.ResponseWriter, r *http.Request) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-
 	body := rewriteModelField(prep.Body, c.modelIDMap)
 	body = requestcontext.ApplyModelAlias(ctx, body, decision.Model)
 	baseURL := c.effectiveBaseURL(ctx)
@@ -270,11 +267,11 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 		}
 	}
 	urls := c.versionMemo.URLs(baseURL, suffix)
-	firstErr := c.proxyTo(ctx, cancel, urls[0], baseURL, body, decision, prep, w, r)
+	firstErr := c.proxyTo(ctx, urls[0], baseURL, body, decision, prep, w, r)
 	if sponsor != nil || len(urls) == 1 || !providers.IsUpstreamModelNotFound(firstErr) {
 		return firstErr
 	}
-	err := c.proxyTo(ctx, cancel, urls[1], baseURL, body, decision, prep, w, r)
+	err := c.proxyTo(ctx, urls[1], baseURL, body, decision, prep, w, r)
 	if err == nil || !providers.IsUpstreamModelNotFound(err) {
 		c.versionMemo.Learn(baseURL)
 		return err
@@ -282,7 +279,10 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 	return firstErr
 }
 
-func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, url, baseURL string, body []byte, decision router.Decision, prep providers.PreparedRequest, w http.ResponseWriter, r *http.Request) error {
+func (c *Client) proxyTo(parent context.Context, url, baseURL string, body []byte, decision router.Decision, prep providers.PreparedRequest, w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build upstream request: %w", err)
@@ -311,14 +311,11 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 	t.StampUpstreamHeaders()
 
 	if resp.StatusCode >= 400 {
-		bufBody, totalRead, drainErr := httputil.ReadCapped(resp.Body, providers.MaxBufferedErrorBytes)
-		if len(bufBody) > 0 {
-			t.StampUpstreamFirstByte()
+		failure := c.readErrorResponse(ctx, cancel, resp)
+		if err := parent.Err(); err != nil {
+			return err
 		}
-		if drainErr == nil {
-			t.StampUpstreamEOF()
-		}
-		if resp.StatusCode == http.StatusPaymentRequired || creditEvent(bufBody) || creditMessage(string(bufBody)) {
+		if resp.StatusCode == http.StatusPaymentRequired || creditEvent(failure.Body) || creditMessage(string(failure.Body)) {
 			return creditRejection(resp)
 		}
 		httputil.LogUpstreamStatus(
@@ -327,18 +324,10 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 			resp.StatusCode,
 			"base_url", baseURL,
 			"routed_model", decision.Model,
-			"body_preview", httputil.PreviewBytes(bufBody),
-			"body_total_bytes", totalRead,
+			"body_preview", httputil.PreviewBytes(failure.Body),
+			"body_total_bytes", failure.BodyBytes,
 		)
-		errHeaders := http.Header{}
-		providers.CopyUpstreamHeaders(httputil.HeaderCapture{H: errHeaders}, resp)
-		return &providers.UpstreamErrorResponse{
-			Status:     resp.StatusCode,
-			Headers:    errHeaders,
-			Body:       bufBody,
-			BodyBytes:  totalRead,
-			BodyCapped: totalRead > int64(len(bufBody)),
-		}
+		return failure
 	}
 
 	if arm, ok := w.(providers.OutputProgressArmer); ok {
@@ -370,6 +359,36 @@ func (c *Client) proxyTo(ctx context.Context, cancel context.CancelCauseFunc, ur
 		logStreamStall(ctx, decision.Model, baseURL, streamErr)
 	}
 	return streamErr
+}
+
+func (c *Client) readErrorResponse(ctx context.Context, cancel context.CancelCauseFunc, resp *http.Response) *providers.UpstreamErrorResponse {
+	budget := c.idleTimeout()
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/2)
+	}
+	timer := time.AfterFunc(budget, func() { cancel(httputil.ErrUpstreamIdleTimeout) })
+	bufBody, totalRead, drainErr := httputil.ReadCapped(resp.Body, providers.MaxBufferedErrorBytes)
+	timer.Stop()
+	t := timing.TimingFrom(ctx)
+	if len(bufBody) > 0 {
+		t.StampUpstreamFirstByte()
+	}
+	if drainErr == nil {
+		t.StampUpstreamEOF()
+	}
+	errHeaders := http.Header{}
+	providers.CopyUpstreamHeaders(httputil.HeaderCapture{H: errHeaders}, resp)
+	failure := &providers.UpstreamErrorResponse{
+		Status:     resp.StatusCode,
+		Headers:    errHeaders,
+		Body:       bufBody,
+		BodyBytes:  totalRead,
+		BodyCapped: totalRead > int64(len(bufBody)),
+	}
+	if drainErr != nil && providers.IsRetryableStatus(resp.StatusCode) {
+		failure.Cause = context.Cause(ctx)
+	}
+	return failure
 }
 
 func logStreamStall(ctx context.Context, model, baseURL string, cause error) {

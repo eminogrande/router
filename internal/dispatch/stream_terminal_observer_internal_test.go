@@ -56,6 +56,11 @@ func TestStreamTerminalObserver(t *testing.T) {
 		{name: "anthropic error with mismatched payload type", protocol: NativeStreamAnthropic, body: anthropicStart + "event: error\ndata: {\"type\":\"message_stop\"}\n\n", want: translate.ErrStreamIncomplete},
 		{name: "chat finish reason", protocol: NativeStreamOpenAIChat, body: chatDelta + chatFinish},
 		{name: "chat done sentinel", protocol: NativeStreamOpenAIChat, body: chatDelta + "data: [DONE]\n\n"},
+		{name: "chat done after keepalive only", protocol: NativeStreamOpenAIChat, body: ": ping\n\ndata: [DONE]\n\n", want: providers.ErrUpstreamEmptyCompletion, withheld: true},
+		{name: "chat blank text parts", protocol: NativeStreamOpenAIChat, body: `data: {"choices":[{"delta":{"content":[{"type":"text","text":" \t"}]},"finish_reason":"stop"}]}` + "\n\n", want: providers.ErrUpstreamEmptyCompletion, withheld: true},
+		{name: "chat tool call", protocol: NativeStreamOpenAIChat, body: `data: {"choices":[{"delta":{"content":" ","tool_calls":[{"function":{"name":"lookup"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"},
+		{name: "chat refusal", protocol: NativeStreamOpenAIChat, body: `data: {"choices":[{"delta":{"content":" ","refusal":"declined"},"finish_reason":"stop"}]}` + "\n\n"},
+		{name: "chat error before done", protocol: NativeStreamOpenAIChat, body: `data: {"error":{"code":400}}` + "\n\ndata: [DONE]\n\n"},
 		{name: "chat cut", protocol: NativeStreamOpenAIChat, body: chatDelta, want: translate.ErrStreamIncomplete},
 		{name: "chat error object", protocol: NativeStreamOpenAIChat, body: chatDelta + `data: {"error":{"message":"overloaded"}}` + "\n\n"},
 		{name: "chat complete empty answer", protocol: NativeStreamOpenAIChat, body: `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n", want: providers.ErrUpstreamEmptyCompletion, withheld: true},
@@ -104,6 +109,67 @@ func TestStreamTerminalObserver(t *testing.T) {
 			assert.Equal(t, tc.body, rec.Body.String(), "an incomplete stream must not gain a delimiter")
 		})
 	}
+}
+
+func TestStreamTerminalObserverChatEmptyTailDoesNotCommit(t *testing.T) {
+	rec := httptest.NewRecorder()
+	prelude := NewPreludeBuffer(rec)
+	prelude.Seal()
+	observer := NewStreamTerminalObserver(prelude, NativeStreamOpenAIChat)
+	_, err := io.WriteString(observer, `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+	require.NoError(t, err)
+	require.ErrorIs(t, observer.Finalize(), providers.ErrUpstreamEmptyCompletion)
+	assert.False(t, prelude.Committed())
+	assert.Empty(t, rec.Body.String())
+}
+
+func TestStreamTerminalObserverChatReasoningProgress(t *testing.T) {
+	rec := httptest.NewRecorder()
+	marker := translate.NewOpenAIRoutingMarkerWriter(rec, "", "")
+	marker.Streaming = true
+	observer := NewStreamTerminalObserver(marker, NativeStreamOpenAIChat)
+	var output, reasoning int
+	require.True(t, observer.ArmOutputProgress(func() { output++ }))
+	require.True(t, observer.ArmReasoningProgress(func() { reasoning++ }))
+	for _, field := range []string{"reasoning_content", "reasoning"} {
+		_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"`+field+`":"thinking"}}]}`+"\n\n: ping\n\n")
+		require.NoError(t, err)
+		observer.Flush()
+	}
+	assert.Equal(t, 2, reasoning)
+	assert.Zero(t, output)
+	assert.Empty(t, rec.Body.String())
+	_, err := io.WriteString(observer, `data: {"choices":[{"delta":{},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
+	require.NoError(t, err)
+	require.ErrorIs(t, observer.Finalize(), providers.ErrUpstreamEmptyCompletion)
+	assert.Empty(t, rec.Body.String())
+}
+
+func TestStreamTerminalObserverChatReasoningPastCap(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	thinking := `data: {"choices":[{"delta":{"reasoning_content":"` + strings.Repeat("x", streamOutputGateCap) + `"}}]}` + "\n\n"
+	_, err := io.WriteString(observer, thinking)
+	require.NoError(t, err)
+	require.Equal(t, thinking, rec.Body.String())
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	require.NoError(t, observer.Finalize())
+	assert.Equal(t, thinking+"data: [DONE]\n\n", rec.Body.String())
+}
+
+func TestStreamTerminalObserverChatPreservesIndentation(t *testing.T) {
+	const indent = `data: {"choices":[{"delta":{"content":"  \t"}}]}` + "\n\n"
+	const answer = `data: {"choices":[{"delta":{"content":"return 1"},"finish_reason":"stop"}]}`
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	_, err := io.WriteString(observer, indent)
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String())
+	_, err = io.WriteString(observer, answer)
+	require.NoError(t, err)
+	require.NoError(t, observer.Finalize())
+	assert.Equal(t, indent+answer+"\n\n", rec.Body.String())
 }
 
 // An oversized frame is dropped rather than retained, and the observer

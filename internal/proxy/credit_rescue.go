@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"syscall"
 
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/policy"
 )
 
 func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision {
@@ -48,17 +50,38 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 	}
 	next, err := p.s.routeFor(ctx, strategy, req)
 	if err != nil {
-		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || len(siblings) == 0 {
+		if len(siblings) == 0 || ctx.Err() != nil || !transientRepickFailure(err) {
 			return nil
 		}
 		next, _ = router.EligibleRankedFallback(req, failed, func(model string) bool {
 			return catalog.PermittedBy(req.ProductEligibility, model)
 		})
 	}
-	if !rescueTargetAllowed(ctx, req, next) {
+	if len(siblings) == 0 && failed.Metadata == nil && automaticRetry(ctx, req, next) {
+		siblings = p.s.siblingFailoverDecisions(ctx, next, 0, 0, 0)
+	}
+	targets := make([]router.Decision, 0, len(siblings)+1)
+	var promoted string
+	if rescueTargetAllowed(ctx, req, next) {
+		targets = append(targets, next)
+		promoted = next.Model
+	} else if err == nil {
 		return nil
 	}
-	return []router.Decision{next}
+	for _, sibling := range siblings {
+		if sibling.Model != promoted && rescueTargetAllowed(ctx, req, sibling) {
+			targets = append(targets, sibling)
+		}
+	}
+	return targets
+}
+
+func transientRepickFailure(err error) bool {
+	if errors.Is(err, context.Canceled) || policy.IsPolicyRejection(err) {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
 func automaticRetry(ctx context.Context, req router.Request, failed router.Decision) bool {

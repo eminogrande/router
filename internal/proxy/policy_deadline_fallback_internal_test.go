@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/hmm"
 	"weave-os/router/internal/router/policy"
 	"weave-os/router/internal/router/sessionpin"
@@ -66,6 +67,11 @@ func TestIsPolicyDeadlineErr(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "configured strategy deadline",
+			err:  fmt.Errorf("sidecar: %w: %w", context.DeadlineExceeded, router.ErrStrategyUnavailable),
+			want: true,
+		},
+		{
 			name: "context canceled wrapping ErrHMMUnavailable",
 			err: fmt.Errorf("hmm_embedding: sidecar decide: %w: %w",
 				context.Canceled, hmm.ErrHMMUnavailable),
@@ -98,6 +104,97 @@ func TestIsPolicyDeadlineErr(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			got := isPolicyDeadlineErr(test.err)
 			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+func configuredDeadlineFixture(t *testing.T, strategy router.Strategy, store sessionpin.Store, unavailable error) (*Service, router.Decision) {
+	t.Helper()
+	var deployed []string
+	clients := make(map[string]providers.Client)
+	for _, model := range catalog.Models {
+		bindings := catalog.RoutableBindings(model)
+		if model.ForceModelOnly || len(bindings) == 0 {
+			continue
+		}
+		deployed = append(deployed, model.ID)
+		clients[bindings[0].Provider] = nil
+		if len(deployed) == 2 {
+			break
+		}
+	}
+	require.Len(t, deployed, 2, "one other candidate must remain when the default is excluded")
+	pool := dispatch.NewClients(clients)
+	available := candidates.ModelSet(pool.Names())
+	binding, ok := catalog.ResolveBinding(deployed[0], available)
+	require.True(t, ok)
+	resolver := policy.NewResolver(candidates.ModelSet(deployed), available, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
+	sidecar := policy.NewSidecarRouter(policy.SidecarRouterConfig{Strategy: strategy, Unavailable: unavailable},
+		unavailableHMMDecider{err: context.DeadlineExceeded}, resolver)
+	svc := withHMMPorts(NewService(nil, pool, nil, store, false, "", "", nil)).
+		WithPolicyDeadlineFallback(true).WithPolicyDeadlineDefaultModel(deployed[0]).
+		WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: sidecar, Unavailable: unavailable})
+	return svc, router.Decision{Model: deployed[0], Provider: binding.Provider}
+}
+
+func TestConfiguredSidecarDeadlineFallback(t *testing.T) {
+	for _, strategy := range []router.Strategy{"local-policy", "alternate-policy"} {
+		t.Run(string(strategy), func(t *testing.T) {
+			store := newStubPinStore()
+			unavailable := fmt.Errorf("%s policy router unavailable: %w", strategy, router.ErrStrategyUnavailable)
+			svc, target := configuredDeadlineFixture(t, strategy, store, unavailable)
+
+			_, err := runPolicyDeadlineFallbackTurnLoop(t, svc, strategy, target.Model)
+			require.ErrorIs(t, err, unavailable)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.Empty(t, store.upserts)
+
+			result, err := runPolicyDeadlineFallbackTurnLoop(t, svc, strategy)
+			require.NoError(t, err)
+			assert.True(t, result.PolicyFallback)
+			assert.Equal(t, target.Model, result.Decision.Model)
+			assert.Equal(t, target.Provider, result.Decision.Provider)
+			require.Len(t, store.upserts, 1)
+		})
+	}
+}
+
+func TestConfiguredSidecarDeadlineRespectsRequest(t *testing.T) {
+	const strategy = router.Strategy("local-policy")
+	store := newStubPinStore()
+	unavailable := fmt.Errorf("policy router unavailable: %w", router.ErrStrategyUnavailable)
+	svc, target := configuredDeadlineFixture(t, strategy, store, unavailable)
+	serving := turnServing{s: svc, pins: routingpolicy.NewSessionPins(store, time.Now, strategy)}
+	ctx := t.Context()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	expired, stop := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer stop()
+	timeout := errors.Join(unavailable, context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		req  router.Request
+	}{
+		{"canceled caller", canceled, timeout, router.Request{}},
+		{"expired caller", expired, timeout, router.Request{}},
+		{"canceled sidecar", ctx, errors.Join(unavailable, context.Canceled), router.Request{}},
+		{"unrelated deadline", ctx, context.DeadlineExceeded, router.Request{}},
+		{"other sidecar", ctx, errors.Join(fmt.Errorf("other: %w", router.ErrStrategyUnavailable), context.DeadlineExceeded), router.Request{}},
+		{"other scorer", ctx, errPolicyDeadlineTest, router.Request{}},
+		{"policy rejection", ctx, errors.Join(timeout, policy.ErrNoEligibleArm), router.Request{}},
+		{"invalid decision", ctx, unavailable, router.Request{}},
+		{"model outside allowlist", ctx, timeout, router.Request{Candidates: router.Candidates{AllowedModels: map[string]struct{}{}}}},
+		{"disabled model", ctx, timeout, router.Request{Candidates: router.Candidates{AutomaticExcludedModels: candidates.ModelSet([]string{target.Model})}}},
+		{"forced model", ctx, timeout, router.Request{ForceModel: target.Model}},
+		{"unaliased gateway", ctx, timeout, router.Request{GatewayProviders: candidates.ModelSet([]string{target.Provider})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := routingpolicy.TurnRoute{Strategy: strategy}
+			require.False(t, serving.TryServeScorerFallback(tc.ctx, &result, tc.err, tc.req))
+			assert.Empty(t, result.Decision.Model)
+			assert.Empty(t, store.upserts)
 		})
 	}
 }
@@ -141,7 +238,7 @@ func runPolicyDeadlineFallbackTurnLoop(
 ) (routingpolicy.TurnRoute, error) {
 	t.Helper()
 	env, err := translate.ParseAnthropic(
-		[]byte(`{"model":"claude-opus-4-8","messages":[{"role":"user","content":"continue"}]}`),
+		[]byte(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"continue"}]}`, router.ModelAutomaticAlias)),
 	)
 	require.NoError(t, err)
 	features := env.RoutingFeatures()

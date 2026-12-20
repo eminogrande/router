@@ -52,6 +52,30 @@ func siblingModels(decisions []router.Decision) []string {
 	return models
 }
 
+func TestSiblingFitsContextCapsOutputReserve(t *testing.T) {
+	for _, m := range catalog.Models {
+		limit := m.MaxOutputTokens
+		window := gatewayContextWindow(nil, m.ID, m.PrimaryProvider())
+		if limit < 2 || limit >= window {
+			continue
+		}
+		for _, tc := range []struct {
+			name              string
+			request, maxInput int
+		}{
+			{"above cap", 2 * limit, window - limit},
+			{"below cap", limit / 2, window - limit/2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.True(t, siblingFitsContext(nil, m.ID, m.PrimaryProvider(), tc.maxInput, 0, tc.request))
+				assert.False(t, siblingFitsContext(nil, m.ID, m.PrimaryProvider(), tc.maxInput+1, 0, tc.request))
+			})
+		}
+		return
+	}
+	t.Fatal("no catalog model with an output cap below its context window")
+}
+
 func TestSiblingFailoverSelectsImageCompatibleBinding(t *testing.T) {
 	const model = "xiaomi/mimo-v2.6-pro"
 	s := siblingService(providers.ProviderDeepInfra, providers.ProviderOpenRouter)

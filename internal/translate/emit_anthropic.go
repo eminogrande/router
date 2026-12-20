@@ -272,7 +272,7 @@ func applyOpenAIReasoningToAnthropic(body, source []byte, opts EmitOptions) ([]b
 		switch normalized.Kind {
 		case ReasoningDisabled:
 			return sjson.SetBytes(body, "thinking", map[string]string{"type": "disabled"})
-		case ReasoningAuto:
+		case ReasoningAuto, ReasoningBudget:
 			return sjson.SetBytes(body, "thinking", map[string]string{"type": "adaptive"})
 		case ReasoningLevel:
 			body, err = sjson.SetBytes(body, "output_config.effort", normalized.Level)
@@ -286,11 +286,11 @@ func applyOpenAIReasoningToAnthropic(body, source []byte, opts EmitOptions) ([]b
 	if !opts.Capabilities.Supports(router.CapExtendedThinking) {
 		return body, nil
 	}
-	if normalized.Kind == ReasoningDisabled {
-		return sjson.SetBytes(body, "thinking", map[string]string{"type": "disabled"})
-	}
 	budget := int64(8192)
 	switch normalized.Kind {
+	case ReasoningDisabled:
+		return sjson.SetBytes(body, "thinking", map[string]string{"type": "disabled"})
+	case ReasoningAuto:
 	case ReasoningBudget:
 		budget = normalized.BudgetTokens
 	case ReasoningLevel:

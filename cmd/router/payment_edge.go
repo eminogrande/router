@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"weave-os/router/cmd/sponsorconfig"
 	"weave-os/router/internal/basewallet"
 	"weave-os/router/internal/config"
 	"weave-os/router/internal/paymentedge"
@@ -80,7 +81,7 @@ func walletContractVerifier() paymentedge.ContractVerifier {
 
 func withFreeChat(next http.Handler, pool paymentedge.PostgresDB) http.Handler {
 	key := strings.TrimSpace(config.GetOr("ROUTER_FREE_CHAT_KEY", ""))
-	if key != "" && !config.IncludedCodeFastGateway() {
+	if key != "" && !sponsorconfig.IncludedCodeFastGateway() {
 		return paymentedge.PauseFreeChat(next, key)
 	}
 	return paymentedge.WithFreeChat(next, key,

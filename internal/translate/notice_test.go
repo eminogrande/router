@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -287,6 +288,24 @@ func TestNoticeDeliverySharedAfterConversion(t *testing.T) {
 			assert.Equal(t, 1, textDeltas)
 		})
 	}
+}
+
+func TestChatProgressBeforeHeadersWithoutNotice(t *testing.T) {
+	rec := httptest.NewRecorder()
+	delivery := noticeDelivery(t.Context(), rec, translate.FormatOpenAI)
+	progress := 0
+	require.True(t, delivery.ArmOutputProgress(func() { progress++ }))
+	require.Empty(t, rec.Body.String())
+	delivery.WriteHeader(http.StatusOK)
+	_, err := io.WriteString(delivery, ": ping\n\n")
+	require.NoError(t, err)
+	require.Zero(t, progress)
+	_, err = io.WriteString(delivery, `data: {"choices":[{"delta":{"content":"answer"}}]}`+"\n\n")
+	require.NoError(t, err)
+	require.Equal(t, 1, progress)
+
+	jsonSink := translate.NewProtocolNoticeSink(httptest.NewRecorder(), translate.NoticeCapabilities{Format: translate.FormatOpenAI})
+	require.False(t, jsonSink.ArmOutputProgress(func() { t.Fatal("unexpected progress on JSON") }))
 }
 
 func TestNoticeDoesNotMarkProviderProgress(t *testing.T) {

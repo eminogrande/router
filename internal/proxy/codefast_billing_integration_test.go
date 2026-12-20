@@ -53,7 +53,11 @@ func newCodeFastWireServer(t *testing.T) *codeFastWireServer {
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		provider, ok := paths[r.URL.Path]
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if err != nil {
+			t.Errorf("read synthetic request body: %v", err)
+			http.Error(w, "could not read request body", http.StatusBadRequest)
+			return
+		}
 		s.mu.Lock()
 		s.requests = append(s.requests, codeFastWireRequest{provider: provider, path: r.URL.Path, body: body, auth: r.Header.Get("Authorization"), apiKey: r.Header.Get("X-Api-Key")})
 		s.mu.Unlock()
@@ -194,7 +198,7 @@ func TestCodeFastBillingRoutesSyntheticRequestResponse(t *testing.T) {
 				assert.False(t, gjson.GetBytes(call.body, "thinking").Exists())
 				assert.Equal(t, "data:image/png;base64,iVBORw0KGgo=", gjson.GetBytes(call.body, "messages.0.content.1.image_url.url").String())
 			}
-			assert.True(t, tc.anthropicImage == (providers.FamilyFor(tc.provider) == providers.FamilyAnthropic))
+			assert.Equal(t, tc.anthropicImage, providers.FamilyFor(tc.provider) == providers.FamilyAnthropic)
 		})
 	}
 }
