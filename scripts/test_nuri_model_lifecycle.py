@@ -121,6 +121,31 @@ class GeneratedFileTests(unittest.TestCase):
 
         self.assertEqual(actor.render_generated(state), formatted)
 
+    def test_gofmt_aligned_map_keys_round_trip(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "a": [
+                    {"const": "ProviderMiniMax", "upstream_id": "Vendor-A", "input": 1.0, "output": 2.0}
+                ],
+                "vendor/longer-known": [
+                    {"const": "ProviderMiniMax", "upstream_id": "Vendor-Known", "input": 0.5, "output": 1.0}
+                ],
+            },
+            "retired": {
+                "a": ["ProviderMiniMax"],
+                "vendor/longer-known": ["ProviderMiniMax", "ProviderOpenRouter"],
+            },
+        }
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "catalog_discovered.go"
+            path.write_text(actor.render_generated(state), encoding="utf-8")
+            formatted = subprocess.run(
+                ["gofmt", str(path)], capture_output=True, text=True, check=True
+            ).stdout
+
+        self.assertEqual(state, actor.parse_generated(formatted))
+
 
 class PoolFileTests(unittest.TestCase):
     def test_repository_pool_round_trips(self):
