@@ -28,6 +28,9 @@ eligibility (`Has`, `Names`) but `Client` refuses it with
 - Otherwise a retryable, model-not-found or billing-blocked error fails over to
   the next target, but only while nothing has reached the client
   (`Transport.Committed`).
+- Caller cancellation no longer ends the walk: the loop tries the remaining
+  targets, each attempt fails immediately against the dead context, and the
+  turn ends with the last target's error.
 - `Budget().MaxAttempts` never stops failover: the loop ends only when every
   plan target has been tried, or bytes were already sent. A plan budget does
   not bound same-target retries or truncate the target list.

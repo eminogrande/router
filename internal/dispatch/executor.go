@@ -173,9 +173,6 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 		if position > 0 {
 			transport.reset()
 		}
-		if err := ctx.Err(); err != nil {
-			return fail(err, FailureReasonCanceled)
-		}
 		if position > 0 && transport.Cooling != nil && transport.Cooling(target.Provider) {
 			continue
 		}
@@ -201,17 +198,13 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			if transport.Prepare != nil {
 				attemptCtx, prepErr = transport.Prepare(ctx, attempt)
 			}
-			callerErr := ctx.Err()
 			started := e.now()
 			retryExpired := sb > 0 && !started.Before(retryDeadline)
-			if prepErr != nil || retryExpired || callerErr != nil {
+			if prepErr != nil || retryExpired {
 				if prepErr != nil && !retryExpired {
 					record(attempt, inference.AttemptOutcomeAborted, FailureReasonPrepare, prepErr, time.Time{})
 				}
 				transport.reset()
-				if err := ctx.Err(); err != nil {
-					return fail(err, FailureReasonCanceled)
-				}
 				if retryExpired {
 					return fail(attemptErr, failureReason(attemptErr))
 				}
@@ -237,10 +230,6 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 				return fail(attemptErr, FailureReasonCommitted)
 			}
 			record(attempt, inference.AttemptOutcomeFailed, reason, attemptErr, started)
-			if err := ctx.Err(); err != nil {
-				transport.reset()
-				return fail(err, FailureReasonCanceled)
-			}
 			if errors.Is(attemptErr, ErrTargetMismatch) {
 				transport.reset()
 				return fail(attemptErr, FailureReasonTargetMismatch)
@@ -250,17 +239,13 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 				return fail(attemptErr, string(FailureReasonAuthorization))
 			}
 			delay, retry := e.sameBindingRetryDelay(transport, attempt, attemptErr, retryDeadline, len(targets) == 1)
-			if err := ctx.Err(); err != nil {
-				transport.reset()
-				return fail(err, FailureReasonCanceled)
-			}
 			if !retry {
 				break
 			}
 			transport.reset()
 			ready, err := e.waitBeforeRetry(ctx, attemptCtx, delay, retryDeadline)
 			if err != nil {
-				return fail(err, FailureReasonCanceled)
+				break
 			}
 			if !ready {
 				return fail(attemptErr, reason)

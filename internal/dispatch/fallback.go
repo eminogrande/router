@@ -144,7 +144,7 @@ func (f Fallback) dispatchAlternatives(ctx context.Context, in FailoverInputs) (
 	f.Coverage.NoteIntendedModel(ctx, selected.Model)
 	targets := append([]router.Decision{selected}, decisionsDifferentProviderFirst(in.Alternatives, selected.Provider)...)
 	for index, target := range targets {
-		if ctx.Err() != nil || f.Coverage.RotationBudgetSpent(ctx) {
+		if f.Coverage.RotationBudgetSpent(ctx) {
 			break
 		}
 		attemptIn := in
@@ -176,12 +176,9 @@ func (f Fallback) dispatchAlternatives(ctx context.Context, in FailoverInputs) (
 			}
 			return winner, nil
 		}
-		if preludeCommitted(in.Prelude) || ctx.Err() != nil {
+		if preludeCommitted(in.Prelude) {
 			return winner, attemptErr
 		}
-	}
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
 	}
 	if f.Coverage.PaidFallbackForbidden(ctx) {
 		return 0, f.Coverage.PoolExhausted(ctx)

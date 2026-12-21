@@ -49,6 +49,27 @@
             "Provider": "fireworks",
             "UpstreamID": "accounts/fireworks/models/deepseek-v4-pro"
           }
+        },
+        {
+          "AttemptIndex": 1,
+          "Diagnosis": {
+            "ErrorClass": "client_canceled",
+            "FailureOwner": "client"
+          },
+          "FailureReason": "canceled",
+          "Outcome": "failed",
+          "Provenance": {
+            "PolicyID": "main-openai-chat-completions",
+            "PolicyRevision": "3",
+            "Purpose": "openai_chat_completions",
+            "RegistryRevision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8"
+          },
+          "Target": {
+            "BindingIndex": 1,
+            "CatalogID": "deepseek/deepseek-v4-pro",
+            "Provider": "openrouter",
+            "UpstreamID": "deepseek/deepseek-v4-pro"
+          }
         }
       ],
       "response": {
@@ -103,11 +124,13 @@
           "APIKeyID": "golden-key",
           "CaptureMode": "off",
           "DecisionModel": "deepseek/deepseek-v4-pro",
-          "DecisionProvider": "fireworks",
+          "DecisionProvider": "openrouter",
           "DecisionReason": "golden_route",
           "EmbedInput": "only_user_message",
           "ErrorClass": "client_canceled",
           "EstimatedInputTokens": 1,
+          "FailoverAttempted": true,
+          "FailoverUsed": true,
           "FailureOwner": "client",
           "FinalModelFamily": "deepseek/deepseek-v-pro",
           "FreshDecisionModel": "deepseek/deepseek-v4-pro",

@@ -215,7 +215,7 @@ func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	turn := c.RouteRes
 	if c.rescueBlocked || c.ExplicitRequestedModel || c.Request == nil || turn.HardPinned || turn.AuthoritativePerTurn ||
-		turn.UsageBypass || turn.CallerModelPassthrough || c.DeferredErrFlushed || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil {
+		turn.UsageBypass || turn.CallerModelPassthrough || c.DeferredErrFlushed || preludeCommitted(c.PreludeBuf) {
 		return
 	}
 	if c.Credentials.ServedOnSubscription(ctx) {
