@@ -253,12 +253,9 @@ func TestDispatchWithFallback_RetriesOnRetryableBufferedError(t *testing.T) {
 	assert.Equal(t, "fireworks", rec.Header().Get(requestcontext.HeaderRouterFallbackFrom))
 }
 
-// TestDispatchWithFallback_SchemaRejectionDoesNotFailoverCrossBinding pins the
-// dispatch-loop boundary: a buffered 400 schema rejection stays non-failable in
-// dispatchWithFallback (a same-family binding compiles the identical grammar).
-// The cross-arm rescue for this class lives in the sibling/baseline gates, not
-// here — see service.go's IsUpstreamSchemaRejection clauses.
-func TestDispatchWithFallback_SchemaRejectionDoesNotFailoverCrossBinding(t *testing.T) {
+// TestDispatchWithFallback_SchemaRejectionFailsOverCrossBinding: any upstream
+// error, including a buffered 400 schema rejection, walks to the next binding.
+func TestDispatchWithFallback_SchemaRejectionFailsOverCrossBinding(t *testing.T) {
 	primary := &fakeClient{
 		name: "fireworks",
 		outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{
@@ -295,9 +292,9 @@ func TestDispatchWithFallback_SchemaRejectionDoesNotFailoverCrossBinding(t *test
 		},
 	})
 
-	require.Error(t, err, "the 400 surfaces; dispatchWithFallback does not rescue it")
-	assert.True(t, providers.IsUpstreamSchemaRejection(err), "the error is recognized as a schema rejection")
-	assert.Equal(t, 0, fallback.calls, "no cross-binding failover within the dispatch loop")
+	require.NoError(t, err)
+	assert.Equal(t, 1, fallback.calls, "a 400 schema rejection walks to the next binding")
+	assert.Equal(t, "rescued", rec.Body.String())
 }
 
 func TestDispatchWithFallback_RetriesOnTransportError(t *testing.T) {
@@ -428,12 +425,12 @@ func TestDispatchWithFallback_RetriesOnUpstreamIdleTimeout(t *testing.T) {
 	assert.Equal(t, providers.ProviderOpenAI, rec.Header().Get(requestcontext.HeaderRouterFallbackFrom))
 }
 
-func TestDispatchWithFallback_NoRetryOnNonRetryableStatus(t *testing.T) {
+func TestDispatchWithFallback_FailsOverOnBadRequest(t *testing.T) {
 	primary := &fakeClient{
 		name:     "fireworks",
 		outcomes: []fakeOutcome{{err: &providers.UpstreamErrorResponse{Status: 400, Body: []byte(`bad model`)}}},
 	}
-	fallback := &fakeClient{name: "openrouter"}
+	fallback := &fakeClient{name: "openrouter", outcomes: []fakeOutcome{{writeBytes: []byte("rescued")}}}
 
 	s := newServiceWithProviders(t, map[string]providers.Client{
 		"fireworks":  primary,
@@ -461,12 +458,10 @@ func TestDispatchWithFallback_NoRetryOnNonRetryableStatus(t *testing.T) {
 		FlushErr: flushBufferedIfPresent,
 	})
 
-	require.Error(t, err)
-	assert.Equal(t, 0, winnerIdx, "primary stays the winner — no retry on 400")
-	assert.Equal(t, 0, fallback.calls, "fallback must not be called on non-retryable error")
-	// 400's buffered body must reach the client since we won't retry.
-	assert.Equal(t, "bad model", rec.Body.String())
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	require.NoError(t, err)
+	assert.Equal(t, 1, winnerIdx, "the next binding wins after a 400")
+	assert.Equal(t, 1, fallback.calls, "a 400 walks to the next binding")
+	assert.Equal(t, "rescued", rec.Body.String())
 }
 
 func TestDispatchWithFallback_ModelNotFoundFailsOverToNextBinding(t *testing.T) {

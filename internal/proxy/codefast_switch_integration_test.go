@@ -242,12 +242,6 @@ func TestAutoProviderSwitch(t *testing.T) {
 			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
 			err := svc.ProxyMessages(ctx, []byte(`{"model":"auto","max_tokens":24,"stream":false,"messages":[{"role":"user","content":"Name a tree."}]}`), rec, r)
 			require.EqualValues(t, 1, failed.Load())
-			if tc.status == http.StatusBadRequest || tc.status == http.StatusForbidden {
-				require.Error(t, err)
-				require.Len(t, picker.requests, 1)
-				require.Zero(t, answered.Load())
-				return
-			}
 			require.NoError(t, err)
 			require.EqualValues(t, 1, answered.Load())
 			require.Equal(t, tc.second.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))

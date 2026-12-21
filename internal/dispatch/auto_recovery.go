@@ -144,13 +144,6 @@ func (c *RescueChain) canTrySibling(ctx context.Context) bool {
 		return false
 	}
 	status := providers.UpstreamStatus(err)
-	if status == http.StatusForbidden && (c.Auto != nil || c.automaticRoute(ctx)) {
-		return providers.IsUpstreamProviderBillingBlocked(err) || c.automaticRoute(ctx) && autoRouteFailure(err)
-	}
-	var response *providers.UpstreamErrorResponse
-	if status == http.StatusBadRequest && errors.As(err, &response) && upstreamDenial(response) {
-		return false
-	}
 	return c.Auto == nil || status != http.StatusUnauthorized || c.Auto.keyFailure(err)
 }
 
@@ -169,16 +162,20 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 			}
 			c.dispatchSibling(ctx, d, order[i+1:])
 		}
-		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || !c.canExtendAuto(ctx) {
+		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || !c.canExtendAuto() {
 			return
 		}
 		order = c.Auto.takeNext(ctx)
 	}
 }
 
-func (c *RescueChain) canExtendAuto(ctx context.Context) bool {
+func (c *RescueChain) canExtendAuto() bool {
 	err := c.ProxyErr
-	return err != nil && !isNonRetryableRouterRejection(err) &&
-		(isRetryableDispatchFailure(err) || providers.IsUpstreamModelNotFound(err) || providers.IsUpstreamProviderBillingBlocked(err) ||
-			c.Auto.keyFailure(err) || c.automaticRoute(ctx) && autoRouteFailure(err) || c.autoUpstreamOverflow(ctx))
+	if err == nil || isNonRetryableRouterRejection(err) {
+		return false
+	}
+	if providers.UpstreamStatus(err) == http.StatusUnauthorized {
+		return c.Auto != nil && c.Auto.keyFailure(err)
+	}
+	return true
 }

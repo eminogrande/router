@@ -40,10 +40,9 @@ func TestAutoBlankThenForbidden(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, denial string
-		recover      bool
 	}{
-		{"opaque", `{}`, true},
-		{"policy", `{"error":{"code":"content_policy_violation"}}`, false},
+		{"opaque", `{}`},
+		{"policy", `{"error":{"code":"content_policy_violation"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first := reply(`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}`)
@@ -58,11 +57,6 @@ func TestAutoBlankThenForbidden(t *testing.T) {
 			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
 			require.NotEmpty(t, first.proxyBodies)
 			require.Len(t, second.proxyBodies, 1)
-			if !tc.recover {
-				require.Error(t, err)
-				require.Empty(t, last.proxyBodies)
-				return
-			}
 			require.NoError(t, err)
 			require.Len(t, last.proxyBodies, 1)
 			require.Equal(t, backup.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
@@ -82,17 +76,16 @@ func TestAutoUpstreamFailureUsesNextBinding(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		status     int
-		recover    bool
 	}{
-		{"gateway", `{"error":{"type":"invalid_request_error","message":"Upstream request failed"}}`, http.StatusBadRequest, true},
-		{"upstream failed", `{"error":{"message":"synthetic upstream failure"}}`, http.StatusBadRequest, true},
-		{"server code", `{"error":{"type":"server_error"}}`, http.StatusBadRequest, true},
-		{"opaque", "Forbidden", http.StatusForbidden, true},
-		{"access code", `{"error":{"code":"access_denied"}}`, http.StatusForbidden, false},
-		{"permission message", `{"error":{"message":"Permission denied"}}`, http.StatusForbidden, false},
-		{"field", `{"error":{"param":"tools","message":"upstream validation failed"}}`, http.StatusBadRequest, false},
-		{"schema", `{"error":{"message":"upstream schema validation failed"}}`, http.StatusBadRequest, false},
-		{"policy", `{"error":{"message":"request blocked by content policy"}}`, http.StatusForbidden, false},
+		{"gateway", `{"error":{"type":"invalid_request_error","message":"Upstream request failed"}}`, http.StatusBadRequest},
+		{"upstream failed", `{"error":{"message":"synthetic upstream failure"}}`, http.StatusBadRequest},
+		{"server code", `{"error":{"type":"server_error"}}`, http.StatusBadRequest},
+		{"opaque", "Forbidden", http.StatusForbidden},
+		{"access code", `{"error":{"code":"access_denied"}}`, http.StatusForbidden},
+		{"permission message", `{"error":{"message":"Permission denied"}}`, http.StatusForbidden},
+		{"field", `{"error":{"param":"tools","message":"upstream validation failed"}}`, http.StatusBadRequest},
+		{"schema", `{"error":{"message":"upstream schema validation failed"}}`, http.StatusBadRequest},
+		{"policy", `{"error":{"message":"request blocked by content policy"}}`, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			first := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: tc.status, Body: []byte(tc.body)}}
@@ -105,11 +98,6 @@ func TestAutoUpstreamFailureUsesNextBinding(t *testing.T) {
 			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"What is a tree?"}]}`)
 			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
 			require.Len(t, first.proxyBodies, 1)
-			if !tc.recover {
-				require.Error(t, err)
-				require.Empty(t, next.proxyBodies)
-				return
-			}
 			require.NoError(t, err)
 			require.Len(t, next.proxyBodies, 1)
 			require.Equal(t, other, rec.Header().Get(requestcontext.HeaderRouterProvider))
