@@ -9,7 +9,9 @@
 #   3. retrains the difficulty model into a NEW immutable artifact version when
 #      new labelled rows appear under /opt/nuri-router/training/labelled;
 #   4. promotes that version only when the holdout gate and the route-latency
-#      budget pass, otherwise keeps the current version;
+#      budget pass, otherwise keeps the current version; the served version is
+#      NURI_ARTIFACT_VERSION in .env.prod, and the scorer is recreated from the
+#      active release's Compose file, never from a copy on this host (#281);
 #   5. rolls back to the previous artifact version and pool config when the
 #      daily health test fails after a promote, or collapse_warning stays true
 #      for two days in a row;
@@ -38,7 +40,29 @@ TRAIN_CPUS=${NURI_TRAIN_CPUS:-1}
 TRAIN_MEMORY=${NURI_TRAIN_MEMORY:-3g}
 
 CONFIG="$ROOT/config/nuri-models.yaml"
-COMPOSE="$ROOT/deploy/nuri/docker-compose.prod.yml"
+ENV_FILE="$ROOT/.env.prod"
+RELEASE_STATE=${NURI_RELEASE_STATE:-/var/lib/nuri-router-release/current.json}
+# The release owns the Compose file. Serve the scorer from the stack of the
+# release the updater activated; before that migration, from the checkout.
+if [ -f "$RELEASE_STATE" ]; then
+  COMPOSE="$(python3 - "$RELEASE_STATE" <<'PY'
+import json
+import pathlib
+import sys
+
+try:
+    sha = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))["sha"]
+except (OSError, ValueError, KeyError):
+    raise SystemExit("auto-improve: release state is unreadable")
+compose = pathlib.Path(sys.argv[1]).parent / "stack" / sha / "deploy/nuri/docker-compose.prod.yml"
+if not compose.is_file():
+    raise SystemExit("auto-improve: the active release has no Compose file")
+print(compose)
+PY
+)" || exit 1
+else
+  COMPOSE="$ROOT/deploy/nuri/docker-compose.prod.yml"
+fi
 STATE_DIR="$ROOT/state"
 STATE="$STATE_DIR/auto-improve.json"
 HISTORY="$ROOT/history"
@@ -68,7 +92,7 @@ flock -n 9 || { echo "auto-improve already running"; exit 0; }
 
 set -a
 # shellcheck source=/dev/null
-. "$ROOT/.env.prod"
+. "$ENV_FILE"
 set +a
 TOKEN="${NURI_OPERATOR_TOKEN:-}"
 
@@ -146,13 +170,69 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def compose_version(path):
-    pattern = re.compile(r"^\s*NURI_ARTIFACT_VERSION:\s*\"?([^\"\s]+)\"?\s*$")
-    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+def artifact_version(path):
+    """The NURI_ARTIFACT_VERSION an env-format file sets, or nothing."""
+    return env_value(path, "NURI_ARTIFACT_VERSION")
+
+
+def env_value(path, key):
+    pattern = re.compile(r"^\s*(?:export\s+)?%s=(.*)$" % re.escape(key))
+    try:
+        lines = pathlib.Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
         match = pattern.match(line)
         if match:
-            return match.group(1)
-    raise ValueError("compose file does not set NURI_ARTIFACT_VERSION")
+            return match.group(1).strip().strip("\"'")
+    return ""
+
+
+def set_env_value(path, key, value):
+    """Replace or append KEY=value in an env file; every other line and the mode stay."""
+    target = pathlib.Path(path)
+    pattern = re.compile(r"^\s*(?:export\s+)?%s=.*$" % re.escape(key))
+    lines = target.read_text(encoding="utf-8").splitlines(keepends=True)
+    line = "%s=%s\n" % (key, value)
+    for index, existing in enumerate(lines):
+        if pattern.match(existing.rstrip("\n")):
+            lines[index] = line
+            break
+    else:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines.append(line)
+    write_atomic_text(target, "".join(lines), target.stat().st_mode & 0o777)
+
+
+def scorer_compose_config(compose, env_file):
+    """The scorer service as Compose resolves it. Never printed: it may hold settings."""
+    import subprocess
+
+    result = subprocess.run(
+        ["docker", "compose", "-p", "nuri-router", "-f", str(compose), "--env-file", str(env_file),
+         "config", "--format", "json"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("compose could not resolve the scorer service")
+    return json.loads(result.stdout)["services"]["nuri-scorer"]
+
+
+def served_version(compose, env_file):
+    """The artifact version the next scorer recreate serves, from the env file's values."""
+    version = scorer_compose_config(compose, env_file)["environment"]["NURI_ARTIFACT_VERSION"]
+    if not VERSION.fullmatch(version):
+        raise ValueError("the scorer's NURI_ARTIFACT_VERSION is not a version")
+    return version
+
+
+def artifacts_mount(compose, env_file):
+    """The host directory Compose mounts into the scorer as /app/artifacts."""
+    for volume in scorer_compose_config(compose, env_file).get("volumes", []):
+        if volume.get("target") == "/app/artifacts":
+            return volume.get("source", "")
+    return ""
 
 
 def json_field(path, key, default=""):
@@ -237,7 +317,7 @@ report() {
     echo "Promote: $PROMOTE_LINE"
     echo "Health: $HEALTH_LINE"
     echo "Rollback: $ROLLBACK_LINE"
-    echo "History: $(ls -1 "$HISTORY" 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
+    echo "History: $(find "$HISTORY" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
     echo "Next run: $(date -u -d '+1 day' +%F) 04:00 UTC"
   } >> "$REPORTS/auto-$DATE.md"
   training_report
@@ -261,7 +341,10 @@ print("" if value is None else str(value))' "$2"
 }
 
 recreate_scorer() {
-  docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE" --env-file "$ROOT/.env.prod" \
+  # Compose lets the shell win over --env-file, and the shell still holds the
+  # values sourced at startup; the env file is the only source of the two keys.
+  env -u NURI_ARTIFACT_VERSION -u NURI_ARTIFACTS_DIR \
+    docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE" --env-file "$ENV_FILE" \
     up -d --no-build nuri-scorer >>"$WORK/compose.log" 2>&1
 }
 
@@ -280,23 +363,23 @@ wait_for_version() {
 }
 
 restore_snapshot() {
-  python3 - "$WORK" "$1" "$CONFIG" "$COMPOSE" <<'PY'
+  python3 - "$WORK" "$1" "$CONFIG" "$ENV_FILE" <<'PY'
 import pathlib
-import shutil
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
 snap = pathlib.Path(sys.argv[2])
-config, compose = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
-if not (snap / "nuri-models.yaml").is_file() or not (snap / "docker-compose.prod.yml").is_file():
+config, env_file = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+if not (snap / "nuri-models.yaml").is_file() or not (snap / "scorer.env").is_file():
     raise SystemExit("snapshot is incomplete: %s" % snap)
 na.write_atomic_text(config, (snap / "nuri-models.yaml").read_text(encoding="utf-8"), config.stat().st_mode & 0o777)
-na.write_atomic_text(
-    compose, (snap / "docker-compose.prod.yml").read_text(encoding="utf-8"), compose.stat().st_mode & 0o777
-)
-print(na.compose_version(compose))
+version = na.artifact_version(snap / "scorer.env")
+if not version:
+    raise SystemExit("snapshot has no artifact version: %s" % snap)
+na.set_env_value(env_file, "NURI_ARTIFACT_VERSION", version)
+print(version)
 PY
 }
 
@@ -346,21 +429,33 @@ fi
 SCORER_IMAGE="$(docker inspect "$SCORER_CONTAINER" --format '{{.Config.Image}}' 2>/dev/null || true)"
 [ -n "$SCORER_IMAGE" ] || SCORER_IMAGE="nuri-scorer:v0.2.0"
 
-# --- snapshot: keep the last N pool configs and deployment files -------------
+# --- snapshot: keep the last N pool configs and the served artifact version ---
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 SNAP="$HISTORY/$STAMP"
 mkdir -p "$SNAP"
 cp -p "$CONFIG" "$SNAP/nuri-models.yaml"
-cp -p "$COMPOSE" "$SNAP/docker-compose.prod.yml"
-SERVED_VERSION="$(python3 - "$WORK" "$COMPOSE" <<'PY'
+# Only the artifact version is snapshotted, never the env file: it holds credentials.
+SERVED_VERSION="$(python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$SNAP" <<'PY'
+import pathlib
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
-print(na.compose_version(sys.argv[2]))
+version = na.served_version(sys.argv[2], sys.argv[3])
+(pathlib.Path(sys.argv[4]) / "scorer.env").write_text(
+    "NURI_ARTIFACT_VERSION=%s\n" % version, encoding="utf-8"
+)
+print(version)
 PY
 )"
+if [ -z "$SERVED_VERSION" ]; then
+  STATUS="aborted"
+  PROBE_LINE="skipped"
+  HEALTH_LINE="scorer artifact version unknown; nothing changed"
+  report
+  exit 0
+fi
 if [ -d "$ARTIFACTS/$SERVED_VERSION" ]; then
   cp -a "$ARTIFACTS/$SERVED_VERSION" "$SNAP/artifact"
 fi
@@ -383,9 +478,8 @@ snap, state_path, keep, history = (
 state = na.load_state(state_path)
 manifest = {
     "created_at": datetime.now(timezone.utc).isoformat(),
-    "artifact_version": na.compose_version(snap / "docker-compose.prod.yml"),
+    "artifact_version": na.artifact_version(snap / "scorer.env"),
     "config_sha256": na.sha256_file(snap / "nuri-models.yaml"),
-    "compose_sha256": na.sha256_file(snap / "docker-compose.prod.yml"),
 }
 na.write_atomic_text(snap / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 protected = (state.get("last_promote") or {}).get("snapshot")
@@ -835,13 +929,13 @@ else
 fi
 
 # --- 4. promote the candidate only when the gate passes ----------------------
-CURRENT_VERSION="$(python3 - "$WORK" "$COMPOSE" <<'PY'
+CURRENT_VERSION="$(python3 - "$WORK" "$COMPOSE" "$ENV_FILE" <<'PY'
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
-print(na.compose_version(sys.argv[2]))
+print(na.served_version(sys.argv[2], sys.argv[3]))
 PY
 )"
 CANDIDATE_VERSION="$(field retrain.json version)"
@@ -954,34 +1048,24 @@ PY
 then
   if [ "$(field gate.json allowed)" = "True" ]; then
     chmod -R a+rX "$ARTIFACTS" 2>/dev/null || true
-    if python3 - "$WORK" "$COMPOSE" "$CANDIDATE_VERSION" <<'PY'
+    # The release owns the Compose file; only the env file selects the artifact.
+    if python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$ARTIFACTS" "$CANDIDATE_VERSION" <<'PY'
 import pathlib
-import re
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
-compose, new = pathlib.Path(sys.argv[2]), sys.argv[3]
-text = compose.read_text(encoding="utf-8")
-lines = text.splitlines(keepends=True)
-version_pattern = re.compile(r"^(\s*)NURI_ARTIFACT_VERSION:\s*\"?[^\"\s]+\"?\s*$")
-mount = "../../sidecars/nuri-scorer/artifacts:/app/artifacts:ro"
-index = next((i for i, line in enumerate(lines) if version_pattern.match(line.rstrip("\n"))), None)
-if index is None:
-    raise SystemExit("compose file does not set NURI_ARTIFACT_VERSION")
-indent = version_pattern.match(lines[index].rstrip("\n")).group(1)
-lines[index] = "%sNURI_ARTIFACT_VERSION: %s\n" % (indent, new)
-if mount not in text:
-    anchor = re.compile(r"^(\s*)-\s*\.\./\.\./config:/config:ro\s*$")
-    target = next(
-        (i for i in range(index, len(lines)) if anchor.match(lines[i].rstrip("\n"))), None
+compose, env_file, artifacts, new = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4]), sys.argv[5]
+mount = na.artifacts_mount(compose, env_file)
+if not mount or pathlib.Path(mount).resolve() != artifacts.resolve():
+    raise SystemExit(
+        "compose file does not mount %s into the scorer; set NURI_ARTIFACTS_DIR in %s"
+        % (artifacts, env_file)
     )
-    if target is None:
-        raise SystemExit("compose file does not mount ../../config into the scorer")
-    mount_indent = anchor.match(lines[target].rstrip("\n")).group(1)
-    lines.insert(target + 1, "%s- %s\n" % (mount_indent, mount))
-na.write_atomic_text(compose, "".join(lines), compose.stat().st_mode & 0o777)
+if not (artifacts / new).is_dir():
+    raise SystemExit("artifact %s is missing under %s" % (new, artifacts))
+na.set_env_value(env_file, "NURI_ARTIFACT_VERSION", new)
 PY
     then
       if recreate_scorer && wait_for_version "$CANDIDATE_VERSION"; then
@@ -1008,7 +1092,7 @@ PY
         rollback_to "$SNAP" "scorer did not serve $CANDIDATE_VERSION"
       fi
     else
-      PROMOTE_LINE="kept $CURRENT_VERSION, compose rewrite refused"
+      PROMOTE_LINE="kept $CURRENT_VERSION, env file rewrite refused"
     fi
   else
     PROMOTE_LINE="kept $CURRENT_VERSION, gate rejected $CANDIDATE_VERSION (inference p95 $(field gate.json candidate_inference_p95_ms)ms, route p95 ${P95_ROUTE_MS}ms)"
@@ -1018,7 +1102,7 @@ else
 fi
 
 # --- 5. health check and automatic rollback ---------------------------------
-LATEST_REPORT="$(ls -1 "$REPORTS"/[0-9]*.json 2>/dev/null | sort | tail -1)"
+LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
 READY_NOW="$(scorer_ready)"
 COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
 python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'

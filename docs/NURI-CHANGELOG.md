@@ -2,6 +2,16 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased: The nightly loop promotes through the environment file
+
+- The nightly loop rewrote the host copy of the Compose file to promote a
+  scorer artifact, so that file could never be identical with a release. It
+  now serves the scorer from the Compose file of the active release and
+  writes only `NURI_ARTIFACT_VERSION` into the environment file.
+- The released Compose file reads the artifact version and the artifacts
+  directory from the environment (`NURI_ARTIFACT_VERSION`, `NURI_ARTIFACTS_DIR`)
+  and defaults to the artifacts it ships.
+
 ## Unreleased: Error recognition feeds logs only
 
 - The last two places where an upstream error's wording decided whether the
