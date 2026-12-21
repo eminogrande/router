@@ -270,8 +270,11 @@ methods, lower the requested output limit or move sponsored chat to a paid provi
 If an automatic choice has no viable sibling, the same recovery path also covers missing models,
 rate limits, server and transport errors, and empty completions. It excludes the failed provider
 and model. In addition to open models, the two metered CodeFast bindings can participate if enabled.
-Product restrictions, hard pins, provider exclusions and the original funding limits still apply.
-A malformed client request does not trigger this recovery.
+The rescue walk never stops while a callable route remains: context fit, the caller's allowlist,
+the request subset, product eligibility and hard filters no longer hide a route, so oversized
+requests may reach small models and the upstream's own refusal moves the loop on. Hard pins and
+the funding limits still apply, and a route without a client, credentials or a binding is never
+called. A malformed client request does not trigger this recovery.
 
 ### Deadline and failure behavior
 
