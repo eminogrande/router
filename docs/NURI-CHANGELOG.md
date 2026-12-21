@@ -2,6 +2,21 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.29 — 2026-12-21: Never stop failover before every route refused
+
+- Any upstream error now asks Auto for the next route. The error's status,
+  wording and type no longer decide whether the walk continues, so a new
+  upstream error message needs no router change.
+- A refused caller key, a provider out of credit, a plan attempt budget, a
+  caller that disconnects and the caller's model allowlist no longer end the
+  walk. Every route with a client, credentials and a binding is tried.
+- Auto's own ranking is the only order in the rescue path; the extra
+  ordering rules that could hide an allowed route are gone.
+- The walk ends only when every route refused, or when answer bytes already
+  reached the caller.
+
+Only the router image changes. No migration, scorer rebuild or settings change is needed.
+
 ## 402-v0.3.28 — 2026-12-21: Continue past upstream HTML access denials
 
 - Auto can try another eligible route when a gateway returns an HTML access
