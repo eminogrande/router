@@ -53,11 +53,6 @@ func TestSiblingRescueSkipsBindingOverImageLimit(t *testing.T) {
 		ReasonSiblingFailover,
 		17,
 		nil,
-		nil,
-		nil,
-		0,
-		0,
-		0,
 		func(string) (string, bool) { return providers.ProviderDeepInfra, true },
 		func(_ string, reason rescueSkipReason) { skipped = reason },
 	)

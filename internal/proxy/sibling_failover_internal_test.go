@@ -37,7 +37,7 @@ func overloadedDecision(md *router.RoutingMetadata) router.Decision {
 
 // firstSibling is the head of the rescue walk: the candidate the turn tries first.
 func firstSibling(s *Service, ctx context.Context, failed router.Decision, est, outputReserve int) (router.Decision, bool) {
-	decisions := s.siblingFailoverDecisions(ctx, failed, est, 0, outputReserve)
+	decisions := s.siblingFailoverDecisions(ctx, failed)
 	if len(decisions) == 0 {
 		return router.Decision{}, false
 	}
@@ -194,7 +194,7 @@ func TestRescueBasisForHeldPinKeepsFreshMetadataWithoutTierFloor(t *testing.T) {
 
 	basis := rescueBasisForTurn(primary, rescueTurnOf(turn))
 	service := siblingService(providers.ProviderAnthropic, providers.ProviderOpenAI)
-	decisions := service.siblingFailoverDecisions(context.Background(), basis, 1_000, 0, 0)
+	decisions := service.siblingFailoverDecisions(context.Background(), basis)
 
 	// No tier floor: the rescue list follows the fresh metadata as given.
 	require.Equal(t, []string{"claude-haiku-4-5", "claude-opus-5-5", "gpt-6-astra", "claude-sonnet-5"}, siblingModels(decisions))
@@ -236,7 +236,7 @@ func TestSiblingFailoverDecision(t *testing.T) {
 				},
 			},
 		}
-		got := s.siblingFailoverDecisions(ctx, failed, 1_000, 0, 0)
+		got := s.siblingFailoverDecisions(ctx, failed)
 		assert.Equal(t, []string{"claude-opus-5", "claude-haiku-4-5", "gpt-5"}, siblingModels(got),
 			"ranked fallback first, then the pool, with same-provider candidates last")
 		for _, d := range got {
@@ -253,7 +253,7 @@ func TestSiblingFailoverDecision(t *testing.T) {
 				"deepseek/deepseek-v4-pro": providers.ProviderFireworks,
 			},
 			PairedModel: "claude-sonnet-5",
-		}), 1_000, 0, 0)
+		}))
 		assert.Equal(t, []string{"deepseek/deepseek-v4-pro", "claude-sonnet-5"}, siblingModels(got),
 			"the failed model is dropped and the paired-model duplicate collapses")
 	})
@@ -297,33 +297,6 @@ func TestSiblingFailoverDecision(t *testing.T) {
 		assert.Empty(t, got.Metadata.SelectedUpstreamID)
 		assert.Zero(t, got.Metadata.BindingIndex)
 		assert.Equal(t, "arm-opus", md.SelectedArmID, "the source decision's metadata is not mutated")
-	})
-
-	t.Run("skips candidates whose context window can't hold the turn", func(t *testing.T) {
-		s := siblingService(providers.ProviderAnthropic)
-		_, ok := firstSibling(s, ctx, overloadedDecision(&router.RoutingMetadata{
-			CandidateModels: []string{"claude-sonnet-5"},
-		}), 1_100_000, 0)
-		assert.False(t, ok, "claude-sonnet-5's extended window still can't serve a 1.1M-token turn")
-	})
-
-	t.Run("counts the output reserve against the candidate window", func(t *testing.T) {
-		s := siblingService(providers.ProviderAnthropic)
-		md := &router.RoutingMetadata{CandidateModels: []string{"claude-sonnet-5"}}
-		_, ok := firstSibling(s, ctx, overloadedDecision(md), 990_000, 32_000)
-		assert.False(t, ok, "990K of history plus a 32K reserve overflows the window")
-
-		_, ok = firstSibling(s, ctx, overloadedDecision(md), 990_000, 4_000)
-		assert.True(t, ok)
-	})
-
-	t.Run("skips the failed model and installation-excluded candidates", func(t *testing.T) {
-		s := siblingService(providers.ProviderAnthropic)
-		excluded := context.WithValue(ctx, requestcontext.InstallationExcludedModelsContextKey{}, []string{"claude-sonnet-5"})
-		_, ok := firstSibling(s, excluded, overloadedDecision(&router.RoutingMetadata{
-			CandidateModels: []string{"claude-opus-5", "claude-sonnet-5"},
-		}), 1_000, 0)
-		assert.False(t, ok)
 	})
 
 	t.Run("skips a model this session demoted after a committed stream failure", func(t *testing.T) {
@@ -392,7 +365,7 @@ func TestSiblingFailoverDecision(t *testing.T) {
 				RescueModels:    []string{"gpt-6-astra", "claude-opus-5", "gpt-5"},
 			},
 		}
-		got := s.siblingFailoverDecisions(gwCtx, failed, 1_000, 0, 0)
+		got := s.siblingFailoverDecisions(gwCtx, failed)
 		assert.Equal(t, []string{"claude-opus-5", "claude-haiku-4-5", "gpt-5"}, siblingModels(got))
 		assert.Equal(t, providers.ProviderAnthropicGateway, got[0].Provider)
 	})
@@ -471,7 +444,7 @@ func TestSiblingFailover_RosterOrderBeatsProviderPreferenceAndExcludesUnlistedMo
 		},
 	})
 
-	got := s.siblingFailoverDecisions(context.Background(), failed, 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(context.Background(), failed)
 	assert.Equal(t, []string{"claude-sonnet-5", "deepseek/deepseek-v4-pro"}, siblingModels(got))
 }
 
@@ -499,7 +472,7 @@ func TestGatewayRescueDecisions_AllArmsStruckOutReadmitsDemotedSibling(t *testin
 		},
 	}
 
-	got := s.siblingFailoverDecisions(ctx, failed, 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, failed)
 
 	assert.Equal(t, []string{"claude-opus-5-5"}, siblingModels(got))
 	assert.Equal(t, providers.ProviderAnthropicGateway, got[0].Provider)
@@ -514,7 +487,7 @@ func TestRescueDecisions_StruckOutPoolWithoutReadmitListStaysEmpty(t *testing.T)
 	}
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5"})
 
-	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0))
+	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md)))
 }
 
 // Struck-out arms are a last resort behind everything else: an eligible
@@ -531,13 +504,13 @@ func TestRescueDecisions_StruckOutArmsOnlyWhenNothingElseIsLeft(t *testing.T) {
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5"})
 	ctx = context.WithValue(ctx, SessionStrikeReadmitModelsContextKey{}, []string{"claude-sonnet-5"})
 
-	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)))
+	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md))))
 
 	ctx = context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5", "claude-haiku-4-5"})
 	ctx = context.WithValue(ctx, SessionStrikeReadmitModelsContextKey{}, []string{"claude-sonnet-5"})
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, map[string]time.Time{"claude-haiku-4-5": time.Now().Add(time.Minute)})
 
-	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)))
+	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md))))
 }
 
 // Lifting a session strike never lifts the deployment-wide exclusion or a
@@ -556,7 +529,7 @@ func TestRescueDecisions_StruckOutReadmissionKeepsGlobalExclusion(t *testing.T) 
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, struck)
 	ctx = context.WithValue(ctx, SessionStrikeReadmitModelsContextKey{}, struck)
 
-	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)))
+	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md))))
 }
 
 // Dispatching a readmitted struck-out arm is recorded as rescue-pool
@@ -592,10 +565,10 @@ func TestRescueDecision_CyberRefusalRetryNeverReadmitsStruckArm(t *testing.T) {
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5"})
 	ctx = context.WithValue(ctx, SessionStrikeReadmitModelsContextKey{}, []string{"claude-sonnet-5"})
 
-	_, found := s.rescueDecision(ctx, failed, []string{"claude-sonnet-5"}, ReasonCyberRefusalRetry, 1_000, 0, 0)
+	_, found := s.rescueDecision(ctx, failed, []string{"claude-sonnet-5"}, ReasonCyberRefusalRetry)
 	assert.False(t, found)
 
-	got := s.rescueDecisions(ctx, failed, []string{"claude-sonnet-5"}, ReasonSiblingFailover, 1_000, 0, 0)
+	got := s.rescueDecisions(ctx, failed, []string{"claude-sonnet-5"}, ReasonSiblingFailover)
 	assert.Equal(t, []string{"claude-sonnet-5"}, siblingModels(got))
 }
 
@@ -611,14 +584,74 @@ func TestRescueDecisions_StruckOutReadmissionStaysInScoredPool(t *testing.T) {
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, struck)
 	ctx = context.WithValue(ctx, SessionStrikeReadmitModelsContextKey{}, struck)
 
-	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0))
+	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md)))
 
 	md.SidecarRescuePool = struck
-	assert.Equal(t, struck, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)))
+	assert.Equal(t, struck, siblingModels(s.siblingFailoverDecisions(ctx, overloadedDecision(md))))
 }
 
 func TestHarnessSafeModels_DropsWeakAgenticArmsOnToolTurns(t *testing.T) {
 	models := []string{"claude-opus-5", "gemini-3.5-flash-lite"}
 	assert.Equal(t, models, harnessSafeModels(models, false))
 	assert.Equal(t, []string{"claude-opus-5"}, harnessSafeModels(models, true))
+}
+
+// Issue 3344: the rescue walk tries every route that has a client, credentials
+// and a binding. A candidate the caller allowlist excludes, or whose context
+// window cannot hold the request, is still called.
+func TestRescueDecisions_TryRouteFailingAllowlistAndContextFilters(t *testing.T) {
+	s := siblingService(providers.ProviderAnthropic, providers.ProviderOpenAI)
+	md := &router.RoutingMetadata{
+		CandidateModels: []string{"claude-haiku-4-5", "gpt-5"},
+		CandidateProviders: map[string]string{
+			"claude-haiku-4-5": providers.ProviderAnthropic,
+			"gpt-5":            providers.ProviderOpenAI,
+		},
+	}
+	// The caller allowlist permits only the already failed model, and the
+	// request is far past the smallest candidate's context window.
+	ctx := context.WithValue(context.Background(), requestcontext.InstallationAllowedModelsContextKey{}, []string{"claude-opus-5"})
+	assert.False(t, siblingFitsContext(nil, "claude-haiku-4-5", providers.ProviderAnthropic, 1_000_000, 0, 0),
+		"the candidate cannot hold the request")
+
+	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md))
+	assert.Equal(t, []string{"gpt-5", "claude-haiku-4-5"}, siblingModels(got))
+}
+
+// Issue 3344: the rescue path calls every route that has a client, credentials
+// and a binding, so a context window, an output reserve or an installation
+// exclusion no longer hides a candidate.
+func TestSiblingFailoverTriesRoutesHiddenByFilters(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("tries candidates whose context window can't hold the turn", func(t *testing.T) {
+		s := siblingService(providers.ProviderAnthropic)
+		got, ok := firstSibling(s, ctx, overloadedDecision(&router.RoutingMetadata{
+			CandidateModels: []string{"claude-sonnet-5"},
+		}), 1_100_000, 0)
+		assert.True(t, ok, "the window is the upstream's call")
+		assert.Equal(t, "claude-sonnet-5", got.Model)
+	})
+
+	t.Run("tries the candidate whatever the output reserve", func(t *testing.T) {
+		s := siblingService(providers.ProviderAnthropic)
+		md := &router.RoutingMetadata{CandidateModels: []string{"claude-sonnet-5"}}
+		got, ok := firstSibling(s, ctx, overloadedDecision(md), 990_000, 32_000)
+		assert.True(t, ok, "the output reserve no longer hides the candidate")
+		assert.Equal(t, "claude-sonnet-5", got.Model)
+
+		got, ok = firstSibling(s, ctx, overloadedDecision(md), 990_000, 4_000)
+		assert.True(t, ok)
+		assert.Equal(t, "claude-sonnet-5", got.Model)
+	})
+
+	t.Run("skips the failed model but tries installation-excluded candidates", func(t *testing.T) {
+		s := siblingService(providers.ProviderAnthropic)
+		excluded := context.WithValue(ctx, requestcontext.InstallationExcludedModelsContextKey{}, []string{"claude-sonnet-5"})
+		got, ok := firstSibling(s, excluded, overloadedDecision(&router.RoutingMetadata{
+			CandidateModels: []string{"claude-opus-5", "claude-sonnet-5"},
+		}), 1_000, 0)
+		assert.True(t, ok, "the rescue path tries every callable route")
+		assert.Equal(t, "claude-sonnet-5", got.Model)
+	})
 }

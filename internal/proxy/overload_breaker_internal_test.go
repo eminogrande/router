@@ -301,7 +301,7 @@ func TestRescueDecisions_ReadmitsOpenCircuitAsLastResort(t *testing.T) {
 			s := siblingService(providers.ProviderAnthropic).WithProviderOverloaded(tc.enabled, registry)
 			registry.RecordOverload(probeTestOrg, "claude-opus-5", false)
 
-			assert.Equal(t, tc.want, siblingModels(s.siblingFailoverDecisions(orgCtx(probeTestOrg), failed, 1_000, 0, 0)))
+			assert.Equal(t, tc.want, siblingModels(s.siblingFailoverDecisions(orgCtx(probeTestOrg), failed)))
 		})
 	}
 }
@@ -318,7 +318,7 @@ func TestRescueDecisions_PrefersHealthyCandidateOverOpenCircuit(t *testing.T) {
 	s := siblingService(providers.ProviderAnthropic).WithProviderOverloaded(true, registry)
 	registry.RecordOverload(probeTestOrg, "claude-opus-5", false)
 
-	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(orgCtx(probeTestOrg), failed, 1_000, 0, 0)))
+	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(s.siblingFailoverDecisions(orgCtx(probeTestOrg), failed)))
 }
 
 // Flag off, nothing is recorded and every turn pays the overload and rescue

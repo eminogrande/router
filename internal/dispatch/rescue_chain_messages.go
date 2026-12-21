@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"net/http"
-	"slices"
 
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/flags"
@@ -47,15 +46,12 @@ type MessagesRescue struct {
 }
 
 func (m *MessagesRescue) ArmBaseline(ctx context.Context) {
-	env := m.Env
 	routeRes := m.RouteRes
 	feats := m.Feats
 	m.BaselineModel = m.Routing.BaselineFor(ctx, feats.Model)
 	baselineCatalog, baselineKnown := catalog.ByID(m.BaselineModel)
 	_, m.ExplicitRequestedModel = catalog.ByID(m.Request.RequestedModel)
 	_, anthropicExcluded := m.Routing.ExcludedProvidersForRequest(ctx)[providers.ProviderAnthropic]
-	baselineAllowed := m.Routing.ModelPermittedByAllowlist(ctx, m.BaselineModel) &&
-		m.Routing.ModelInRequestSubset(ctx, m.BaselineModel)
 	m.BaselineViable = !m.AgentShadowMode &&
 		!routeRes.CallerModelPassthrough &&
 		!m.Decision.UserForcedModel() &&
@@ -63,12 +59,9 @@ func (m *MessagesRescue) ArmBaseline(ctx context.Context) {
 		!m.Funding.PaidFallbackForbidden(ctx, m.BaselineModel) &&
 		!anthropicExcluded &&
 		!m.Funding.WeaveCreditsCannotFund(ctx, providers.ProviderAnthropic) &&
-		baselineAllowed &&
 		m.Decision.Provider != providers.ProviderAnthropic &&
 		m.BaselineModel != m.Decision.Model &&
-		baselineKnown && baselineCatalog.PrimaryProvider() == providers.ProviderAnthropic &&
-		m.Routing.SiblingFitsContext(nil, m.BaselineModel, providers.ProviderAnthropic, m.OverflowEstimate, env.SignatureTokenSavings(), m.OutputReserve) &&
-		!slices.Contains(m.Overflow.ObservedOverflowModels(ctx), m.BaselineModel)
+		baselineKnown && baselineCatalog.PrimaryProvider() == providers.ProviderAnthropic
 	m.BaselineEligible = !routeRes.AuthoritativePerTurn && m.BaselineViable
 }
 
@@ -90,7 +83,7 @@ func (m *MessagesRescue) ArmEarlyStop(ctx context.Context) {
 	m.EarlyStopMode = m.Routing.EarlyStopRedoMode(ctx, routeRes, m.Decision, env.Stream(), m.AgentShadowMode)
 	if m.EarlyStopMode != flags.EarlyStopRedoOff {
 		basis := m.Routing.RescueBasis(m.Decision, routeRes)
-		target, found := m.Routing.EarlyStopRedoTarget(ctx, basis, m.OverflowEstimate, env.SignatureTokenSavings(), m.OutputReserve)
+		target, found := m.Routing.EarlyStopRedoTarget(ctx, basis)
 		if found && m.Routing.SiblingRescueAllowed(ctx, m.Routing.GatewaySiblingAllowed(ctx, target)) && !m.Funding.PaidFallbackForbidden(ctx, target.Model) {
 			m.EarlyStopTarget = target
 			m.EarlyStopCandidates = basis.Metadata.CandidateModels
@@ -299,6 +292,13 @@ func (m *MessagesRescue) DispatchBaseline(ctx context.Context) context.Context {
 	}
 	baselineCtx = m.Credentials.ResolveCredentials(baselineCtx, providers.ProviderAnthropic, m.BaselineModel, r.Header)
 	baselineOpts.FastMode = m.Attempts.FastMode(baselineCtx, m.BaselineModel, providers.ProviderAnthropic)
+	baselineBindings := m.Routing.ResolveBindingsForDispatch(baselineCtx, baselineDecision)
+	if len(baselineBindings) == 0 {
+		log.Warn("Baseline failover: no Anthropic binding available; surfacing original error",
+			"baseline_model", m.BaselineModel,
+			"err", m.ProxyErr)
+		return ctx
+	}
 	baselinePrep, baselineEmitErr := env.PrepareAnthropic(r.Header, baselineOpts)
 	if baselineEmitErr != nil {
 		log.Error("Baseline failover: emit Anthropic body failed; surfacing original error", "err", baselineEmitErr, "baseline_model", m.BaselineModel)
@@ -315,7 +315,6 @@ func (m *MessagesRescue) DispatchBaseline(ctx context.Context) context.Context {
 			ctx = credentials.WithSuppressedClaudeSubscription(ctx)
 		}
 		m.EffortServed = baselineEffort
-		baselineBindings := m.Routing.ResolveBindingsForDispatch(baselineCtx, baselineDecision)
 		baselineMarker := m.Markers.WithFailureDetail(ctx, m.Markers.Baseline(ctx, m.BaselineModel))
 		baselineNotice := m.Markers.ClaudeNotice(ctx, baselineOpts.TargetModel, baselineMarker)
 		baselineNotice = m.Funding.AddRoutingFundingSource(baselineCtx, providers.ProviderAnthropic, baselineOpts.TargetModel, baselineNotice)

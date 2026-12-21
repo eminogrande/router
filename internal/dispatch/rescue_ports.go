@@ -49,19 +49,16 @@ type RescueRouting interface {
 	SiblingFailoverDecisions(ctx context.Context, failed router.Decision, chain *RescueChain) []router.Decision
 	CustomerAutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, headers http.Header, missingModel bool) []router.Decision
 	AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision
-	OverflowRescueDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision
+	OverflowRescueDecisions(ctx context.Context, failed router.Decision) []router.Decision
 	SiblingRescueAllowed(ctx context.Context, gatewayHeld bool) bool
 	GatewaySiblingAllowed(ctx context.Context, sibling router.Decision) bool
 	NoteRescueReadmission(ctx context.Context, failed, rescuer router.Decision)
-	EarlyStopRedoTarget(ctx context.Context, served router.Decision, est, sigSavings, outputReserve int) (router.Decision, bool)
+	EarlyStopRedoTarget(ctx context.Context, served router.Decision) (router.Decision, bool)
 	ResolveCyberRefusalRetry(ctx context.Context) bool
 	IsHardPinnedTurn(ctx context.Context, strategy router.Strategy, tt turntype.TurnType) bool
-	CyberRefusalRetryTarget(ctx context.Context, failed router.Decision, target RescueSessionTarget, role string, est, sigSavings, outputReserve int) (router.Decision, bool)
+	CyberRefusalRetryTarget(ctx context.Context, failed router.Decision, target RescueSessionTarget, role string) (router.Decision, bool)
 	RescueBasis(decision router.Decision, turn RescueTurn) router.Decision
 	RecordTurnFailure(ctx context.Context, model string)
-	SiblingFitsContext(cortexGateways map[string]struct{}, model, provider string, est, sigSavings, outputReserve int) bool
-	ModelPermittedByAllowlist(ctx context.Context, model string) bool
-	ModelInRequestSubset(ctx context.Context, model string) bool
 	LowerTierCandidates(target string, candidates []string) []string
 	BaseModelOf(servedIdentity string) string
 	EarlyStopRedoMode(ctx context.Context, routeRes RescueTurn, decision router.Decision, streaming, agentShadow bool) flags.EarlyStopRedoMode

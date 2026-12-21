@@ -106,8 +106,7 @@ func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[stri
 
 func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) bool {
 	req := *t.Request
-	return rescueTargetAllowed(req, d) && !req.Candidates.AutomaticallyExcludes(d.Model) && catalog.PermittedBy(req.ProductEligibility, d.Model) &&
-		modelPermittedByAllowlist(ctx, d.Model) && modelInRequestSubset(ctx, d.Model)
+	return rescueTargetAllowed(req, d) && !req.Candidates.AutomaticallyExcludes(d.Model)
 }
 
 func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) ([]router.Decision, bool) {
@@ -122,13 +121,11 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 		return nil, true
 	}
 	excluded := candidates.MergeExcludedModels(customToolExcludedModels(ctx), t.s.rescueExcludedModels(ctx))
-	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(candidates.MergeExcludedModels(req.Candidates.ExcludedModels, tried), excluded)
+	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(excluded, tried)
 	eligible := catalog.AutoRecoveryModels(req.EnabledProviders)
 	catalog.AddEndpointModels(eligible, req.EnabledProviders, req.CustomBindings)
 	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
-		_, excluded := req.Candidates.HardFilterViolation(model)
-		return excluded || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
-			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model)
+		return req.Candidates.AutomaticallyExcludes(model)
 	})
 	req.Candidates.AllowedModels = eligible
 	if !t.Auto.SavedKeys {
@@ -139,7 +136,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 			preference := catalog.PreferredProviderFor(model, req.PreferredProvider, req.PlanProviders)
 			provider, ok := siblingProvider(model, nil, req.EnabledProviders, req.ImageCount, preference)
 			next := rescueDecisionFor(t.PrimaryDecision, model, provider, ReasonSiblingFailover)
-			if ok && rescueTargetAllowed(req, next) && siblingFitsContext(nil, model, provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
+			if ok && rescueTargetAllowed(req, next) {
 				return []router.Decision{next}, false
 			}
 		}
@@ -179,7 +176,7 @@ func (t *autoRoutes) checkedAutoRanking(req router.Request, next router.Decision
 	}
 	var ready []router.Decision
 	for _, d := range endpointAlternatives(req, order, req.EnabledProviders) {
-		if rescueTargetAllowed(req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
+		if rescueTargetAllowed(req, d) {
 			ready = append(ready, d)
 		}
 	}
@@ -201,7 +198,7 @@ func (t *autoRoutes) siblingFunded(ctx context.Context, provider string) bool {
 func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
 	req := *t.Request
 	if !t.siblingFunded(ctx, next.Provider) ||
-		!rescueTargetAllowed(req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
+		!rescueTargetAllowed(req, next) || req.Candidates.AutomaticallyExcludes(next.Model) {
 		return false
 	}
 	if _, err := t.s.Clients().Client(next.Provider); err != nil {
@@ -222,7 +219,7 @@ func withSavedEndpoints(ctx context.Context, r *dispatch.RescueChain, ranked []r
 				continue
 			}
 			next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
-			if r.Auto.Allowed(ctx, next) && siblingFitsContext(nil, next.Model, provider, r.OverflowEstimate, r.Env.SignatureTokenSavings(), r.OutputReserve) {
+			if r.Auto.Allowed(ctx, next) {
 				order = append(order, next)
 			}
 		}

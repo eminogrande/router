@@ -98,27 +98,6 @@
             "UpstreamID": "deepseek/deepseek-v4-pro"
           },
           "UpstreamStatusCode": 503
-        },
-        {
-          "AttemptIndex": 2,
-          "Diagnosis": {
-            "BodyTranslated": true,
-            "ErrorClass": "other",
-            "FailureOwner": "router"
-          },
-          "FailureReason": "provider_not_configured",
-          "Outcome": "skipped",
-          "Provenance": {
-            "PolicyID": "main-anthropic-messages",
-            "PolicyRevision": "3",
-            "Purpose": "anthropic_messages",
-            "RegistryRevision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8"
-          },
-          "Target": {
-            "CatalogID": "claude-sonnet-4-5",
-            "Provider": "anthropic",
-            "UpstreamID": "claude-sonnet-4-5"
-          }
         }
       ],
       "response": {
@@ -182,16 +161,17 @@
         {
           "APIKeyID": "golden-key",
           "CaptureMode": "off",
-          "DecisionModel": "claude-sonnet-4-5",
-          "DecisionProvider": "anthropic",
+          "CrossFormat": true,
+          "DecisionModel": "deepseek/deepseek-v4-pro",
+          "DecisionProvider": "openrouter",
           "DecisionReason": "golden_route",
           "EmbedInput": "only_user_message",
-          "ErrorClass": "other",
+          "ErrorClass": "upstream_5xx",
           "EstimatedInputTokens": 1,
           "FailoverAttempted": true,
           "FailoverUsed": true,
-          "FailureOwner": "router",
-          "FinalModelFamily": "claude-sonnet",
+          "FailureOwner": "provider",
+          "FinalModelFamily": "deepseek/deepseek-v-pro",
           "FreshDecisionModel": "deepseek/deepseek-v4-pro",
           "InstallationID": "00000000-0000-4000-8000-000000000001",
           "IntendedModelFamily": "deepseek/deepseek-v-pro",
@@ -207,6 +187,7 @@
           "SpanType": "router.upstream",
           "Strategy": "hmm_embedding",
           "TurnType": "main_loop",
+          "UpstreamStatusCode": 503,
           "UserPrompt": true
         }
       ]

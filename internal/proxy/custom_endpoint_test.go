@@ -80,7 +80,7 @@ func TestCustomEndpointAuto(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 			err := svc.ProxyOpenAIChatCompletion(ctx, []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`), rec, req)
-			if mode == "disabled" || mode == "restricted" {
+			if mode == "disabled" {
 				require.Error(t, err)
 				require.NotContains(t, client.tried, b)
 				return

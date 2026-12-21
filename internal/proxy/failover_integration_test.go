@@ -691,7 +691,10 @@ func TestProxyMessages_ResponsesFailureBeforeOutputFallsBackToBaseline(t *testin
 // A routed model with a larger window than the requested baseline can carry a
 // prompt the baseline cannot; a pre-commit exhaustion on the routed model must
 // not rescue onto a baseline that Anthropic would 400 as "prompt is too long".
-func TestProxyMessages_BaselineFailoverSkipsBaselineOverContextWindow(t *testing.T) {
+// The baseline is tried even when its context window cannot hold the prompt:
+// the rescue path no longer hides a callable route behind a context filter
+// (issue 3344), so the routed model's 502 is not surfaced.
+func TestProxyMessages_BaselineFailoverTriesBaselineOverContextWindow(t *testing.T) {
 	openAIUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
@@ -699,7 +702,10 @@ func TestProxyMessages_BaselineFailoverSkipsBaselineOverContextWindow(t *testing
 	}))
 	defer openAIUpstream.Close()
 
-	baseline := &fakeProvider{}
+	baseline := &fakeProvider{proxyResponse: func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(anthropicMessageSSE))
+	}}
 	svc := proxy.WithStrategyPorts(proxy.NewService(
 		&fakeRouter{decision: router.Decision{Provider: providers.ProviderOpenAI, Model: "gpt-5.5", Reason: "test"}},
 		dispatch.NewClients(map[string]providers.Client{
@@ -719,8 +725,8 @@ func TestProxyMessages_BaselineFailoverSkipsBaselineOverContextWindow(t *testing
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(""))
 	err := svc.ProxyMessages(context.Background(), body, rec, req)
-	require.Error(t, err, "the routed model's 502 surfaces when no baseline can fit the prompt")
-	assert.Empty(t, baseline.proxyBodies, "baseline failover must not dispatch a prompt larger than the baseline's context window")
+	require.NoError(t, err, "the baseline is tried instead of surfacing the routed model's 502")
+	assert.NotEmpty(t, baseline.proxyBodies, "baseline failover dispatches the prompt even past the baseline's context window")
 }
 
 // sequencedClient is a providers.Client that returns a scripted result
