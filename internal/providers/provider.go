@@ -419,6 +419,8 @@ var billingBlockedPhrases = []string{
 	"wallet balance is too low",
 	"insufficient credits",
 	"insufficient_quota",
+	"active package is required",
+	"active subscription is required",
 	"not included in this package",
 	"not included in your package",
 	"model is not included",

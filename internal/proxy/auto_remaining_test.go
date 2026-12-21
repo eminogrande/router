@@ -93,7 +93,7 @@ func TestAutoMessagesShortRanking(t *testing.T) {
 func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 	t.Helper()
 	choices := newBackupScorer(t).choices
-	for _, mode := range []string{"third serves", "upstream then forbidden", "model access", "key rejected", "access code", "model policy", "caller permission", "caller code", "plain policy", "plain caller", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
+	for _, mode := range []string{"third serves", "upstream then forbidden", "package required", "model access", "key rejected", "access code", "model policy", "caller permission", "caller code", "plain policy", "plain caller", "saved", "excluded", "all down", "cancelled", "committed", "policy denied", "content policy", "unconfirmed rejection"} {
 		t.Run(mode, func(t *testing.T) {
 			s := shortRanking{choices: choices, messages: messages, allRanked: mode == "content policy"}
 			id := uuid.NewString()
@@ -107,6 +107,9 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			case "upstream then forbidden":
 				a.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"upstream request failed"}}`)}
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{}`)}
+			case "package required":
+				a.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"type":"error","error":{"type":"permission_error","message":"An active package is required for this address."}}`)}
+				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","message":"An active subscription is required."}}`)}
 			case "model access":
 				b.proxyErr = &providers.UpstreamErrorResponse{Status: http.StatusForbidden, Body: []byte(`{"error":{"type":"permission_error","message":"This API key does not have access to this model"}}`)}
 			case "key rejected":
@@ -147,7 +150,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b, c}, router.ModelAutomaticAlias)
 			require.Len(t, a.proxyBodies, 1)
 			switch mode {
-			case "third serves", "upstream then forbidden", "model access", "key rejected", "access code", "saved":
+			case "third serves", "upstream then forbidden", "package required", "model access", "key rejected", "access code", "saved":
 				require.NoError(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Len(t, c.proxyBodies, 1)
