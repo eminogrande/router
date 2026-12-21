@@ -132,8 +132,11 @@ func (c *RescueChain) canTrySibling() bool {
 }
 
 func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, overflow bool) {
+	tried, left := 0, 0
+	defer func() { c.logLoopStop(tried, left) }()
 	for len(order) > 0 {
 		for i, d := range order {
+			left = len(order) - i
 			if !c.canTrySibling() {
 				return
 			}
@@ -145,11 +148,37 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 				c.customerKeyOnly = c.Auto.SavedKeys
 			}
 			c.dispatchSibling(ctx, d, order[i+1:])
+			tried++
 		}
+		left = 0
 		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || !c.canExtendAuto() {
 			return
 		}
 		order = c.Auto.takeNext(ctx)
+	}
+}
+
+const (
+	loopStopNoRouteLeft       = "no_route_left"
+	loopStopAnswerSent        = "answer_already_sent"
+	loopStopTerminalRejection = "non_retryable_rejection"
+)
+
+func (c *RescueChain) logLoopStop(tried, left int) {
+	c.Log.Info("Failover loop stopped",
+		"routes_tried", tried,
+		"routes_left", left,
+		"reason", c.loopStopReason())
+}
+
+func (c *RescueChain) loopStopReason() string {
+	switch {
+	case c.ProxyErr == nil || preludeCommitted(c.PreludeBuf):
+		return loopStopAnswerSent
+	case isNonRetryableRouterRejection(c.ProxyErr):
+		return loopStopTerminalRejection
+	default:
+		return loopStopNoRouteLeft
 	}
 }
 

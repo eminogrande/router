@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/tidwall/sjson"
 
@@ -58,7 +59,7 @@ func observeAttemptSent(trace *dispatch.AttemptTrace) func(context.Context, []by
 	}
 }
 
-func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, err error) inference.AttemptDiagnosis {
+func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
 	return trace.Record(attempt, err, func(inbound, sent []byte, customerCredential bool) inference.AttemptDiagnosis {
 		diagnosis := inference.AttemptDiagnosis{BodyTranslated: bodyRewritten(inbound, sent)}
 		if err != nil {
@@ -69,8 +70,8 @@ func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt 
 				CustomerCredential:     customerCredential,
 				RejectedFieldUnchanged: ingress.RejectedFieldUnchanged(err, inbound, sent),
 			}))
-			logAttemptFailure(ctx, attempt, err, diagnosis)
 		}
+		logAttempt(ctx, attempt, outcome, err, diagnosis)
 		return diagnosis
 	})
 }
@@ -81,23 +82,40 @@ func lastFailureOn(trace *dispatch.AttemptTrace, model string) (dispatch.TracedA
 	})
 }
 
-func logAttemptFailure(ctx context.Context, attempt dispatch.Attempt, err error, diagnosis inference.AttemptDiagnosis) {
+const maxAttemptMessageBytes = 200
+
+func sanitisedAttemptMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	oneLine := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, err.Error())
+	return observability.Preview(strings.TrimSpace(oneLine), maxAttemptMessageBytes)
+}
+
+func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error, diagnosis inference.AttemptDiagnosis) {
+	status := upstreamStatus(err)
 	fields := []any{
 		"model", attempt.Target.CatalogID,
 		"provider", attempt.Target.Provider,
 		"attempt_index", attempt.Index,
 		"same_binding_retry", attempt.SameBindingRetry,
-		"upstream_status", upstreamStatus(err),
+		"outcome", string(outcome),
+		"upstream_status", status,
 		"error_class", diagnosis.ErrorClass,
 		"failure_owner", diagnosis.FailureOwner,
 		"body_translated", diagnosis.BodyTranslated,
-		"err", err,
+		"message", sanitisedAttemptMessage(err),
 	}
-	if upstreamStatus(err) == http.StatusForbidden {
+	if status == http.StatusForbidden {
 		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
 	}
-	level, msg := slog.LevelInfo, "Upstream attempt failed"
-	if turnrecord.FailureOwner(diagnosis.FailureOwner) == turnrecord.FailureOwnerUnknown {
+	level, msg := slog.LevelInfo, "Upstream attempt "+string(outcome)
+	if outcome == inference.AttemptOutcomeFailed && turnrecord.FailureOwner(diagnosis.FailureOwner) == turnrecord.FailureOwnerUnknown {
 		level, msg = slog.LevelWarn, "Upstream attempt failed with unknown failure owner"
 	}
 	observability.FromContext(ctx).Log(ctx, level, msg, fields...)

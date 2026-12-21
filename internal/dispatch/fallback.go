@@ -55,7 +55,7 @@ type BindingResolver interface {
 
 type FallbackDiagnostics interface {
 	Trace(ctx context.Context) *AttemptTrace
-	Describe(ctx context.Context, trace *AttemptTrace, attempt Attempt, err error) inference.AttemptDiagnosis
+	Describe(ctx context.Context, trace *AttemptTrace, attempt Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis
 	AttributeAbort(trace *AttemptTrace, err error) error
 	AttributeTerminal(trace *AttemptTrace, err error) error
 	RecordOverloadOutcome(ctx context.Context, model, provider string, committed bool, err error)
@@ -263,8 +263,8 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 
 	if trace := f.Diagnostics.Trace(ctx); trace != nil {
 		transport.trace = trace
-		transport.Describe = func(attempt Attempt, err error) inference.AttemptDiagnosis {
-			return f.Diagnostics.Describe(ctx, trace, attempt, err)
+		transport.Describe = func(attempt Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
+			return f.Diagnostics.Describe(ctx, trace, attempt, outcome, err)
 		}
 	}
 	req := inference.InvocationRequest{Purpose: in.Purpose, RequestID: observability.RequestIDFromContext(ctx)}
