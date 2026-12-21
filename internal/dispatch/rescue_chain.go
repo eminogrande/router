@@ -335,7 +335,9 @@ func (c *RescueChain) clientGone(err error) bool {
 }
 
 func (c *RescueChain) hideExhausted(ctx context.Context) {
-	if c.ProxyErr == nil || credentialFailure(ctx, c.ProxyErr) || !IsExhaustionFailure(c.ProxyErr) {
+	refusedEveryRoute := (c.SiblingRescueRan || c.WinnerIdx > 0) && upstreamStatus(c.ProxyErr) != 0 &&
+		!isNonRetryableRouterRejection(c.ProxyErr) && !c.Overflow.IsContextOverflow(c.ProxyErr)
+	if c.ProxyErr == nil || credentialFailure(ctx, c.ProxyErr) || !IsExhaustionFailure(c.ProxyErr) && !refusedEveryRoute {
 		return
 	}
 	attrs := []any{
