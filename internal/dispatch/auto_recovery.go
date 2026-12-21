@@ -75,10 +75,6 @@ func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) 
 	}
 }
 
-func (a *AutoRecovery) keyFailure(err error) bool {
-	return a != nil && !a.disabled && a.rejected && !isNonRetryableRouterRejection(err) && invalidProviderKey(err)
-}
-
 func (a *AutoRecovery) skip(provider string) bool {
 	if a == nil || !a.rejected && !a.extended {
 		return false
@@ -132,8 +128,7 @@ func (c *RescueChain) canTrySibling(ctx context.Context) bool {
 	if err == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || errors.Is(err, context.Canceled) || isNonRetryableRouterRejection(err) {
 		return false
 	}
-	status := providers.UpstreamStatus(err)
-	return c.Auto == nil || status != http.StatusUnauthorized || c.Auto.keyFailure(err)
+	return true
 }
 
 func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, overflow bool) {
@@ -162,9 +157,6 @@ func (c *RescueChain) canExtendAuto() bool {
 	err := c.ProxyErr
 	if err == nil || isNonRetryableRouterRejection(err) {
 		return false
-	}
-	if providers.UpstreamStatus(err) == http.StatusUnauthorized {
-		return c.Auto != nil && c.Auto.keyFailure(err)
 	}
 	return true
 }

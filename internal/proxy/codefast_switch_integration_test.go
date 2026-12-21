@@ -190,11 +190,6 @@ func TestAutoStreamSwitch(t *testing.T) {
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 			err := svc.ProxyOpenAIChatCompletion(ctx, []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`), rec, req)
 			require.EqualValues(t, 1, failed.Load())
-			if tc.name == "empty_text_unauthorized" {
-				require.Error(t, err)
-				require.Zero(t, answered.Load())
-				return
-			}
 			if tc.late {
 				require.Zero(t, answered.Load())
 				require.Contains(t, rec.Body.String(), "visible")
