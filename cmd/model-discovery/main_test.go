@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -334,7 +336,7 @@ func (store *fakeIssueStore) SearchByTitle(_ context.Context, _ string) ([]githu
 	return append([]githubissues.Issue(nil), store.issues...), nil
 }
 
-func (store *fakeIssueStore) Create(_ context.Context, title, body string) error {
+func (store *fakeIssueStore) Create(_ context.Context, title, body string, labels ...string) error {
 	store.issues = append(store.issues, githubissues.Issue{Number: store.next, Title: title, State: "open", Body: body})
 	store.next++
 	return nil
@@ -363,6 +365,7 @@ type githubStub struct {
 	server *httptest.Server
 	repo   string
 	issues []githubissues.Issue
+	labels []any
 }
 
 func newGitHubStub(t *testing.T) *githubStub {
@@ -377,11 +380,14 @@ func newGitHubStub(t *testing.T) *githubStub {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case r.Method == http.MethodPost && r.URL.Path == "/repos/"+stub.repo+"/issues":
-			var payload map[string]string
+			var payload map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&payload)
+			title, _ := payload["title"].(string)
+			body, _ := payload["body"].(string)
 			stub.issues = append(stub.issues, githubissues.Issue{
-				Number: len(stub.issues) + 1, Title: payload["title"], State: "open", Body: payload["body"],
+				Number: len(stub.issues) + 1, Title: title, State: "open", Body: body,
 			})
+			stub.labels = append(stub.labels, payload["labels"])
 			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/"+stub.repo+"/issues/"):
 			var payload map[string]string
@@ -421,4 +427,76 @@ func TestSafeRouterEndpointRefusesClearTextToARemoteHost(t *testing.T) {
 
 	_, err = safeRouterEndpoint("http://router.example.test")
 	require.EqualError(t, err, "the router URL must be loopback over http or any host over https, so the internal token is never sent in clear text")
+}
+
+func TestDiscoverWritesTheFindingsJSON(t *testing.T) {
+	router := routerStub(t, admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
+		listedProvider(providers.ProviderOpenAI,
+			providers.ModelListEntry{ID: "vendor/brand-new", InputUSDPer1M: 0.3, OutputUSDPer1M: 1.2, Priced: true},
+		),
+		{Provider: "google", Status: admin.ModelDiscoveryStatusUnsupported, ErrorClass: "unsupported"},
+	}}, nil)
+	path := filepath.Join(t.TempDir(), "findings.json")
+	opts := options{
+		out:       "-",
+		jsonPath:  path,
+		routerURL: router.URL,
+		now:       time.Date(2026, 12, 22, 4, 40, 0, 0, time.UTC),
+		getenv:    envLookup(map[string]string{internalTokenEnv: "router-token"}),
+	}
+
+	require.NoError(t, discover(context.Background(), opts, &bytes.Buffer{}, &bytes.Buffer{}))
+
+	payload, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var document findingsDocument
+	require.NoError(t, json.Unmarshal(payload, &document))
+	assert.Equal(t, findingsSchema, document.SchemaVersion)
+	assert.Equal(t, "2026-12-22T04:40:00Z", document.GeneratedAt)
+	require.Len(t, document.Providers, 2)
+	assert.Equal(t, "unsupported", document.Providers[0].Status)
+	assert.Equal(t, "listed", document.Providers[1].Status)
+	require.Len(t, document.Providers[1].Unbound, 1)
+	assert.Equal(t, "vendor/brand-new", document.Providers[1].Unbound[0].ID)
+	assert.True(t, document.Providers[1].Unbound[0].Priced)
+	assert.InDelta(t, 0.3, document.Providers[1].Unbound[0].InputUSDPer1M, 1e-9)
+}
+
+func TestDiscoverWritesNoFindingsFileWithoutTheFlag(t *testing.T) {
+	router := routerStub(t, admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
+		listedProvider(providers.ProviderOpenAI),
+	}}, nil)
+	opts := options{
+		out:       "-",
+		routerURL: router.URL,
+		now:       time.Now(),
+		getenv:    envLookup(map[string]string{internalTokenEnv: "router-token"}),
+	}
+
+	require.NoError(t, discover(context.Background(), opts, &bytes.Buffer{}, &bytes.Buffer{}))
+}
+
+func TestFiledIssuesCarryTheModelDiscoveryLabel(t *testing.T) {
+	router := routerStub(t, admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
+		listedProvider(providers.ProviderOpenAI,
+			providers.ModelListEntry{ID: "vendor/brand-new"},
+		),
+	}}, nil)
+	github := newGitHubStub(t)
+	opts := options{
+		out:       "-",
+		routerURL: router.URL,
+		repo:      github.repo,
+		apiBase:   github.server.URL,
+		token:     "test-token",
+		now:       time.Now(),
+		getenv:    envLookup(map[string]string{internalTokenEnv: "router-token"}),
+	}
+
+	require.NoError(t, discover(context.Background(), opts, &bytes.Buffer{}, &bytes.Buffer{}))
+
+	require.NotEmpty(t, github.labels)
+	for _, labels := range github.labels {
+		assert.Equal(t, []any{"model-discovery"}, labels)
+	}
 }

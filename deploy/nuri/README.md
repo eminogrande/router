@@ -303,6 +303,7 @@ For a reusable binary, run `go build -o /usr/local/bin/nuri-token ./cmd/nuri-tok
    ```
 
 Evaluation spends upstream provider funds and router payments unless a valid token is used. Review the resulting config before re-enabling a model.
+A model that a followed provider starts advertising also arrives as a pull request from the model lifecycle actor (see [the chores](../../docs/CHORES.md#model-lifecycle-actor)); it binds the model, measures what the router already serves and adds the pool row. Nobody edits the pool on the host.
 
 ## Wallet payments
 

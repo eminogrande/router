@@ -20,7 +20,7 @@ type recordedRequest struct {
 	path    string
 	query   string
 	auth    string
-	payload map[string]string
+	payload map[string]any
 }
 
 func recordingServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *[]recordedRequest) {
@@ -28,7 +28,7 @@ func recordingServer(t *testing.T, handler func(w http.ResponseWriter, r *http.R
 	var recorded []recordedRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		payload := map[string]string{}
+		payload := map[string]any{}
 		if len(body) > 0 {
 			_ = json.Unmarshal(body, &payload)
 		}
@@ -79,7 +79,22 @@ func TestCreateSendsTitleAndBody(t *testing.T) {
 	require.Len(t, *recorded, 1)
 	assert.Equal(t, http.MethodPost, (*recorded)[0].method)
 	assert.Equal(t, "/repos/owner/repo/issues", (*recorded)[0].path)
-	assert.Equal(t, map[string]string{"title": "title", "body": "body"}, (*recorded)[0].payload)
+	assert.Equal(t, map[string]any{"title": "title", "body": "body"}, (*recorded)[0].payload)
+}
+
+func TestCreateSendsLabelsOnlyWhenGiven(t *testing.T) {
+	srv, recorded := recordingServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"number":11}`))
+	})
+	client := githubissues.NewClient("owner/repo", srv.URL, "token")
+
+	require.NoError(t, client.Create(context.Background(), "title", "body", "model-discovery"))
+	require.NoError(t, client.Create(context.Background(), "title", "body"))
+
+	require.Len(t, *recorded, 2)
+	assert.Equal(t, map[string]any{"title": "title", "body": "body", "labels": []any{"model-discovery"}}, (*recorded)[0].payload)
+	assert.NotContains(t, (*recorded)[1].payload, "labels")
 }
 
 func TestUpdateBodyAndClosePatchTheIssue(t *testing.T) {
@@ -94,8 +109,8 @@ func TestUpdateBodyAndClosePatchTheIssue(t *testing.T) {
 	require.Len(t, *recorded, 2)
 	assert.Equal(t, http.MethodPatch, (*recorded)[0].method)
 	assert.Equal(t, "/repos/owner/repo/issues/12", (*recorded)[0].path)
-	assert.Equal(t, map[string]string{"body": "fresh"}, (*recorded)[0].payload)
-	assert.Equal(t, map[string]string{"state": "closed", "body": "resolved"}, (*recorded)[1].payload)
+	assert.Equal(t, map[string]any{"body": "fresh"}, (*recorded)[0].payload)
+	assert.Equal(t, map[string]any{"state": "closed", "body": "resolved"}, (*recorded)[1].payload)
 }
 
 func TestSendReportsUpstreamFailure(t *testing.T) {

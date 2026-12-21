@@ -66,8 +66,11 @@ func (c *Client) SearchByTitle(ctx context.Context, fragment string) ([]Issue, e
 	return issues, nil
 }
 
-func (c *Client) Create(ctx context.Context, title, body string) error {
-	payload := map[string]string{"title": title, "body": TruncateBody(body)}
+func (c *Client) Create(ctx context.Context, title, body string, labels ...string) error {
+	payload := map[string]any{"title": title, "body": TruncateBody(body)}
+	if len(labels) > 0 {
+		payload["labels"] = labels
+	}
 	_, err := c.send(ctx, http.MethodPost, fmt.Sprintf("%s/repos/%s/issues", c.apiBase, c.repo), payload)
 	return err
 }

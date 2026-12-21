@@ -2,29 +2,21 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
-## Unreleased: The nightly loop promotes through the environment file
+## 402-v0.3.36 — 2026-12-21: Release-owned nightly promotion and model lifecycle
 
-- The nightly loop rewrote the host copy of the Compose file to promote a
-  scorer artifact, so that file could never be identical with a release. It
-  now serves the scorer from the Compose file of the active release and
-  writes only `NURI_ARTIFACT_VERSION` into the environment file.
-- The released Compose file reads the artifact version and the artifacts
-  directory from the environment (`NURI_ARTIFACT_VERSION`, `NURI_ARTIFACTS_DIR`)
-  and defaults to the artifacts it ships.
-
-## Unreleased: Error recognition feeds logs only
-
-- The last two places where an upstream error's wording decided whether the
-  walk goes on no longer read it. A refused provider key no longer hides the
-  routes that share that key, and a billing refusal no longer asks for a
-  separate repick; every failure takes the same ranked-sibling path and then
-  Auto extends it.
-- The recognition is kept as log fields: status, class, refusal reason and
-  the billing class on every attempt. A refused key is logged once per route.
-- A repick that itself fails (policy rejection, invalid result, cancel) no
-  longer ends the walk.
-
-Not merged into `paymentrequired` when this entry was written.
+- The nightly loop promotes the scorer through the active release's Compose
+  file and writes only `NURI_ARTIFACT_VERSION` into the environment file.
+  The released Compose file reads `NURI_ARTIFACT_VERSION` and
+  `NURI_ARTIFACTS_DIR`, defaulting to its own artifacts; snapshots keep the
+  pool config and served version, never the credential-bearing env file.
+- The unattended model lifecycle job discovers twice, binds priced models in
+  the generated catalog, measures every offered model without a quota, adds
+  its pool row and retires bindings both listings dropped. It opens one
+  `model-lifecycle` pull request and never merges, tags or releases.
+- Error recognition is log-only in the rescue walk: a refused provider key no
+  longer hides routes sharing that key, a billing refusal no longer asks for
+  a separate repick, and every failure takes the same ranked-sibling path.
+  Status, class, refusal reason and billing class remain log fields.
 
 ## 402-v0.3.35 — 2026-12-21: Allow a release to add a setting
 
