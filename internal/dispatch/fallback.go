@@ -212,7 +212,6 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		return -1, err
 	}
 
-	in.auto.respectBudget(plan.Budget().MaxAttempts)
 	lastIdx := 0
 	lastProvider := in.InitialDecision.Provider
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)

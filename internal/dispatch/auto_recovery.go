@@ -30,12 +30,6 @@ type AutoRecovery struct {
 	disabled      bool
 }
 
-func (a *AutoRecovery) respectBudget(limit int) {
-	if a != nil && limit > 0 {
-		a.disabled = true
-	}
-}
-
 func (a *AutoRecovery) mark(model string) {
 	if a.tried == nil {
 		a.tried = make(map[string]struct{})

@@ -315,7 +315,7 @@ func TestRunRetriesSingleTargetAfterEmptyCompletion(t *testing.T) {
 	assert.Len(t, fw.models, 2)
 }
 
-func TestRunMaxAttemptsBoundsSameTargetRetries(t *testing.T) {
+func TestRunBudgetDoesNotBoundSameTargetRetries(t *testing.T) {
 	fw := &fakeUpstream{errs: []error{
 		&providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests},
 		&providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests},
@@ -329,9 +329,38 @@ func TestRunMaxAttemptsBoundsSameTargetRetries(t *testing.T) {
 		fakePlan{selected: primary, budget: inference.BudgetSpec{MaxAttempts: 1}},
 		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
 	)
+	require.NoError(t, err)
+	assert.Equal(t, 3, result.Outcome.AttemptCount, "a plan budget must not stop same-target retries")
+	assert.False(t, result.Outcome.FallbackUsed)
+	assert.Len(t, fw.models, 3)
+}
+
+func TestRunTriesEveryRouteWhenPlanBudgetIsSet(t *testing.T) {
+	third := inference.Target{CatalogID: "kimi-k2.5", Provider: providers.ProviderOpenAIGateway, UpstreamID: "kimi-k2.5", BindingIndex: 2}
+	fw := &fakeUpstream{name: providers.ProviderFireworks, errs: []error{&providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}}}
+	or := &fakeUpstream{name: providers.ProviderOpenRouter, errs: []error{&providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests}}}
+	gw := &fakeUpstream{name: providers.ProviderOpenAIGateway, errs: []error{&providers.UpstreamErrorResponse{Status: http.StatusBadGateway}}}
+	exec := newExecutor(t, map[string]providers.Client{
+		providers.ProviderFireworks:     fw,
+		providers.ProviderOpenRouter:    or,
+		providers.ProviderOpenAIGateway: gw,
+	}, &recorder{})
+
+	_, err := exec.Run(context.Background(), inference.InvocationRequest{},
+		fakePlan{
+			selected:     primary,
+			alternatives: []inference.Target{third, backup},
+			budget:       inference.BudgetSpec{MaxAttempts: 1},
+		},
+		dispatch.Transport{
+			Attempt:    attemptWith([]byte(`{"model":"kimi-k2.5"}`)),
+			RetryDelay: func(dispatch.Attempt, error, time.Duration) (time.Duration, bool) { return 0, false },
+		},
+	)
 	require.Error(t, err)
-	assert.Equal(t, 1, result.Outcome.AttemptCount)
-	assert.Equal(t, dispatch.FailureReasonUpstreamStatus, result.Summary.FallbackReason)
+	assert.Equal(t, []string{"kimi-k2.5"}, fw.models, "the selected route")
+	assert.Equal(t, []string{"kimi-k2.5"}, or.models, "the second route")
+	assert.Equal(t, []string{"kimi-k2.5"}, gw.models, "the third route")
 }
 
 func TestRunStopsSameTargetRetryWhenWallClockBudgetSpent(t *testing.T) {
@@ -351,7 +380,7 @@ func TestRunStopsSameTargetRetryWhenWallClockBudgetSpent(t *testing.T) {
 	assert.Equal(t, 1, result.Outcome.AttemptCount)
 }
 
-func TestRunSkipsUnconfiguredProviderAndHonoursMaxAttempts(t *testing.T) {
+func TestRunSkipsUnconfiguredProviderAndTriesAlternativePastBudget(t *testing.T) {
 	or := &fakeUpstream{}
 	rec := &recorder{}
 	exec := newExecutor(t, map[string]providers.Client{providers.ProviderOpenRouter: or}, rec)
@@ -366,12 +395,13 @@ func TestRunSkipsUnconfiguredProviderAndHonoursMaxAttempts(t *testing.T) {
 	assert.Equal(t, inference.AttemptOutcomeSkipped, rec.events[0].Outcome)
 	assert.Equal(t, dispatch.FailureReasonProviderNotConfigured, rec.events[0].FailureReason)
 
-	_, err = exec.Run(context.Background(), inference.InvocationRequest{},
+	result, err = exec.Run(context.Background(), inference.InvocationRequest{},
 		fakePlan{selected: primary, alternatives: []inference.Target{backup}, budget: inference.BudgetSpec{MaxAttempts: 1}},
 		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
 	)
-	require.ErrorIs(t, err, dispatch.ErrProviderNotConfigured)
-	assert.Len(t, or.models, 1, "MaxAttempts=1 must not reach the alternative")
+	require.NoError(t, err)
+	assert.Equal(t, backup, result.Outcome.ServedTarget)
+	assert.Len(t, or.models, 2, "a plan budget must not stop the loop before every route was tried")
 }
 
 func TestRunAbortsWhenPrepareFails(t *testing.T) {
