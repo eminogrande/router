@@ -5,7 +5,8 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 ## 402-v0.3.27 — 2026-12-21: Recover when an upstream requires an active package
 
 - If a provider returns 403 saying an active package or subscription is required,
-  Auto can try another eligible route before output, even without a billing code.
+  Auto can try another eligible route before output. Both the inactive package
+  code and the message alone trigger recovery.
 
 Only the router image changes. No migration, scorer rebuild or settings change is needed.
 

@@ -432,6 +432,7 @@ var billingBlockedCodes = []string{
 	"insufficient_credits",
 	"insufficient_quota",
 	"no_active_package",
+	"package_not_active",
 	"model_not_included",
 	"api_key_not_found",
 	"usage_metered",

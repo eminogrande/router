@@ -108,6 +108,10 @@ func TestBindingFatalStatusesGateCrossBindingFailoverOnly(t *testing.T) {
 }
 
 func TestForbiddenBillingBlockIsTreatedAsSkippableProviderBlock(t *testing.T) {
+	inactive := &providers.UpstreamErrorResponse{
+		Status: http.StatusForbidden,
+		Body:   []byte(`{"error":{"type":"permission_error","code":"PACKAGE_NOT_ACTIVE"}}`),
+	}
 	wallet := &providers.UpstreamErrorResponse{
 		Status: http.StatusForbidden,
 		Body:   []byte(`{"success":false,"error":{"code":"INSUFFICIENT_WALLET_BALANCE","message":"Wallet balance is too low to start a usage-metered request"}}`),
@@ -121,6 +125,7 @@ func TestForbiddenBillingBlockIsTreatedAsSkippableProviderBlock(t *testing.T) {
 		Body:   []byte(`{"type":"error","error":{"type":"permission_error","message":"invalid api key"}}`),
 	}
 
+	assert.True(t, providers.IsUpstreamProviderBillingBlocked(inactive), "inactive package without message")
 	assert.True(t, providers.IsUpstreamProviderBillingBlocked(wallet), "CodeFast exhausted wallet")
 	assert.True(t, providers.IsUpstreamProviderBillingBlocked(pkg), "excluded model package")
 	assert.False(t, providers.IsUpstreamProviderBillingBlocked(auth), "a real auth failure must not be treated as billing")
