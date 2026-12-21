@@ -2,6 +2,14 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.27 — 2026-12-21: Recover when an upstream requires an active package
+
+- If a provider returns 403 saying an active package or subscription is required,
+  Auto can try another eligible route before output. Both the inactive package
+  code and the message alone trigger recovery.
+
+Only the router image changes. No migration, scorer rebuild or settings change is needed.
+
 ## 402-v0.3.26 — 2026-12-20: Recover from bare gateway 403s and keep streams readable
 
 - In Auto, a bare upstream access denial can move to another eligible connection
