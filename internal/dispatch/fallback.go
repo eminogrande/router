@@ -81,7 +81,6 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 	ctx = f.Coverage.Begin(ctx, in)
 	if in.SubscriptionStateRequest != nil && f.Coverage.StateModelsEnabled(ctx) && in.BuildAlternative != nil {
 		in.auto = nil
-		in.automatic = false
 		in.siblingReady = nil
 		return f.Lanes.ServeStateModels(ctx, in)
 	}
@@ -98,7 +97,6 @@ func (f Fallback) Dispatch(ctx context.Context, in FailoverInputs) (winnerIdx in
 	}
 	if len(in.Alternatives) > 0 && in.BuildAlternative != nil {
 		in.auto = nil
-		in.automatic = false
 		in.siblingReady = nil
 		return f.dispatchAlternatives(ctx, in)
 	}
@@ -239,8 +237,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			var abort Abort
 			return requestcontext.ChatSponsor(ctx) != nil || errors.As(err, &abort)
 		},
-		Bound:       func(Attempt, error) bool { return accounts.Bound() },
-		switchRoute: in.switchRoute,
+		Bound: func(Attempt, error) bool { return accounts.Bound() },
 		Cooling: func(provider string) bool {
 			return in.auto.cooling(ctx, provider)
 		},

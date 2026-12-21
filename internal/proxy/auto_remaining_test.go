@@ -157,7 +157,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b, c}, router.ModelAutomaticAlias)
 			require.Len(t, a.proxyBodies, 1)
 			switch mode {
-			case "third serves", "upstream then forbidden", "package required", "html gateway", "model access", "key rejected", "access code", "saved":
+			case "third serves", "upstream then forbidden", "package required", "html gateway", "model access", "key rejected", "access code", "saved", "content policy", "model policy", "caller permission", "caller code", "plain policy", "html policy", "html caller", "plain caller":
 				require.NoError(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Len(t, c.proxyBodies, 1)
@@ -176,7 +176,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 				require.NotEmpty(t, c.proxyBodies)
 				require.LessOrEqual(t, len(c.proxyBodies), 1+dispatch.MaxSameBindingRetries)
 				require.Empty(t, debits)
-			case "content policy", "model policy", "caller permission", "caller code", "plain policy", "html policy", "html caller", "plain caller":
+			case "unconfirmed rejection":
 				require.Error(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Empty(t, c.proxyBodies)
@@ -241,8 +241,9 @@ func testAutoProviderKeyFailure(t *testing.T, messages bool, terminal string) {
 			}
 			require.NoError(t, err)
 			require.Len(t, a.proxyBodies, 1)
-			require.Len(t, b.proxyCreds, 1)
+			require.Len(t, b.proxyBodies, 1)
 			if mode == "saved" {
+				require.Len(t, b.proxyCreds, 1)
 				require.NotNil(t, b.proxyCreds[0])
 				require.Equal(t, keys[1].ID, b.proxyCreds[0].ExternalKeyID)
 			}

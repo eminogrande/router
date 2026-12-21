@@ -46,16 +46,15 @@ func TestDispatchPlanned_TranslatedRejectionIsRouterOwned(t *testing.T) {
 	in := plannedInputs(t.Context(), rec, buf, []catalog.ProviderBinding{{Provider: providers.ProviderGoogle}, {Provider: providers.ProviderOpenRouter}}, translated)
 	in.DeferFlushOnExhaustion = true
 	_, err := fallbackFor(s).Dispatch(ctx, in)
-	require.Error(t, err)
+	require.NoError(t, err)
 
-	require.Len(t, sink.events, 1)
+	require.Len(t, sink.events, 2)
 	assert.Equal(t, providers.ProviderGoogle, sink.events[0].Target.Provider)
 	assert.Equal(t, plannedTestModel, sink.events[0].Target.CatalogID)
 	assert.Equal(t, inference.AttemptOutcomeFailed, sink.events[0].Outcome)
 	assert.Equal(t, string(turnrecord.FailureOwnerRouter), sink.events[0].Diagnosis.FailureOwner)
 	assert.Equal(t, string(turnrecord.TurnErrorInvalidRequest), sink.events[0].Diagnosis.ErrorClass)
 	assert.True(t, sink.events[0].Diagnosis.BodyTranslated)
-	assert.Equal(t, "Router error: Gemini rejected our translated request (400).", TerminalErrorMessage(err))
 
 	assert.Equal(t, "↳ switched: Gemini rejected our translated request (router issue)\n\n", lastFailureDetail(attemptTraceFromContext(ctx)))
 }
@@ -75,9 +74,9 @@ func TestDispatchPlanned_TranslatedRejectionOfAnUnchangedClientFieldIsClientOwne
 	in := plannedInputs(t.Context(), rec, buf, []catalog.ProviderBinding{{Provider: providers.ProviderGoogle}, {Provider: providers.ProviderOpenRouter}}, translated)
 	in.DeferFlushOnExhaustion = true
 	_, err := fallbackFor(s).Dispatch(ctx, in)
-	require.Error(t, err)
+	require.NoError(t, err)
 
-	require.Len(t, sink.events, 1)
+	require.Len(t, sink.events, 2)
 	assert.True(t, sink.events[0].Diagnosis.BodyTranslated)
 	assert.Equal(t, string(turnrecord.FailureOwnerClient), sink.events[0].Diagnosis.FailureOwner)
 }
@@ -95,9 +94,9 @@ func TestDispatchPlanned_UntranslatedRejectionIsProviderOwned(t *testing.T) {
 	in := plannedInputs(t.Context(), rec, buf, []catalog.ProviderBinding{{Provider: providers.ProviderFireworks}, {Provider: providers.ProviderOpenRouter}}, body)
 	in.DeferFlushOnExhaustion = true
 	_, err := fallbackFor(s).Dispatch(ctx, in)
-	require.Error(t, err)
+	require.NoError(t, err)
 
-	require.Len(t, sink.events, 1)
+	require.Len(t, sink.events, 2)
 	assert.Equal(t, string(turnrecord.FailureOwnerProvider), sink.events[0].Diagnosis.FailureOwner)
 	assert.False(t, sink.events[0].Diagnosis.BodyTranslated)
 	assert.Equal(t, "↳ switched: Fireworks rejected the request (provider issue)\n\n", lastFailureDetail(attemptTraceFromContext(ctx)))
@@ -294,8 +293,7 @@ func TestDispatchPlanned_CredentialRefusalIsNotBlamedOnTranslation(t *testing.T)
 	plannedIn := plannedInputs(t.Context(), rec, newPreludeBuffer(rec), []catalog.ProviderBinding{{Provider: providers.ProviderGoogle}, {Provider: providers.ProviderOpenRouter}}, translated)
 	plannedIn.DeferFlushOnExhaustion = true
 	_, err := fallbackFor(s).Dispatch(ctx, plannedIn)
-	require.Error(t, err)
+	require.NoError(t, err)
 
 	assert.Equal(t, string(turnrecord.FailureOwnerRouter), sink.events[0].Diagnosis.FailureOwner)
-	assert.Equal(t, "Router error: Gemini refused our account credential (400).", TerminalErrorMessage(err))
 }

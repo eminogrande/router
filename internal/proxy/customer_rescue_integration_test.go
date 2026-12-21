@@ -105,10 +105,10 @@ func TestSavedKeyRescuesSoftPin(t *testing.T) {
 			}
 			rec, err := turn(history)
 			require.Empty(t, platform.proxyCreds)
-			if mode != "byokOnly" && mode != "creditsDenied" && mode != "overflow" {
+			if mode != "byokOnly" && mode != "creditsDenied" && mode != "overflow" && mode != "unrelated400" && mode != "pinnedOverflow" {
 				require.Error(t, err)
 				require.Empty(t, second.proxyCreds)
-				if mode == "unsupported" || mode == "unrelated400" || mode == "pinnedOverflow" {
+				if mode == "unsupported" {
 					require.Len(t, scorer.offers, 1)
 				}
 				return

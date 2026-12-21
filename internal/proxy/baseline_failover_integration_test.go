@@ -470,8 +470,8 @@ func TestProxyMessages_AuthoritativePolicyFailsOverOnCapabilityRejection(t *test
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, 1, fireworksCount, "routed model tried once")
-	assert.Equal(t, 0, openRouterCount,
-		"a capability rejection is not provider-specific; a cross-binding hop would fail identically and must not be spent")
+	assert.Equal(t, 1, openRouterCount,
+		"any upstream error walks to the next binding, even when the rejection is not provider-specific")
 	assert.Equal(t, 1, anthropicCount, "rescued on Anthropic despite authoritative-per-turn selection")
 	assert.Equal(t, "claude-opus-4-8", anthropicReceivedModel, "rescue targets the model the caller asked for")
 

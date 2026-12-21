@@ -188,7 +188,6 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 			c.SubscriptionStatePaidTargetAttempted = true
 		},
 		auto:                   c.Auto,
-		automatic:              c.automaticRoute(ctx),
 		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
 		Bindings:               c.beforeSavedPeer(c.Decision, c.Bindings, c.SiblingDecisions),
 		Attempt:                c.Attempt,
@@ -205,7 +204,7 @@ func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimaryFailureErr = c.ProxyErr
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
 	billingBlocked := providers.IsUpstreamProviderBillingBlocked(c.ProxyErr) && requestcontext.TurnCreditBlocked(ctx, c.Decision.Provider)
-	if billingBlocked || !c.SiblingViable && c.canExtendAuto(ctx) {
+	if billingBlocked || !c.SiblingViable && c.canExtendAuto() {
 		c.prepareAutoRescue(ctx)
 	}
 	if (c.Credentials.ServedOnSubscription(ctx) || c.SubscriptionOnlySibling) && !c.PreludeBuf.Committed() {
@@ -262,27 +261,13 @@ func (c *RescueChain) SiblingRescue(ctx context.Context) {
 		(!c.ExplicitRequestedModel || !c.Credentials.IsSubscriptionPoolError(c.ProxyErr)) &&
 		(!c.SubscriptionOnlySibling || c.Credentials.SubscriptionPoolUnavailable(ctx, c.Decision.Provider, c.Decision.Model))
 	if c.SiblingRescueOwed && c.ProxyErr != nil && !preludeBuf.Committed() &&
-		(c.canExtendAuto(ctx) ||
+		(c.canExtendAuto() ||
 			c.Credentials.IsSubscriptionPoolError(c.ProxyErr) ||
 			c.CrossBindingRejected ||
 			c.Overflow.RescuesCompactionOverflow(c.RouteRes.TurnType, c.ProxyErr) ||
 			overflowRescued) {
 		c.trySiblings(ctx, rescueOrder, overflowRescued)
 	}
-}
-
-func (c *RescueChain) autoUpstreamOverflow(ctx context.Context) bool {
-	return providers.UpstreamStatus(c.ProxyErr) == http.StatusBadRequest && c.automaticRoute(ctx) &&
-		!c.RouteRes.StickyHit && ctx.Err() == nil && !isNonRetryableRouterRejection(c.ProxyErr) &&
-		c.Overflow.IsContextOverflow(c.ProxyErr) && !c.Credentials.ServedOnSubscription(ctx) && c.canRescueOverflow(ctx)
-}
-
-func (c *RescueChain) canRescueOverflow(ctx context.Context) bool {
-	if c.SiblingViable {
-		return c.customerKeyOnly || c.Routing.ShouldFailover(ctx)
-	}
-	key := requestcontext.CredentialsFromContext(ctx)
-	return key != nil && key.Source == requestcontext.SourceBYOK
 }
 
 func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision router.Decision, remaining []router.Decision) {
@@ -341,7 +326,6 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		Prelude:                c.PreludeBuf,
 		InitialDecision:        siblingDecision,
 		auto:                   c.Auto,
-		automatic:              c.automaticRoute(siblingCtx),
 		siblingReady:           c.siblingCheck(siblingDecision, remaining),
 		Bindings:               c.beforeSavedPeer(siblingDecision, siblingBindings, remaining),
 		Attempt:                siblingAttempt,

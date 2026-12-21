@@ -36,19 +36,19 @@ func TestAutoUpstreamOverflowUsesEligibleSibling(t *testing.T) {
 	const overflow = `{"error":{"code":"context_length_exceeded"}}`
 	const report = `{"error":{"message":"The input (800021 tokens) is longer than the model's context length (524288 tokens)."}}`
 	for _, tc := range []struct {
-		name                             string
-		reply                            string
-		explicit, forced, allFull, retry bool
+		name                      string
+		reply                     string
+		explicit, forced, allFull bool
 	}{
-		{name: "another model fits", reply: overflow, retry: true},
-		{name: "reported context", reply: report, retry: true},
-		{name: "reported context plain", reply: `The input (800021 tokens) is longer than the model's context length (524288 tokens).`, retry: true},
+		{name: "another model fits", reply: overflow},
+		{name: "reported context", reply: report},
+		{name: "reported context plain", reply: `The input (800021 tokens) is longer than the model's context length (524288 tokens).`},
 		{name: "reported explicit", reply: report, explicit: true},
 		{name: "reported forced", reply: report, forced: true},
 		{name: "ordinary output length", reply: `{"error":{"message":"The requested output (800021 tokens) is longer than the model's context length (524288 tokens)."}}`},
 		{name: "inverted counts", reply: `{"error":{"message":"The input (100 tokens) is longer than the model's context length (524288 tokens)."}}`},
 		{name: "generic malformed input", reply: `{"error":{"message":"The input is longer than the field limit."}}`},
-		{name: "both full", reply: overflow, allFull: true, retry: true},
+		{name: "both full", reply: overflow, allFull: true},
 		{name: "invalid request", reply: `{"error":{"code":"invalid_request_error"}}`},
 		{name: "explicit model", reply: overflow, explicit: true},
 		{name: "forced model", reply: overflow, forced: true},
@@ -75,19 +75,17 @@ func TestAutoUpstreamOverflowUsesEligibleSibling(t *testing.T) {
 			rec := httptest.NewRecorder()
 			body := []byte(fmt.Sprintf(`{"model":%q,"stream":true,"messages":[{"role":"user","content":"Explain a tree."}]}`, model))
 			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
-			require.Len(t, a.proxyBodies, 1)
-			if !tc.retry {
-				require.Error(t, err)
-				require.Empty(t, b.proxyBodies)
-				return
-			}
-			require.Len(t, b.proxyBodies, 1)
 			if tc.allFull {
+				require.Error(t, err)
+				require.NotEmpty(t, a.proxyBodies)
+				require.NotEmpty(t, b.proxyBodies)
 				cls, ok := proxy.ClassifyDispatchError(err)
 				require.True(t, ok)
 				require.Equal(t, ingress.DispatchErrorContextWindowExceeded, cls.Kind)
 				return
 			}
+			require.Len(t, a.proxyBodies, 1)
+			require.Len(t, b.proxyBodies, 1)
 			require.NoError(t, err)
 			require.Equal(t, second, rec.Header().Get(requestcontext.HeaderRouterProvider))
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))

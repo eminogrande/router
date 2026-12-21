@@ -27,7 +27,6 @@ type Transport struct {
 	Prepare     func(ctx context.Context, attempt Attempt) (context.Context, error)
 	Terminal    func(attempt Attempt, err error) bool
 	Bound       func(attempt Attempt, err error) bool
-	switchRoute func(error) bool
 	RetryDelay  func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
 	Cooling     func(provider string) bool
 	OperationID string
@@ -373,13 +372,10 @@ func (e *Executor) waitBeforeRetry(ctx, attemptCtx context.Context, delay time.D
 }
 
 func canFailover(transport Transport, attempt Attempt, err error) bool {
-	allowed := isRetryableDispatchFailure(err) ||
-		providers.IsUpstreamModelNotFound(err) ||
-		providers.IsUpstreamProviderBillingBlocked(err) || transport.switchRoute != nil && transport.switchRoute(err)
 	if transport.Terminal != nil && transport.Terminal(attempt, err) {
 		return false
 	}
-	return allowed && (transport.Bound == nil || !transport.Bound(attempt, err))
+	return !isNonRetryableRouterRejection(err) && (transport.Bound == nil || !transport.Bound(attempt, err))
 }
 
 func (t Transport) committed() bool {

@@ -25,12 +25,11 @@ func TestAutoMessagesUpstreamRequestFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
 		status        int
-		recover       bool
 	}{
-		{"upstream failure", "upstream request failed", http.StatusBadRequest, true},
-		{"invalid tool schema", "tools.0.input_schema: expected a JSON object", http.StatusBadRequest, false},
-		{"policy denial", "request blocked by content policy", http.StatusBadRequest, false},
-		{"eligible backup", "temporarily unavailable", http.StatusServiceUnavailable, true},
+		{"upstream failure", "upstream request failed", http.StatusBadRequest},
+		{"invalid tool schema", "tools.0.input_schema: expected a JSON object", http.StatusBadRequest},
+		{"policy denial", "request blocked by content policy", http.StatusBadRequest},
+		{"eligible backup", "temporarily unavailable", http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failure := fmt.Sprintf(`{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, tc.message)
@@ -44,12 +43,6 @@ func TestAutoMessagesUpstreamRequestFailed(t *testing.T) {
 			rec := httptest.NewRecorder()
 			err := svc.ProxyMessages(ctx, []byte(body), rec, req)
 			require.NotEmpty(t, primary.proxyBodies)
-			if !tc.recover {
-				require.Error(t, err)
-				require.Len(t, primary.proxyBodies, 1)
-				require.Empty(t, backup.proxyBodies)
-				return
-			}
 			require.NoError(t, err)
 			require.Len(t, backup.proxyBodies, 1)
 			require.Equal(t, b.Provider, rec.Result().Header.Get(requestcontext.HeaderRouterProvider))

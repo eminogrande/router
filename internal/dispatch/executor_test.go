@@ -17,6 +17,7 @@ import (
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/policy"
 )
 
 type fakePlan struct {
@@ -236,23 +237,31 @@ func TestRunDoesNotRetrySameTargetAfterResponseHeaderTimeout(t *testing.T) {
 	assert.Equal(t, []string{primary.CatalogID}, upstream.models)
 }
 
-func TestRunFailsOverOnModelNotFoundButNotOnBadRequest(t *testing.T) {
+func TestRunFailsOverOnAnyUpstreamErrorButNotOnRouterRejection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		status   int
+		err      error
 		failover bool
 	}{
-		{"404 walks to next binding", http.StatusNotFound, true},
-		{"402 walks to next binding", http.StatusPaymentRequired, true},
-		{"400 is final", http.StatusBadRequest, false},
+		{"400 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusBadRequest}, true},
+		{"401 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusUnauthorized}, true},
+		{"402 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}, true},
+		{"403 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusForbidden}, true},
+		{"404 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusNotFound}, true},
+		{"429 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests}, true},
+		{"500 walks to next binding", &providers.UpstreamErrorResponse{Status: http.StatusInternalServerError}, true},
+		{"router rejection is final", policy.ErrNoRoutableModels, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fw := &fakeUpstream{errs: []error{&providers.UpstreamErrorResponse{Status: tc.status}}}
+			fw := &fakeUpstream{errs: []error{tc.err}}
 			or := &fakeUpstream{}
 			exec := newExecutor(t, map[string]providers.Client{providers.ProviderFireworks: fw, providers.ProviderOpenRouter: or}, &recorder{})
 			_, err := exec.Run(context.Background(), inference.InvocationRequest{},
 				fakePlan{selected: primary, alternatives: []inference.Target{backup}},
-				dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
+				dispatch.Transport{
+					Attempt:    attemptWith([]byte(`{"model":"kimi-k2.5"}`)),
+					RetryDelay: func(dispatch.Attempt, error, time.Duration) (time.Duration, bool) { return 0, false },
+				},
 			)
 			if tc.failover {
 				require.NoError(t, err)
