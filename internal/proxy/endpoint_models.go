@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"maps"
-	"slices"
 
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/providers"
@@ -51,14 +50,4 @@ func endpointAlternatives(req router.Request, ranked []router.Decision, enabled 
 		}
 	}
 	return out
-}
-
-func isRankedBackup(req router.Request, md *router.RoutingMetadata, current, next router.Decision) bool {
-	if current.Provider == next.Provider || providers.IsGateway(next.Provider) {
-		return false
-	}
-	if providers.CustomProtocol(next.Provider) != "" {
-		return slices.Contains(req.CustomBindings[next.Model], next.Provider)
-	}
-	return md != nil && current.Model != next.Model && slices.Contains(md.CandidateModels, next.Model) && md.CandidateProviders[next.Model] == next.Provider && providers.IsOpenAICompat(next.Provider)
 }

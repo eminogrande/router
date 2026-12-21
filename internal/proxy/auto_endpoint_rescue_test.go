@@ -79,7 +79,8 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 	case "after sibling":
 		clients[sibling.Provider] = other
 		keyed[sibling.Provider] = struct{}{}
-		policySpec.Router = &backupScorer{choices: []router.Decision{primary, backup, sibling}}
+		// Auto ranks the deployment sibling ahead of the saved endpoint.
+		policySpec.Router = &backupScorer{choices: []router.Decision{primary, sibling, backup}}
 	case "other installation":
 		keys[0].InstallationID = uuid.NewString()
 	case "credential error":

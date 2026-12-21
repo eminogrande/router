@@ -177,7 +177,7 @@ func TestRescueBasisForTurnKeepsHeldPrimaryIdentity(t *testing.T) {
 	assert.Nil(t, rescueBasisForTurn(primary, rescueTurnOf(turn)).Metadata)
 }
 
-func TestRescueBasisForHeldPinPreservesTierAndPolicyOrder(t *testing.T) {
+func TestRescueBasisForHeldPinKeepsFreshMetadataWithoutTierFloor(t *testing.T) {
 	primary := router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-opus-5", Reason: "held_pin"}
 	freshMetadata := &router.RoutingMetadata{
 		RosterFailover: true,
@@ -196,10 +196,8 @@ func TestRescueBasisForHeldPinPreservesTierAndPolicyOrder(t *testing.T) {
 	service := siblingService(providers.ProviderAnthropic, providers.ProviderOpenAI)
 	decisions := service.siblingFailoverDecisions(context.Background(), basis, 1_000, 0, 0)
 
-	require.Equal(t, []string{"claude-opus-5-5", "gpt-6-astra"}, siblingModels(decisions))
-	for _, decision := range decisions {
-		assert.GreaterOrEqual(t, catalog.TierFor(decision.Model), catalog.TierFor(primary.Model))
-	}
+	// No tier floor: the rescue list follows the fresh metadata as given.
+	require.Equal(t, []string{"claude-haiku-4-5", "claude-opus-5-5", "gpt-6-astra", "claude-sonnet-5"}, siblingModels(decisions))
 	assert.Equal(t, "claude-haiku-4-5", freshMetadata.PairedModel, "fresh metadata remains unchanged")
 	assert.Equal(t, []string{"claude-haiku-4-5", "claude-opus-5-5", "gpt-6-astra", "claude-sonnet-5"}, freshMetadata.RescueModels)
 }

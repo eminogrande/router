@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -33,25 +34,9 @@ const (
 func rescueBasisForTurn(decision router.Decision, turn dispatch.RescueTurn) router.Decision {
 	if decision.Metadata == nil && turn.StickyHit && !turn.HardPinned && turn.FreshMetadata != nil {
 		metadata := *turn.FreshMetadata
-		heldTier := catalog.TierFor(decision.Model)
-		metadata.RescueModels = retainRescueModelsAtOrAboveTier(metadata.RescueModels, heldTier)
-		metadata.CandidateModels = retainRescueModelsAtOrAboveTier(metadata.CandidateModels, heldTier)
-		if catalog.TierFor(metadata.PairedModel) < heldTier {
-			metadata.PairedModel = ""
-		}
 		decision.Metadata = &metadata
 	}
 	return decision
-}
-
-func retainRescueModelsAtOrAboveTier(modelIDs []string, minimumTier catalog.Tier) []string {
-	retained := make([]string, 0, len(modelIDs))
-	for _, modelID := range modelIDs {
-		if minimumTier == catalog.TierUnknown || catalog.TierFor(modelID) >= minimumTier {
-			retained = append(retained, modelID)
-		}
-	}
-	return retained
 }
 
 func (s *Service) siblingFailoverDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision {
@@ -375,7 +360,13 @@ func siblingFitsContext(cortexGateways map[string]struct{}, model, provider stri
 func siblingCandidateOrder(md *router.RoutingMetadata) []string {
 	merged := md.RescueModels
 	if !md.RosterFailover {
-		merged = slices.Concat(merged, md.CandidateModels, []string{md.PairedModel})
+		ranked := slices.Clone(md.CandidateModels)
+		if len(md.CandidateScores) > 0 {
+			slices.SortStableFunc(ranked, func(a, b string) int {
+				return cmp.Compare(md.CandidateScores[b], md.CandidateScores[a])
+			})
+		}
+		merged = slices.Concat(merged, ranked, []string{md.PairedModel})
 	}
 	order := make([]string, 0, len(merged))
 	seen := make(map[string]struct{}, len(merged))

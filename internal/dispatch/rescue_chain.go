@@ -142,15 +142,6 @@ func (c *RescueChain) siblingCheck(current router.Decision, remaining []router.D
 	}
 }
 
-func (c *RescueChain) beforeSavedPeer(current router.Decision, bindings []catalog.ProviderBinding, remaining []router.Decision) []catalog.ProviderBinding {
-	if c.Auto != nil && c.Auto.Deployments != nil && len(bindings) > 1 && len(remaining) > 0 &&
-		bindings[0].Provider == current.Provider && providers.CustomProtocol(current.Provider) != "" &&
-		remaining[0].Model == current.Model && providers.CustomProtocol(remaining[0].Provider) != "" {
-		return bindings[:1]
-	}
-	return bindings
-}
-
 func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush bool) {
 	r := c.HTTPRequest
 	routeRes := c.RouteRes
@@ -189,7 +180,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		},
 		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
-		Bindings:               c.beforeSavedPeer(c.Decision, c.Bindings, c.SiblingDecisions),
+		Bindings:               c.Bindings,
 		Attempt:                c.Attempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: deferFlush,
@@ -327,7 +318,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		InitialDecision:        siblingDecision,
 		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(siblingDecision, remaining),
-		Bindings:               c.beforeSavedPeer(siblingDecision, siblingBindings, remaining),
+		Bindings:               siblingBindings,
 		Attempt:                siblingAttempt,
 		FlushErr:               c.FlushErr,
 		DeferFlushOnExhaustion: true,
