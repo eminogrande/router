@@ -84,6 +84,18 @@ COPY --from=build-stage /sponsor-preflight /sponsor-preflight
 # gin.Static("/ui", "./assets/ui") call in internal/server/server.go.
 COPY --from=build-stage /app/assets/ui ./assets/ui
 
+# The stack files (database, pool, Compose, sidecars) in repository layout, so
+# the relative bind mounts and build contexts in the Compose file resolve where
+# the host updater materializes them. build-release.sh checks them against the
+# release commit and deploy/nuri/release.py reads only this copy.
+COPY db/init /stack/db/init
+COPY db/migrations /stack/db/migrations
+COPY db/pubsub /stack/db/pubsub
+COPY config/nuri-models.yaml /stack/config/nuri-models.yaml
+COPY deploy/nuri/docker-compose.prod.yml /stack/deploy/nuri/docker-compose.prod.yml
+COPY sidecars/nuri-scorer /stack/sidecars/nuri-scorer
+COPY sidecars/nuri-embedder /stack/sidecars/nuri-embedder
+
 ARG VERSION
 ENV VERSION=$VERSION
 

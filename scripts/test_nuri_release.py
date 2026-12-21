@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -67,6 +68,23 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("go build -o /sponsor-preflight ./cmd/sponsor-preflight", builder)
         self.assertIn("COPY --from=build-stage /sponsor-preflight /sponsor-preflight", runtime)
         self.assertIn('ENTRYPOINT ["/server"]', runtime)
+
+    def test_release_image_carries_the_fingerprinted_stack(self) -> None:
+        script = (REPO / "deploy/nuri/build-release.sh").read_text()
+        paths = re.search(r"^paths=\((.*?)\)", script, re.S | re.M).group(1).split()
+        self.assertLessEqual({"deploy/nuri/docker-compose.prod.yml", "config/nuri-models.yaml",
+                              "db/migrations"}, set(paths))
+        # The fingerprint and the copied context come from the same list, and the build
+        # compares the image's copy against the commit.
+        self.assertEqual(script.count('"${paths[@]}"'), 3)
+        self.assertIn('diff -r "$tmp/expected" "$tmp/stack"', script)
+        runtime = (REPO / "Dockerfile").read_text().split(" AS build-release-stage", 1)[1]
+        for path in paths:
+            self.assertIn(f"COPY {path} /stack/{path}\n", runtime)
+
+    def test_local_overrides_come_from_the_environment_file(self) -> None:
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        self.assertIn("ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS: ${ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS:-}", compose)
 
     @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
     def test_sponsor_settings_and_revision(self) -> None:

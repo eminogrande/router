@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,10 @@ ROOT = Path('/opt/nuri-router')
 ENV = Path(os.environ.get('NURI_ENV_FILE', ROOT / '.env.production'))
 COMPOSE = ('docker', 'compose', '-p', 'nuri-router')
 RETRIES = 20
+# A release may introduce these settings without a hand-edited Compose file.
+NEW_SETTINGS = {'ROUTER_FREE_CHAT_CODEFAST_BASE_URL', 'ROUTER_FREE_CHAT_CODEFAST_TOKEN',
+                'ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS', 'ROUTER_WALLET_BASE_RPC_URL',
+                'ROUTER_X402_PUBLIC_ORIGIN'}
 
 
 def require(condition, message):
@@ -94,8 +99,33 @@ def compose(snapshot, *args):
     return run(*COMPOSE, '--env-file', os.devnull, '-f', '-', *args, stdin=snapshot)
 
 
-def check_settings(current, image, first):
-    config = json.loads(run(*COMPOSE, '--env-file', str(ENV), '-f', str(ROOT / 'deploy/nuri/docker-compose.prod.yml'),
+def stack_files(image, sha):
+    """Materialize the release's /stack directory. Never read the host checkout."""
+    target = STATE / 'stack' / sha
+    if not target.exists():
+        (STATE / 'stack').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+            cid = run('docker', 'create', '--pull', 'never', '--network', 'none', image)
+            try:
+                # The service umask is 077; sidecars run unprivileged and must read the stack.
+                previous = os.umask(0)
+                try:
+                    run('docker', 'cp', f'{cid}:/stack', tmp + '/stack')
+                finally:
+                    os.umask(previous)
+            finally:
+                run('docker', 'rm', cid)
+            materialized = Path(tmp) / 'stack'
+            for path in (materialized, *materialized.rglob('*')):
+                info = path.lstat()
+                require(info.st_uid == os.geteuid() and not info.st_mode & 0o022
+                        and (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)), 'unsafe stack content')
+            os.rename(materialized, target)
+    return target / 'deploy/nuri/docker-compose.prod.yml'
+
+
+def check_settings(current, image, first, compose_file):
+    config = json.loads(run(*COMPOSE, '--env-file', str(ENV), '-f', str(compose_file),
                             'config', '--format', 'json'))
     service = config['services']['server']
     service.pop('build', None)
@@ -110,9 +140,10 @@ def check_settings(current, image, first):
     if first and env.get('ROUTER_FREE_CHAT_KEY') and env.get('ROUTER_FREE_CHAT_MODEL') == 'auto':
         if re.fullmatch(r'[a-z0-9.-]+/[a-z0-9.-]+', live.get('ROUTER_FREE_CHAT_MODEL', '')):
             changed.discard('ROUTER_FREE_CHAT_MODEL')
-    require(not changed, 'running settings differ; reconcile privately')
-    require(env.keys() - live.keys() <= {'ROUTER_FREE_CHAT_CODEFAST_BASE_URL', 'ROUTER_FREE_CHAT_CODEFAST_TOKEN',
-            'ROUTER_WALLET_BASE_RPC_URL', 'ROUTER_X402_PUBLIC_ORIGIN'}, 'unexpected new settings')
+    # Name the settings only; a value would be a private override.
+    require(not changed, 'running settings differ from the release: ' + ', '.join(sorted(changed))
+            + '; move local overrides into the environment file')
+    require(env.keys() - live.keys() <= NEW_SETTINGS, 'unexpected new settings')
     candidate = json.dumps(config)
     if env.get('ROUTER_FREE_CHAT_KEY'):
         # Only the signed image can confirm that this exact snapshot pauses free chat.
@@ -152,7 +183,7 @@ def replace(snapshot, image_id, sha):
             time.sleep(2)
 
 
-def sync(first, expected_commit=None):
+def sync(first, expected_commit=None, accept_stack=False):
     state = STATE / 'current.json'
     pending = STATE / 'pending.json'
     require(not pending.exists(), 'interrupted or failed rollout; inspect before retrying')
@@ -184,8 +215,10 @@ def sync(first, expected_commit=None):
     require(candidate['Os'] == 'linux' and candidate['Architecture'] == 'amd64'
             and labels['org.opencontainers.image.revision'] == sha and re.fullmatch('[0-9a-f]{64}', stack),
             'invalid release image')
-    require(not previous or previous['stack'] == stack, 'stack change requires operator review')
-    snapshot, rollback = check_settings(current, image, first)
+    require(not previous or previous['stack'] == stack or accept_stack,
+            'stack change requires operator review; rerun with --accept-stack')
+    compose_file = stack_files(image, sha)
+    snapshot, rollback = check_settings(current, image, first, compose_file)
     check_tag(tag, sha)
     require(latest() == (tag, sha) and server()['Image'] == old_id, 'release or host changed while staging')
     run('docker', 'image', 'tag', old_id, 'nuri-router-release:rollback')
@@ -205,9 +238,13 @@ def main():
     parser.add_argument('--apply', action='store_true', help='activate on the configured Compose host')
     parser.add_argument('--first', help='reviewed initial release tag; never used by the timer')
     parser.add_argument('--commit', help='pin the first installation to the reviewed commit')
+    parser.add_argument('--accept-stack', action='store_true',
+                        help='apply a release whose stack fingerprint changed, after operator review; never used by the timer')
     args = parser.parse_args()
     if args.commit and not (args.apply and args.first):
         parser.error('--commit requires --apply --first')
+    if args.accept_stack and not args.apply:
+        parser.error('--accept-stack requires --apply')
     os.umask(0o077)
     if not args.apply:
         tag, sha = latest()
@@ -220,7 +257,7 @@ def main():
     STATE.mkdir(exist_ok=True, mode=0o700)
     with (STATE / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sync(args.first, args.commit)
+        sync(args.first, args.commit, args.accept_stack)
 
 
 if __name__ == '__main__':

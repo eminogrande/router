@@ -53,6 +53,8 @@ MINIMAX_API_KEY=
 
 Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres password alphanumeric so the DSN needs no URL escaping. Generate the Tink keyset with `tinkey create-keyset --key-template AES256_GCM --out-format json` and keep its JSON on one env-file line. Configure every provider used by enabled models. `ROUTER_X402_AMOUNT` defaults to `1000` atomic USDC units (0.001 USDC); `ROUTER_X402_FACILITATOR_URL` defaults to PayAI. Set `ROUTER_L402_ENABLED=false` only when intentionally disabling that rail.
 
+Every local setting is an environment-file value: provider keys, the free-chat key and model, the CodeFast pins, the wallet RPC URL and the SSE keepalive interval (`ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS`). **Never edit the Compose file, the model pool, the migrations or the sidecars on the host.** The updater serves the release's own copy of those files and refuses while the running container carries a setting the release does not provide; a value that only exists in a hand-edited file stops reaching the container at the next release.
+
 ### Subscriptions: dashboard or environment
 
 This self-hosted Compose bundle sets `ROUTER_UI_ENABLED=true` and uses environment-based provider credentials.
@@ -121,6 +123,42 @@ inspect the tag and release before retrying. Never move a published tag.
 A publication requests the same signed build described above. Verify the release workflow and both
 assets, then compare `/v1/version` with the tested SHA and check `/readyz` after the host timer runs.
 
+### One-time migration off a hand-edited checkout
+
+A host that has been serving from its own copy of the stack files moves to the release's copy once,
+by hand, with the timer stopped. Compare every local modification against the repository before
+removing it; nothing is discarded by this runbook.
+
+1. Install the new updater from a clean checkout of the reviewed tag, keeping the old one beside it:
+   `cp /usr/local/libexec/nuri-router-release.py /usr/local/libexec/nuri-router-release.py.prev`, then
+   `git show <sha>:deploy/nuri/release.py > /usr/local/libexec/nuri-router-release.py` and restore
+   the mode. The activation script refuses to overwrite it; that refusal is for first installation.
+   Run it read-only first: `python3 -I /usr/local/libexec/nuri-router-release.py`.
+2. `git -C /opt/nuri-router status --porcelain` and `git -C /opt/nuri-router diff` list every local
+   change. For each one: a setting that belongs to this installation goes into `.env.production` and
+   must already be declared by the release's Compose file; a change that the repository should carry
+   goes into a commit and a release; anything else is dropped.
+3. Run `python3 -I /usr/local/libexec/nuri-router-release.py --apply --accept-stack`. It names any
+   running setting the release does not provide; repeat step 2 until it is clean. It replaces only
+   the server container, from the release's Compose file.
+4. Recreate the other services from the same release stack directory so no container keeps a bind
+   mount into the checkout. This runs the release's migrations and restarts PostgreSQL, Pub/Sub and
+   both sidecars from the images already on the host; rebuild a sidecar only when its release notes
+   say so:
+
+   ```sh
+   docker compose -p nuri-router --env-file /opt/nuri-router/.env.prod \
+     -f /var/lib/nuri-router-release/stack/<sha>/deploy/nuri/docker-compose.prod.yml \
+     up -d --no-build
+   ```
+
+5. Start the timer. From then on the checkout is a working copy for reading and tools only; every
+   stack change arrives through a release.
+
+The nightly self-improvement loop still writes the host copy of the Compose file to promote a scorer
+artifact (#281). Pause it for this migration, and until that loop's promote path is decided, apply its
+promotions in a release rather than letting it edit a file the release owns.
+
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,
@@ -168,11 +206,13 @@ or reset reservations.** The timer starts only after one successful, explicitly 
    five minutes. It follows the latest stable release, not every intermediate version if publications
    overlap. A new image must match the tag, branch ancestry, repository, workflow, GitHub-hosted signer
    and commit. No release-provided shell script is run on the host. The updater refuses downgrades,
-   same-tag replacements, unexpected replicas, configuration drift and changes to the stack fingerprint
-   (database files, model pool, Compose or sidecars). Those changes require a separately reviewed stack
-   migration and a new baseline. The host rechecks the tag before switching and monitors the
-   serving image and revision even when the release is unchanged. It uses the same in-memory
-   Compose settings for the sponsor check and activation. Pause the timer before any manual
+   same-tag replacements, unexpected replicas and configuration drift. It takes the stack files
+   (database files, model pool, Compose and sidecars) from the verified image into
+   `/var/lib/nuri-router-release/stack/<sha>` and reads nothing from a checkout. A running container
+   that carries a setting the release does not provide is refused by name: move that value into the
+   environment file, or the release must declare it. The host rechecks the tag before switching and
+   monitors the serving image and revision even when the release is unchanged. It uses the same
+   in-memory Compose settings for the sponsor check and activation. Pause the timer before any manual
    change to the stack or credentials. Keep the host updater itself under operator control.
 
 **Failure and rollback:** The timer never rebuilds dependencies or runs migrations. It keeps the prior
@@ -183,8 +223,10 @@ database changes. An interrupted or failed replacement leaves `pending.json` in
 `/var/lib/nuri-router-release` and blocks further attempts. Stop the timer, inspect the actual
 container and both endpoints, and verify the sponsor is safe before resuming. Never assume a rollback
 succeeded. Archive the pending marker only after reconciling the live image with `current.json` or the
-initial reviewed baseline. For a planned stack migration, stop the timer, archive the old state after
-verification, review the whole new stack, then explicitly initialize again. Monitor disk usage and
+initial reviewed baseline. For a planned stack migration, stop the timer, review the whole new stack
+in the release, run the updater once by hand with `--apply --accept-stack`, then migrate the other
+services from the same release stack directory and resume the timer. The timer never passes that
+flag, and a stack change without it is refused. Monitor disk usage and
 retain the known-good image. A green build is not evidence of serving, inference or payment.
 
 ## Deploy in three commands
@@ -244,7 +286,7 @@ For a reusable binary, run `go build -o /usr/local/bin/nuri-token ./cmd/nuri-tok
 
 ## Add, remove or calibrate models
 
-1. Edit `config/nuri-models.yaml`. To remove a model, set `enabled: false`; to add one, copy an existing block and set its catalog model ID, provider, tier, capability, difficulty center, skills and per-million-token USD prices. The provider must be configured above and the model must have a router catalog binding.
+1. Edit `config/nuri-models.yaml`. To remove a model, set `enabled: false`; to add one, copy an existing block and set its catalog model ID, provider, tier, capability, difficulty center, skills and per-million-token USD prices. The provider must be configured above and the model must have a router catalog binding. The pool file is stack content: edit it in a checkout and ship it as a release, never on the host.
 2. Check the pool without network calls: `python3 bench/nuri/eval_model.py --all-enabled --dry-run`. The scorer reloads the mounted config when its mtime changes and retains the last valid pool after a malformed edit.
 3. Calibrate a model through your token, then write its measured skills atomically:
 
