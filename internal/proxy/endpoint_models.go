@@ -32,7 +32,7 @@ func endpointModels(ctx context.Context, s *Service, e credentials.Eligibility) 
 	return extra
 }
 
-func endpointAlternatives(ctx context.Context, req router.Request, ranked []router.Decision, enabled map[string]struct{}) []router.Decision {
+func endpointAlternatives(req router.Request, ranked []router.Decision, enabled map[string]struct{}) []router.Decision {
 	if len(req.CustomBindings) == 0 {
 		return ranked
 	}
@@ -45,7 +45,7 @@ func endpointAlternatives(ctx context.Context, req router.Request, ranked []rout
 				continue
 			}
 			next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
-			if rescueTargetAllowed(ctx, req, next) {
+			if rescueTargetAllowed(req, next) {
 				out = append(out, next)
 			}
 		}
