@@ -471,6 +471,25 @@
             "stream": true
           },
           "outcome": "upstream_status_529"
+        },
+        {
+          "provider": "fireworks",
+          "wire_model": "deepseek/deepseek-v4-pro",
+          "outbound_body": {
+            "max_tokens": 131072,
+            "messages": [
+              {
+                "content": "Say hi",
+                "role": "user"
+              }
+            ],
+            "model": "deepseek/deepseek-v4-pro",
+            "stream": true,
+            "stream_options": {
+              "include_usage": true
+            }
+          },
+          "outcome": "ok"
         }
       ],
       "attempt_events": [
@@ -538,32 +557,104 @@
             "UpstreamID": "claude-opus-4-7"
           },
           "UpstreamStatusCode": 529
+        },
+        {
+          "AttemptIndex": 3,
+          "Diagnosis": {
+            "BodyTranslated": true
+          },
+          "Outcome": "served",
+          "Provenance": {
+            "PolicyID": "main-openai-chat-completions",
+            "PolicyRevision": "3",
+            "Purpose": "openai_chat_completions",
+            "RegistryRevision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8"
+          },
+          "Target": {
+            "CatalogID": "deepseek/deepseek-v4-pro",
+            "Provider": "fireworks",
+            "UpstreamID": "accounts/fireworks/models/deepseek-v4-pro"
+          }
         }
       ],
       "response": {
-        "status": 503,
+        "status": 200,
         "headers": {
-          "Content-Type": "application/json",
+          "Content-Type": "text/event-stream",
           "X-Router-Context-Estimate-Kind": "approximate",
           "X-Router-Context-Estimate-Tokens": "27",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
           "X-Router-Context-Version": "1",
-          "X-Router-Context-Window": "1000000"
+          "X-Router-Context-Window": "1048576",
+          "X-Router-Decision": "golden_route",
+          "X-Router-Model": "deepseek/deepseek-v4-pro",
+          "X-Router-Provider": "fireworks"
         },
-        "body": {
-          "error": {
-            "code": "service_unavailable",
-            "message": "All models are busy right now — please retry in a moment.",
-            "type": "api_error"
+        "events": [
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "",
+                    "role": "assistant"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "id": "chatcmpl-up",
+              "model": "accounts/fireworks/models/deepseek-v4-pro",
+              "object": "chat.completion.chunk"
+            }
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {
+                    "content": "rescued"
+                  },
+                  "finish_reason": null,
+                  "index": 0
+                }
+              ],
+              "id": "chatcmpl-up",
+              "model": "accounts/fireworks/models/deepseek-v4-pro",
+              "object": "chat.completion.chunk"
+            }
+          },
+          {
+            "data": {
+              "choices": [
+                {
+                  "delta": {},
+                  "finish_reason": "stop",
+                  "index": 0
+                }
+              ],
+              "id": "chatcmpl-up",
+              "model": "accounts/fireworks/models/deepseek-v4-pro",
+              "object": "chat.completion.chunk"
+            }
+          },
+          {
+            "data": {
+              "choices": [],
+              "id": "chatcmpl-up",
+              "model": "accounts/fireworks/models/deepseek-v4-pro",
+              "object": "chat.completion.chunk",
+              "usage": {
+                "completion_tokens": 7,
+                "prompt_tokens": 12,
+                "total_tokens": 19
+              }
+            }
+          },
+          {
+            "data": "[DONE]"
           }
-        }
-      },
-      "dispatch_error": {
-        "outcome": "error: all inference candidates failed",
-        "kind": 1,
-        "status": 503,
-        "message": "All models are busy right now — please retry in a moment.",
-        "retry_after": true
+        ]
       },
       "pin_events": [
         {
@@ -615,42 +706,93 @@
           }
         },
         {
-          "op": "increment_overload_errors",
+          "op": "update_usage",
           "role": "default_high",
-          "detail": 1
+          "detail": {
+            "InputTokens": 12,
+            "MessageCount": 1,
+            "OutputTokens": 7,
+            "PriorServedModel": "deepseek/deepseek-v4-pro",
+            "PromptTokens": 12,
+            "ServedModel": "deepseek/deepseek-v4-pro",
+            "ServedProvider": "fireworks",
+            "Strategy": "hmm_embedding"
+          }
+        },
+        {
+          "op": "strike_turn_model",
+          "role": "default_high",
+          "detail": "claude-opus-4-7"
+        },
+        {
+          "op": "strike_turn_model",
+          "role": "default_high_hmm_history",
+          "detail": "claude-opus-4-7"
+        }
+      ],
+      "billing": [
+        {
+          "APIKeyID": "golden-key",
+          "DeltaUsdMicros": -45,
+          "EntryType": "inference",
+          "FeeEntryType": "byok_fee",
+          "NotionalCostMicros": 45,
+          "OrganizationID": "golden-org",
+          "RouterModel": "deepseek/deepseek-v4-pro"
         }
       ],
       "telemetry": [
         {
           "APIKeyID": "golden-key",
+          "ActualInputCostUSD": 0.00002088,
+          "ActualOutputCostUSD": 0.00002436,
+          "CandidateModels": [
+            "claude-opus-4-7",
+            "deepseek/deepseek-v4-pro"
+          ],
           "CaptureMode": "off",
-          "CrossFormat": true,
-          "DecisionModel": "claude-opus-4-7",
-          "DecisionProvider": "anthropic",
-          "DecisionReason": "golden_route",
+          "ContextSnapshot": {
+            "context_window": 1048576,
+            "estimate_kind": "approximate",
+            "estimate_tokens": 27,
+            "output_reserve_tokens": 8000,
+            "request_id": "\u003cuuid\u003e",
+            "requested_model": "gpt-5",
+            "served_model": "deepseek/deepseek-v4-pro",
+            "version": 1
+          },
+          "DecisionModel": "deepseek/deepseek-v4-pro",
+          "DecisionProvider": "fireworks",
+          "DecisionReason": "sibling_failover",
           "EmbedInput": "only_user_message",
-          "ErrorClass": "upstream_5xx",
           "EstimatedInputTokens": 1,
-          "FailureOwner": "provider",
-          "FinalModelFamily": "claude-opus",
+          "FailoverAttempted": true,
+          "FailoverUsed": true,
+          "FinalModelFamily": "deepseek/deepseek-v-pro",
           "FreshDecisionModel": "claude-opus-4-7",
+          "InputTokens": 12,
           "InstallationID": "00000000-0000-4000-8000-000000000001",
           "IntendedModelFamily": "claude-opus",
+          "OutputTokens": 7,
           "PinTier": "postgres_stay_same_model",
           "PlannerOutcome": "stay",
           "PlannerPinModel": "claude-opus-4-7",
           "PlannerPinProvider": "anthropic",
           "PlannerReason": "same_model",
+          "RequestedInputCostUSD": 0.00003,
           "RequestedModel": "gpt-5",
+          "RequestedOutputCostUSD": 0.00007,
           "Role": "default_high",
           "SelectionTrace": {
-            "served_group": "golden-group"
+            "served_group": ""
           },
           "SpanType": "router.upstream",
           "StickyHit": true,
+          "StopReason": "stop",
           "Strategy": "hmm_embedding",
           "TurnType": "main_loop",
-          "UpstreamStatusCode": 529,
+          "UpstreamFinishReason": "stop",
+          "UpstreamStatusCode": 200,
           "UserPrompt": true
         }
       ]

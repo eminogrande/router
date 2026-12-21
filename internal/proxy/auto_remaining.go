@@ -127,8 +127,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 	catalog.AddEndpointModels(eligible, req.EnabledProviders, req.CustomBindings)
 	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
 		_, excluded := req.Candidates.HardFilterViolation(model)
-		belowPin := t.RouteRes.StickyHit && catalog.TierFor(model) < catalog.TierFor(t.PrimaryDecision.Model)
-		return excluded || belowPin || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
+		return excluded || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model) ||
 			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model)
 	})
 	req.Candidates.AllowedModels = eligible
@@ -200,13 +199,7 @@ func (t *autoRoutes) siblingFunded(ctx context.Context, provider string) bool {
 }
 
 func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next router.Decision) bool {
-	req, md := *t.Request, t.PrimaryDecision.Metadata
-	if next.Metadata != nil {
-		md = next.Metadata
-	}
-	if !isRankedBackup(req, md, current, next) {
-		return false
-	}
+	req := *t.Request
 	if !t.siblingFunded(ctx, next.Provider) ||
 		!rescueTargetAllowed(req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
 		return false
@@ -217,7 +210,6 @@ func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next route
 	bindings := t.s.resolveBindingsForDispatch(ctx, next)
 	return len(bindings) > 0 && bindings[0].Provider == next.Provider
 }
-
 func withSavedEndpoints(ctx context.Context, r *dispatch.RescueChain, ranked []router.Decision) []router.Decision {
 	if r.Auto == nil || !r.Auto.SavedKeys || len(r.Request.CustomBindings) == 0 {
 		return ranked
