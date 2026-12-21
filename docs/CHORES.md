@@ -312,17 +312,17 @@ passes") of `/opt/nuri-router/auto-improve.sh` do, using the same `/opt/nuri-rou
 (`consumed_labelled`, `pi_rows_digest`, `candidate_version`, `last_promote`) so nothing is ever trained twice. Do not
 probe, measure, label or embed; the only rollback is the health rule below.
 
-- If `candidate_version` names an artifact newer than the served `NURI_ARTIFACT_VERSION` in
-  `deploy/nuri/docker-compose.prod.yml` and no labelled or Pi row changed since it was trained, do not train again:
-  re-run the gate for that candidate.
+- If `candidate_version` names an artifact newer than the served `NURI_ARTIFACT_VERSION` in `.env.prod`
+  and no labelled or Pi row changed since it was trained, do not train again: re-run the gate for that candidate.
 - Otherwise train only when there are new labelled rows or a changed Pi-row file, and only into the next patch version.
   Artifact versions are immutable: never overwrite one.
 - Gate: the 300-row holdout; the candidate's holdout MAE must beat both the served version and the bootstrap baseline;
   measured route p95 must be below 50 ms. Any missing input fails closed.
-- Promote only when the gate passes: rewrite `NURI_ARTIFACT_VERSION` in the compose file, recreate only the
-  `nuri-scorer` service with the same compose command the script uses, wait for the scorer to report the new artifact,
-  and record `last_promote`. If it does not come up, restore the previous compose file, recreate the scorer again and
-  report the rollback.
+- Promote only when the gate passes: write `NURI_ARTIFACT_VERSION` into `.env.prod` (the release owns the Compose
+  file; never edit it), recreate only the `nuri-scorer` service with the same compose command the script uses, which
+  serves from the active release's stack, wait for the scorer to report the new artifact, and record `last_promote`.
+  If it does not come up, restore the previous version into `.env.prod`, recreate the scorer again and report the
+  rollback.
 - After a promote, and on every run while `last_promote` is set, apply the script's health rule: when the newest daily
   health test report (`/opt/nuri-router/reports/<date>.json`) failed on or after the promote, or the scorer's
   `collapse_warning` was true on two consecutive days (`collapse_days` in the same state file, appended daily by the
@@ -718,9 +718,9 @@ Compose command, used everywhere below:
    `/opt/nuri-router/history/deploy-<date>/`. This is the rollback target.
 2. Check out the target: the release tag when the round has one, else the branch tip that passed the checks.
    `git fetch <remote that points at eminogrande/router> --tags && git checkout --detach <tag-or-sha>`. Confirm
-   `git describe --tags --exact-match` when a tag was named. The checked-out pool config and `NURI_ARTIFACT_VERSION`
-   must match what retraining last promoted; if the commit would revert either, stop and write that instead of
-   deploying.
+   `git describe --tags --exact-match` when a tag was named. The checked-out pool config must match what the pool
+   measurement chore last wrote, and `.env.prod`'s `NURI_ARTIFACT_VERSION` what retraining last promoted; if the
+   commit would revert the pool config, stop and write that instead of deploying.
 3. Before building, stop if tracked files differ from the intended release, or if either
    `python3 scripts/scan_secrets.py --head` or `python3 scripts/scan_secrets.py --worktree` fails.
    Stamp the build: `ROUTER_SHA="$(git rev-parse HEAD)" <compose> up -d --build --no-deps server nuri-scorer nuri-embedder`.

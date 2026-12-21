@@ -103,13 +103,16 @@ services:
         required: false
     environment:
       PORT: "8090"
-      NURI_ARTIFACT_VERSION: v0.3.0
+      # The release pins the version it ships; the host's env file overrides both
+      # when the nightly loop promotes an artifact it trained on the host.
+      NURI_ARTIFACT_VERSION: "${NURI_ARTIFACT_VERSION:-v0.3.0}"
       NURI_EMBEDDER_URL: http://nuri-embedder:8091/embed
       NURI_EMBED_TIMEOUT_MS: "${NURI_EMBED_TIMEOUT_MS:-180}"
       NURI_ROUTE_BUDGET_MS: "${NURI_ROUTE_BUDGET_MS:-240}"
       NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
     volumes:
       - ../../config:/config:ro
+      - ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}:/app/artifacts:ro
     expose: ["8090"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=2)"]
