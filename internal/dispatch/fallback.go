@@ -305,7 +305,7 @@ func shouldHideExhausted(result Result, err error) bool {
 		string(FailureReasonAuthorization):
 		return false
 	default:
-		return IsExhaustionFailure(err)
+		return IsExhaustionFailure(err) || result.Outcome.AttemptCount > 1 && upstreamStatus(err) != 0
 	}
 }
 

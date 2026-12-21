@@ -94,6 +94,8 @@ func TestCreditErrorIsNotOutput(t *testing.T) {
 				require.Empty(t, rec.Header().Get("Content-Type"))
 				var buffered *providers.UpstreamErrorResponse
 				require.ErrorAs(t, err, &buffered)
+				require.Equal(t, http.StatusPaymentRequired, buffered.Status)
+				require.JSONEq(t, `{"error":{"type":"api_error","message":"Service temporarily unavailable."}}`, string(buffered.Body))
 				require.NotContains(t, string(buffered.Body), "afford")
 				require.NotContains(t, string(buffered.Body), "sensitive")
 				require.Empty(t, buffered.Headers.Get("X-Provider-Diagnostic"))
