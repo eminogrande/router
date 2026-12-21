@@ -145,12 +145,13 @@ removing it; nothing is discarded by this runbook.
 4. Recreate the other services from the same release stack directory so no container keeps a bind
    mount into the checkout. This runs the release's migrations and restarts PostgreSQL, Pub/Sub and
    both sidecars from the images already on the host; rebuild a sidecar only when its release notes
-   say so:
+   say so. Leave `server` on the verified release image; a blanket up would recreate it from the
+   absent local image and could abort before starting these services:
 
    ```sh
    docker compose -p nuri-router --env-file /opt/nuri-router/.env.prod \
      -f /var/lib/nuri-router-release/stack/<sha>/deploy/nuri/docker-compose.prod.yml \
-     up -d --no-build
+     up -d --no-build postgres pubsub migrate nuri-embedder nuri-scorer
    ```
 
 5. Start the timer. From then on the checkout is a working copy for reading and tools only; every

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -93,6 +94,18 @@ class ComposeTests(unittest.TestCase):
         self.assertIn('-perm -g+w -o -perm -o+w', script)
         updater = (REPO / "deploy/nuri/release.py").read_text()
         self.assertIn("0o022", updater)
+
+    def test_stack_migration_leaves_the_release_server_untouched(self) -> None:
+        # The updater has already replaced the server with its signed release image.
+        # A blanket Compose up would instead recreate it from the absent local image
+        # and abort before starting the database and sidecars.
+        readme = (REPO / "deploy/nuri/README.md").read_text()
+        step = readme.split("4. Recreate the other services", 1)[1].split("5. Start the timer", 1)[0]
+        block = re.search(r"```sh\n(.*?)```", step, re.S).group(1).replace("\\\n", " ")
+        words = shlex.split(block)
+        up = words.index("up")
+        services = {word for word in words[up + 1:] if not word.startswith("-")}
+        self.assertEqual(services, {"postgres", "pubsub", "migrate", "nuri-embedder", "nuri-scorer"})
 
     def test_every_setting_a_release_adds_is_allowed_to_be_new(self) -> None:
         # A setting the release declares and the running container does not have
