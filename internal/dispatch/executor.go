@@ -30,7 +30,7 @@ type Transport struct {
 	RetryDelay  func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
 	Cooling     func(provider string) bool
 	OperationID string
-	Describe    func(attempt Attempt, err error) inference.AttemptDiagnosis
+	Describe    func(attempt Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis
 	hasBackup   func(context.Context, Attempt, []indexedTarget, *Clients) bool
 }
 
@@ -296,7 +296,7 @@ func providerDiverseTargets(targets []inference.Target, cooling func(string) boo
 	return ordered
 }
 
-func (e *Executor) recordAttempt(ctx context.Context, event inference.AttemptEvent, attempt Attempt, err error, started time.Time, describe func(Attempt, error) inference.AttemptDiagnosis) {
+func (e *Executor) recordAttempt(ctx context.Context, event inference.AttemptEvent, attempt Attempt, err error, started time.Time, describe func(Attempt, inference.AttemptOutcome, error) inference.AttemptDiagnosis) {
 	if e.sink == nil && describe == nil {
 		return
 	}
@@ -305,7 +305,7 @@ func (e *Executor) recordAttempt(ctx context.Context, event inference.AttemptEve
 	}
 	if describe != nil {
 		attempt.Index = event.AttemptIndex
-		event.Diagnosis = describe(attempt, err)
+		event.Diagnosis = describe(attempt, event.Outcome, err)
 	}
 	if e.sink == nil {
 		return

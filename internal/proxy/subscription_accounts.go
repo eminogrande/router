@@ -278,7 +278,7 @@ func (l *accountLoop) rotationAfterFailure(bookkeepingCtx, credentialCtx, attemp
 
 func (l *accountLoop) prepareNextAccount(ctx context.Context, leased leasedAccount, attemptErr error) error {
 	if l.trace != nil {
-		describeAttempt(ctx, l.trace, l.attempt, attemptErr)
+		describeAttempt(ctx, l.trace, l.attempt, inference.AttemptOutcomeFailed, attemptErr)
 		l.trace.BeginAttempt(l.attempt.Target, gatewayDeploymentBaseURL(l.attempt.Target.Provider, l.client), l.s.clock.Now())
 	}
 	l.lastSubscriptionErr = attemptErr

@@ -158,7 +158,7 @@ type coolingDiagnostics struct {
 }
 
 func (d *coolingDiagnostics) Trace(context.Context) *dispatch.AttemptTrace { return nil }
-func (d *coolingDiagnostics) Describe(context.Context, *dispatch.AttemptTrace, dispatch.Attempt, error) inference.AttemptDiagnosis {
+func (d *coolingDiagnostics) Describe(context.Context, *dispatch.AttemptTrace, dispatch.Attempt, inference.AttemptOutcome, error) inference.AttemptDiagnosis {
 	return inference.AttemptDiagnosis{}
 }
 func (d *coolingDiagnostics) AttributeAbort(_ *dispatch.AttemptTrace, err error) error { return err }
