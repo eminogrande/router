@@ -16,6 +16,26 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 
 Not merged into `paymentrequired` when this entry was written.
 
+## 402-v0.3.31 — 2026-12-21: Model discovery, per-attempt logs and a generic final error
+
+- A new read-only discovery check asks every provider which models it offers and
+  files a fork issue when a provider adds or drops a model. It never edits the
+  catalog or the pool. It needs the internal service token in the environment
+  file.
+- Every upstream attempt is logged with its route, status, class and sanitised
+  message, and the rescue walk logs why it stopped.
+- When every route refused, the caller receives one generic error instead of the
+  last upstream wording.
+- Error recognition stays for the logs only; no decision in the rescue walk reads
+  it any more.
+- The scorer ranks exactly the routes Go offers, so an untrained model is still
+  tried instead of being hidden.
+- The host updater now serves the released stack files instead of the host
+  checkout, so a stack change no longer needs a hand-edited copy.
+
+Only the router image and the Compose files change. The host applies the new
+stack files once, by hand, as the deploy guide describes.
+
 ## 402-v0.3.30 — 2026-12-21: Let the scorer start without a healthy embedder
 
 - The scorer container now starts as soon as the embedder container starts and
