@@ -16,7 +16,7 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 
 Not merged into `paymentrequired` when this entry was written.
 
-## 402-v0.3.34 — 2026-12-21: Allow a release to add a setting
+## 402-v0.3.35 — 2026-12-21: Allow a release to add a setting
 
 The updater refuses a release whose Compose file declares a setting the
 running container does not have yet, unless that setting is on its short
