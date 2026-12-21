@@ -11,12 +11,15 @@ python3 scripts/scan_secrets.py --head
 
 image="nuri-router-release:$sha"
 archive="router-linux-amd64-$sha.tar.gz"
-stack=$(git ls-tree HEAD db/init db/migrations config/nuri-models.yaml \
-  deploy/nuri/docker-compose.prod.yml sidecars/nuri-scorer sidecars/nuri-embedder |
-  sha256sum | cut -d ' ' -f1)
+# The stack files the image carries at /stack, in repository layout, so the host
+# updater never reads them from a checkout. The same list is the fingerprint.
+paths=(db/init db/migrations db/pubsub config/nuri-models.yaml deploy/nuri/docker-compose.prod.yml
+  sidecars/nuri-scorer sidecars/nuri-embedder)
+stack=$(git ls-tree HEAD "${paths[@]}" | sha256sum | cut -d ' ' -f1)
 
 # Send only the Dockerfile's committed inputs, never the runner's checkout.
-git archive HEAD -- Dockerfile .dockerignore go.mod go.sum cmd internal frontend ':(exclude)**/.env*' |
+git archive HEAD -- Dockerfile .dockerignore go.mod go.sum cmd internal frontend "${paths[@]}" \
+  ':(exclude)**/.env*' |
   docker build --load --platform linux/amd64 --target build-release-stage \
     --build-arg "ROUTER_SHA=$sha" --label "org.opencontainers.image.revision=$sha" \
     --label "io.nuri.router.stack=$stack" --tag "$image" -
@@ -46,6 +49,10 @@ paused=$(docker run --rm --pull=never --network none --entrypoint /sponsor-prefl
 cid=$(<"$tmp/cid")
 docker cp "$cid:/server" "$tmp/server"
 grep -aFq "$sha" "$tmp/server" || fail 'server revision does not match'
+docker cp "$cid:/stack" "$tmp/stack"
+mkdir "$tmp/expected"
+git archive HEAD -- "${paths[@]}" | tar -x -C "$tmp/expected"
+diff -r "$tmp/expected" "$tmp/stack" >&2 || fail 'image stack files differ from the release commit'
 docker cp "$cid:/assets/ui/index.html" "$tmp/index.html"
 [[ -s $tmp/index.html ]] || fail 'empty UI index'
 

@@ -1,6 +1,7 @@
 """Offline release-pull tests. No Docker, credentials, server or network."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ IMAGE = 'sha256:' + 'b' * 64
 OLD = 'sha256:' + 'c' * 64
 STACK = 'd' * 64
 ARCHIVE = f'router-linux-amd64-{SHA}.tar.gz'
+STACK_COMPOSE = Path('stack') / SHA / 'deploy/nuri/docker-compose.prod.yml'
 META = dict(tag_name=TAG, draft=False, prerelease=False,
             assets=[dict(name=n, state='uploaded') for n in (ARCHIVE, ARCHIVE + '.jsonl')])
 
@@ -31,6 +33,11 @@ class ReleaseTest(unittest.TestCase):
         self.overrides = []
         self.tag_reads = 0
         self.compose_reads = 0
+        self.compose_files = []
+        self.created = []
+        self.copied = []
+        self.removed = []
+        self.stack_mode = 0o644
         self.env = {'ROUTER_FREE_CHAT_KEY': 'synthetic', 'SUBSCRIPTION': 'synthetic'}
         self.live = self.env.copy()
         self.report = '{"ready":false,"paused":true}'
@@ -69,8 +76,27 @@ class ReleaseTest(unittest.TestCase):
         if args[1:3] == ('image', 'inspect'):
             labels = {'io.nuri.router.stack': STACK, 'org.opencontainers.image.revision': SHA}
             return json.dumps([{'Id': IMAGE, 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': labels}}])
+        if args[1] == 'create':
+            self.created.append(args[-1])
+            return 'stack-id'
+        if args[1] == 'cp':
+            self.copied.append(args[-2])
+            # Docker preserves the image's modes; the updater's umask-0 window must not widen them.
+            stack = Path(args[-1])
+            compose = stack / 'deploy/nuri'
+            compose.mkdir(parents=True)
+            compose_file = compose / 'docker-compose.prod.yml'
+            compose_file.write_text('name: nuri-router\n')
+            for path in (stack, stack / 'deploy', compose):
+                os.chmod(path, 0o755)
+            os.chmod(compose_file, self.stack_mode)
+            return ''
+        if args[1] == 'rm':
+            self.removed.append(args[-1])
+            return ''
         if 'config' in args:
             self.compose_reads += 1
+            self.compose_files.append(args[args.index('-f') + 1])
             rendered = {k: v.replace('$', '$$') for k, v in self.env.items()}
             return json.dumps({'services': {'server': {'environment': rendered}}})
         if '/sponsor-preflight' in args:
@@ -91,6 +117,57 @@ class ReleaseTest(unittest.TestCase):
 
     def attempts(self):
         return [c for c in self.commands if 'up' in c]
+
+    def test_compose_comes_from_the_release_stack_never_the_checkout(self):
+        release.sync(TAG)
+        self.assertEqual(self.compose_files, [str(self.root / STACK_COMPOSE)])
+        self.assertTrue((self.root / STACK_COMPOSE).is_file())
+        self.assertEqual((self.created, self.copied, self.removed),
+                         ([f'nuri-router-release:{SHA}'], ['stack-id:/stack'], ['stack-id']))
+        order = [next(i for i, c in enumerate(self.commands) if probe in c) for probe in ('load', self.created[0])]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn(str(release.ROOT / 'deploy'), repr(self.commands))
+        self.assertNotIn(str(release.ENV), self.attempts()[0])
+        # An unchanged release reuses the materialized stack without touching Docker for it.
+        release.sync(None)
+        self.assertEqual(len(self.created), 1)
+
+    def test_local_setting_is_named_and_moved_into_the_environment_file(self):
+        self.live['ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS'] = 'synthetic-5'
+        with self.assertRaises(RuntimeError) as refused:
+            release.sync(TAG)
+        self.assertIn('ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS', str(refused.exception))
+        self.assertNotIn('synthetic-5', str(refused.exception))
+        self.assertFalse(self.attempts())
+        self.assertFalse((self.root / 'current.json').exists())
+        self.env['ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS'] = 'synthetic-5'
+        release.sync(TAG)
+        self.assertEqual(self.running, IMAGE)
+
+    def test_unsafe_stack_content_is_refused(self):
+        self.stack_mode = 0o666
+        with self.assertRaises(RuntimeError) as refused:
+            release.sync(TAG)
+        self.assertEqual(str(refused.exception), 'unsafe stack content')
+        self.assertFalse((self.root / 'stack' / SHA).exists())
+        self.assertFalse(self.compose_files)
+        self.assertFalse(self.attempts())
+
+    def test_stack_change_needs_explicit_acceptance(self):
+        previous = dict(tag='402-v0.3.0', sha='f' * 40, stack='e' * 64, image=OLD)
+        (self.root / 'current.json').write_text(json.dumps(previous))
+        self.version = previous['sha']
+        with self.assertRaises(RuntimeError) as refused:
+            release.sync(None)
+        self.assertIn('--accept-stack', str(refused.exception))
+        self.assertFalse(self.created)
+        release.sync(None, None, True)
+        self.assertEqual(self.running, IMAGE)
+        self.assertEqual(json.loads((self.root / 'current.json').read_text())['stack'], STACK)
+
+    def test_accept_stack_requires_apply(self):
+        with patch.object(release.sys, 'argv', ['release.py', '--accept-stack']), self.assertRaises(SystemExit):
+            release.main()
 
     def test_verified_first_install_then_noop(self):
         release.sync(TAG)
