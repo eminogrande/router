@@ -28,8 +28,9 @@ eligibility (`Has`, `Names`) but `Client` refuses it with
 - Otherwise a retryable, model-not-found or billing-blocked error fails over to
   the next target, but only while nothing has reached the client
   (`Transport.Committed`).
-- `Budget().MaxAttempts`, when positive, bounds all attempts including
-  same-target retries.
+- `Budget().MaxAttempts` never stops failover: the loop ends only when every
+  plan target has been tried, or bytes were already sent. A plan budget does
+  not bound same-target retries or truncate the target list.
 - `Transport.Terminal` ends the operation even when the error class would allow
   a retry or failover (for example, a credential lease could not be obtained).
 - `Transport.Bound` keeps the operation on the attempted target: transient

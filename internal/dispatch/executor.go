@@ -126,7 +126,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 	if transport.Attempt == nil {
 		return Result{}, errors.New("dispatch: transport has no attempt")
 	}
-	targets, maxAttempts := transport.plannedTargets(plan)
+	targets := transport.plannedTargets(plan)
 	operationID := transport.OperationID
 	if operationID == "" {
 		operationID = string(plan.Purpose())
@@ -249,8 +249,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 				transport.reset()
 				return fail(attemptErr, string(FailureReasonAuthorization))
 			}
-			hasAttempts := maxAttempts <= 0 || result.Outcome.AttemptCount < maxAttempts
-			delay, retry := e.sameBindingRetryDelay(transport, attempt, attemptErr, retryDeadline, len(targets) == 1 && hasAttempts)
+			delay, retry := e.sameBindingRetryDelay(transport, attempt, attemptErr, retryDeadline, len(targets) == 1)
 			if err := ctx.Err(); err != nil {
 				transport.reset()
 				return fail(err, FailureReasonCanceled)
@@ -280,13 +279,8 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 	return fail(ErrProviderCooling, FailureReasonProviderCooling)
 }
 
-func (t Transport) plannedTargets(plan inference.ResolvedPlan) ([]indexedTarget, int) {
-	targets := providerDiverseTargets(append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...), t.Cooling)
-	maxAttempts := plan.Budget().MaxAttempts
-	if maxAttempts > 0 && len(targets) > maxAttempts {
-		targets = targets[:maxAttempts]
-	}
-	return targets, maxAttempts
+func (t Transport) plannedTargets(plan inference.ResolvedPlan) []indexedTarget {
+	return providerDiverseTargets(append([]inference.Target{plan.SelectedTarget()}, plan.AlternativeTargets()...), t.Cooling)
 }
 
 type indexedTarget struct {
@@ -337,11 +331,11 @@ func (e *Executor) recordAttempt(ctx context.Context, event inference.AttemptEve
 	e.sink.RecordAttempt(ctx, event)
 }
 
-func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, err error, retryDeadline time.Time, hasAttempts bool) (time.Duration, bool) {
+func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, err error, retryDeadline time.Time, sole bool) (time.Duration, bool) {
 	if transport.Terminal != nil && transport.Terminal(attempt, err) {
 		return 0, false
 	}
-	if !hasAttempts || attempt.SameBindingRetry >= MaxSameBindingRetries || !isRetryableDispatchFailure(err) ||
+	if !sole || attempt.SameBindingRetry >= MaxSameBindingRetries || !isRetryableDispatchFailure(err) ||
 		errors.Is(err, providers.ErrUpstreamIdleTimeout) || errors.Is(err, providers.ErrUpstreamOutputStall) ||
 		errors.Is(err, providers.ErrUpstreamSlowThroughput) || providers.IsResponseHeaderTimeout(err) {
 		return 0, false
