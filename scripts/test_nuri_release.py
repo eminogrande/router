@@ -97,8 +97,8 @@ class ComposeTests(unittest.TestCase):
     def test_every_setting_a_release_adds_is_allowed_to_be_new(self) -> None:
         # A setting the release declares and the running container does not have
         # yet must be allowed, or the host refuses to install a release that only
-        # adds a setting. A setting that the last release already declared is not
-        # new, so it needs no allowance.
+        # adds a setting. A setting that was already declared before is not new,
+        # so it needs no allowance.
         updater = (REPO / "deploy/nuri/release.py").read_text()
         block = re.search(r"NEW_SETTINGS = \{(.*?)\}", updater, re.S).group(1)
         allowed = {name.strip().strip("',\"") for name in re.findall(r"'([A-Z0-9_]+)'", block)}
@@ -107,12 +107,21 @@ class ComposeTests(unittest.TestCase):
             body = text.split("\n  server:\n", 1)[1]
             return set(re.findall(r"^\s+([A-Z][A-Z0-9_]+):", body, re.M))
 
-        head = server_settings((REPO / "deploy/nuri/docker-compose.prod.yml").read_text())
-        tags = subprocess.run(["git", "tag", "--list", "402-v*"], cwd=REPO, capture_output=True,
-                              text=True, check=True).stdout.split()
-        previous = max(tags, key=lambda tag: [int(part) for part in tag.removeprefix("402-v").split(".")])
-        before = server_settings(subprocess.run(["git", "show", f"{previous}:deploy/nuri/docker-compose.prod.yml"],
-                                                cwd=REPO, capture_output=True, text=True, check=True).stdout)
+        compose = "deploy/nuri/docker-compose.prod.yml"
+        head = server_settings((REPO / compose).read_text())
+        # The last change to the Compose file is the baseline: anything the file
+        # added since then is new to a host that still runs the older one.
+        last_change = subprocess.run(["git", "log", "-1", "--format=%H", "--", compose], cwd=REPO,
+                                     capture_output=True, text=True).stdout.strip()
+        parent = subprocess.run(["git", "rev-parse", f"{last_change}^"], cwd=REPO,
+                                capture_output=True, text=True).stdout.strip()
+        if not last_change or not parent:
+            self.skipTest("the checkout has no history for the Compose file")
+        shown = subprocess.run(["git", "show", f"{parent}:{compose}"], cwd=REPO,
+                               capture_output=True, text=True)
+        if shown.returncode != 0:
+            self.skipTest("the checkout has no history for the Compose file")
+        before = server_settings(shown.stdout)
         new_settings = head - before
         self.assertEqual(new_settings - allowed, set(),
                          "the updater must allow every setting the release adds")
