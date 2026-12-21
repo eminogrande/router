@@ -148,3 +148,45 @@ func TestListModels_NilModelListClientKeepsTheCheckedDefault(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, providers.ErrModelDiscoveryDestination)
 }
+
+func TestListModelEntries_CarriesAdvertisedPrice(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"vendor/priced","pricing":{"prompt":"0.0000003","completion":"0.0000012"}},
+			{"id":"vendor/unpriced"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	c := openaicompat.NewGatewayClient("deploy-token", srv.URL, openaicompat.WithModelListHTTPClient(openAICompatibleDiscoveryClient(t, srv.URL)))
+	entries, err := c.ListModelEntries(context.Background())
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+
+	assert.Equal(t, "vendor/priced", entries[0].ID)
+	assert.True(t, entries[0].Priced)
+	assert.InDelta(t, 0.3, entries[0].InputUSDPer1M, 1e-9)
+	assert.InDelta(t, 1.2, entries[0].OutputUSDPer1M, 1e-9)
+
+	assert.Equal(t, "vendor/unpriced", entries[1].ID)
+	assert.False(t, entries[1].Priced)
+}
+
+func TestListModels_MatchesEntryIDs(t *testing.T) {
+	body := `{"data":[{"id":"vendor/priced","pricing":{"prompt":"0.0000003","completion":"0.0000012"}},{"id":"vendor/unpriced"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	c := openaicompat.NewGatewayClient("deploy-token", srv.URL, openaicompat.WithModelListHTTPClient(openAICompatibleDiscoveryClient(t, srv.URL)))
+	ids, err := c.ListModels(context.Background())
+	require.NoError(t, err)
+	entries, err := c.ListModelEntries(context.Background())
+	require.NoError(t, err)
+	require.Len(t, entries, len(ids))
+	for index, entry := range entries {
+		assert.Equal(t, ids[index], entry.ID)
+	}
+}

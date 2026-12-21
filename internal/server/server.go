@@ -52,6 +52,7 @@ const (
 	adminTimeout               = 10 * time.Second
 	subscriptionAccountTimeout = 30 * time.Second
 	catalogModelsTimeout       = policyclient.DefaultTimeout * 2
+	modelDiscoveryTimeout      = 2 * time.Minute
 	modelPreparationTimeout    = 10 * time.Second
 	feedbackTimeout            = 5 * time.Second
 	sessionCostTimeout         = 5 * time.Second
@@ -101,6 +102,7 @@ type Features struct {
 	CustomerFunding               credentials.CustomerFunding
 	DefaultStrategy               router.Strategy
 	InternalServiceToken          string
+	ModelDiscoveryProviders       []string
 	Admin                         admin.Config
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
@@ -129,6 +131,40 @@ func registerAnalytics(engine *gin.Engine, authSvc *auth.Service, analyticsSvc *
 		internalAnalytics := engine.Group("/internal/v1/analytics", middleware.WithTimeout(analyticsTimeout), middleware.WithInternalServiceAuth(features.InternalServiceToken))
 		internalAnalytics.GET("/usage", analyticsapi.UsageHandler(features.UsageAnalytics))
 	}
+}
+
+func registerInternalRoutes(engine *gin.Engine, authSvc *auth.Service, services Services, features Features) {
+	internalToken := features.InternalServiceToken
+	if internalToken == "" {
+		return
+	}
+	internalGroup := engine.Group("/internal/v1", middleware.WithTimeout(adminTimeout), middleware.WithInternalServiceAuth(internalToken))
+	if features.TestPlans != nil {
+		internalGroup.GET("/test-plans/identities", admin.InternalTestPlanIdentitiesHandler(features.TestPlans))
+		internalGroup.POST("/test-plans/preview", admin.InternalTestPlanPreviewHandler(features.TestPlans))
+		internalGroup.POST("/test-plans/prepare", admin.InternalTestPlanPrepareHandler(features.TestPlans))
+		internalGroup.DELETE("/test-plans/launches/:id", admin.InternalTestPlanRevokeHandler(features.TestPlans))
+	}
+	internalGroup.POST("/provider-keys/models", admin.InternalListUpstreamModelsHandler(authSvc, services.UpstreamModels))
+	registerInternalModelDiscovery(engine, services, features)
+	registerInternalInstallationAdmin(internalGroup, authSvc)
+	registerInternalSubscriptions(engine, internalGroup, authSvc, features, internalToken)
+
+	internalGroup.GET("/inference-policies", admin.InternalInferencePoliciesHandler(services.InferencePlans))
+	internalGroup.GET("/inference-policies/deployment", admin.InternalInferenceDeploymentHandler(services.InferencePlans))
+	internalGroup.POST("/inference-policies/resolve", admin.InternalInferenceResolveHandler(services.InferencePlans))
+	if features.TaskDomainPreview != nil {
+		internalGroup.POST("/task-domain/preview", admin.InternalTaskDomainPreviewHandler(features.TaskDomainPreview))
+	}
+	registerInternalEscalation(internalGroup, features.EscalationAdmin)
+}
+
+func registerInternalModelDiscovery(engine *gin.Engine, services Services, features Features) {
+	if services.UpstreamModelEntries == nil || len(features.ModelDiscoveryProviders) == 0 || features.InternalServiceToken == "" {
+		return
+	}
+	group := engine.Group("/internal/v1", middleware.WithTimeout(modelDiscoveryTimeout), middleware.WithInternalServiceAuth(features.InternalServiceToken))
+	group.GET("/model-discovery", admin.InternalModelDiscoveryHandler(services.UpstreamModelEntries, features.ModelDiscoveryProviders))
 }
 
 func registerInternalEscalation(internalGroup *gin.RouterGroup, escalationAdmin admin.EscalationAdmin) {
@@ -221,26 +257,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 
 	registerStrategyDiscovery(discovery, hmmRosterSources, features)
 
-	if internalToken := features.InternalServiceToken; internalToken != "" {
-		internalGroup := engine.Group("/internal/v1", middleware.WithTimeout(adminTimeout), middleware.WithInternalServiceAuth(internalToken))
-		if features.TestPlans != nil {
-			internalGroup.GET("/test-plans/identities", admin.InternalTestPlanIdentitiesHandler(features.TestPlans))
-			internalGroup.POST("/test-plans/preview", admin.InternalTestPlanPreviewHandler(features.TestPlans))
-			internalGroup.POST("/test-plans/prepare", admin.InternalTestPlanPrepareHandler(features.TestPlans))
-			internalGroup.DELETE("/test-plans/launches/:id", admin.InternalTestPlanRevokeHandler(features.TestPlans))
-		}
-		internalGroup.POST("/provider-keys/models", admin.InternalListUpstreamModelsHandler(authSvc, services.UpstreamModels))
-		registerInternalInstallationAdmin(internalGroup, authSvc)
-		registerInternalSubscriptions(engine, internalGroup, authSvc, features, internalToken)
-
-		internalGroup.GET("/inference-policies", admin.InternalInferencePoliciesHandler(services.InferencePlans))
-		internalGroup.GET("/inference-policies/deployment", admin.InternalInferenceDeploymentHandler(services.InferencePlans))
-		internalGroup.POST("/inference-policies/resolve", admin.InternalInferenceResolveHandler(services.InferencePlans))
-		if features.TaskDomainPreview != nil {
-			internalGroup.POST("/task-domain/preview", admin.InternalTaskDomainPreviewHandler(features.TaskDomainPreview))
-		}
-		registerInternalEscalation(internalGroup, features.EscalationAdmin)
-	}
+	registerInternalRoutes(engine, authSvc, services, features)
 
 	adminAuthed := engine.Group("", middleware.WithTimeout(validateTimeout), middleware.WithAuth(authSvc, byokRequiresOptIn, features.ServingAdmission))
 	threadHandlers := []gin.HandlerFunc{middleware.WithTimeout(validateTimeout), middleware.WithAuth(authSvc, byokRequiresOptIn, features.ServingAdmission)}

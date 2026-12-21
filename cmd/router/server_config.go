@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"sort"
 	"strings"
 
 	"weave-os/router/internal/api/admin"
@@ -21,6 +22,16 @@ func withEnvServerConfig(features server.Features, defaultStrategy router.Strate
 	features.InternalServiceToken = internalServiceTokenFromEnv()
 	features.Admin = adminConfigFromEnv()
 	features.UIDisabled = !uiEnabledFromEnv()
+	return features
+}
+
+func withModelDiscovery(features server.Features, envKeyedProviders map[string]struct{}) server.Features {
+	configured := make([]string, 0, len(envKeyedProviders))
+	for name := range envKeyedProviders {
+		configured = append(configured, name)
+	}
+	sort.Strings(configured)
+	features.ModelDiscoveryProviders = configured
 	return features
 }
 

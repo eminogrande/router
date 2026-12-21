@@ -1,20 +1,18 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"weave-os/router/internal/config"
 	"weave-os/router/internal/errorjournal"
+	"weave-os/router/internal/githubissues"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -23,7 +21,6 @@ const (
 	defaultRepo     = "eminogrande/router"
 	defaultAPIBase  = "https://api.github.com"
 	defaultJSONLDir = "/var/log/nuri-router"
-	maxIssueBodyLen = 60000
 )
 
 type digestOptions struct {
@@ -282,7 +279,7 @@ func writeReport(path, report string) error {
 }
 
 func syncIssues(ctx context.Context, opts digestOptions, groups []errorjournal.SignatureGroup, newSignatures map[string]bool) (int, int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := githubissues.NewClient(opts.repo, opts.apiBase, opts.token)
 	created, updated := 0, 0
 	var failures []string
 	for _, group := range groups {
@@ -291,20 +288,20 @@ func syncIssues(ctx context.Context, opts digestOptions, groups []errorjournal.S
 		}
 		title := "[nuri-error] " + group.Title()
 		body := issueBody(group)
-		number, err := findIssue(ctx, client, opts, group.Signature)
+		number, err := findIssue(ctx, client, group.Signature)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", group.Signature, err))
 			continue
 		}
 		if number == 0 {
-			if err := createIssue(ctx, client, opts, title, body); err != nil {
+			if err := client.Create(ctx, title, body); err != nil {
 				failures = append(failures, fmt.Sprintf("%s: %v", group.Signature, err))
 				continue
 			}
 			created++
 			continue
 		}
-		if err := updateIssue(ctx, client, opts, number, body); err != nil {
+		if err := client.UpdateBody(ctx, number, body); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", group.Signature, err))
 			continue
 		}
@@ -334,100 +331,20 @@ func issueBody(group errorjournal.SignatureGroup) string {
 		body.WriteString("\nOur code: paymentedge, nuri-scorer/nuri-embedder or our catalog/config owns this failure.\n")
 	}
 	rendered := body.String()
-	if len(rendered) > maxIssueBodyLen {
-		rendered = rendered[:maxIssueBodyLen]
-	}
-	return rendered
+	return githubissues.TruncateBody(rendered)
 }
 
-func findIssue(ctx context.Context, client *http.Client, opts digestOptions, signature string) (int, error) {
-	query := fmt.Sprintf("repo:%s in:title %s", opts.repo, signature)
-	endpoint := fmt.Sprintf("%s/search/issues?q=%s&per_page=5", opts.apiBase, urlQueryEscape(query))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func findIssue(ctx context.Context, client *githubissues.Client, signature string) (int, error) {
+	issues, err := client.SearchByTitle(ctx, signature)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+opts.token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return 0, err
-	}
-	if resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("search issues: %s", strings.TrimSpace(string(payload)))
-	}
-	var result struct {
-		Items []struct {
-			Number int    `json:"number"`
-			Title  string `json:"title"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(payload, &result); err != nil {
-		return 0, err
-	}
-	for _, item := range result.Items {
-		if strings.Contains(item.Title, signature) {
-			return item.Number, nil
+	for _, issue := range issues {
+		if strings.Contains(issue.Title, signature) {
+			return issue.Number, nil
 		}
 	}
 	return 0, nil
-}
-
-func createIssue(ctx context.Context, client *http.Client, opts digestOptions, title, body string) error {
-	return sendIssue(ctx, client, opts, http.MethodPost, fmt.Sprintf("%s/repos/%s/issues", opts.apiBase, opts.repo), title, body)
-}
-
-func updateIssue(ctx context.Context, client *http.Client, opts digestOptions, number int, body string) error {
-	return sendIssue(ctx, client, opts, http.MethodPatch, fmt.Sprintf("%s/repos/%s/issues/%d", opts.apiBase, opts.repo, number), "", body)
-}
-
-func sendIssue(ctx context.Context, client *http.Client, opts digestOptions, method, endpoint, title, body string) error {
-	payload := map[string]string{"body": body}
-	if title != "" {
-		payload["title"] = title
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+opts.token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	response, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s: %s", method, endpoint, strings.TrimSpace(string(response)))
-	}
-	return nil
-}
-
-func urlQueryEscape(value string) string {
-	var out strings.Builder
-	for _, r := range value {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.', r == '~':
-			out.WriteRune(r)
-		default:
-			fmt.Fprintf(&out, "%%%02X", r)
-		}
-	}
-	return out.String()
 }
 
 func emptyDash(value string) string {

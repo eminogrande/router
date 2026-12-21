@@ -243,3 +243,103 @@ func TestListUpstreamModelsHandler_BlockedDestinationIs400(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "gateway.example")
 	assert.NotContains(t, rec.Body.String(), "sk-byok")
 }
+
+type modelEntryListingClient struct {
+	entries []providers.ModelListEntry
+	err     error
+}
+
+func (c *modelEntryListingClient) Proxy(context.Context, router.Decision, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return nil
+}
+func (c *modelEntryListingClient) Passthrough(context.Context, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return nil
+}
+func (c *modelEntryListingClient) ListModelEntries(context.Context) ([]providers.ModelListEntry, error) {
+	return c.entries, c.err
+}
+
+func modelDiscoveryEngine(proxySvc *proxy.Service, configured []string) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/internal/v1/model-discovery", admin.InternalModelDiscoveryHandler(proxy.DispatchEngine(proxySvc), configured))
+	return engine
+}
+
+func getModelDiscovery(t *testing.T, engine *gin.Engine) admin.ModelDiscoveryResponse {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/model-discovery", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var response admin.ModelDiscoveryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	return response
+}
+
+func TestInternalModelDiscoveryHandler_ListsEveryConfiguredProvider(t *testing.T) {
+	engine := modelDiscoveryEngine(
+		upstreamModelsProxyService(map[string]providers.Client{
+			providers.ProviderOpenAI: &modelEntryListingClient{entries: []providers.ModelListEntry{
+				{ID: "vendor/priced", InputUSDPer1M: 0.3, OutputUSDPer1M: 1.2, Priced: true},
+				{ID: "vendor/unpriced"},
+			}},
+			providers.ProviderGoogle: plainClient{},
+		}),
+		[]string{providers.ProviderGoogle, providers.ProviderOpenAI},
+	)
+
+	response := getModelDiscovery(t, engine)
+
+	require.Len(t, response.Providers, 2)
+	assert.Equal(t, providers.ProviderGoogle, response.Providers[0].Provider, "providers are reported in sorted order")
+	assert.Equal(t, admin.ModelDiscoveryStatusUnsupported, response.Providers[0].Status)
+	assert.Equal(t, providers.ProviderOpenAI, response.Providers[1].Provider)
+	assert.Equal(t, admin.ModelDiscoveryStatusListed, response.Providers[1].Status)
+	require.Len(t, response.Providers[1].Models, 2)
+	assert.Equal(t, "vendor/priced", response.Providers[1].Models[0].ID)
+	assert.True(t, response.Providers[1].Models[0].Priced)
+	assert.InDelta(t, 0.3, response.Providers[1].Models[0].InputUSDPer1M, 1e-9)
+	assert.False(t, response.Providers[1].Models[1].Priced)
+}
+
+func TestInternalModelDiscoveryHandler_ClassifiesUpstreamStatus(t *testing.T) {
+	engine := modelDiscoveryEngine(
+		upstreamModelsProxyService(map[string]providers.Client{
+			providers.ProviderMiniMax: &modelEntryListingClient{err: providers.NewModelListStatusError(http.StatusNotFound)},
+			providers.ProviderXAI:     &modelEntryListingClient{err: providers.NewModelListStatusError(http.StatusUnauthorized)},
+		}),
+		[]string{providers.ProviderMiniMax, providers.ProviderXAI},
+	)
+
+	response := getModelDiscovery(t, engine)
+
+	require.Len(t, response.Providers, 2)
+	assert.Equal(t, admin.ModelDiscoveryStatusUnsupported, response.Providers[0].Status)
+	assert.Equal(t, "upstream_status", response.Providers[0].ErrorClass)
+	assert.Equal(t, http.StatusNotFound, response.Providers[0].StatusCode)
+	assert.Equal(t, admin.ModelDiscoveryStatusFailed, response.Providers[1].Status)
+	assert.Equal(t, http.StatusUnauthorized, response.Providers[1].StatusCode)
+}
+
+func TestInternalModelDiscoveryHandler_NeverEchoesUpstreamDetail(t *testing.T) {
+	engine := modelDiscoveryEngine(
+		upstreamModelsProxyService(map[string]providers.Client{
+			providers.ProviderOpenAIGateway: &modelEntryListingClient{
+				err: errors.New("dial https://gateway.internal.example:443 with key sk-secret failed"),
+			},
+		}),
+		[]string{providers.ProviderOpenAIGateway},
+	)
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/model-discovery", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "gateway.internal.example")
+	assert.NotContains(t, rec.Body.String(), "sk-secret")
+	var response admin.ModelDiscoveryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Len(t, response.Providers, 1)
+	assert.Equal(t, admin.ModelDiscoveryStatusFailed, response.Providers[0].Status)
+	assert.Equal(t, "other", response.Providers[0].ErrorClass)
+}
