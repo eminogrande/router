@@ -131,18 +131,16 @@ func TestGatewayNonOverflowRejectionOnOrdinaryTurnIsNotRescuedAcrossGateways(t *
 	}
 }
 
-// A rescuer the estimate already puts past its own window is never tried.
-func TestOverflowRescueDecisionsSkipRescuerPastItsWindow(t *testing.T) {
+// A rescuer past its own context window is still tried: the rescue path no
+// longer hides a callable route behind a context filter.
+func TestOverflowRescueDecisionsTryRescuerPastItsWindow(t *testing.T) {
 	svc, ctx, _, _ := gatewayOverflowFixture(nil, nil)
 	failed := router.Decision{Provider: providers.ProviderAnthropicGateway, Model: gatewayCompactionOpusModel}
 
-	fits := svc.overflowRescueDecisions(ctx, failed, 1000, 0, contextWindowOutputReserve)
+	fits := svc.overflowRescueDecisions(ctx, failed)
 	require.Len(t, fits, 1)
 	assert.Equal(t, catalog.ModelGPT6Luna, fits[0].Model)
 	assert.Equal(t, providers.ProviderOpenAIGateway, fits[0].Provider)
-
-	lunaWindow := catalog.ContextWindowForBinding(catalog.ModelGPT6Luna, providers.ProviderOpenAIGateway)
-	assert.Empty(t, svc.overflowRescueDecisions(ctx, failed, lunaWindow, 0, contextWindowOutputReserve))
 }
 
 // Readmitting a cooling model must not widen the rescue past the
@@ -158,7 +156,7 @@ func TestOverflowRescueDecisionsKeepReadmissionInsideTheRescuers(t *testing.T) {
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, map[string]time.Time{mini: time.Now().Add(time.Hour)})
 	failed := router.Decision{Provider: providers.ProviderAnthropicGateway, Model: gatewayCompactionOpusModel}
 
-	decisions := svc.overflowRescueDecisions(ctx, failed, 1000, 0, contextWindowOutputReserve)
+	decisions := svc.overflowRescueDecisions(ctx, failed)
 
 	models := make([]string, 0, len(decisions))
 	for _, d := range decisions {

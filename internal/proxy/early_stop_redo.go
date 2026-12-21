@@ -17,13 +17,13 @@ const ReasonEarlyStopRedo = "early-stop-redo"
 
 const markerReasonEarlyStop = "re-served after an early stop"
 
-func (s *Service) earlyStopRedoTarget(ctx context.Context, served router.Decision, est, sigSavings, outputReserve int) (router.Decision, bool) {
+func (s *Service) earlyStopRedoTarget(ctx context.Context, served router.Decision) (router.Decision, bool) {
 	servedTier := catalog.TierFor(served.Model)
 	if served.Metadata == nil || servedTier == catalog.TierUnknown {
 		return router.Decision{}, false
 	}
 	ordered := higherTierCandidates(servedTier, served.Metadata.CandidateModels, served.Metadata.CandidateScores)
-	admitted := s.rescueDecisions(ctx, served, ordered, ReasonEarlyStopRedo, est, sigSavings, outputReserve)
+	admitted := s.rescueDecisions(ctx, served, ordered, ReasonEarlyStopRedo)
 	for _, model := range ordered {
 		for _, target := range admitted {
 			if target.Model == model {

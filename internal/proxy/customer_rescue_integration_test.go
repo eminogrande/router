@@ -105,7 +105,10 @@ func TestSavedKeyRescuesSoftPin(t *testing.T) {
 			}
 			rec, err := turn(history)
 			require.Empty(t, platform.proxyCreds)
-			if mode != "byokOnly" && mode != "creditsDenied" && mode != "overflow" && mode != "unrelated400" && mode != "pinnedOverflow" {
+			// The subset mode keeps the caller's allowlist out of the rescue
+			// path (issue 3344): a route is tried when it has a client,
+			// credentials and a binding, so the second key is used here.
+			if mode != "byokOnly" && mode != "creditsDenied" && mode != "overflow" && mode != "unrelated400" && mode != "pinnedOverflow" && mode != "subset" {
 				require.Error(t, err)
 				require.Empty(t, second.proxyCreds)
 				if mode == "unsupported" {

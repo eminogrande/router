@@ -117,12 +117,16 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 		return nil
 	}
 	req.EnabledProviders = remaining
+	excluded := candidates.MergeExcludedModels(customToolExcludedModels(ctx), p.s.rescueExcludedModels(ctx))
 	if !hasCustomBackup(req, failed.Model) {
-		req.Candidates.ExcludedModels = candidates.ExcludingModel(req.Candidates.ExcludedModels, failed.Model)
+		excluded = candidates.ExcludingModel(excluded, failed.Model)
 	}
-	req.Candidates.ExcludedModels = candidates.MergeExcludedModels(req.Candidates.ExcludedModels, p.s.rescueExcludedModels(ctx))
+	req.Candidates.ExcludedModels = excluded
 	eligible := catalog.AutoRecoveryModels(remaining)
 	catalog.AddEndpointModels(eligible, remaining, req.CustomBindings)
+	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
+		return req.Candidates.AutomaticallyExcludes(model)
+	})
 	if len(siblings) > 0 {
 		models := make(map[string]struct{}, len(siblings))
 		for _, sibling := range siblings {
@@ -130,10 +134,6 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 		}
 		eligible = candidates.IntersectAllowed(eligible, models)
 	}
-	maps.DeleteFunc(eligible, func(model string, _ struct{}) bool {
-		_, excluded := req.Candidates.HardFilterViolation(model)
-		return excluded || req.Candidates.AutomaticallyExcludes(model) || !catalog.PermittedBy(req.ProductEligibility, model)
-	})
 	req.Candidates.AllowedModels = eligible
 	if len(eligible) == 0 {
 		return nil
@@ -146,9 +146,7 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 		if len(siblings) == 0 || ctx.Err() != nil || !transientRepickFailure(err) {
 			return nil
 		}
-		next, _ = router.EligibleRankedFallback(req, failed, func(model string) bool {
-			return catalog.PermittedBy(req.ProductEligibility, model)
-		})
+		next, _ = router.RankedFallback(req, failed)
 	}
 	siblings = p.rankedAutoSiblings(ctx, req, failed, next, siblings)
 	targets := make([]router.Decision, 0, len(siblings)+1)
@@ -173,7 +171,7 @@ func (p rescueRoutingPort) rankedAutoSiblings(ctx context.Context, req router.Re
 	}
 	if !credentials.ServedOnCustomerKey(ctx) {
 		if failed.Metadata == nil {
-			return p.s.siblingFailoverDecisions(ctx, next, 0, 0, 0)
+			return p.s.siblingFailoverDecisions(ctx, next)
 		}
 		return nil
 	}
@@ -219,13 +217,11 @@ func automaticSibling(ctx context.Context, req router.Request, failed router.Dec
 
 func rescueTargetAllowed(req router.Request, next router.Decision) bool {
 	_, enabled := req.EnabledProviders[next.Provider]
-	_, excluded := req.Candidates.HardFilterViolation(next.Model)
 	if providers.CustomProtocol(next.Provider) != "" {
-		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model)
+		return enabled && slices.Contains(req.CustomBindings[next.Model], next.Provider)
 	}
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
-	source, _ := catalog.SourceFor(next.Model)
-	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount)
+	return enabled && known && binding.AcceptsImageCount(req.ImageCount)
 }
 
 func hasCustomBackup(req router.Request, model string) bool {

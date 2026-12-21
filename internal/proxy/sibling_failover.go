@@ -24,11 +24,9 @@ const ReasonSiblingFailover = "sibling_failover"
 type rescueSkipReason string
 
 const (
-	rescueSkipExcluded          rescueSkipReason = "excluded"
 	rescueSkipAutomaticExcluded rescueSkipReason = "automatic_excluded"
 	rescueSkipImageLimit        rescueSkipReason = "image_limit"
 	rescueSkipNoBinding         rescueSkipReason = "no_binding"
-	rescueSkipContextWindow     rescueSkipReason = "context_window"
 )
 
 func rescueBasisForTurn(decision router.Decision, turn dispatch.RescueTurn) router.Decision {
@@ -39,24 +37,24 @@ func rescueBasisForTurn(decision router.Decision, turn dispatch.RescueTurn) rout
 	return decision
 }
 
-func (s *Service) siblingFailoverDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision {
+func (s *Service) siblingFailoverDecisions(ctx context.Context, failed router.Decision) []router.Decision {
 	md := failed.Metadata
 	if md == nil {
 		return nil
 	}
-	return s.rescueDecisions(ctx, failed, siblingCandidateOrder(md), ReasonSiblingFailover, est, sigSavings, outputReserve)
+	return s.rescueDecisions(ctx, failed, siblingCandidateOrder(md), ReasonSiblingFailover)
 }
 
-func (s *Service) rescueDecision(ctx context.Context, failed router.Decision, candidates []string, reason string, est, sigSavings, outputReserve int) (router.Decision, bool) {
-	decisions := s.rescueDecisions(ctx, failed, candidates, reason, est, sigSavings, outputReserve)
+func (s *Service) rescueDecision(ctx context.Context, failed router.Decision, candidates []string, reason string) (router.Decision, bool) {
+	decisions := s.rescueDecisions(ctx, failed, candidates, reason)
 	if len(decisions) == 0 {
 		return router.Decision{}, false
 	}
 	return decisions[0], true
 }
 
-func (s *Service) rescueDecisions(ctx context.Context, failed router.Decision, candidates []string, reason string, est, sigSavings, outputReserve int) []router.Decision {
-	return (rescueRoutingPort{s}).rescueDecisions(ctx, failed, rescueOrder{models: candidates}, reason, est, sigSavings, outputReserve)
+func (s *Service) rescueDecisions(ctx context.Context, failed router.Decision, candidates []string, reason string) []router.Decision {
+	return (rescueRoutingPort{s}).rescueDecisions(ctx, failed, rescueOrder{models: candidates}, reason)
 }
 
 type rescueOrder struct {
@@ -64,21 +62,20 @@ type rescueOrder struct {
 	endpoints map[string]string
 }
 
-func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.Decision, order rescueOrder, reason string, est, sigSavings, outputReserve int) []router.Decision {
-	s, candidates := p.s, order.models
+func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.Decision, order rescueOrder, reason string) []router.Decision {
+	s := p.s
+	candidates := order.models
 	if gw := s.gatewayProvidersForRequest(ctx); len(gw) > 0 {
-		return s.gatewayRescueDecisions(ctx, failed, candidates, reason, gw, est, sigSavings, outputReserve)
+		return s.gatewayRescueDecisions(ctx, failed, candidates, reason, gw)
 	}
 	if s.credentials.KeyedProviders == nil {
 		return nil
 	}
 	available := s.keyedProvidersExcluding(s.excludedProvidersForRequest(ctx))
-	excludedModels := candidatefilter.MergeExcludedModels(s.excludedModelsForRequest(ctx), customToolExcludedModels(ctx))
 	var candidateProviders map[string]string
 	if failed.Metadata != nil {
 		candidateProviders = failed.Metadata.CandidateProviders
 	}
-	automaticExcluded := s.rescueExcludedModels(ctx)
 	imageCount := requestcontext.RequestImageCountFromContext(ctx)
 	preferredProvider, planProviders := preferredProviderForRequest(ctx), planProvidersForRequest(ctx, s, nil)
 	providerFor := func(id string) (string, bool) {
@@ -87,7 +84,7 @@ func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.De
 		}
 		return siblingProvider(id, candidateProviders, available, imageCount, catalog.PreferredProviderFor(id, preferredProvider, planProviders))
 	}
-	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, excludedModels, automaticExcluded, est, sigSavings, outputReserve, providerFor)
+	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, s.rescueExcludedModels(ctx), providerFor)
 }
 
 func (s *Service) rescueWalkOrReadmitCooling(
@@ -95,28 +92,26 @@ func (s *Service) rescueWalkOrReadmitCooling(
 	failed router.Decision,
 	candidates []string,
 	reason string,
-	excludedModels, automaticExcluded map[string]struct{},
-	est, sigSavings, outputReserve int,
+	automaticExcluded map[string]struct{},
 	providerFor func(id string) (string, bool),
 ) []router.Decision {
 	var skipped []string
-	decisions := walkRescueCandidates(failed, candidates, reason, requestcontext.RequestImageCountFromContext(ctx), excludedModels, automaticExcluded, cortexGatewayProvidersForRequest(ctx), est, sigSavings, outputReserve, providerFor, func(model string, why rescueSkipReason) {
+	decisions := walkRescueCandidates(failed, candidates, reason, requestcontext.RequestImageCountFromContext(ctx), automaticExcluded, providerFor, func(model string, why rescueSkipReason) {
 		skipped = append(skipped, model+":"+string(why))
 	})
 	if len(skipped) > 0 {
 		observability.FromContext(ctx).Info("Rescue candidates skipped",
 			"failed_model", failed.Model,
 			"rescue_reason", reason,
-			"context_estimate", est,
 			"skipped", strings.Join(skipped, ","),
 		)
 	}
-	decisions = append(decisions, s.readmitCoolingRescueCandidates(ctx, failed, candidates, reason, excludedModels, est, sigSavings, outputReserve, providerFor)...)
+	decisions = append(decisions, s.readmitCoolingRescueCandidates(ctx, failed, candidates, reason, providerFor)...)
 	if len(decisions) > 0 || reason != ReasonSiblingFailover {
 		return decisions
 	}
 	if overloaded := slices.Sorted(maps.Keys(s.throttling.Overload.OpenModels(ctx, overloadOrg(ctx), overloadIsolated(ctx)))); len(overloaded) > 0 {
-		if decisions = s.readmissionWalk(ctx, failed, candidates, overloaded, reason, excludedModels, est, sigSavings, outputReserve, providerFor); len(decisions) > 0 {
+		if decisions = s.readmissionWalk(ctx, failed, candidates, overloaded, reason, providerFor); len(decisions) > 0 {
 			return decisions
 		}
 	}
@@ -124,7 +119,7 @@ func (s *Service) rescueWalkOrReadmitCooling(
 	if len(struck) == 0 {
 		return nil
 	}
-	return s.readmissionWalk(ctx, failed, candidates, struck, reason, excludedModels, est, sigSavings, outputReserve, providerFor)
+	return s.readmissionWalk(ctx, failed, candidates, struck, reason, providerFor)
 }
 
 func (s *Service) readmitCoolingRescueCandidates(
@@ -132,15 +127,13 @@ func (s *Service) readmitCoolingRescueCandidates(
 	failed router.Decision,
 	candidates []string,
 	reason string,
-	excludedModels map[string]struct{},
-	est, sigSavings, outputReserve int,
 	providerFor func(id string) (string, bool),
 ) []router.Decision {
 	cooling := sessionCooldownModelsFromContext(ctx)
 	if len(cooling) == 0 {
 		return nil
 	}
-	readmitted := s.readmissionWalk(ctx, failed, candidates, cooldownsByExpiry(cooling), reason, excludedModels, est, sigSavings, outputReserve, providerFor)
+	readmitted := s.readmissionWalk(ctx, failed, candidates, cooldownsByExpiry(cooling), reason, providerFor)
 	sort.SliceStable(readmitted, func(i, j int) bool {
 		return cooling[readmitted[i].Model].Before(cooling[readmitted[j].Model])
 	})
@@ -152,8 +145,6 @@ func (s *Service) readmissionWalk(
 	failed router.Decision,
 	candidates, readmit []string,
 	reason string,
-	excludedModels map[string]struct{},
-	est, sigSavings, outputReserve int,
 	providerFor func(id string) (string, bool),
 ) []router.Decision {
 	pool := make([]string, 0, len(candidates)+len(readmit))
@@ -175,7 +166,7 @@ func (s *Service) readmissionWalk(
 			readmitExcluded[model] = struct{}{}
 		}
 	}
-	return walkRescueCandidates(failed, pool, reason, requestcontext.RequestImageCountFromContext(ctx), excludedModels, readmitExcluded, cortexGatewayProvidersForRequest(ctx), est, sigSavings, outputReserve, providerFor, nil)
+	return walkRescueCandidates(failed, pool, reason, requestcontext.RequestImageCountFromContext(ctx), readmitExcluded, providerFor, nil)
 }
 
 func rosterRescueAdmits(failed router.Decision, model string) bool {
@@ -225,8 +216,7 @@ func walkRescueCandidates(
 	candidates []string,
 	reason string,
 	imageCount int,
-	excludedModels, automaticExcluded, cortexGateways map[string]struct{},
-	est, sigSavings, outputReserve int,
+	automaticExcluded map[string]struct{},
 	providerFor func(id string) (string, bool),
 	skip func(model string, reason rescueSkipReason),
 ) []router.Decision {
@@ -236,10 +226,6 @@ func walkRescueCandidates(
 	var ordered, crossProvider, sameProvider []router.Decision
 	for _, id := range candidates {
 		if id == "" || id == failed.Model {
-			continue
-		}
-		if _, drop := excludedModels[id]; drop {
-			skip(id, rescueSkipExcluded)
 			continue
 		}
 		if _, disabled := automaticExcluded[id]; disabled {
@@ -257,10 +243,6 @@ func walkRescueCandidates(
 		}
 		if binding, found := catalog.BindingFor(id, provider); found && !binding.AcceptsImageCount(imageCount) {
 			skip(id, rescueSkipImageLimit)
-			continue
-		}
-		if !siblingFitsContext(cortexGateways, id, provider, est, sigSavings, outputReserve) {
-			skip(id, rescueSkipContextWindow)
 			continue
 		}
 		candidate := rescueDecisionFor(failed, id, provider, reason)
@@ -293,14 +275,12 @@ func (s *Service) rescueExcludedModels(ctx context.Context) map[string]struct{} 
 	return candidatefilter.MergeExcludedModels(session, s.globalAutomaticExcludedModels(ctx))
 }
 
-func (s *Service) gatewayRescueDecisions(ctx context.Context, failed router.Decision, candidates []string, reason string, gw map[string]struct{}, est, sigSavings, outputReserve int) []router.Decision {
+func (s *Service) gatewayRescueDecisions(ctx context.Context, failed router.Decision, candidates []string, reason string, gw map[string]struct{}) []router.Decision {
 	custom := s.customBindingsForRequest(ctx)
-	excludedModels := candidatefilter.MergeExcludedModels(s.excludedModelsForRequest(ctx), customToolExcludedModels(ctx))
-	automaticExcluded := s.rescueExcludedModels(ctx)
 	providerFor := func(id string) (string, bool) {
 		return gatewayProviderFor(id, custom, gw)
 	}
-	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, excludedModels, automaticExcluded, est, sigSavings, outputReserve, providerFor)
+	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, s.rescueExcludedModels(ctx), providerFor)
 }
 
 func (s *Service) subscriptionSiblingAllowed(ctx context.Context) bool {

@@ -185,7 +185,7 @@ func TestCyberRefusalRetryTarget_NeverLandsOnRefusingVendor(t *testing.T) {
 
 	_, found := svc.cyberRefusalRetryTarget(ctx,
 		router.Decision{Provider: providers.ProviderOpenAI, Model: "gpt-5.6-sol"},
-		routingpolicy.SessionTarget{Strategy: router.StrategyFromContext(ctx), SessionKey: nonZeroSessionKey()}, sessionpin.DefaultRole, 1000, 0, 0)
+		routingpolicy.SessionTarget{Strategy: router.StrategyFromContext(ctx), SessionKey: nonZeroSessionKey()}, sessionpin.DefaultRole)
 
 	assert.False(t, found, "with the off-vendor runner-up unreachable, the OpenAI fallback must not be used")
 }

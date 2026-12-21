@@ -251,7 +251,7 @@ func TestRescueDecisions_ExhaustedPoolReadmitsCoolingArms(t *testing.T) {
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, cooling)
 	ctx, turn := dispatch.WithThrottleLedger(ctx)
 
-	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md))
 
 	assert.Equal(t, []string{"deepseek/deepseek-v4-pro", "claude-sonnet-5"}, siblingModels(got),
 		"soonest-to-recover first; the permanently demoted haiku and the failed opus stay out")
@@ -281,7 +281,7 @@ func TestRescueDecisions_CoolingArmRanksBehindEligibleCandidates(t *testing.T) {
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, map[string]time.Time{"deepseek/deepseek-v4-pro": rateLimitTestNow.Add(time.Minute)})
 	ctx, turn := dispatch.WithThrottleLedger(ctx)
 
-	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md))
 
 	assert.Equal(t, []string{"claude-sonnet-5", "deepseek/deepseek-v4-pro"}, siblingModels(got))
 	s.noteRescueReadmission(ctx, overloadedDecision(md), got[0])
@@ -299,7 +299,7 @@ func TestRescueDecisions_ExhaustedPoolWithoutCooldownsStaysEmpty(t *testing.T) {
 	}
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5"})
 
-	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0))
+	assert.Empty(t, s.siblingFailoverDecisions(ctx, overloadedDecision(md)))
 }
 
 // The scorer drops automatically excluded models from CandidateModels, so a
@@ -316,7 +316,7 @@ func TestRescueDecisions_ReadmitsCoolingArmAbsentFromScoredCandidates(t *testing
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-opus-5"})
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, map[string]time.Time{"claude-opus-5": rateLimitTestNow.Add(30 * time.Second)})
 
-	got := s.siblingFailoverDecisions(ctx, failed, 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, failed)
 
 	assert.Equal(t, []string{"claude-haiku-4-5", "claude-opus-5"}, siblingModels(got))
 	assert.Equal(t, providers.ProviderAnthropic, got[1].Provider)
@@ -340,7 +340,7 @@ func TestSiblingFailover_SidecarReadmitsCoolingRosterArmLast(t *testing.T) {
 		"gpt-5":         rateLimitTestNow.Add(10 * time.Second),
 	})
 
-	got := s.siblingFailoverDecisions(ctx, failed, 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, failed)
 
 	assert.Equal(t, []string{"gpt-4.1-mini", "claude-opus-5"}, siblingModels(got))
 	assert.Equal(t, providers.ProviderAnthropic, got[1].Provider)
@@ -361,7 +361,7 @@ func TestRescueDecisions_ReadmissionKeepsGlobalAutomaticExclusions(t *testing.T)
 	ctx := context.WithValue(context.Background(), SessionDemotedModelsContextKey{}, []string{"claude-sonnet-5"})
 	ctx = context.WithValue(ctx, SessionCooldownModelsContextKey{}, map[string]time.Time{"claude-sonnet-5": rateLimitTestNow.Add(30 * time.Second)})
 
-	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md))
 
 	assert.Equal(t, []string{"claude-sonnet-5"}, siblingModels(got))
 }
@@ -384,7 +384,7 @@ func TestRescueDecisions_ReadmissionKeepsGlobalExclusionOnCoolingArm(t *testing.
 		"claude-haiku-4-5": rateLimitTestNow.Add(30 * time.Second),
 	})
 
-	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md), 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, overloadedDecision(md))
 
 	assert.Equal(t, []string{"claude-haiku-4-5"}, siblingModels(got))
 }
@@ -404,7 +404,7 @@ func TestGatewayRescueDecisions_ExhaustedPoolReadmitsCoolingArms(t *testing.T) {
 		Metadata: &router.RoutingMetadata{CandidateModels: []string{"grok-4.6", "claude-opus-5"}},
 	}
 
-	got := s.siblingFailoverDecisions(ctx, failed, 1_000, 0, 0)
+	got := s.siblingFailoverDecisions(ctx, failed)
 
 	assert.Equal(t, []string{"claude-opus-5"}, siblingModels(got))
 }

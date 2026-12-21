@@ -59,7 +59,7 @@ func newClassifierRefusalRescue(ctx context.Context, policy classifierRescuePoli
 	rescue := classifierRefusalRescue{rejected: policy.rejected, inHeaders: in, client: client}
 	seen := map[string]bool{router.StripDateSuffix(served.Model): true}
 	for _, model := range policy.models {
-		if model == "" || seen[router.StripDateSuffix(model)] || !modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model) ||
+		if model == "" || seen[router.StripDateSuffix(model)] ||
 			(policy.unavailable != nil && policy.unavailable(model)) {
 			continue
 		}

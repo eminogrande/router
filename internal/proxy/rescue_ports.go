@@ -88,6 +88,9 @@ type rescueRoutingPort struct{ s *Service }
 var _ dispatch.RescueRouting = rescueRoutingPort{}
 
 func (p rescueRoutingPort) ResolveBindingsForDispatch(ctx context.Context, decision router.Decision) []catalog.ProviderBinding {
+	if !p.s.Clients().Has(decision.Provider) {
+		return nil
+	}
 	return p.s.resolveBindingsForDispatch(ctx, decision)
 }
 
@@ -108,14 +111,13 @@ func (p rescueRoutingPort) SiblingFailoverDecisions(ctx context.Context, failed 
 	if failed.Metadata != nil {
 		order := rescueOrder{models: siblingCandidateOrder(failed.Metadata)}
 		order.endpoints = p.rankedEndpoints(ctx, failed, chain, order.models)
-		ranked = p.rescueDecisions(ctx, failed, order, ReasonSiblingFailover,
-			chain.OverflowEstimate, chain.Env.SignatureTokenSavings(), chain.OutputReserve)
+		ranked = p.rescueDecisions(ctx, failed, order, ReasonSiblingFailover)
 	}
 	return withSavedEndpoints(ctx, chain, ranked)
 }
 
-func (p rescueRoutingPort) OverflowRescueDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision {
-	return p.s.overflowRescueDecisions(ctx, failed, est, sigSavings, outputReserve)
+func (p rescueRoutingPort) OverflowRescueDecisions(ctx context.Context, failed router.Decision) []router.Decision {
+	return p.s.overflowRescueDecisions(ctx, failed)
 }
 
 func (p rescueRoutingPort) SiblingRescueAllowed(ctx context.Context, gatewayHeld bool) bool {
@@ -130,8 +132,8 @@ func (p rescueRoutingPort) NoteRescueReadmission(ctx context.Context, failed, re
 	p.s.noteRescueReadmission(ctx, failed, rescuer)
 }
 
-func (p rescueRoutingPort) EarlyStopRedoTarget(ctx context.Context, served router.Decision, est, sigSavings, outputReserve int) (router.Decision, bool) {
-	return p.s.earlyStopRedoTarget(ctx, served, est, sigSavings, outputReserve)
+func (p rescueRoutingPort) EarlyStopRedoTarget(ctx context.Context, served router.Decision) (router.Decision, bool) {
+	return p.s.earlyStopRedoTarget(ctx, served)
 }
 
 func (p rescueRoutingPort) ResolveCyberRefusalRetry(ctx context.Context) bool {
@@ -142,8 +144,8 @@ func (p rescueRoutingPort) IsHardPinnedTurn(ctx context.Context, strategy router
 	return isHardPinnedTurn(ctx, p.s, strategy, tt)
 }
 
-func (p rescueRoutingPort) CyberRefusalRetryTarget(ctx context.Context, failed router.Decision, target dispatch.RescueSessionTarget, role string, est, sigSavings, outputReserve int) (router.Decision, bool) {
-	return p.s.cyberRefusalRetryTarget(ctx, failed, routingpolicy.SessionTarget{Strategy: target.Strategy, InstallationID: target.InstallationID, SessionKey: target.SessionKey}, role, est, sigSavings, outputReserve)
+func (p rescueRoutingPort) CyberRefusalRetryTarget(ctx context.Context, failed router.Decision, target dispatch.RescueSessionTarget, role string) (router.Decision, bool) {
+	return p.s.cyberRefusalRetryTarget(ctx, failed, routingpolicy.SessionTarget{Strategy: target.Strategy, InstallationID: target.InstallationID, SessionKey: target.SessionKey}, role)
 }
 
 func (rescueRoutingPort) RescueBasis(decision router.Decision, turn dispatch.RescueTurn) router.Decision {
@@ -271,18 +273,6 @@ func (rescueRenderPort) EmitOpenAISSEError(w http.ResponseWriter, err error) err
 
 func (p rescueCredentialPort) RecordOwnClaudeLoginRejected(ctx context.Context, headers http.Header, err error) {
 	recordOwnClaudeLoginRejected(ctx, headers, p.s.credentials.UsageObserver, p.s.clock.Now(), err)
-}
-
-func (rescueRoutingPort) SiblingFitsContext(cortexGateways map[string]struct{}, model, provider string, est, sigSavings, outputReserve int) bool {
-	return siblingFitsContext(cortexGateways, model, provider, est, sigSavings, outputReserve)
-}
-
-func (rescueRoutingPort) ModelPermittedByAllowlist(ctx context.Context, model string) bool {
-	return modelPermittedByAllowlist(ctx, model)
-}
-
-func (rescueRoutingPort) ModelInRequestSubset(ctx context.Context, model string) bool {
-	return modelInRequestSubset(ctx, model)
 }
 
 func (rescueRoutingPort) LowerTierCandidates(target string, candidates []string) []string {

@@ -159,7 +159,18 @@ func TestAutoCreditRepickRespectsLimits(t *testing.T) {
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 			rec := httptest.NewRecorder()
 			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Tell me a story."}]}`)
-			require.Error(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
+			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+			if limit == "subset" {
+				// The caller's allowlist no longer prunes the repick pool
+				// (issue 3344), so the repick serves a model outside it.
+				require.NoError(t, err)
+				require.EqualValues(t, 1, refused.Load())
+				require.EqualValues(t, 1, answered.Load())
+				require.Len(t, scorer.requests, 2)
+				require.Equal(t, creditAlternate, rec.Header().Get(requestcontext.HeaderRouterModel))
+				return
+			}
+			require.Error(t, err)
 			require.EqualValues(t, 1, refused.Load())
 			require.Zero(t, answered.Load())
 			require.NotContains(t, rec.Body.String(), "afford")

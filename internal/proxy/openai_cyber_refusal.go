@@ -249,18 +249,16 @@ func (s *Service) cyberRefusalRetryTarget(
 	failed router.Decision,
 	target routingpolicy.SessionTarget,
 	role string,
-	est, sigSavings, outputReserve int,
 ) (router.Decision, bool) {
 	repinTarget, _, ok := s.cyberRefusalFallback(ctx, target.Strategy, target.SessionKey, role, failed, failed.Provider)
 	if !ok {
 		return router.Decision{}, false
 	}
 	for _, model := range []string{repinTarget, s.rescueConfig.CyberRefusalFallbackModelFor(ctx)} {
-		if model == "" || model == failed.Model ||
-			!modelPermittedByAllowlist(ctx, model) || !modelInRequestSubset(ctx, model) {
+		if model == "" || model == failed.Model {
 			continue
 		}
-		retry, found := s.rescueDecision(ctx, failed, []string{model}, ReasonCyberRefusalRetry, est, sigSavings, outputReserve)
+		retry, found := s.rescueDecision(ctx, failed, []string{model}, ReasonCyberRefusalRetry)
 		if found && retry.Provider != providers.ProviderOpenAI {
 			return retry, true
 		}

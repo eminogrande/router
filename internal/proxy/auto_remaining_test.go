@@ -157,7 +157,7 @@ func testAutoShortRanking(t *testing.T, messages bool, terminal string) {
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b, c}, router.ModelAutomaticAlias)
 			require.Len(t, a.proxyBodies, 1)
 			switch mode {
-			case "third serves", "upstream then forbidden", "package required", "html gateway", "model access", "key rejected", "access code", "saved", "content policy", "model policy", "caller permission", "caller code", "plain policy", "html policy", "html caller", "plain caller", "unconfirmed rejection":
+			case "third serves", "upstream then forbidden", "package required", "html gateway", "model access", "key rejected", "access code", "saved", "content policy", "model policy", "caller permission", "caller code", "plain policy", "html policy", "html caller", "plain caller", "unconfirmed rejection", "excluded":
 				require.NoError(t, err)
 				require.Len(t, b.proxyBodies, 1)
 				require.Len(t, c.proxyBodies, 1)

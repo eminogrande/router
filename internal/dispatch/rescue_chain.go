@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
@@ -98,10 +97,9 @@ type RescueChain struct {
 
 func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) context.Context {
 	c.rescueBlocked = rescueBlocked
-	env := c.Env
 	ctx = c.Funding.WithSiblingFunding(ctx, c.Decision)
 	siblings := c.Routing.SiblingFailoverDecisions(ctx, c.Routing.RescueBasis(c.Decision, c.RouteRes), c)
-	c.OverflowRescue = c.Routing.OverflowRescueDecisions(ctx, c.Decision, c.OverflowEstimate, env.SignatureTokenSavings(), c.OutputReserve)
+	c.OverflowRescue = c.Routing.OverflowRescueDecisions(ctx, c.Decision)
 	c.OverflowRescueViable = len(c.OverflowRescue) > 0 &&
 		!rescueBlocked &&
 		c.Routing.SiblingRescueAllowed(ctx, true)
@@ -232,9 +230,6 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 		}
 		targets = c.Routing.AutoRescue(ctx, turn.Strategy, *c.TranslationEligibleRequest(), basis, c.SiblingDecisions)
 	}
-	targets = slices.DeleteFunc(targets, func(target router.Decision) bool {
-		return !c.Routing.SiblingFitsContext(nil, target.Model, target.Provider, c.OverflowEstimate, c.Env.SignatureTokenSavings(), c.OutputReserve)
-	})
 	c.armSiblingTargets(ctx, targets)
 }
 

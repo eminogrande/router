@@ -109,7 +109,7 @@ func rescuesCompactionOverflow(turnType turntype.TurnType, err error) bool {
 	return turnType == turntype.Compaction && isContextOverflow(err)
 }
 
-func (s *Service) overflowRescueDecisions(ctx context.Context, failed router.Decision, est, sigSavings, outputReserve int) []router.Decision {
+func (s *Service) overflowRescueDecisions(ctx context.Context, failed router.Decision) []router.Decision {
 	gateways := s.gatewayProvidersForRequest(ctx)
 	if len(gateways) == 0 {
 		return nil
@@ -129,7 +129,7 @@ func (s *Service) overflowRescueDecisions(ctx context.Context, failed router.Dec
 	for _, rescuer := range rescuers {
 		models = append(models, rescuer.model)
 	}
-	return slices.DeleteFunc(s.rescueDecisions(ctx, failed, models, ReasonSiblingFailover, est, sigSavings, outputReserve), func(d router.Decision) bool {
+	return slices.DeleteFunc(s.rescueDecisions(ctx, failed, models, ReasonSiblingFailover), func(d router.Decision) bool {
 		return !slices.Contains(models, d.Model)
 	})
 }

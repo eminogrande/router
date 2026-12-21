@@ -109,9 +109,43 @@ func checkDeploymentEndpointRescue(t *testing.T, primary, sibling router.Decisio
 	rec := httptest.NewRecorder()
 	body := []byte(`{"model":"auto","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`)
 	err := serve(ctx, body, rec, req)
+	requireDeploymentEndpointOutcome(t, deploymentEndpointOutcome{
+		mode:       mode,
+		err:        err,
+		rec:        rec,
+		saved:      saved,
+		other:      other,
+		deployment: deployment,
+		keys:       keys,
+		provider:   provider,
+		sibling:    sibling,
+	})
+}
+
+type deploymentEndpointOutcome struct {
+	mode       string
+	err        error
+	rec        *httptest.ResponseRecorder
+	saved      *endpointTransport
+	other      *fakeProvider
+	deployment *fakeProvider
+	keys       []*auth.ExternalAPIKey
+	provider   string
+	sibling    router.Decision
+}
+
+func requireDeploymentEndpointOutcome(t *testing.T, outcome deploymentEndpointOutcome) {
+	t.Helper()
+	mode, err, rec, saved, other, deployment, keys, provider := outcome.mode, outcome.err, outcome.rec, outcome.saved, outcome.other, outcome.deployment, outcome.keys, outcome.provider
 	if mode == "deployment last" || mode == "prefer saved" || mode == "second endpoint" {
 		require.NoError(t, err)
-		checkSharedWinner(t, mode, saved, other, keys, sibling.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+		checkSharedWinner(t, mode, saved, other, keys, outcome.sibling.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
+		return
+	}
+	// The restricted mode keeps the caller's allowlist out of the rescue path
+	// (issue 3344), so the saved endpoint is still reached.
+	if mode == "restricted" {
+		requireRestrictedSavedEndpoint(t, saved, keys, provider, rec, err)
 		return
 	}
 	if mode != "direct" && mode != "after sibling" && mode != "ranked roster" {
@@ -150,4 +184,13 @@ func checkSharedWinner(t *testing.T, mode string, saved *endpointTransport, othe
 	}
 	require.Empty(t, other.proxyCreds)
 	require.Equal(t, keys[1].Provider, winner)
+}
+
+func requireRestrictedSavedEndpoint(t *testing.T, saved *endpointTransport, keys []*auth.ExternalAPIKey, provider string, rec *httptest.ResponseRecorder, err error) {
+	t.Helper()
+	require.NoError(t, err)
+	require.Equal(t, []string{provider}, saved.tried)
+	require.NotNil(t, saved.proxyCreds[0])
+	require.Equal(t, keys[0].ID, saved.proxyCreds[0].ExternalKeyID)
+	require.Equal(t, provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
 }

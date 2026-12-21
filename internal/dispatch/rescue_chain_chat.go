@@ -58,8 +58,7 @@ func (o *ChatRescue) ArmCyberRetry(ctx context.Context, strategy router.Strategy
 		!o.Routing.IsHardPinnedTurn(ctx, strategy, routeRes.TurnType) &&
 		!billing.SubscriptionOnlyFromContext(ctx)
 	if cyberRetryEligible {
-		target, found := o.Routing.CyberRefusalRetryTarget(ctx, o.Decision, RescueSessionTarget{Strategy: strategy, InstallationID: routeRes.InstallationID, SessionKey: routeRes.SessionKey}, routeRes.StickyRole,
-			o.OverflowEstimate, o.Env.SignatureTokenSavings(), o.OutputReserve)
+		target, found := o.Routing.CyberRefusalRetryTarget(ctx, o.Decision, RescueSessionTarget{Strategy: strategy, InstallationID: routeRes.InstallationID, SessionKey: routeRes.SessionKey}, routeRes.StickyRole)
 		o.CyberRetryViable = found && (o.Routing.ShouldFailover(ctx) || o.Routing.GatewaySiblingAllowed(ctx, target)) &&
 			(!o.Credentials.SubscriptionStateModelsEnabled(ctx) || !o.Funding.PaidFallbackForbidden(ctx, target.Model))
 		o.CyberRetryTarget = target
