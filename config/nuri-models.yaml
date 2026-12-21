@@ -3,6 +3,13 @@
 # nuri-scorer watches mtime and reloads automatically without a Docker restart.
 # Run bench/nuri/eval_model.py --update-config to calibrate per-domain skills.
 #
+# Pool discipline is Go's job: the router offers only the models it considers
+# eligible, and the scorer ranks exactly those routes. The scorer does not
+# narrow the offered set to this file. An offered model that is not listed here
+# is an untrained newcomer: it stays scored on a tier-derived default capability
+# so a new model can earn its place by being tried. Only `enabled: false` below
+# makes the scorer drop a model on its own.
+#
 # refusal_only: true marks an abliterated / uncensored model. Those entries stay
 # in the pool so the scorer can recognise them, but the scorer drops them from
 # every request that carries no refusal signal, and admits them only when the

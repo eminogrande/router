@@ -382,7 +382,11 @@ utility also accounts for estimated token cost and the request's quality/price b
 these safeguards:
 
 1. Filter out candidates whose measured overall win rate is zero.
-2. Respect Go's eligible candidates and preferred models.
+2. Respect Go's eligible candidates and preferred models. The scorer never narrows the offered set to the pool table: a
+   route outside the table stays scored, and an on-offer model without measurements is an untrained newcomer that keeps
+   its roster identity and competes on a tier-derived default capability. Only an explicit `enabled: false` in the pool
+   file, a zero win rate, a text-only route on a media turn or a refusal-only route without a refusal signal drops a
+   candidate here. Pool discipline is Go's, see design boundary 2.
 3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
 4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
 5. On repeated tool errors, favor measured coding/tool recovery skill when

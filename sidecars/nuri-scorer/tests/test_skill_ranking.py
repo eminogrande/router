@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import create_app
-from capability_table import ModelCapability, load_capability_table
+from capability_table import ModelCapability, default_capability_table, load_capability_table
 from scorer import classify_task_domain, score_candidates, thinking_effort
 from stage1 import extract_stage1
 
@@ -87,6 +87,55 @@ def test_eligible_untrained_model_keeps_its_roster_identity(difficulty: float) -
     assert mixed.candidate_scores[known] == baseline.candidate_scores[known]
     assert mixed.selected_roster_id == mixed.model == roster
     assert mixed.provider == endpoint
+
+
+# Outside-pool decision (#278), shape 2: the scorer ranks exactly the candidates
+# Go offers. Pool discipline is Go's job, so the only ids the scorer drops on
+# its own are the ones the pool file explicitly disables.
+
+
+def test_offered_route_outside_pool_table_stays_scored_next_to_pool_models() -> None:
+    known, outsider, provider = (uuid4().hex for _ in range(3))
+    table = {known: capability(known, skill=0.9)}
+    features = extract_stage1({"estimated_input_tokens": 100})
+    offered = candidates(table) + [
+        {"roster_id": outsider, "catalog_id": outsider, "provider": provider}
+    ]
+    decision = score_candidates(0.5, features, offered, table=table)
+    assert set(decision.candidate_scores) == {known, outsider}
+    assert decision.model == known
+
+
+def test_only_offered_routes_are_scored_never_the_whole_pool() -> None:
+    table = {model: capability(model) for model in ("offered", "withheld")}
+    decision = score_candidates(
+        0.5, extract_stage1({"estimated_input_tokens": 100}), candidates(table)[:1], table=table
+    )
+    assert set(decision.candidate_scores) == {"offered"}
+
+
+def test_builtin_table_agrees_with_the_pool_file_on_routability() -> None:
+    pool = configured_table()
+    builtin = default_capability_table()
+    known = set(builtin) | builtin.disabled
+    assert known
+    assert known <= set(pool) | pool.disabled
+    for model in known:
+        assert (model in builtin.disabled) == (model in pool.disabled), model
+
+
+def test_pool_file_matches_the_newcomer_rule() -> None:
+    pool = configured_table()
+    features = extract_stage1({"estimated_input_tokens": 100})
+    routable = {
+        model: entry for model, entry in pool.items() if not entry.refusal_only
+    }
+    newcomer = {"roster_id": "vendor/new-model", "catalog_id": "vendor/new-model", "provider": "vendor"}
+    decision = score_candidates(0.5, features, [*candidates(routable), newcomer], table=pool)
+    # Nothing Go offered is dropped, and no disabled or unoffered pool entry is added.
+    assert set(decision.candidate_scores) == set(routable) | {"vendor/new-model"}
+    for model in pool.disabled:
+        assert model not in decision.candidate_scores
 
 
 def test_changed_providers_do_not_drop_otherwise_eligible_models() -> None:

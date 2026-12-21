@@ -71,14 +71,27 @@ _DEFAULTS = (
     ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
     ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15, speed_score=0.95),
     ModelCapability("amazon/ergo-1.0", "openrouter", "high", 0.86, 0.50, 1.50, 0.72, speed_score=0.78),
-    ModelCapability("tencent/hy4", "openrouter", "high", 0.84, 0.40, 1.20, 0.68),
-    ModelCapability("qwen/qwen4-35b-a3b", "openrouter", "mid", 0.70, 0.15, 0.60, 0.42),
-    ModelCapability("thinkingmachines/inkling-2-small", "openrouter", "mid", 0.68, 0.30, 0.90, 0.38, speed_score=0.80),
+)
+# Pool models the pool file disables. They stay known so the scorer recognises
+# them, but never rank, exactly as when the table is loaded from the file.
+_DISABLED_DEFAULTS = (
+    "tencent/hy4",
+    "qwen/qwen4-35b-a3b",
+    "thinkingmachines/inkling-2-small",
 )
 
 
-def default_capability_table() -> dict[str, ModelCapability]:
-    return {entry.model: entry for entry in _DEFAULTS}
+def default_capability_table() -> CapabilityTable:
+    """The built-in pool, kept in step with `config/nuri-models.yaml`.
+
+    It is used only when no `NURI_CAPABILITY_TABLE` is configured (local runs
+    and tests). `tests/test_skill_ranking.py` pins that its enabled and
+    disabled sets match the pool file.
+    """
+    table = CapabilityTable()
+    table.update({entry.model: entry for entry in _DEFAULTS})
+    table.disabled.update(_DISABLED_DEFAULTS)
+    return table
 
 
 def _finite(value: Any, name: str, *, minimum: float = 0.0, maximum: float | None = None) -> float:

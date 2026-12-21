@@ -29,6 +29,10 @@ ROUTER_POLICY_SIDECARS='{"nuri":"http://nuri-scorer:8090"}'
 
 The embedder accepts `{"text":"..."}` and returns `{"embedding":[...512 values...]}`. Embedder failure or timeout uses zeroed embeddings plus Stage 1 features. Regressor failure or deadline expiry uses the deterministic MiniMax-M4 fallback. If Go supplies candidates, every response selects only that set; a rule targeting an absent model degrades to the best eligible utility.
 
+## Candidate set rule
+
+The scorer ranks exactly the routes Go offers and never narrows them to the pool table: Go owns pool discipline and filters candidates before calling the sidecar. A route whose model is not in the pool table is therefore still scored. An offered model without measurements is an untrained newcomer; it keeps its roster identity and competes on a capability derived from its catalog tier, so a new model can earn its place by being tried. The scorer drops a candidate on its own only when the pool file sets `enabled: false` for it, its measured overall win rate is zero, it is text-only on a media turn, or it is refusal-only and the request carries no refusal signal. Without `NURI_CAPABILITY_TABLE` the built-in table in `capability_table.py` applies; the tests pin that it stays in step with `config/nuri-models.yaml`. Decision record: issue #278.
+
 ## Endpoints
 
 - `GET /livez`, `/readyz`, `/capabilities`

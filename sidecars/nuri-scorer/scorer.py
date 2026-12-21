@@ -347,6 +347,15 @@ def score_candidates(
 
     `routing` carries the operator preferences from `config/nuri-models.yaml`.
     Each one can be switched off, in which case it leaves the decision untouched.
+
+    Candidate set rule: the scorer ranks exactly what Go offers and adds
+    nothing. It does not restrict ranking to the pool table. Go owns pool
+    discipline and already filters candidates before calling the sidecar, and
+    a model that is on offer but not yet in the table is an untrained newcomer:
+    it keeps its roster identity, gets a tier-derived default capability and
+    can win its place by being tried. The only ids dropped here are the ones
+    the pool file explicitly disables, zero-winners, text-only routes on a
+    media turn and refusal-only routes without a refusal signal.
     """
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
