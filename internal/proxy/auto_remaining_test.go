@@ -235,17 +235,20 @@ func testAutoProviderKeyFailure(t *testing.T, messages bool, terminal string) {
 				ctx = credentials.WithExternalKeys(ctx, keys, nil)
 			}
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b}, model)
-			if mode != "saved" && mode != "deployment" {
+			if mode != "saved" && mode != "deployment" && mode != "mixed funding" {
 				require.Empty(t, b.proxyBodies)
 				return
 			}
 			require.NoError(t, err)
 			require.Len(t, a.proxyBodies, 1)
 			require.Len(t, b.proxyBodies, 1)
-			if mode == "saved" {
-				require.Len(t, b.proxyCreds, 1)
+			require.Len(t, b.proxyCreds, 1)
+			switch mode {
+			case "saved":
 				require.NotNil(t, b.proxyCreds[0])
 				require.Equal(t, keys[1].ID, b.proxyCreds[0].ExternalKeyID)
+			case "mixed funding":
+				require.Nil(t, b.proxyCreds[0], "the route after a refused caller key must run on the router's own credentials")
 			}
 			require.Equal(t, 1, strings.Count(rec.Body.String(), terminal))
 			require.NotContains(t, rec.Body.String(), "invalid_api_key")

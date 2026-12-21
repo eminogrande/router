@@ -73,11 +73,6 @@ func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) 
 	if !invalidProviderKey(err) || ctx.Err() != nil || isNonRetryableRouterRejection(err) {
 		return
 	}
-	if a.SavedKeys && (key == nil || key.Source != requestcontext.SourceBYOK || key.OAuth || key.CredentialError != nil) ||
-		!a.SavedKeys && key != nil {
-		a.disabled = true
-		return
-	}
 	a.rejected = true
 	for provider, id := range a.providers() {
 		if provider == attempt.Target.Provider || key != nil && id != "" && key.ExternalKeyID == id {
@@ -126,7 +121,7 @@ func (a *AutoRecovery) next(ctx context.Context) []router.Decision {
 
 func (a *AutoRecovery) takeNext(ctx context.Context) []router.Decision {
 	order := a.next(ctx)
-	if len(order) == 0 && !a.disabled && !a.rejected && a.Deployments != nil && ctx.Err() == nil {
+	if len(order) == 0 && !a.disabled && a.Deployments != nil && ctx.Err() == nil {
 		a.enabled = a.Deployments()
 		a.Deployments = nil
 		a.SavedKeys = false
