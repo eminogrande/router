@@ -49,8 +49,8 @@ BINDING_RE = re.compile(
     r"Price: Pricing\{InputUSDPer1M: (?P<input>[0-9.eE+-]+), "
     r"OutputUSDPer1M: (?P<output>[0-9.eE+-]+)\}\},?$"
 )
-MAP_KEY_RE = re.compile(r'^\t"(?P<id>[^"]+)": \{$')
-RETIRED_RE = re.compile(r'^\t"(?P<id>[^"]+)": \{(?P<providers>[^}]*)\},$')
+MAP_KEY_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{$')
+RETIRED_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{(?P<providers>[^}]*)\},$')
 
 
 class ActorError(RuntimeError):
