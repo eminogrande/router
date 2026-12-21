@@ -6,6 +6,23 @@ Rules live in checks: `golangci-lint`, `make arch-ratchet`, `make inference-boun
 
 The approved router architecture (serving and router layers, atom owners, strategy contract, enforcing checks) is [docs/ROUTER_ARCHITECTURE.md](docs/ROUTER_ARCHITECTURE.md).
 
+## Parallel work dispatch
+
+The coordinator checkout stays on the trunk branch (`paymentrequired`) and is never
+used for worker edits. Every task is one issue in the fork, one branch, one
+worktree:
+
+```sh
+scripts/dispatch_worktree.sh <issue-number> <slug>
+```
+
+That creates branch `issue/<number>-<slug>` and worktree `../router-wt/<number>-<slug>`
+off `origin/paymentrequired`. The worker works only inside that worktree, commits with
+a DCO sign-off, pushes the branch and opens a pull request against the trunk. The
+coordinator reviews, rebases, merges and cuts the release. When a task lands, remove
+its worktree and branch. Two workers never share a directory, and a worker never
+commits to the coordinator's checkout.
+
 ## Production incident entrypoint
 
 For a router repair, establish a synthetic failing regression before changing behavior
