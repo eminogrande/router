@@ -16,6 +16,17 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 
 Not merged into `paymentrequired` when this entry was written.
 
+## 402-v0.3.33 — 2026-12-21: Carry the host's own settings in the released Compose file
+
+The host ran with six settings that the released Compose file did not
+declare, so the updater refused the release and named them. The released
+Compose file now declares the CodeFast keys, the subscription-pool switch
+and the Codex overage switch, and every one of them reads its value from
+the environment file, so the host keeps its own configuration and the
+release carries the declarations.
+
+Only the Compose files and the configuration reference change.
+
 ## 402-v0.3.32 — 2026-12-21: Model discovery, per-attempt logs and a generic final error
 
 - A new read-only discovery check asks every provider which models it offers and
