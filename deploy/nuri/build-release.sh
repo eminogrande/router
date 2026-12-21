@@ -53,6 +53,10 @@ docker cp "$cid:/stack" "$tmp/stack"
 mkdir "$tmp/expected"
 git archive HEAD -- "${paths[@]}" | tar -x -C "$tmp/expected"
 diff -r "$tmp/expected" "$tmp/stack" >&2 || fail 'image stack files differ from the release commit'
+# The host updater refuses stack files that are group- or other-writable, so the
+# image must not carry them that way.
+writable=$(find "$tmp/stack" \( -perm -g+w -o -perm -o+w \) -print)
+[[ -z $writable ]] || fail "stack files are group- or other-writable: $writable"
 docker cp "$cid:/assets/ui/index.html" "$tmp/index.html"
 [[ -s $tmp/index.html ]] || fail 'empty UI index'
 

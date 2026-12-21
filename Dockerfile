@@ -82,6 +82,19 @@ COPY --from=seed-build /seed /seed
 ENTRYPOINT ["/seed"]
 
 
+FROM golang:1.26.12-bookworm AS stack-stage
+WORKDIR /stack
+COPY db/init ./db/init
+COPY db/migrations ./db/migrations
+COPY db/pubsub ./db/pubsub
+COPY config/nuri-models.yaml ./config/nuri-models.yaml
+COPY deploy/nuri/docker-compose.prod.yml ./deploy/nuri/docker-compose.prod.yml
+COPY sidecars/nuri-scorer ./sidecars/nuri-scorer
+COPY sidecars/nuri-embedder ./sidecars/nuri-embedder
+# The host updater refuses stack files that are group- or other-writable, so the
+# image must not carry them that way.
+RUN chmod -R go-w /stack
+
 FROM gcr.io/distroless/static-debian12 AS build-release-stage
 
 WORKDIR /
@@ -97,13 +110,13 @@ COPY --from=build-stage /app/assets/ui ./assets/ui
 # the relative bind mounts and build contexts in the Compose file resolve where
 # the host updater materializes them. build-release.sh checks them against the
 # release commit and deploy/nuri/release.py reads only this copy.
-COPY db/init /stack/db/init
-COPY db/migrations /stack/db/migrations
-COPY db/pubsub /stack/db/pubsub
-COPY config/nuri-models.yaml /stack/config/nuri-models.yaml
-COPY deploy/nuri/docker-compose.prod.yml /stack/deploy/nuri/docker-compose.prod.yml
-COPY sidecars/nuri-scorer /stack/sidecars/nuri-scorer
-COPY sidecars/nuri-embedder /stack/sidecars/nuri-embedder
+COPY --from=stack-stage /stack/db/init /stack/db/init
+COPY --from=stack-stage /stack/db/migrations /stack/db/migrations
+COPY --from=stack-stage /stack/db/pubsub /stack/db/pubsub
+COPY --from=stack-stage /stack/config/nuri-models.yaml /stack/config/nuri-models.yaml
+COPY --from=stack-stage /stack/deploy/nuri/docker-compose.prod.yml /stack/deploy/nuri/docker-compose.prod.yml
+COPY --from=stack-stage /stack/sidecars/nuri-scorer /stack/sidecars/nuri-scorer
+COPY --from=stack-stage /stack/sidecars/nuri-embedder /stack/sidecars/nuri-embedder
 
 ARG VERSION
 ENV VERSION=$VERSION

@@ -78,9 +78,21 @@ class ComposeTests(unittest.TestCase):
         # compares the image's copy against the commit.
         self.assertEqual(script.count('"${paths[@]}"'), 3)
         self.assertIn('diff -r "$tmp/expected" "$tmp/stack"', script)
-        runtime = (REPO / "Dockerfile").read_text().split(" AS build-release-stage", 1)[1]
+        dockerfile = (REPO / "Dockerfile").read_text()
+        runtime = dockerfile.split(" AS build-release-stage", 1)[1]
         for path in paths:
-            self.assertIn(f"COPY {path} /stack/{path}\n", runtime)
+            self.assertIn(f"COPY --from=stack-stage /stack/{path} /stack/{path}\n", runtime)
+
+    def test_release_image_stack_is_not_group_or_other_writable(self) -> None:
+        # The host updater refuses a stack file that is group- or other-writable, so
+        # the builder must not produce one and the build must catch it.
+        dockerfile = (REPO / "Dockerfile").read_text()
+        self.assertIn("AS stack-stage", dockerfile)
+        self.assertIn("RUN chmod -R go-w /stack", dockerfile)
+        script = (REPO / "deploy/nuri/build-release.sh").read_text()
+        self.assertIn('-perm -g+w -o -perm -o+w', script)
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        self.assertIn("0o022", updater)
 
     def test_local_overrides_come_from_the_environment_file(self) -> None:
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
