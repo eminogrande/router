@@ -204,6 +204,7 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	t.openAINotices = prelude.openAINotices
 	if t.prime != nil && t.preludeBuf != nil {
 		t.preludeBuf.Primed = t.prime.Primed
+		t.preludeBuf.HoldUntilSeal = true
 	}
 
 	t.toolValidator = t.env.ToolValidator()
