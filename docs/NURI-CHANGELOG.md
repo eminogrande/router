@@ -16,7 +16,7 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 
 Not merged into `paymentrequired` when this entry was written.
 
-## 402-v0.3.31 — 2026-12-21: Model discovery, per-attempt logs and a generic final error
+## 402-v0.3.32 — 2026-12-21: Model discovery, per-attempt logs and a generic final error
 
 - A new read-only discovery check asks every provider which models it offers and
   files a fork issue when a provider adds or drops a model. It never edits the
@@ -35,6 +35,9 @@ Not merged into `paymentrequired` when this entry was written.
 
 Only the router image and the Compose files change. The host applies the new
 stack files once, by hand, as the deploy guide describes.
+
+402-v0.3.31 carried stack files the host updater refused to install; this
+release fixes that, so the stack files arrive with safe permissions.
 
 ## 402-v0.3.30 — 2026-12-21: Let the scorer start without a healthy embedder
 
