@@ -24,6 +24,8 @@ while [ $# -gt 0 ]; do
 done
 cat "$STUB_SCORER_JSON"
 """
+# The pool a release mounts by default: its own stack copy, never the host's.
+RELEASE_CONFIG = "/var/lib/nuri-router-release/stack/" + "a" * 40 + "/config"
 
 
 def chunk(start: str, end: str) -> str:
@@ -43,7 +45,7 @@ def write(path: Path, text: str, mode: int = 0o600) -> None:
 
 
 class ComposeFileTests(unittest.TestCase):
-    def test_scorer_artifact_comes_from_the_environment(self) -> None:
+    def test_scorer_pool_and_artifacts_come_from_the_environment(self) -> None:
         compose = COMPOSE.read_text()
         scorer = compose.split("\n  nuri-scorer:\n", 1)[1].split("\n  server:\n", 1)[0]
         self.assertIn('NURI_ARTIFACT_VERSION: "${NURI_ARTIFACT_VERSION:-v0.3.0}"', scorer)
@@ -53,6 +55,13 @@ class ComposeFileTests(unittest.TestCase):
                       "        target: /app/artifacts\n"
                       "        read_only: true\n", scorer)
         self.assertNotIn(":/app/artifacts", scorer)
+        # The release ships its own pool; the host points the mount at the pool
+        # the nightly loop writes, through the environment file alone.
+        self.assertIn("- type: bind\n"
+                      "        source: ${NURI_CONFIG_DIR:-../../config}\n"
+                      "        target: /config\n"
+                      "        read_only: true\n", scorer)
+        self.assertNotIn(":/config", scorer)
 
 
 class ReleaseComposeTests(unittest.TestCase):
@@ -97,7 +106,7 @@ class ReleaseComposeTests(unittest.TestCase):
 
 
 class PromoteTests(unittest.TestCase):
-    """Runs the script's own functions and promote block with a stub `docker compose`."""
+    """Runs the script's own functions, pool guard and promote block with a stub `docker compose`."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -124,17 +133,25 @@ class PromoteTests(unittest.TestCase):
         # The shell still holds the version sourced at startup, as in the script.
         self.sourced = {"NURI_ARTIFACT_VERSION": "v0.3.0", "NURI_ARTIFACTS_DIR": str(self.artifacts)}
 
-    def scorer(self, mount: str) -> dict:
-        return {"environment": {"NURI_ARTIFACT_VERSION": "v0.3.0"}, "volumes": [
-            {"type": "bind", "source": mount, "target": "/app/artifacts"}]}
+    def scorer(self, mount: str, config: str | None) -> dict:
+        volumes = []
+        if config is not None:
+            volumes.append({"type": "bind", "source": config, "target": "/config", "read_only": True})
+        volumes.append({"type": "bind", "source": mount, "target": "/app/artifacts"})
+        return {"environment": {"NURI_ARTIFACT_VERSION": "v0.3.0"}, "volumes": volumes}
 
-    def run_bash(self, mount: str, body: str = "", extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    def calls(self) -> list[str]:
+        path = self.work / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def run_bash(self, mount: str, body: str = "", extra_env: dict | None = None,
+                 config: str | None = RELEASE_CONFIG) -> subprocess.CompletedProcess:
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
         docker = bin_dir / "docker"
         write(docker, DOCKER_STUB, 0o755)
         scorer_json = self.work / "scorer.json"
-        write(scorer_json, json.dumps({"services": {"nuri-scorer": self.scorer(mount)}}))
+        write(scorer_json, json.dumps({"services": {"nuri-scorer": self.scorer(mount, config)}}))
         (self.work / "gate.json").write_text(json.dumps({"allowed": True}))
         prelude = (
             "set -uo pipefail\n"
@@ -145,6 +162,7 @@ class PromoteTests(unittest.TestCase):
             "recreate_scorer() { echo \"recreate:$NURI_ARTIFACT_VERSION\" >> \"$WORK/calls\"; }\n"
             "wait_for_version() { [ \"$1\" = v0.3.1 ]; }\n"
             "rollback_to() { echo \"rollback:$1\" >> \"$WORK/calls\"; }\n"
+            "report() { echo \"report:$STATUS|$POOL_LINE\" >> \"$WORK/calls\"; }\n"
         )
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DOCKER_LOG": str(self.work / "docker.log"),
                "STUB_SCORER_JSON": str(scorer_json), **self.sourced, **(extra_env or {})}
@@ -162,6 +180,49 @@ class PromoteTests(unittest.TestCase):
                + chunk('if [ "$(field gate.json allowed)" = "True" ]; then',
                        '\nelse\n  PROMOTE_LINE="kept $CURRENT_VERSION, gate could not run')
                + '\nfi\n')
+
+    # The pool guard runs before the snapshot and every probe or measurement.
+    GUARD = chunk("# --- guard: the scorer must serve the pool this loop writes", "\nSCORER_IMAGE=")
+    RESOLVE = ('python3 - "$WORK" "$COMPOSE" "$ENV_FILE" <<\'PY\'\n'
+               "import sys\n\nsys.path.insert(0, sys.argv[1])\nimport nuri_auto as na\n"
+               'print(na.config_mount(sys.argv[2], sys.argv[3]) or "none")\nPY\n')
+
+    def test_config_mount_resolves_the_pool_the_scorer_serves(self) -> None:
+        result = self.run_bash(str(self.artifacts), self.RESOLVE, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], str(self.root / "config"))
+        result = self.run_bash(str(self.artifacts), self.RESOLVE, config=None)
+        self.assertEqual(result.stdout.splitlines()[0], "none")
+
+    def test_guard_refuses_a_release_that_mounts_its_own_pool(self) -> None:
+        # The release's default /config mount is its own pool copy: a disable or
+        # a measured profile written under the host checkout never reaches the
+        # scorer, so the loop changes nothing and says what to set.
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        env_before = self.env_file.read_bytes()
+        result = self.run_bash(str(self.artifacts), self.GUARD)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("set NURI_CONFIG_DIR", result.stderr)
+        self.assertEqual(self.calls(), [
+            "report:aborted|the scorer does not mount %s; set NURI_CONFIG_DIR=%s in %s; nothing changed"
+            % (self.root / "config", self.root / "config", self.env_file)
+        ])
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+        self.assertEqual(self.env_file.read_bytes(), env_before)
+        # The guard sits before the snapshot and the first probe, so a refusal
+        # writes nothing but the report.
+        text = SCRIPT.read_text()
+        self.assertLess(text.index("# --- guard: the scorer must serve the pool"),
+                        text.index("# --- snapshot:"))
+
+    def test_guard_permits_the_host_pool_and_the_existing_path_continues(self) -> None:
+        # Before a release the checkout's Compose file resolves its default to
+        # $ROOT/config; a host that sets NURI_CONFIG_DIR gets the same answer.
+        result = self.run_bash(str(self.artifacts), self.GUARD + 'echo "continued"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("continued", result.stdout)
+        self.assertEqual(self.calls(), [])
 
     def test_promote_writes_only_the_env_file(self) -> None:
         result = self.run_bash(str(self.artifacts), self.PROMOTE)

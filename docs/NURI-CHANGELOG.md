@@ -2,6 +2,27 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.37 — 2026-12-21: Release-visible nightly pool updates
+
+- The released Compose file reads `NURI_CONFIG_DIR` and defaults to the model
+  pool it ships, so the host's environment file can point the scorer's `/config`
+  mount at the pool the nightly loop writes. The mount uses the long bind form,
+  which `docker compose config --no-interpolate` can parse.
+- The nightly loop resolves the active release's `/config` mount before it
+  snapshots, probes, disables or measures anything, and refuses unless it is
+  the directory it writes its pool into (#297). A refusal leaves the pool and
+  the environment file unchanged and still writes the day's report. Before a
+  release the checkout's Compose file resolves its default to that directory, so
+  the pre-release path is unchanged.
+- Operators enabling the host nightly loop set `NURI_CONFIG_DIR=/opt/nuri-router/config`
+  in the environment file as well as `NURI_ARTIFACTS_DIR=/opt/nuri-router/sidecars/nuri-scorer/artifacts`.
+  The release still owns both defaults. Snapshots keep the pool config and the
+  served version, never the credential-bearing environment file. The scorer
+  hot-reloads the mounted pool when the file changes and keeps the last valid
+  pool after a malformed edit, so a pool update needs no recreate.
+
+Only the Compose file, the nightly loop, their tests and this runbook change.
+
 ## 402-v0.3.36 — 2026-12-21: Release-owned nightly promotion and model lifecycle
 
 - The nightly loop promotes the scorer through the active release's Compose

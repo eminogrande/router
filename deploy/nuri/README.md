@@ -54,7 +54,7 @@ MINIMAX_API_KEY=
 
 Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres password alphanumeric so the DSN needs no URL escaping. Generate the Tink keyset with `tinkey create-keyset --key-template AES256_GCM --out-format json` and keep its JSON on one env-file line. Configure every provider used by enabled models. `ROUTER_INTERNAL_SERVICE_TOKEN` guards the `/internal/v1` routes and is what the model discovery check authenticates with; leave it empty to keep those routes unregistered. `ROUTER_X402_AMOUNT` defaults to `1000` atomic USDC units (0.001 USDC); `ROUTER_X402_FACILITATOR_URL` defaults to PayAI. Set `ROUTER_L402_ENABLED=false` only when intentionally disabling that rail.
 
-Every local setting is an environment-file value: provider keys, the free-chat key and model, the CodeFast pins, the wallet RPC URL, the SSE keepalive interval (`ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS`) and the scorer artifact the nightly loop promotes (`NURI_ARTIFACT_VERSION`, with `NURI_ARTIFACTS_DIR` naming the host directory it trains into). **Never edit the Compose file, the model pool, the migrations or the sidecars on the host.** The updater serves the release's own copy of those files and refuses while the running container carries a setting the release does not provide; a value that only exists in a hand-edited file stops reaching the container at the next release.
+Every local setting is an environment-file value: provider keys, the free-chat key and model, the CodeFast pins, the wallet RPC URL, the SSE keepalive interval (`ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS`) and the scorer artifact the nightly loop promotes (`NURI_ARTIFACT_VERSION`, with `NURI_ARTIFACTS_DIR` naming the host directory it trains into and `NURI_CONFIG_DIR` the host pool it writes). **Never edit the Compose file, the model pool, the migrations or the sidecars on the host.** The updater serves the release's own copy of those files and refuses while the running container carries a setting the release does not provide; a value that only exists in a hand-edited file stops reaching the container at the next release.
 
 ### Subscriptions: dashboard or environment
 
@@ -159,10 +159,16 @@ removing it; nothing is discarded by this runbook.
 
 The nightly self-improvement loop edits no released file. It serves the scorer from the Compose file of the
 release the updater activated, and promotes an artifact by writing `NURI_ARTIFACT_VERSION` into the environment
-file (#281). For that loop set `NURI_ARTIFACTS_DIR=/opt/nuri-router/sidecars/nuri-scorer/artifacts` in the
-environment file once: without it the release mounts its own copy of the artifacts, which never holds a version
-trained on the host, and the loop refuses to promote. Its snapshots keep the pool config and the served version,
-never the environment file.
+file (#281). The release still owns both defaults: its own artifacts and its own model pool. An operator who enables
+the host nightly loop sets two values in the environment file once, `NURI_CONFIG_DIR=/opt/nuri-router/config` as well
+as `NURI_ARTIFACTS_DIR=/opt/nuri-router/sidecars/nuri-scorer/artifacts`. Without the first the release mounts its own
+copy of the pool, so the probe disables and measured profiles the loop writes under `/opt/nuri-router/config` never
+reach the scorer, and the loop refuses to change the pool (#297); without the second the release mounts its own copy
+of the artifacts, which never holds a version trained on the host, and the loop refuses to promote. Each refusal
+leaves what it was about to write unchanged and still writes the day's report. The scorer hot-reloads the
+mounted pool when the file changes and keeps the last valid pool after a malformed edit, so no recreate is needed
+for a pool update. The loop's snapshots keep the pool config and the served version, never the environment file,
+so they never include secrets.
 
 ### One-time operator activation
 

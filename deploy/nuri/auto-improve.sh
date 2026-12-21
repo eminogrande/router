@@ -5,7 +5,9 @@
 #   1. probes every enabled model and auto-disables one that fails 3 probes in
 #      a row; a model this loop disabled is re-enabled after 3 passing probes;
 #   2. re-measures the pool with bench/nuri/eval_model.py and writes measured
-#      quality, speed and cost into config/nuri-models.yaml;
+#      quality, speed and cost into config/nuri-models.yaml; the scorer must
+#      mount that directory at /config (NURI_CONFIG_DIR in .env.prod) and
+#      hot-reloads it, otherwise the loop refuses to change the pool (#297);
 #   3. retrains the difficulty model into a NEW immutable artifact version when
 #      new labelled rows appear under /opt/nuri-router/training/labelled;
 #   4. promotes that version only when the holdout gate and the route-latency
@@ -235,6 +237,14 @@ def artifacts_mount(compose, env_file):
     return ""
 
 
+def config_mount(compose, env_file):
+    """The host directory Compose mounts into the scorer as /config, the pool it serves."""
+    for volume in scorer_compose_config(compose, env_file).get("volumes", []):
+        if volume.get("target") == "/config":
+            return volume.get("source", "")
+    return ""
+
+
 def json_field(path, key, default=""):
     try:
         payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -422,6 +432,38 @@ if [ "$ROUTER_CODE" != "200" ] || [ -z "$TOKEN" ]; then
   STATUS="aborted"
   PROBE_LINE="router not ready (http ${ROUTER_CODE:-000}) or token missing; nothing changed"
   HEALTH_LINE="router readyz ${ROUTER_CODE:-000}"
+  report
+  exit 0
+fi
+
+# --- guard: the scorer must serve the pool this loop writes -------------------
+# A release mounts its own config directory. Probe disables and measured
+# profiles written under $ROOT/config reach the scorer only while the env file
+# points the release's /config mount at that directory; editing a copy nothing
+# serves is a silent no-op (#297), so refuse before anything is changed.
+# Before a release the checkout's Compose file resolves its default to the same
+# directory, so that path keeps working unchanged.
+if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" <<'PY'
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+compose, env_file, config = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
+try:
+    mount = na.config_mount(compose, env_file)
+except (OSError, ValueError) as exc:
+    raise SystemExit("%s; nothing changed" % exc)
+if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
+    raise SystemExit(
+        "compose file mounts %s, not %s, into the scorer; set NURI_CONFIG_DIR=%s in %s"
+        % (mount or "nothing", config.parent, config.parent, env_file)
+    )
+PY
+then
+  STATUS="aborted"
+  POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
   report
   exit 0
 fi
