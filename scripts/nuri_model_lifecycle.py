@@ -382,7 +382,6 @@ def plan(
     constants: Dict[str, str],
     providers: Sequence[str],
     max_new: int,
-    max_measure: int,
 ) -> Dict[str, Any]:
     """Decide what to bind, offer and retire from one discovery run."""
     result: Dict[str, Any] = {
@@ -547,16 +546,6 @@ def plan(
                 "tier": tiers.get(model_id, "unknown"),
             }
         )
-    if len(result["offer"]) > max_measure:
-        for entry in result["offer"][max_measure:]:
-            result["skipped"].append(
-                {
-                    "model": entry["model_id"],
-                    "provider": entry["provider"],
-                    "reason": "above the %d models one run may measure; a later run measures it" % max_measure,
-                }
-            )
-        result["offer"] = result["offer"][:max_measure]
     return result
 
 
@@ -785,7 +774,7 @@ def run(args: argparse.Namespace) -> int:
     providers = [name.strip() for name in args.providers.split(",") if name.strip()]
     if not providers:
         raise ActorError("--providers names no provider")
-    result = plan(findings, confirmation, state, pool, constants, providers, args.max_new, args.max_measure)
+    result = plan(findings, confirmation, state, pool, constants, providers, args.max_new)
 
     notes: List[str] = []
     measurements: List[Dict[str, Any]] = []
@@ -878,7 +867,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--max-new", type=int, default=25, help="most new catalog models one run may add")
-    parser.add_argument("--max-measure", type=int, default=5, help="most models one run may measure")
     parser.add_argument("--gofmt", default="gofmt", help="gofmt binary used to format the generated catalog file")
     parser.add_argument("--report", help="write the pull request body here")
     return parser

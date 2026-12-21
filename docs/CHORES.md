@@ -234,11 +234,11 @@ secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed
   in the generated `internal/router/catalog/catalog_discovered.go`, which is the only catalog file the actor writes.
   An untiered row is not an auto-router target, so nothing routes to it before a measurement. A model the provider
   publishes no price for stays out, and one run adds at most 25 new rows.
-- **Measure and offer.** A model the running router already serves is measured through
-  `bench/nuri/eval_model.py` with the standing authorisation of #279 (at most 5 per run), and joins
-  `config/nuri-models.yaml` with its measured skills, capability, a difficulty centre computed from the labelled
-  holdout prompts and the catalog price; a measured discovered row also becomes an `HMMTarget`. A brand-new model is
-  not measurable until its binding is released, so a later run measures it.
+- **Measure and offer.** Every model the running router already serves is measured through
+  `bench/nuri/eval_model.py` under the standing authorisation of #279 (no budget, no model limit and no daily cap),
+  and joins `config/nuri-models.yaml` with its measured skills, capability, a difficulty centre computed from the
+  labelled holdout prompts and the catalog price; a measured discovered row also becomes an `HMMTarget`. A
+  brand-new model is not measurable until its binding is released, so a later run measures it.
 - **Retire.** A binding a provider dropped in both listings is removed from the catalog when another binding remains,
   and its pool row goes. The last binding of a model is left for a person; only the pool row is removed.
 

@@ -163,7 +163,6 @@ class PlanTests(unittest.TestCase):
             self.constants,
             ["minimax"],
             25,
-            5,
         )
 
     def test_a_new_advertised_model_becomes_a_measured_candidate_row(self):
@@ -295,7 +294,7 @@ class PlanTests(unittest.TestCase):
         first = [listed("minimax", dropped=[dropped("vendor/gone", "Vendor-Gone")])]
 
         result = actor.plan(
-            findings(first), findings(first), empty_state(), pool, self.constants, ["minimax"], 25, 5
+            findings(first), findings(first), empty_state(), pool, self.constants, ["minimax"], 25
         )
 
         self.assertEqual("kept", result["retire"][0]["catalog"])
@@ -329,29 +328,19 @@ class PlanTests(unittest.TestCase):
             self.constants,
             ["minimax"],
             2,
-            5,
         )
 
         self.assertEqual(["Vendor-0", "Vendor-1"], [entry["model_id"] for entry in result["bind"]])
         self.assertEqual("Vendor-2", result["skipped"][0]["model"])
         self.assertIn("above the 2 new catalog models", result["skipped"][0]["reason"])
 
-    def test_a_run_measures_at_most_the_models_it_may_measure(self):
-        many = [unbound("Vendor-%d" % index, (1.0, 2.0), nearest="vendor/%d" % index) for index in range(3)]
+    def test_more_than_five_offered_models_all_remain_measurement_candidates(self):
+        many = [unbound("Vendor-%d" % index, (1.0, 2.0), nearest="vendor/%d" % index) for index in range(7)]
 
-        result = actor.plan(
-            findings([listed("minimax", unbound=many)]),
-            None,
-            empty_state(),
-            self.pool,
-            self.constants,
-            ["minimax"],
-            25,
-            2,
-        )
+        result = self.plan([listed("minimax", unbound=many)])
 
-        self.assertEqual(2, len(result["offer"]))
-        self.assertIn("above the 2 models one run may measure", result["skipped"][-1]["reason"])
+        self.assertEqual(["vendor/%d" % index for index in range(7)], [entry["model_id"] for entry in result["offer"]])
+        self.assertEqual([], result["skipped"])
 
     def test_a_new_row_is_not_an_auto_router_target_before_it_is_measured(self):
         state = empty_state()
@@ -363,7 +352,6 @@ class PlanTests(unittest.TestCase):
             self.constants,
             ["minimax"],
             25,
-            5,
         )
 
         self.assertFalse(state["models"]["Vendor-New"]["hmm_target"])
