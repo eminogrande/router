@@ -162,7 +162,6 @@ class PlanTests(unittest.TestCase):
             self.pool,
             self.constants,
             ["minimax"],
-            25,
         )
 
     def test_a_new_advertised_model_becomes_a_measured_candidate_row(self):
@@ -294,7 +293,7 @@ class PlanTests(unittest.TestCase):
         first = [listed("minimax", dropped=[dropped("vendor/gone", "Vendor-Gone")])]
 
         result = actor.plan(
-            findings(first), findings(first), empty_state(), pool, self.constants, ["minimax"], 25
+            findings(first), findings(first), empty_state(), pool, self.constants, ["minimax"]
         )
 
         self.assertEqual("kept", result["retire"][0]["catalog"])
@@ -317,22 +316,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([], result["bind"])
         self.assertEqual("listing failed", result["skipped"][0]["reason"])
 
-    def test_a_run_binds_at_most_the_new_models_it_may_add(self):
-        many = [unbound("Vendor-%d" % index, (1.0, 2.0)) for index in range(3)]
+    def test_more_than_twenty_five_new_models_are_all_bound_in_one_run(self):
+        many = [unbound("Vendor-%d" % index, (1.0, 2.0)) for index in range(27)]
 
-        result = actor.plan(
-            findings([listed("minimax", unbound=many)]),
-            None,
-            empty_state(),
-            self.pool,
-            self.constants,
-            ["minimax"],
-            2,
-        )
+        result = self.plan([listed("minimax", unbound=many)])
 
-        self.assertEqual(["Vendor-0", "Vendor-1"], [entry["model_id"] for entry in result["bind"]])
-        self.assertEqual("Vendor-2", result["skipped"][0]["model"])
-        self.assertIn("above the 2 new catalog models", result["skipped"][0]["reason"])
+        self.assertEqual(["Vendor-%d" % index for index in range(27)], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(["new_model"] * 27, [entry["kind"] for entry in result["bind"]])
+        self.assertEqual([], result["skipped"])
 
     def test_more_than_five_offered_models_all_remain_measurement_candidates(self):
         many = [unbound("Vendor-%d" % index, (1.0, 2.0), nearest="vendor/%d" % index) for index in range(7)]
@@ -351,7 +342,6 @@ class PlanTests(unittest.TestCase):
             self.pool,
             self.constants,
             ["minimax"],
-            25,
         )
 
         self.assertFalse(state["models"]["Vendor-New"]["hmm_target"])

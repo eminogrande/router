@@ -381,7 +381,6 @@ def plan(
     pool: Pool,
     constants: Dict[str, str],
     providers: Sequence[str],
-    max_new: int,
 ) -> Dict[str, Any]:
     """Decide what to bind, offer and retire from one discovery run."""
     result: Dict[str, Any] = {
@@ -393,7 +392,6 @@ def plan(
     }
     deployed_before = set(state["models"]) | set(state["bindings"])
     wanted = [name for name in providers if name in constants]
-    new_models = 0
     for name in providers:
         if name not in constants:
             result["skipped"].append({"provider": name, "reason": "no Go provider constant"})
@@ -451,15 +449,6 @@ def plan(
                 kind = "binding"
             else:
                 kind = "new_model"
-                if new_models >= max_new:
-                    result["skipped"].append(
-                        {
-                            "model": model_id,
-                            "provider": name,
-                            "reason": "above the %d new catalog models one run may add; a later run binds it" % max_new,
-                        }
-                    )
-                    continue
             if model_id in state["models"] or kind != "new_model":
                 add_discovered_binding(state, model_id, binding)
             else:
@@ -468,7 +457,6 @@ def plan(
                     "hmm_target": False,
                     "bindings": [binding],
                 }
-            new_models += kind == "new_model"
             result["bind"].append(
                 {
                     "kind": kind,
@@ -774,7 +762,7 @@ def run(args: argparse.Namespace) -> int:
     providers = [name.strip() for name in args.providers.split(",") if name.strip()]
     if not providers:
         raise ActorError("--providers names no provider")
-    result = plan(findings, confirmation, state, pool, constants, providers, args.max_new)
+    result = plan(findings, confirmation, state, pool, constants, providers)
 
     notes: List[str] = []
     measurements: List[Dict[str, Any]] = []
@@ -866,7 +854,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=12)
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--max-new", type=int, default=25, help="most new catalog models one run may add")
     parser.add_argument("--gofmt", default="gofmt", help="gofmt binary used to format the generated catalog file")
     parser.add_argument("--report", help="write the pull request body here")
     return parser

@@ -233,7 +233,8 @@ secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed
   advertised price. A model the catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row
   in the generated `internal/router/catalog/catalog_discovered.go`, which is the only catalog file the actor writes.
   An untiered row is not an auto-router target, so nothing routes to it before a measurement. A model the provider
-  publishes no price for stays out, and one run adds at most 25 new rows.
+  publishes no price for stays out; every advertised model is bound in the same run, with no cap on new rows
+  under the standing authorisation of #279.
 - **Measure and offer.** Every model the running router already serves is measured through
   `bench/nuri/eval_model.py` under the standing authorisation of #279 (no budget, no model limit and no daily cap),
   and joins `config/nuri-models.yaml` with its measured skills, capability, a difficulty centre computed from the
