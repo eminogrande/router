@@ -51,7 +51,7 @@ func TestChatStreamErrorBeforeOutput(t *testing.T) {
 			require.ErrorAs(t, err, &status)
 			require.Equal(t, tc.status, status.Status)
 			if tc.status == http.StatusUnauthorized {
-				require.True(t, invalidProviderKey(err))
+				require.True(t, providerKeyRejected(err))
 			}
 			require.ErrorIs(t, o.Finalize(), err)
 			require.Empty(t, rec.Body.String())
