@@ -77,13 +77,18 @@ func ForbiddenReason(err error) string {
 		}
 	}
 	if reason == "permission" {
-		switch strings.ToLower(strings.TrimSpace(string(e.Body))) {
-		case "permission denied", "access denied":
+		if gatewayDenial(e.Body) {
 			return "gateway_forbidden"
 		}
 		return reason
 	}
 	return "upstream_forbidden"
+}
+
+func gatewayDenial(body []byte) bool {
+	text := strings.ToLower(strings.TrimSpace(string(body)))
+	return text == "permission denied" || text == "access denied" ||
+		strings.HasPrefix(http.DetectContentType(body), "text/html") && !strings.Contains(text, "caller")
 }
 
 func modelAccessFailure(detail gjson.Result) bool {
