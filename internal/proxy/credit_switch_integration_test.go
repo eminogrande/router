@@ -121,7 +121,11 @@ func TestAutoCreditSwitch(t *testing.T) {
 			err := serve(ctx, body, rec, req)
 			require.NotContains(t, rec.Body.String(), "afford")
 			require.NotContains(t, rec.Body.String(), "settings/credits")
-			require.EqualValues(t, 1, failed.Load())
+			wantRefused := 1
+			if tc.allBlocked {
+				wantRefused = 2 // #3342: a credit-blocked provider is called again for another route
+			}
+			require.EqualValues(t, wantRefused, failed.Load())
 			if tc.late {
 				require.Error(t, err)
 				require.Zero(t, served.Load())

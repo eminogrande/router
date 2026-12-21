@@ -95,8 +95,8 @@ func (a *AutoRecovery) skipSibling(ctx context.Context, d router.Decision) bool 
 	return a.skip(d.Provider) || a.rejected && !a.Allowed(ctx, d)
 }
 
-func (a *AutoRecovery) cooling(ctx context.Context, provider string) bool {
-	return requestcontext.TurnCreditBlocked(ctx, provider) || a.skip(provider)
+func (a *AutoRecovery) cooling(provider string) bool {
+	return a.skip(provider)
 }
 
 func (a *AutoRecovery) next(ctx context.Context) []router.Decision {

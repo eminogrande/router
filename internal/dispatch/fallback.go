@@ -238,7 +238,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		},
 		Bound: func(Attempt, error) bool { return accounts.Bound() },
 		Cooling: func(provider string) bool {
-			return in.auto.cooling(ctx, provider)
+			return in.auto.cooling(provider)
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)

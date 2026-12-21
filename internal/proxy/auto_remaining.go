@@ -84,7 +84,7 @@ func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[stri
 			keys = port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)
 		}
 		for provider, key := range keys {
-			if credentials.UnfundedKeyFunds(ctx, key) {
+			if credentials.CustomerKeyFunded(key) {
 				available[provider] = key.ExternalKeyID
 			}
 		}
@@ -115,7 +115,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 	req.EnabledProviders = maps.Clone(req.EnabledProviders)
 	maps.DeleteFunc(req.EnabledProviders, func(provider string, _ struct{}) bool {
 		_, ok := available[provider]
-		return !ok || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !ok
 	})
 	if len(req.EnabledProviders) == 0 {
 		t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_provider")
@@ -194,7 +194,7 @@ func (t *autoRoutes) siblingFunded(ctx context.Context, provider string) bool {
 	}
 	port := rescueRoutingPort{t.s}
 	if credentials.CredentialsFromContext(ctx) == nil {
-		return providers.CustomProtocol(provider) != "" && credentials.UnfundedKeyFunds(ctx, port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)[provider])
+		return providers.CustomProtocol(provider) != "" && credentials.CustomerKeyFunded(port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)[provider])
 	}
 	return port.customerRescueKeys(ctx, t.HTTPRequest.Header, "")[provider] != nil
 }
@@ -207,7 +207,7 @@ func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next route
 	if !isRankedBackup(req, md, current, next) {
 		return false
 	}
-	if !t.siblingFunded(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
+	if !t.siblingFunded(ctx, next.Provider) ||
 		!rescueTargetAllowed(ctx, req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
 		return false
 	}
@@ -226,7 +226,7 @@ func withSavedEndpoints(ctx context.Context, r *dispatch.RescueChain, ranked []r
 	var order []router.Decision
 	addPeers := func(d router.Decision) {
 		for _, provider := range r.Request.CustomBindings[d.Model] {
-			if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
+			if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" {
 				continue
 			}
 			next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)

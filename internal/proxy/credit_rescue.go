@@ -111,7 +111,7 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 	}
 	maps.DeleteFunc(remaining, func(provider string, _ struct{}) bool {
 		_, enabled := req.EnabledProviders[provider]
-		return !enabled || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !enabled
 	})
 	if len(remaining) == 0 {
 		return nil
@@ -221,12 +221,11 @@ func rescueTargetAllowed(ctx context.Context, req router.Request, next router.De
 	_, enabled := req.EnabledProviders[next.Provider]
 	_, excluded := req.Candidates.HardFilterViolation(next.Model)
 	if providers.CustomProtocol(next.Provider) != "" {
-		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model) && !paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model)
 	}
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
 	source, _ := catalog.SourceFor(next.Model)
-	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount) &&
-		!paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount)
 }
 
 func hasCustomBackup(req router.Request, model string) bool {
