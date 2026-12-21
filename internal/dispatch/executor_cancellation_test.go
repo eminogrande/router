@@ -13,6 +13,7 @@ import (
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/router"
 )
 
 type executorCancellationCase struct {
@@ -22,12 +23,62 @@ type executorCancellationCase struct {
 	wantReason           string
 }
 
-func TestExecutorRun_StopsOnCallerCancellation(t *testing.T) {
+// cancelledClient answers every call with the caller's own cancellation, the
+// way a real provider adapter does once the request context is done.
+type cancelledClient struct {
+	name  string
+	calls []string
+}
+
+func (c *cancelledClient) Proxy(ctx context.Context, decision router.Decision, _ providers.PreparedRequest, _ http.ResponseWriter, _ *http.Request) error {
+	c.calls = append(c.calls, decision.Model)
+	return ctx.Err()
+}
+
+func (c *cancelledClient) Passthrough(context.Context, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return nil
+}
+
+// TestExecutorRun_WalksEveryRouteAfterCallerCancellation pins #3340: a caller
+// that is already gone no longer ends the loop. Every planned route is tried in
+// turn — each fails at once with the caller's cancellation — and the turn ends
+// only once the last route has run.
+func TestExecutorRun_WalksEveryRouteAfterCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cancel()
+
+	third := inference.Target{CatalogID: "kimi-k2.5", Provider: providers.ProviderGoogle, UpstreamID: "accounts/google/models/kimi", BindingIndex: 2}
+
+	fw := &cancelledClient{name: providers.ProviderFireworks}
+	or := &cancelledClient{name: providers.ProviderOpenRouter}
+	goog := &cancelledClient{name: providers.ProviderGoogle}
+	attempts := &recorder{}
+	exec, err := dispatch.NewExecutor(dispatch.NewClients(map[string]providers.Client{
+		providers.ProviderFireworks: fw, providers.ProviderOpenRouter: or, providers.ProviderGoogle: goog,
+	}), dispatch.WithAttemptSink(attempts), dispatch.WithSleep(func(context.Context, time.Duration) error { return nil }))
+	require.NoError(t, err)
+
+	result, err := exec.Run(ctx, inference.InvocationRequest{},
+		fakePlan{selected: primary, alternatives: []inference.Target{backup, third}},
+		dispatch.Transport{Attempt: func(ctx context.Context, attempt dispatch.Attempt, client providers.Client) error {
+			return client.Proxy(ctx, router.Decision{Model: attempt.Target.CatalogID, Provider: attempt.Target.Provider}, providers.PreparedRequest{}, nil, nil)
+		}},
+	)
+
+	assert.Equal(t, []string{"kimi-k2.5"}, fw.calls)
+	assert.Equal(t, []string{"kimi-k2.5"}, or.calls)
+	assert.Equal(t, []string{"kimi-k2.5"}, goog.calls)
+	assert.Equal(t, 3, result.Outcome.AttemptCount, "the loop reached the last route after the caller cancelled")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestExecutorRun_KeepsWalkingAfterCallerCancellation(t *testing.T) {
 	unavailable := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
 	for _, tc := range []executorCancellationCase{
-		{name: "before dispatch", wantErr: context.Canceled, wantReason: dispatch.FailureReasonCanceled},
-		{name: "during prepare", wantPrepares: 1, wantErr: context.Canceled, wantReason: dispatch.FailureReasonCanceled},
-		{name: "before failover", wantPrepares: 1, wantIO: 1, wantErr: context.Canceled, wantReason: dispatch.FailureReasonCanceled},
+		{name: "before dispatch", wantPrepares: 2, wantIO: 2, wantReason: dispatch.FailureReasonUpstreamStatus},
+		{name: "during prepare", wantPrepares: 2, wantIO: 2, wantReason: dispatch.FailureReasonUpstreamStatus},
+		{name: "before failover", wantPrepares: 2, wantIO: 2, wantReason: dispatch.FailureReasonUpstreamStatus},
 		{name: "during backoff", wantPrepares: 1, wantIO: 1, wantErr: context.Canceled, wantReason: dispatch.FailureReasonCanceled},
 		{name: "when backoff completes", wantPrepares: 1, wantIO: 1, wantErr: context.Canceled, wantReason: dispatch.FailureReasonCanceled},
 		{name: "after commit", wantPrepares: 1, wantIO: 1, wantErr: unavailable, wantReason: dispatch.FailureReasonCommitted},

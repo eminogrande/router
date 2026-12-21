@@ -96,7 +96,7 @@ func (a *AutoRecovery) cooling(provider string) bool {
 }
 
 func (a *AutoRecovery) next(ctx context.Context) []router.Decision {
-	if a == nil || a.disabled || ctx.Err() != nil {
+	if a == nil || a.disabled {
 		return nil
 	}
 	if a.pending == nil {
@@ -111,7 +111,7 @@ func (a *AutoRecovery) next(ctx context.Context) []router.Decision {
 
 func (a *AutoRecovery) takeNext(ctx context.Context) []router.Decision {
 	order := a.next(ctx)
-	if len(order) == 0 && !a.disabled && a.Deployments != nil && ctx.Err() == nil {
+	if len(order) == 0 && !a.disabled && a.Deployments != nil {
 		a.enabled = a.Deployments()
 		a.Deployments = nil
 		a.SavedKeys = false
@@ -123,9 +123,9 @@ func (a *AutoRecovery) takeNext(ctx context.Context) []router.Decision {
 	return order
 }
 
-func (c *RescueChain) canTrySibling(ctx context.Context) bool {
+func (c *RescueChain) canTrySibling() bool {
 	err := c.ProxyErr
-	if err == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || errors.Is(err, context.Canceled) || isNonRetryableRouterRejection(err) {
+	if err == nil || preludeCommitted(c.PreludeBuf) || isNonRetryableRouterRejection(err) {
 		return false
 	}
 	return true
@@ -134,7 +134,7 @@ func (c *RescueChain) canTrySibling(ctx context.Context) bool {
 func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, overflow bool) {
 	for len(order) > 0 {
 		for i, d := range order {
-			if !c.canTrySibling(ctx) {
+			if !c.canTrySibling() {
 				return
 			}
 			if c.Auto.skipSibling(ctx, d) {
@@ -146,7 +146,7 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 			}
 			c.dispatchSibling(ctx, d, order[i+1:])
 		}
-		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || ctx.Err() != nil || !c.canExtendAuto() {
+		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || !c.canExtendAuto() {
 			return
 		}
 		order = c.Auto.takeNext(ctx)
