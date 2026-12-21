@@ -112,7 +112,12 @@ services:
       NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
     volumes:
       - ../../config:/config:ro
-      - ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}:/app/artifacts:ro
+      # Long syntax: an unquoted ${…:-default} source holds colons that the
+      # short form cannot parse.
+      - type: bind
+        source: ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}
+        target: /app/artifacts
+        read_only: true
     expose: ["8090"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=2)"]

@@ -317,7 +317,7 @@ report() {
     echo "Promote: $PROMOTE_LINE"
     echo "Health: $HEALTH_LINE"
     echo "Rollback: $ROLLBACK_LINE"
-    echo "History: $(ls -1 "$HISTORY" 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
+    echo "History: $(find "$HISTORY" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ') snapshots in $HISTORY"
     echo "Next run: $(date -u -d '+1 day' +%F) 04:00 UTC"
   } >> "$REPORTS/auto-$DATE.md"
   training_report
@@ -1102,7 +1102,7 @@ else
 fi
 
 # --- 5. health check and automatic rollback ---------------------------------
-LATEST_REPORT="$(ls -1 "$REPORTS"/[0-9]*.json 2>/dev/null | sort | tail -1)"
+LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
 READY_NOW="$(scorer_ready)"
 COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
 python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'

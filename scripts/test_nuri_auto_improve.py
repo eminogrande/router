@@ -47,7 +47,12 @@ class ComposeFileTests(unittest.TestCase):
         compose = COMPOSE.read_text()
         scorer = compose.split("\n  nuri-scorer:\n", 1)[1].split("\n  server:\n", 1)[0]
         self.assertIn('NURI_ARTIFACT_VERSION: "${NURI_ARTIFACT_VERSION:-v0.3.0}"', scorer)
-        self.assertIn("- ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}:/app/artifacts:ro", scorer)
+        # The long bind form keeps the colons of the default out of the short volume parse.
+        self.assertIn("- type: bind\n"
+                      "        source: ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}\n"
+                      "        target: /app/artifacts\n"
+                      "        read_only: true\n", scorer)
+        self.assertNotIn(":/app/artifacts", scorer)
 
 
 class ReleaseComposeTests(unittest.TestCase):
