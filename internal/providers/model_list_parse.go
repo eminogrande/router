@@ -3,7 +3,10 @@ package providers
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/tidwall/gjson"
 )
@@ -30,6 +33,18 @@ func NewModelListStatusError(status int) error {
 }
 
 func ParseModelIDs(body []byte) ([]string, error) {
+	entries, err := ParseModelEntries(body)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.ID)
+	}
+	return ids, nil
+}
+
+func ParseModelEntries(body []byte) ([]ModelListEntry, error) {
 	entries := gjson.GetBytes(body, "data")
 	if !entries.IsArray() {
 		entries = gjson.GetBytes(body, "models")
@@ -39,7 +54,7 @@ func ParseModelIDs(body []byte) ([]string, error) {
 	}
 
 	seen := make(map[string]struct{})
-	var ids []string
+	var models []ModelListEntry
 	for _, entry := range entries.Array() {
 		id := modelIDFrom(entry)
 		if id == "" {
@@ -49,10 +64,33 @@ func ParseModelIDs(body []byte) ([]string, error) {
 			continue
 		}
 		seen[id] = struct{}{}
-		ids = append(ids, id)
+		models = append(models, newModelListEntry(id, entry))
 	}
-	sort.Strings(ids)
-	return ids, nil
+	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	return models, nil
+}
+
+func newModelListEntry(id string, entry gjson.Result) ModelListEntry {
+	model := ModelListEntry{ID: id}
+	input, inputOK := pricePerMillion(entry.Get("pricing.prompt"))
+	output, outputOK := pricePerMillion(entry.Get("pricing.completion"))
+	if inputOK && outputOK && input >= 0 && output >= 0 {
+		model.Priced = true
+		model.InputUSDPer1M = input
+		model.OutputUSDPer1M = output
+	}
+	return model
+}
+
+func pricePerMillion(value gjson.Result) (float64, bool) {
+	if !value.Exists() {
+		return 0, false
+	}
+	price, err := strconv.ParseFloat(strings.TrimSpace(value.String()), 64)
+	if err != nil || math.IsNaN(price) || math.IsInf(price, 0) {
+		return 0, false
+	}
+	return price * 1e6, true
 }
 
 func modelIDFrom(entry gjson.Result) string {

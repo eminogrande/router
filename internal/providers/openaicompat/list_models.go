@@ -17,6 +17,18 @@ import (
 const maxModelListBytes = 1 << 20
 
 func (c *Client) ListModels(ctx context.Context) ([]string, error) {
+	entries, err := c.ListModelEntries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		ids = append(ids, entry.ID)
+	}
+	return ids, nil
+}
+
+func (c *Client) ListModelEntries(ctx context.Context) ([]providers.ModelListEntry, error) {
 	baseURL := c.effectiveBaseURL(ctx)
 	if baseURL == "" {
 		return nil, providers.ErrModelDiscoveryDestination
@@ -31,17 +43,17 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 		return nil, providers.ErrModelDiscoveryDestination
 	}
 	var (
-		ids     []string
+		entries []providers.ModelListEntry
 		listErr error
 	)
 	for _, listURL := range listURLs {
 		var status int
-		ids, status, listErr = c.listModelsAt(ctx, listURL)
+		entries, status, listErr = c.listModelsAt(ctx, listURL)
 		if c.fixedEndpoint || status != http.StatusNotFound {
-			return ids, listErr
+			return entries, listErr
 		}
 	}
-	return ids, listErr
+	return entries, listErr
 }
 
 func modelListURLs(baseURL string) ([]string, error) {
@@ -66,15 +78,15 @@ func modelListURLs(baseURL string) ([]string, error) {
 	return urls, nil
 }
 
-func (c *Client) listModelsAt(ctx context.Context, listURL string) ([]string, int, error) {
-	ids, status, err := c.getModelList(ctx, listURL, false)
+func (c *Client) listModelsAt(ctx context.Context, listURL string) ([]providers.ModelListEntry, int, error) {
+	entries, status, err := c.getModelList(ctx, listURL, false)
 	if !providers.ModelListNeedsEntity(status) {
-		return ids, status, err
+		return entries, status, err
 	}
 	return c.getModelList(ctx, listURL, true)
 }
 
-func (c *Client) getModelList(ctx context.Context, listURL string, withEntity bool) ([]string, int, error) {
+func (c *Client) getModelList(ctx context.Context, listURL string, withEntity bool) ([]providers.ModelListEntry, int, error) {
 	var entity io.Reader
 	if withEntity {
 		entity = bytes.NewReader(providers.EmptyJSONEntity)
@@ -106,8 +118,10 @@ func (c *Client) getModelList(ctx context.Context, listURL string, withEntity bo
 	if err != nil {
 		return nil, resp.StatusCode, providers.ErrModelDiscoveryTransport
 	}
-	ids, err := providers.ParseModelIDs(body)
-	return ids, resp.StatusCode, err
+	entries, err := providers.ParseModelEntries(body)
+	return entries, resp.StatusCode, err
 }
 
 var _ providers.ModelLister = (*Client)(nil)
+
+var _ providers.ModelEntryLister = (*Client)(nil)

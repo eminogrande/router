@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -73,4 +74,68 @@ func TestListUpstreamModels_UnknownProvider(t *testing.T) {
 
 	_, err := proxy.DispatchEngine(svc).ListUpstreamModels(context.Background(), providers.ProviderOpenAIGateway, nil)
 	assert.ErrorIs(t, err, proxy.ErrProviderNotConfigured)
+}
+
+type entryListerClient struct {
+	entries   []providers.ModelListEntry
+	seenCreds *requestcontext.Credentials
+}
+
+func (c *entryListerClient) Proxy(context.Context, router.Decision, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return nil
+}
+func (c *entryListerClient) Passthrough(context.Context, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return nil
+}
+func (c *entryListerClient) ListModels(context.Context) ([]string, error) {
+	return nil, errors.New("the entry lister must be preferred")
+}
+func (c *entryListerClient) ListModelEntries(ctx context.Context) ([]providers.ModelListEntry, error) {
+	c.seenCreds = credentials.CredentialsFromContext(ctx)
+	return c.entries, nil
+}
+
+func TestListUpstreamModelEntries_PrefersTheEntryLister(t *testing.T) {
+	lister := &entryListerClient{entries: []providers.ModelListEntry{
+		{ID: "vendor/priced", InputUSDPer1M: 0.3, OutputUSDPer1M: 1.2, Priced: true},
+		{ID: "vendor/unpriced"},
+	}}
+	svc := upstreamModelsService(map[string]providers.Client{providers.ProviderOpenAIGateway: lister})
+
+	creds := &requestcontext.Credentials{APIKey: []byte("byok"), BaseURL: "https://cortex.example/api/v2/cortex/v1"}
+	entries, err := proxy.DispatchEngine(svc).ListUpstreamModelEntries(context.Background(), providers.ProviderOpenAIGateway, creds)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "vendor/priced", entries[0].ID)
+	assert.True(t, entries[0].Priced)
+	require.NotNil(t, lister.seenCreds, "the BYOK credentials must reach the adapter via context")
+
+	ids, err := proxy.DispatchEngine(svc).ListUpstreamModels(context.Background(), providers.ProviderOpenAIGateway, creds)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"vendor/priced", "vendor/unpriced"}, ids)
+}
+
+func TestListUpstreamModelEntries_FallsBackToTheIDLister(t *testing.T) {
+	svc := upstreamModelsService(map[string]providers.Client{providers.ProviderOpenAIGateway: &listerClient{models: []string{"cortex-a", "cortex-b"}}})
+
+	entries, err := proxy.DispatchEngine(svc).ListUpstreamModelEntries(context.Background(), providers.ProviderOpenAIGateway, nil)
+
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "cortex-a", entries[0].ID)
+	assert.False(t, entries[0].Priced)
+}
+
+func TestListUpstreamModelEntries_UnsupportedProvider(t *testing.T) {
+	svc := upstreamModelsService(map[string]providers.Client{providers.ProviderGoogle: nonListerClient{}})
+
+	_, err := proxy.DispatchEngine(svc).ListUpstreamModelEntries(context.Background(), providers.ProviderGoogle, nil)
+	assert.ErrorIs(t, err, dispatch.ErrModelListingUnsupported)
+}
+
+func TestListUpstreamModelEntries_CustomProviderNeedsItsOwnBYOKCredential(t *testing.T) {
+	svc := upstreamModelsService(nil)
+
+	_, err := proxy.DispatchEngine(svc).ListUpstreamModelEntries(context.Background(), "custom_oai_0123456789abcdef0123", nil)
+	assert.ErrorIs(t, err, dispatch.ErrProviderNotConfigured)
 }

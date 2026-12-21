@@ -39,6 +39,7 @@ type Services struct {
 	ResolveModelName          auth.ModelNameResolver
 	RoutingCatalog            admin.RoutingCatalog
 	UpstreamModels            dispatch.UpstreamModelLister
+	UpstreamModelEntries      dispatch.UpstreamModelEntryLister
 	InferencePlans            dispatch.InferencePlanInspector
 	ErrorVocab                ingress.ErrorVocabulary
 }

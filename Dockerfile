@@ -57,6 +57,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux go build -o /sponsor-preflight ./cmd/sponsor-preflight
 
+# The model discovery check compares every configured provider's advertised
+# model list with the catalog and never writes the catalog or the pool, so it
+# ships in the server image for scripts/nuri-model-discovery.sh to run with
+# `docker exec` against the serving process's credentials.
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -o /model-discovery ./cmd/model-discovery
+
 # The smoke suite's one-shot seed command is a small target in this Dockerfile
 # so CI does not start a fresh Go SDK container and run `go run` on every smoke
 # invocation.
@@ -80,6 +88,7 @@ WORKDIR /
 COPY --from=build-stage /server /server
 COPY --from=build-stage /nuri-error-digest /nuri-error-digest
 COPY --from=build-stage /sponsor-preflight /sponsor-preflight
+COPY --from=build-stage /model-discovery /model-discovery
 # Mini UI static files served by gin at /ui; path must match the
 # gin.Static("/ui", "./assets/ui") call in internal/server/server.go.
 COPY --from=build-stage /app/assets/ui ./assets/ui

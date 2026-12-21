@@ -44,12 +44,13 @@ back when health drops) and **deploy** (a named commit, verified).
 ## The list
 
 All times UTC. Round chores have no cron entry and no timeout; run them in the listed order at the end of a round. The
-daily health test at 06:00 stays a plain cron job, not an agent; the weekly summary and the retraining rollback read
-its reports.
+daily health test at 06:00 and the model discovery check at 04:40 stay plain cron jobs, not agents; the weekly summary
+and the retraining rollback read the health test's reports.
 
 | Chore | Cadence | Timeout | Output |
 | --- | --- | --- | --- |
 | [Error digest](#error-digest) | daily 01:10 | 40 min | `chores/error-digest-<date>.md` |
+| [Model discovery](#model-discovery) (plain cron, not an agent) | daily 04:40 | — | `model-discovery-<date>.md` |
 | [Credit watch](#credit-watch) | every 6 h at :20 | 20 min | `chores/credit-watch-<date>-<HH>Z.md`, `alerts/credit-watch.md` |
 | [Pool measurement](#pool-measurement) | daily 02:15 | 60 min | `chores/pool-measure-<date>.md`, `measure-<date>.json` |
 | [Retraining](#retraining) | Sundays 03:20 | 90 min | `chores/retrain-<date>.md` |
@@ -155,6 +156,64 @@ a regression test or a written fix plan; a rerun with the same data opens no iss
 report unchanged apart from the window's end time.
 Output: `/opt/nuri-router/reports/chores/error-digest-<date>.md`; state `/opt/nuri-chores/state/error-digest.json`.
 <!-- /prompt:error-digest -->
+
+## Model discovery
+
+**Purpose.** Notice, without anyone watching by hand, that a provider added or dropped a model, and say so in a fork
+issue.
+**Done.** Every configured provider was asked for its advertised model list, the three sets are in the report, and each
+non-empty set has an issue in `eminogrande/router` that a repeat run updates instead of filing again.
+
+This one is a plain cron job, not an agent: the comparison is mechanical and read-only. It runs
+`/usr/local/sbin/nuri-model-discovery`, which is `scripts/nuri-model-discovery.sh` from the serving checkout. The
+wrapper runs `/model-discovery` inside the server container and writes
+`/opt/nuri-router/reports/model-discovery-<date>.md`. The check never edits the catalog and never edits the pool;
+adding a binding, measuring a model and admitting it to the pool are separate work.
+
+The router owns the provider credentials, so the check asks the router instead of the providers directly: the binary
+calls the router's `GET /internal/v1/model-discovery`, which lists each provider registered with a deployment credential
+through the router's own provider clients and returns the advertised ids with the price the provider publishes when it
+publishes one. Nothing else in the router changed. The route exists only when `ROUTER_INTERNAL_SERVICE_TOKEN` is set in
+the serving environment; without it the internal routes are unregistered and the check fails with a clear message. The
+route never returns a credential, a base URL or an upstream body.
+
+Install the wrapper once per host:
+
+```sh
+install -m 0755 /opt/nuri-router/scripts/nuri-model-discovery.sh /usr/local/sbin/nuri-model-discovery
+```
+
+The report carries three sets per provider: models the catalog binds and the provider offers, models the provider
+offers that no binding covers (with the nearest catalog id and the advertised price when there is one), and bindings
+the provider no longer offers. At most two issues are filed:
+
+- `[model-discovery] Models offered without a catalog binding`
+- `[model-discovery] Catalog bindings the providers no longer offer`
+
+Each issue is updated in place while it is open, closed automatically when its set is empty, and refiled only when its
+content differs from the last closed issue, so a repeat run never files the same issue twice. Both bodies are a pure
+function of the findings; the run time lives in the report, not in the issue.
+
+A provider is checked when the serving environment gives it a deployment credential; the router reports only those.
+The provider list is therefore the operator's only input: add a provider by configuring its credential, remove one by
+unsetting it. `NURI_DISCOVERY_PROVIDERS` narrows a run to named providers and fails when one of them is not configured
+on the router.
+
+Run it on demand with the same command the cron entry uses, or with GitHub writes disabled:
+
+```sh
+/usr/local/sbin/nuri-model-discovery
+docker exec nuri-router-server-1 /model-discovery --out - --router-url http://127.0.0.1:8080 --github-repo ''
+```
+
+The check exits non-zero when a provider's listing fails (for example an expired credential), so a broken check is
+visible in the cron mail and the log instead of silently missing new models. A provider that does not publish a model
+list is reported as unsupported, not as a failure.
+
+Environment: `ROUTER_INTERNAL_SERVICE_TOKEN` must be set in the serving environment (the router authenticates the
+check with it); `GITHUB_TOKEN` (or the root-only `NURI_GITHUB_TOKEN_FILE`, default `/root/.nuri-github-token`) enables
+issue filing; `NURI_DISCOVERY_REPO` selects the repository and disables filing when empty; `NURI_DISCOVERY_PROVIDERS`
+scopes the run; `NURI_REPORTS_DIR` moves the report.
 
 ## Credit watch
 
@@ -738,6 +797,7 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=UTC
 10 1 * * * root timeout 2400 flock -n /var/lock/nuri-chore-error-digest.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/error-digest.md" >> /opt/nuri-router/reports/chore-error-digest.log 2>&1
+40 4 * * * root timeout 900 flock -n /var/lock/nuri-model-discovery.lock /usr/local/sbin/nuri-model-discovery >> /opt/nuri-router/reports/model-discovery.log 2>&1
 20 */6 * * * root timeout 1200 flock -n /var/lock/nuri-chore-credit-watch.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/credit-watch.md" >> /opt/nuri-router/reports/chore-credit-watch.log 2>&1
 15 2 * * * root timeout 3600 flock -n /var/lock/nuri-chore-pool-measure.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/pool-measure.md" >> /opt/nuri-router/reports/chore-pool-measure.log 2>&1
 20 3 * * 0 root timeout 5400 flock -n /var/lock/nuri-chore-retrain.lock bash -c "set -a; [ -f /opt/nuri-chores/.env ] && . /opt/nuri-chores/.env; set +a; cd /opt/nuri-router && exec pi --print --no-session --agent-dir /opt/nuri-chores/agent --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve @/opt/nuri-chores/prompts/_common.md @/opt/nuri-chores/prompts/retrain.md" >> /opt/nuri-router/reports/chore-retrain.log 2>&1

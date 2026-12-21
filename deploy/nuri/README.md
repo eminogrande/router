@@ -42,6 +42,7 @@ Install Docker with the Compose plugin and Go 1.26. Create the Git-ignored `.env
 ROUTER_POSTGRES_PASSWORD=replace-with-48-lowercase-hex-characters
 ROUTER_X402_PAY_TO=0xYourBaseUSDCDestination
 ROUTER_INTERNAL_BEARER=replace-with-48-lowercase-hex-characters
+ROUTER_INTERNAL_SERVICE_TOKEN=replace-with-a-different-48-lowercase-hex-secret
 ROUTER_L402_MACAROON_SECRET=replace-with-a-different-48-lowercase-hex-secret
 EXTERNAL_KEY_ENCRYPTION_KEY=replace-with-tinkey-AES256-GCM-JSON
 ROUTER_INTERNAL_ROUTER_KEY=
@@ -51,7 +52,7 @@ OPENAI_GATEWAY_TOKEN=
 MINIMAX_API_KEY=
 ```
 
-Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres password alphanumeric so the DSN needs no URL escaping. Generate the Tink keyset with `tinkey create-keyset --key-template AES256_GCM --out-format json` and keep its JSON on one env-file line. Configure every provider used by enabled models. `ROUTER_X402_AMOUNT` defaults to `1000` atomic USDC units (0.001 USDC); `ROUTER_X402_FACILITATOR_URL` defaults to PayAI. Set `ROUTER_L402_ENABLED=false` only when intentionally disabling that rail.
+Use `openssl rand -hex 24` independently for each hex secret. Keep the Postgres password alphanumeric so the DSN needs no URL escaping. Generate the Tink keyset with `tinkey create-keyset --key-template AES256_GCM --out-format json` and keep its JSON on one env-file line. Configure every provider used by enabled models. `ROUTER_INTERNAL_SERVICE_TOKEN` guards the `/internal/v1` routes and is what the model discovery check authenticates with; leave it empty to keep those routes unregistered. `ROUTER_X402_AMOUNT` defaults to `1000` atomic USDC units (0.001 USDC); `ROUTER_X402_FACILITATOR_URL` defaults to PayAI. Set `ROUTER_L402_ENABLED=false` only when intentionally disabling that rail.
 
 Every local setting is an environment-file value: provider keys, the free-chat key and model, the CodeFast pins, the wallet RPC URL and the SSE keepalive interval (`ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS`). **Never edit the Compose file, the model pool, the migrations or the sidecars on the host.** The updater serves the release's own copy of those files and refuses while the running container carries a setting the release does not provide; a value that only exists in a hand-edited file stops reaching the container at the next release.
 
