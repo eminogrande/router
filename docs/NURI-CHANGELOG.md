@@ -2,6 +2,22 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.30 — 2026-12-21: Let the scorer start without a healthy embedder
+
+- The scorer container now starts as soon as the embedder container starts and
+  treats the embedder as optional, in both Compose files. A slow, restarting or
+  unhealthy embedder no longer keeps the scorer from starting, so routing keeps
+  working while embeddings are unavailable.
+- A configuration test checks both Compose files.
+
+The router image is unchanged by this release: the change is in the Compose
+files and their test. A host that keeps its own Compose copy must apply the
+change to that copy; the host checkout on our server is a drifted copy and is
+tracked separately.
+
+Only the Compose files and their test change. No migration, scorer rebuild or
+settings change is needed.
+
 ## 402-v0.3.29 — 2026-12-21: Never stop failover before every route refused
 
 - Any upstream error now asks Auto for the next route. The error's status,
