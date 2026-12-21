@@ -11,7 +11,7 @@ This page describes how routing is structured on `main` and which check enforces
 
 The atomization ratchets scope the serving layer by directory, so they treat every package under `internal/router` and `internal/routingpolicy`, including those four serving atoms, as router layer.
 
-The serving layer owns hard constraints that apply to every strategy: ingress, credentials, candidate filtering, explicit user and client commands (force model, policy pin, utility hard pins), usage bypass, execution and failover, session storage, accounting and telemetry.
+The serving layer owns hard constraints that apply to every strategy: ingress, credentials, candidate filtering, explicit user and client commands (force model, policy pin, utility hard pins), usage bypass, execution and failover, session storage, accounting and telemetry. Failover follows the never-stop loop: any upstream error asks for the next route and the rescue walk tries every route that has a client, credentials and a binding, ending only when every route refused or answer bytes already reached the caller (see [FAILOVER.md](FAILOVER.md)).
 
 The router layer owns the choice among eligible models: classifier calls and calibration, session pin reuse, stickiness, the EV planner, the cost gate, hysteresis, the sliding threshold and escalation.
 
@@ -46,7 +46,7 @@ Each atom has one owner package. New behavior goes in the owner of its concept.
 | Continuity helpers | session + candidates → reuse, stickiness, cost gate | Router | `internal/router/continuity` |
 | Planner | session + classification → stay or switch | Router | `internal/router/planner` |
 | Escalation floor | turn facts + session → escalation constraint | Router | `internal/router/escalation`, `internal/router/escalation/floor`, `internal/router/llmescalation` |
-| Execution | decision + bindings → served response | Serving | `internal/inference`, `internal/dispatch` |
+| Execution | decision + bindings → served response, or the never-stop rescue walk over every callable route | Serving | `internal/inference`, `internal/dispatch` |
 | Session store | session key → `router.SessionView`; pin write → stored | Serving | `internal/router/sessionpin`, `internal/postgres`; HMM-only pin fields in `internal/router/hmm/pinstate` |
 | Handover | model switch → rewritten history | Serving | `internal/router/handover` |
 | Accounting + telemetry | served turn + decision → rows and spans | Serving | `internal/billing`, `internal/telemetry` |
