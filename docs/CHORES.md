@@ -51,6 +51,7 @@ and the retraining rollback read the health test's reports.
 | --- | --- | --- | --- |
 | [Error digest](#error-digest) | daily 01:10 | 40 min | `chores/error-digest-<date>.md` |
 | [Model discovery](#model-discovery) (plain cron, not an agent) | daily 04:40 | — | `model-discovery-<date>.md` |
+| [Model lifecycle actor](#model-lifecycle-actor) (GitHub Actions, not a host chore) | daily 05:30 and after a release | — | one pull request on `model-lifecycle` |
 | [Credit watch](#credit-watch) | every 6 h at :20 | 20 min | `chores/credit-watch-<date>-<HH>Z.md`, `alerts/credit-watch.md` |
 | [Pool measurement](#pool-measurement) | daily 02:15 | 60 min | `chores/pool-measure-<date>.md`, `measure-<date>.json` |
 | [Retraining](#retraining) | Sundays 03:20 | 90 min | `chores/retrain-<date>.md` |
@@ -214,6 +215,42 @@ Environment: `ROUTER_INTERNAL_SERVICE_TOKEN` must be set in the serving environm
 check with it); `GITHUB_TOKEN` (or the root-only `NURI_GITHUB_TOKEN_FILE`, default `/root/.nuri-github-token`) enables
 issue filing; `NURI_DISCOVERY_REPO` selects the repository and disables filing when empty; `NURI_DISCOVERY_PROVIDERS`
 scopes the run; `NURI_REPORTS_DIR` moves the report.
+
+## Model lifecycle actor
+
+**Purpose.** Turn what discovery found into a pull request that binds a new model, measures what the router can already
+serve, offers it in the pool and retires what a provider dropped, with nobody present.
+**Done.** One pull request against `paymentrequired` on the branch `model-lifecycle` carries the catalog data, the pool
+rows and the regenerated price artifacts, or the run reports that there was nothing to change. The job never merges,
+tags or releases.
+
+`.github/workflows/nuri-model-lifecycle.yml` runs daily at 05:30 UTC, on demand and after a published release. It runs
+`cmd/model-discovery --json` twice, two minutes apart, against `https://auto.paymentrequired.com` with the repository
+secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well. Then
+`scripts/nuri_model_lifecycle.py` decides and edits:
+
+- **Bind.** Every model a followed provider advertises without a binding gets the advertised upstream id and the
+  advertised price. A model the catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row
+  in the generated `internal/router/catalog/catalog_discovered.go`, which is the only catalog file the actor writes.
+  An untiered row is not an auto-router target, so nothing routes to it before a measurement. A model the provider
+  publishes no price for stays out, and one run adds at most 25 new rows.
+- **Measure and offer.** A model the running router already serves is measured through
+  `bench/nuri/eval_model.py` with the standing authorisation of #279 (at most 5 per run), and joins
+  `config/nuri-models.yaml` with its measured skills, capability, a difficulty centre computed from the labelled
+  holdout prompts and the catalog price; a measured discovered row also becomes an `HMMTarget`. A brand-new model is
+  not measurable until its binding is released, so a later run measures it.
+- **Retire.** A binding a provider dropped in both listings is removed from the catalog when another binding remains,
+  and its pool row goes. The last binding of a model is left for a person; only the pool row is removed.
+
+The followed providers are the operator's input, set as `NURI_LIFECYCLE_PROVIDERS` in the workflow: `minimax` and
+`openai_gateway`. OpenRouter is deliberately absent, because it resells every model it can reach. Measurement uses the
+repository secret `NURI_OPERATOR_TOKEN`. The run checks its own change (gofmt, the secret scan, `go build ./...`,
+`go vet`, the catalog and discovery tests, the actor's tests, the pool dry run and the scorer's pool loader) and opens
+no pull request when a check fails. A pull request opened with the job's own token starts no workflow run, so re-run
+the checks from the pull request before merging.
+
+Move a row out of `catalog_discovered.go` into the hand-written catalog only together with its removal there, or the
+catalog's duplicate-ID test fails the next run.
 
 ## Credit watch
 

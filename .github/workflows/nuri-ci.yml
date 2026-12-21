@@ -32,6 +32,7 @@ jobs:
           python3 scripts/scan_secrets.py --head
           python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow \
             scripts.test_nuri_auto_release scripts.test_nuri_auto_improve \
+            scripts.test_nuri_model_lifecycle \
             deploy.nuri.test_release deploy.nuri.test_activate \
             scripts.test_nuri_activation_client
           go test -count=1 ./cmd/router ./cmd/sponsor-preflight

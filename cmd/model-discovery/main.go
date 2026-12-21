@@ -27,10 +27,12 @@ const (
 	runTimeout        = 12 * time.Minute
 	internalTokenEnv  = "ROUTER_INTERNAL_SERVICE_TOKEN"
 	modelDiscoveryAPI = "/internal/v1/model-discovery"
+	findingsSchema    = "nuri-model-discovery-findings-v1"
 )
 
 type options struct {
 	out       string
+	jsonPath  string
 	routerURL string
 	providers []string
 	repo      string
@@ -48,11 +50,26 @@ const (
 	outcomeFailed
 )
 
+func (o outcome) String() string {
+	switch o {
+	case outcomeListed:
+		return "listed"
+	case outcomeUnsupported:
+		return "unsupported"
+	case outcomeFailed:
+		return "failed"
+	default:
+		return "unknown"
+	}
+}
+
 type providerResult struct {
-	name     string
-	outcome  outcome
-	detail   string
-	findings modeldiscovery.Findings
+	name       string
+	outcome    outcome
+	detail     string
+	errorClass string
+	statusCode int
+	findings   modeldiscovery.Findings
 }
 
 func main() {
@@ -76,6 +93,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	flags := flag.NewFlagSet("model-discovery", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	out := flags.String("out", "-", "report path, - for stdout")
+	jsonPath := flags.String("json", "", "findings JSON path; empty writes no findings file")
 	routerURL := flags.String("router-url", defaultRouterURL, "base URL of the running router that owns the provider credentials")
 	providersFlag := flags.String("providers", "", "comma-separated providers to check; empty checks every configured provider")
 	repo := flags.String("github-repo", defaultRepo, "owner/name for issue filing; empty disables")
@@ -97,6 +115,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	}
 	return options{
 		out:       *out,
+		jsonPath:  strings.TrimSpace(*jsonPath),
 		routerURL: strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
 		providers: splitProviders(*providersFlag),
 		repo:      strings.TrimSpace(*repo),
@@ -135,9 +154,10 @@ func discover(ctx context.Context, opts options, stdout, stderr io.Writer) error
 		return err
 	}
 	reportErr := writeReport(opts.out, renderReport(opts.now, results), stdout)
+	findingsErr := writeFindings(opts.jsonPath, opts.now, results)
 	syncErr := syncIssues(ctx, opts, results, stderr)
 	_, _ = fmt.Fprintln(stderr, summaryLine(results))
-	return errors.Join(reportErr, syncErr, providerFailures(results))
+	return errors.Join(reportErr, findingsErr, syncErr, providerFailures(results))
 }
 
 func fetchModelDiscovery(ctx context.Context, opts options) (admin.ModelDiscoveryResponse, error) {
@@ -214,7 +234,7 @@ func providerResults(response admin.ModelDiscoveryResponse, requested []string) 
 }
 
 func newProviderResult(provider admin.ModelDiscoveryProvider) providerResult {
-	result := providerResult{name: provider.Provider, outcome: outcomeFailed, detail: describe(provider)}
+	result := providerResult{name: provider.Provider, outcome: outcomeFailed, detail: describe(provider), errorClass: provider.ErrorClass, statusCode: provider.StatusCode}
 	switch provider.Status {
 	case admin.ModelDiscoveryStatusListed:
 		result.outcome = outcomeListed

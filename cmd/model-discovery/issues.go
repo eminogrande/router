@@ -13,12 +13,13 @@ const (
 	unboundIssueTitle = "[model-discovery] Models offered without a catalog binding"
 	droppedIssueTitle = "[model-discovery] Catalog bindings the providers no longer offer"
 	issueSearchTerm   = "model-discovery"
+	issueLabel        = "model-discovery"
 	autoClosedMarker  = "Closed automatically by model discovery: no configured provider currently reports such a model."
 )
 
 type issueStore interface {
 	SearchByTitle(ctx context.Context, fragment string) ([]githubissues.Issue, error)
-	Create(ctx context.Context, title, body string) error
+	Create(ctx context.Context, title, body string, labels ...string) error
 	UpdateBody(ctx context.Context, number int, body string) error
 	Close(ctx context.Context, number int, body string) error
 }
@@ -83,7 +84,7 @@ func syncIssue(ctx context.Context, store issueStore, title, body string) (syncA
 	case existing == nil && trimmed == "":
 		return actionNone, nil
 	case existing == nil:
-		return actionCreated, store.Create(ctx, title, body)
+		return actionCreated, store.Create(ctx, title, body, issueLabel)
 	case trimmed == "" && existing.State == "open":
 		return actionClosed, store.Close(ctx, existing.Number, closedNote(existing.Body))
 	case trimmed == "":
@@ -95,7 +96,7 @@ func syncIssue(ctx context.Context, store issueStore, title, body string) (syncA
 	case strings.TrimSpace(existing.Body) == trimmed:
 		return actionNone, nil
 	default:
-		return actionCreated, store.Create(ctx, title, body)
+		return actionCreated, store.Create(ctx, title, body, issueLabel)
 	}
 }
 

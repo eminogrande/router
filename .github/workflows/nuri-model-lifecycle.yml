@@ -1,0 +1,168 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Nuri model lifecycle
+
+# The unattended half of the model lifecycle: ask the running router what its
+# providers advertise, bind what is new, measure what the router already
+# serves, retire what a provider dropped, and open one pull request. It never
+# merges, tags or releases. The host cron still files and updates the two
+# discovery issues; this job files them too when it runs first and always
+# labels them `model-discovery`.
+on:
+  schedule:
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Nuri release]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: nuri-model-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  lifecycle:
+    name: Bind, measure and retire through a pull request
+    if: >-
+      github.repository == 'eminogrande/router' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout paymentrequired
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: paymentrequired
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the calibration's YAML reader
+        run: python3 -m pip install --disable-pip-version-check 'pyyaml==6.0.5'
+
+      - name: Discover twice and file the labelled issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ROUTER_INTERNAL_SERVICE_TOKEN: ${{ secrets.NURI_INTERNAL_SERVICE_TOKEN }}
+          NURI_OPERATOR_TOKEN: ${{ secrets.NURI_OPERATOR_TOKEN }}
+          NURI_BASE_URL: https://auto.paymentrequired.com
+        run: |
+          set -uo pipefail
+          test -n "$ROUTER_INTERNAL_SERVICE_TOKEN" || { echo "repository secret NURI_INTERNAL_SERVICE_TOKEN is not set" >&2; exit 2; }
+          test -n "$NURI_OPERATOR_TOKEN" || { echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2; exit 2; }
+          work="$RUNNER_TEMP/nuri-lifecycle"
+          mkdir -p "$work"
+          gh label create model-discovery --description "A provider offers a model the catalog does not bind, or dropped one" --color 0E8A16 --force
+          # Two listings a few minutes apart: a binding a provider dropped in
+          # both is retired, one that appears in only one is left alone.
+          go run ./cmd/model-discovery --router-url "$NURI_BASE_URL" \
+            --out "$work/report-a.md" --json "$work/findings-a.json" \
+            --github-repo "$GITHUB_REPOSITORY" || echo "discovery run A reported a failed provider listing" >&2
+          sleep 120
+          go run ./cmd/model-discovery --router-url "$NURI_BASE_URL" \
+            --out "$work/report-b.md" --json "$work/findings-b.json" \
+            --github-repo '' || echo "discovery run B reported a failed provider listing" >&2
+          test -s "$work/findings-a.json"
+          test -s "$work/findings-b.json"
+          cat "$work/report-a.md"
+
+      - name: Run the actor
+        env:
+          WEAVE_ROUTER_KEY: ${{ secrets.NURI_OPERATOR_TOKEN }}
+          NURI_BASE_URL: https://auto.paymentrequired.com
+          # The operator's only input. OpenRouter is not on it: it resells every
+          # model it can reach, and the pool carries only chosen models.
+          NURI_LIFECYCLE_PROVIDERS: minimax,openai_gateway
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nuri-lifecycle"
+          python3 scripts/nuri_model_lifecycle.py \
+            --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
+            --providers "$NURI_LIFECYCLE_PROVIDERS" \
+            --measure --router-url "$NURI_BASE_URL/v1/chat/completions" \
+            --report "$work/body.md"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "nothing to bind, offer or retire" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git status --short
+        id: actor
+
+      - name: Regenerate the price artifacts the catalog feeds
+        if: steps.actor.outputs.changed == 'true'
+        run: go run ./cmd/genprices
+
+      - name: Check the change before it becomes a pull request
+        if: steps.actor.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l internal/router/catalog cmd/model-discovery internal/githubissues)"
+          python3 scripts/scan_secrets.py --head
+          go build ./...
+          go vet ./internal/router/catalog/... ./cmd/model-discovery/... ./internal/githubissues/...
+          go test -count=1 ./internal/router/catalog/... ./cmd/model-discovery/... ./internal/githubissues/...
+          python3 -m unittest scripts.test_nuri_model_lifecycle
+          python3 bench/nuri/eval_model.py --all-enabled --dry-run > /dev/null
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "sidecars/nuri-scorer")
+          import capability_table
+          capability_table.load_capability_table("config/nuri-models.yaml")
+          PY
+
+      - name: Open or update the pull request
+        if: steps.actor.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nuri-lifecycle"
+          branch=model-lifecycle
+          title="[model-lifecycle] Bind, measure and retire what the providers changed"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git --hostname github.com
+
+          git fetch --no-tags origin "+refs/heads/paymentrequired:refs/remotes/origin/paymentrequired"
+          open_pr="$(gh pr list --head "$branch" --base paymentrequired --state open --json number --jq '.[0].number // empty')"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+            if ! git merge-base --is-ancestor "origin/$branch" origin/paymentrequired && [ -n "$open_pr" ]; then
+              echo "::$error::origin/$branch carries commits that are not on paymentrequired and its pull request #$open_pr is open"
+              exit 1
+            fi
+          fi
+
+          git switch -C "$branch"
+          git add -A
+          git commit -s -m "feat(lifecycle): bind, measure and retire models the providers changed"
+          git push --force-with-lease origin "$branch"
+
+          {
+            cat "$work/body.md"
+            echo "Checks run in the actor job before this pull request was opened: gofmt, the secret scan,"
+            echo "\`go build ./...\`, \`go vet\`, the catalog and discovery tests, the actor's own tests, the pool"
+            echo "dry run and the scorer's pool loader. A pull request opened with the job's own token starts no"
+            echo "new workflow run, so re-run them here before merging:"
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Refs #276, #279, #280"
+          } > "$work/pr-body.md"
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --title "$title" --body-file "$work/pr-body.md"
+          else
+            gh pr create --base paymentrequired --head "$branch" --title "$title" --body-file "$work/pr-body.md"
+          fi
