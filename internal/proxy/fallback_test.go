@@ -588,17 +588,18 @@ func TestDispatchWithFallback_BillingBlockedFailsOverToNextBinding(t *testing.T)
 }
 
 func TestDispatchWithFallback_BillingBlockedSingleBindingFlushesClean503(t *testing.T) {
-	checkCreditExhaustion(t, []catalog.ProviderBinding{{Provider: "makora"}})
+	checkCreditExhaustion(t, 1, []catalog.ProviderBinding{{Provider: "makora"}})
 }
 
 func TestDispatchWithFallback_BillingBlockedDuplicateProvider(t *testing.T) {
-	checkCreditExhaustion(t, []catalog.ProviderBinding{
+	// #3342: the second binding on a credit-blocked provider is still called.
+	checkCreditExhaustion(t, 2, []catalog.ProviderBinding{
 		{Provider: "makora", UpstreamID: "first"},
 		{Provider: "makora", UpstreamID: "second"},
 	})
 }
 
-func checkCreditExhaustion(t *testing.T, bindings []catalog.ProviderBinding) {
+func checkCreditExhaustion(t *testing.T, wantCalls int, bindings []catalog.ProviderBinding) {
 	t.Helper()
 	only := &fakeClient{
 		name:     "makora",
@@ -625,7 +626,7 @@ func checkCreditExhaustion(t *testing.T, bindings []catalog.ProviderBinding) {
 	})
 
 	require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
-	assert.Equal(t, 1, only.calls, "402 must not same-binding-retry")
+	assert.Equal(t, wantCalls, only.calls, "a 402 blocks same-binding retries, not other bindings")
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "no credits")
 }

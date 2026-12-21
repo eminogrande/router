@@ -31,7 +31,7 @@ func (in *FailoverInputs) hasBackup(ctx context.Context, a Attempt, remaining []
 	}
 	for _, next := range remaining {
 		p := next.target.Provider
-		if p != a.Target.Provider && !requestcontext.TurnCreditBlocked(ctx, p) {
+		if p != a.Target.Provider {
 			if _, err := clients.Client(p); err == nil {
 				return true
 			}

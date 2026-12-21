@@ -82,7 +82,7 @@ func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy rout
 		delete(remaining, failed.Provider)
 	}
 	targets := p.repickAuto(ctx, strategy, req, failed, nil, remaining)
-	targets = endpointAlternatives(ctx, req, targets, remaining)
+	targets = endpointAlternatives(req, targets, remaining)
 	seen := map[string]bool{}
 	return slices.DeleteFunc(targets, func(d router.Decision) bool {
 		key := byProvider[d.Provider]
@@ -111,7 +111,7 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 	}
 	maps.DeleteFunc(remaining, func(provider string, _ struct{}) bool {
 		_, enabled := req.EnabledProviders[provider]
-		return !enabled || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !enabled
 	})
 	if len(remaining) == 0 {
 		return nil
@@ -138,7 +138,7 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 	if len(eligible) == 0 {
 		return nil
 	}
-	if len(siblings) == 1 && rescueTargetAllowed(ctx, req, siblings[0]) {
+	if len(siblings) == 1 && rescueTargetAllowed(req, siblings[0]) {
 		return siblings
 	}
 	next, err := p.s.routeFor(ctx, strategy, req)
@@ -153,14 +153,14 @@ func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strat
 	siblings = p.rankedAutoSiblings(ctx, req, failed, next, siblings)
 	targets := make([]router.Decision, 0, len(siblings)+1)
 	var promoted string
-	if rescueTargetAllowed(ctx, req, next) {
+	if rescueTargetAllowed(req, next) {
 		targets = append(targets, next)
 		promoted = next.Model
 	} else if err == nil {
 		return nil
 	}
 	for _, sibling := range siblings {
-		if sibling.Model != promoted && rescueTargetAllowed(ctx, req, sibling) {
+		if sibling.Model != promoted && rescueTargetAllowed(req, sibling) {
 			targets = append(targets, sibling)
 		}
 	}
@@ -217,16 +217,15 @@ func automaticSibling(ctx context.Context, req router.Request, failed router.Dec
 		len(req.GatewayProviders) == 0
 }
 
-func rescueTargetAllowed(ctx context.Context, req router.Request, next router.Decision) bool {
+func rescueTargetAllowed(req router.Request, next router.Decision) bool {
 	_, enabled := req.EnabledProviders[next.Provider]
 	_, excluded := req.Candidates.HardFilterViolation(next.Model)
 	if providers.CustomProtocol(next.Provider) != "" {
-		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model) && !paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+		return enabled && !excluded && slices.Contains(req.CustomBindings[next.Model], next.Provider) && catalog.PermittedBy(req.ProductEligibility, next.Model)
 	}
 	binding, known := catalog.BindingFor(next.Model, next.Provider)
 	source, _ := catalog.SourceFor(next.Model)
-	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount) &&
-		!paidFallbackForbiddenForModelOnProvider(ctx, next.Provider, next.Model)
+	return enabled && !excluded && known && binding.AllowsAutoRecovery(source) && binding.AcceptsImageCount(req.ImageCount)
 }
 
 func hasCustomBackup(req router.Request, model string) bool {

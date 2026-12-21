@@ -6,7 +6,6 @@ import (
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
-	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 )
 
@@ -23,8 +22,8 @@ func (p rescueRoutingPort) rankedEndpoints(ctx context.Context, failed router.De
 	for _, model := range order {
 		provider := failed.Metadata.CandidateProviders[model]
 		key := keys[provider]
-		if !credentials.UnfundedKeyFunds(ctx, key) || key.ExternalKeyID == "" || providers.CustomProtocol(provider) == "" ||
-			key.ModelAliases[model] == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
+		if !credentials.CustomerKeyFunded(key) || key.ExternalKeyID == "" || providers.CustomProtocol(provider) == "" ||
+			key.ModelAliases[model] == "" {
 			continue
 		}
 		if _, ok := turn.TranslationEnabledProviders[provider]; turn.TranslationEnabledProviders != nil && !ok {

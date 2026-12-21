@@ -84,7 +84,7 @@ func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[stri
 			keys = port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)
 		}
 		for provider, key := range keys {
-			if credentials.UnfundedKeyFunds(ctx, key) {
+			if credentials.CustomerKeyFunded(key) {
 				available[provider] = key.ExternalKeyID
 			}
 		}
@@ -106,7 +106,7 @@ func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[stri
 
 func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) bool {
 	req := *t.Request
-	return rescueTargetAllowed(ctx, req, d) && !req.Candidates.AutomaticallyExcludes(d.Model) && catalog.PermittedBy(req.ProductEligibility, d.Model) &&
+	return rescueTargetAllowed(req, d) && !req.Candidates.AutomaticallyExcludes(d.Model) && catalog.PermittedBy(req.ProductEligibility, d.Model) &&
 		modelPermittedByAllowlist(ctx, d.Model) && modelInRequestSubset(ctx, d.Model)
 }
 
@@ -115,7 +115,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 	req.EnabledProviders = maps.Clone(req.EnabledProviders)
 	maps.DeleteFunc(req.EnabledProviders, func(provider string, _ struct{}) bool {
 		_, ok := available[provider]
-		return !ok || requestcontext.TurnCreditBlocked(ctx, provider)
+		return !ok
 	})
 	if len(req.EnabledProviders) == 0 {
 		t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_provider")
@@ -140,7 +140,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 			preference := catalog.PreferredProviderFor(model, req.PreferredProvider, req.PlanProviders)
 			provider, ok := siblingProvider(model, nil, req.EnabledProviders, req.ImageCount, preference)
 			next := rescueDecisionFor(t.PrimaryDecision, model, provider, ReasonSiblingFailover)
-			if ok && rescueTargetAllowed(ctx, req, next) && siblingFitsContext(nil, model, provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
+			if ok && rescueTargetAllowed(req, next) && siblingFitsContext(nil, model, provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
 				return []router.Decision{next}, false
 			}
 		}
@@ -152,7 +152,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 			t.Log.Info("Auto recovery ranking stopped", "saved_keys", t.Auto.SavedKeys, "no_eligible_target", empty, "remaining_models", len(eligible))
 			return nil, empty
 		}
-		if ready := t.checkedAutoRanking(ctx, req, next); len(ready) > 0 {
+		if ready := t.checkedAutoRanking(req, next); len(ready) > 0 {
 			return ready, false
 		}
 		if _, ok := eligible[next.Model]; !ok {
@@ -165,7 +165,7 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 	return nil, true
 }
 
-func (t *autoRoutes) checkedAutoRanking(ctx context.Context, req router.Request, next router.Decision) []router.Decision {
+func (t *autoRoutes) checkedAutoRanking(req router.Request, next router.Decision) []router.Decision {
 	order := []router.Decision{next}
 	if next.Metadata != nil {
 		for _, model := range siblingCandidateOrder(next.Metadata) {
@@ -179,8 +179,8 @@ func (t *autoRoutes) checkedAutoRanking(ctx context.Context, req router.Request,
 		}
 	}
 	var ready []router.Decision
-	for _, d := range endpointAlternatives(ctx, req, order, req.EnabledProviders) {
-		if rescueTargetAllowed(ctx, req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
+	for _, d := range endpointAlternatives(req, order, req.EnabledProviders) {
+		if rescueTargetAllowed(req, d) && siblingFitsContext(nil, d.Model, d.Provider, t.OverflowEstimate, t.Env.SignatureTokenSavings(), t.OutputReserve) {
 			ready = append(ready, d)
 		}
 	}
@@ -194,7 +194,7 @@ func (t *autoRoutes) siblingFunded(ctx context.Context, provider string) bool {
 	}
 	port := rescueRoutingPort{t.s}
 	if credentials.CredentialsFromContext(ctx) == nil {
-		return providers.CustomProtocol(provider) != "" && credentials.UnfundedKeyFunds(ctx, port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)[provider])
+		return providers.CustomProtocol(provider) != "" && credentials.CustomerKeyFunded(port.eligibleRescueKeys(ctx, t.HTTPRequest.Header)[provider])
 	}
 	return port.customerRescueKeys(ctx, t.HTTPRequest.Header, "")[provider] != nil
 }
@@ -207,8 +207,8 @@ func (t *autoRoutes) rankedSiblingReady(ctx context.Context, current, next route
 	if !isRankedBackup(req, md, current, next) {
 		return false
 	}
-	if !t.siblingFunded(ctx, next.Provider) || requestcontext.TurnCreditBlocked(ctx, next.Provider) ||
-		!rescueTargetAllowed(ctx, req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
+	if !t.siblingFunded(ctx, next.Provider) ||
+		!rescueTargetAllowed(req, next) || req.Candidates.AutomaticallyExcludes(next.Model) || !catalog.PermittedBy(req.ProductEligibility, next.Model) {
 		return false
 	}
 	if _, err := t.s.Clients().Client(next.Provider); err != nil {
@@ -226,7 +226,7 @@ func withSavedEndpoints(ctx context.Context, r *dispatch.RescueChain, ranked []r
 	var order []router.Decision
 	addPeers := func(d router.Decision) {
 		for _, provider := range r.Request.CustomBindings[d.Model] {
-			if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" || requestcontext.TurnCreditBlocked(ctx, provider) {
+			if _, ok := available[provider]; !ok || provider == d.Provider || providers.CustomProtocol(provider) == "" {
 				continue
 			}
 			next := rescueDecisionFor(d, d.Model, provider, ReasonSiblingFailover)
