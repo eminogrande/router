@@ -16,6 +16,14 @@ This file is the single source of release notes for the `paymentrequired` fork. 
 
 Not merged into `paymentrequired` when this entry was written.
 
+## 402-v0.3.34 — 2026-12-21: Allow a release to add a setting
+
+The updater refuses a release whose Compose file declares a setting the
+running container does not have yet, unless that setting is on its short
+list. The list had fallen behind, so a release that only added a setting
+could not be installed. The list now covers every setting the Compose
+file can add, and a test keeps it in step with the Compose file.
+
 ## 402-v0.3.33 — 2026-12-21: Carry the host's own settings in the released Compose file
 
 The host ran with six settings that the released Compose file did not
