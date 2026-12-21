@@ -239,7 +239,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
-			if binding.DirectFailover || requestcontext.TurnCreditBlocked(ctx, attempt.Target.Provider) || errors.Is(err, errBlankChatCompletion) {
+			if binding.DirectFailover || errors.Is(err, errBlankChatCompletion) {
 				return 0, false
 			}
 			if !accounts.Bound() && attempt.Target.Provider == in.InitialDecision.Provider && preferSibling(ctx, in.siblingReady, err) {
@@ -256,7 +256,6 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
 		if err != nil && !accounts.Bound() {
 			in.auto.observe(attemptCtx, attempt, err)
-			recordTurnCreditBlock(attemptCtx, attempt.Target.Provider, err)
 		}
 		return err
 	}
@@ -294,12 +293,6 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		in.FlushErr(in.Writer, runErr)
 	}
 	return lastIdx, runErr
-}
-
-func recordTurnCreditBlock(ctx context.Context, provider string, err error) {
-	if providers.IsUpstreamProviderBillingBlocked(err) {
-		requestcontext.RecordTurnCreditBlock(ctx, provider)
-	}
 }
 
 func shouldHideExhausted(result Result, err error) bool {

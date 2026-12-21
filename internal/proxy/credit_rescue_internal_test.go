@@ -15,7 +15,6 @@ func TestAutoCreditRescueDoesNotReadmitExcludedSibling(t *testing.T) {
 	ctx := requestcontext.WithTurnFailures(t.Context())
 	primary := router.Decision{Model: "qwen/qwen4-35b-a3b", Provider: providers.ProviderOpenRouter}
 	alternate := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
-	requestcontext.RecordTurnCreditBlock(ctx, primary.Provider)
 	req := router.Request{EnabledProviders: map[string]struct{}{primary.Provider: {}, alternate.Provider: {}}}
 	svc := NewService(nil, dispatch.NewClients(nil), nil, nil, false, "", "", nil)
 	svc.credentials.KeyedProviders = req.EnabledProviders

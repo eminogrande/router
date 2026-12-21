@@ -8,6 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -25,7 +26,6 @@ type AutoRecovery struct {
 	tried         map[string]struct{}
 	deployedTried map[string]struct{}
 	pending       []router.Decision
-	rejected      bool
 	extended      bool
 	disabled      bool
 }
@@ -44,7 +44,7 @@ func (a *AutoRecovery) providers() map[string]string {
 	return a.enabled
 }
 
-func invalidProviderKey(err error) bool {
+func providerKeyRejected(err error) bool {
 	var response *providers.UpstreamErrorResponse
 	return errors.As(err, &response) && response.Status == http.StatusUnauthorized &&
 		!response.BodyCapped && gjson.ValidBytes(response.Body) && gjson.GetBytes(response.Body, "error.code").Str == "invalid_api_key"
@@ -64,31 +64,29 @@ func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) 
 	} else if a.Deployments != nil && providers.CustomProtocol(attempt.Target.Provider) != "" && !slices.Contains(a.SavedModels, attempt.Target.CatalogID) {
 		a.SavedModels = append(a.SavedModels, attempt.Target.CatalogID)
 	}
-	if !invalidProviderKey(err) || ctx.Err() != nil || isNonRetryableRouterRejection(err) {
-		return
-	}
-	a.rejected = true
-	for provider, id := range a.providers() {
-		if provider == attempt.Target.Provider || key != nil && id != "" && key.ExternalKeyID == id {
-			delete(a.enabled, provider)
-		}
+	if providerKeyRejected(err) {
+		observability.FromContext(ctx).Warn("Auto route refused the provider key; the walk carries on",
+			"model", attempt.Target.CatalogID,
+			"provider", attempt.Target.Provider,
+			"upstream_status", upstreamStatus(err),
+			"refusal_reason", "provider_key")
 	}
 }
 
 func (a *AutoRecovery) skip(provider string) bool {
-	if a == nil || !a.rejected && !a.extended {
+	if a == nil || !a.extended {
 		return false
 	}
 	_, ok := a.providers()[provider]
 	return !ok
 }
 
-func (a *AutoRecovery) skipSibling(ctx context.Context, d router.Decision) bool {
+func (a *AutoRecovery) skipSibling(d router.Decision) bool {
 	if a == nil {
 		return false
 	}
 	a.mark(d.Model)
-	return a.skip(d.Provider) || a.rejected && !a.Allowed(ctx, d)
+	return a.skip(d.Provider)
 }
 
 func (a *AutoRecovery) cooling(provider string) bool {
@@ -140,11 +138,11 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 			if !c.canTrySibling() {
 				return
 			}
-			if c.Auto.skipSibling(ctx, d) {
+			if c.Auto.skipSibling(d) {
 				c.Log.Info("Auto skipped unavailable route", "model", d.Model, "provider", d.Provider, "reason", "ineligible_credential")
 				continue
 			}
-			if c.Auto != nil && (c.Auto.rejected || c.Auto.extended) {
+			if c.Auto != nil && c.Auto.extended {
 				c.customerKeyOnly = c.Auto.SavedKeys
 			}
 			c.dispatchSibling(ctx, d, order[i+1:])

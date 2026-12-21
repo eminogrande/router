@@ -70,32 +70,33 @@ func TestAutoCreditRepickUsesPolicyNotCatalogOrder(t *testing.T) {
 		require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
 		require.EqualValues(t, 1, refused.Load())
 		require.EqualValues(t, 1, answered.Load())
-		if roster {
-			require.Len(t, scorer.requests, 1)
-			require.Equal(t, other, rec.Header().Get(requestcontext.HeaderRouterModel))
-			continue
+		// The policy-ranked siblings rescue the turn for every failure alike, so
+		// the strategy is asked once: no error wording asks for a second repick.
+		require.Len(t, scorer.requests, 1)
+		want := other
+		if mode == "timeout" {
+			want = creditAlternate
 		}
-		require.Len(t, scorer.requests, 2)
-		require.Equal(t, creditAlternate, rec.Header().Get(requestcontext.HeaderRouterModel))
-		require.NotContains(t, scorer.requests[1].EnabledProviders, providers.ProviderOpenRouter)
-		require.Equal(t, scorer.requests[0].PromptText, scorer.requests[1].PromptText)
+		require.Equal(t, want, rec.Header().Get(requestcontext.HeaderRouterModel))
 	}
 }
 
 func TestAutoCreditRepickKeepsEligibleBackups(t *testing.T) {
+	// The ranked siblings rescue the turn without a repick, so the strategy is
+	// asked once and nothing about a would-be repick (its error, a policy
+	// rejection, a cancel) stops the walk: wording never decides whether to go on.
 	disconnected := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 	for _, tc := range []struct {
 		name      string
 		repickErr error
-		stop      bool
 		denied    bool
 	}{
 		{name: "repick"},
 		{name: "scorer disconnected", repickErr: errors.Join(router.ErrStrategyUnavailable, disconnected)},
-		{name: "funding denied on repick", denied: true},
-		{name: "policy rejection", repickErr: errors.Join(policy.ErrNoEligibleArm, disconnected), stop: true},
-		{name: "invalid result", repickErr: router.ErrStrategyUnavailable, stop: true},
-		{name: "cancelled", repickErr: errors.Join(context.Canceled, disconnected), stop: true},
+		{name: "funding denied on sibling", denied: true},
+		{name: "policy rejection", repickErr: errors.Join(policy.ErrNoEligibleArm, disconnected)},
+		{name: "invalid result", repickErr: router.ErrStrategyUnavailable},
+		{name: "cancelled", repickErr: errors.Join(context.Canceled, disconnected)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &fakeProvider{proxyErr: &providers.UpstreamErrorResponse{Status: http.StatusPaymentRequired}}
@@ -108,16 +109,12 @@ func TestAutoCreditRepickKeepsEligibleBackups(t *testing.T) {
 			last := scorer.choices[2]
 			c := &fakeProvider{proxyResponse: func(w http.ResponseWriter) { writeOpenAISuccess(w, last.Model) }}
 			rec, _, err := scorer.turn([3]*fakeProvider{a, b, c})
-			require.Equal(t, 2, scorer.calls)
+			require.Equal(t, 1, scorer.calls, "the ranked siblings rescue the turn; no second strategy call")
 			require.Len(t, a.proxyBodies, 1)
-			if tc.stop {
-				require.Error(t, err)
-				require.Empty(t, b.proxyBodies)
-				require.Empty(t, c.proxyBodies)
-				return
-			}
 			require.NotEmpty(t, b.proxyBodies)
 			if tc.denied {
+				// A funding denial on the sibling is the router's own refusal, not
+				// upstream wording, so it still ends the walk.
 				require.ErrorIs(t, err, dispatch.ErrAuthorizationDenied)
 				require.Empty(t, c.proxyBodies)
 				return

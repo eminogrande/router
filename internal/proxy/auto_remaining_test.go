@@ -231,16 +231,16 @@ func testAutoProviderKeyFailure(t *testing.T, messages bool, terminal string) {
 				ctx = credentials.WithExternalKeys(ctx, keys, nil)
 			}
 			rec, debits, err := s.turn(ctx, []*fakeProvider{a, b}, model)
-			if mode != "saved" && mode != "deployment" && mode != "mixed funding" && mode != "unconfirmed" && mode != "message only" && mode != "policy" && mode != "explicit" {
+			if mode != "saved" && mode != "deployment" && mode != "mixed funding" && mode != "unconfirmed" && mode != "message only" && mode != "policy" && mode != "explicit" && mode != "shared key" {
 				require.Empty(t, b.proxyBodies)
 				return
 			}
 			require.NoError(t, err)
 			require.Len(t, a.proxyBodies, 1)
-			require.Len(t, b.proxyBodies, 1)
+			require.Len(t, b.proxyBodies, 1, "a key refused on one provider no longer hides the route sharing it")
 			require.Len(t, b.proxyCreds, 1)
 			switch mode {
-			case "saved":
+			case "saved", "shared key":
 				require.NotNil(t, b.proxyCreds[0])
 				require.Equal(t, keys[1].ID, b.proxyCreds[0].ExternalKeyID)
 			case "mixed funding":

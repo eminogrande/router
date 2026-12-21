@@ -2,6 +2,20 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## Unreleased: Error recognition feeds logs only
+
+- The last two places where an upstream error's wording decided whether the
+  walk goes on no longer read it. A refused provider key no longer hides the
+  routes that share that key, and a billing refusal no longer asks for a
+  separate repick; every failure takes the same ranked-sibling path and then
+  Auto extends it.
+- The recognition is kept as log fields: status, class, refusal reason and
+  the billing class on every attempt. A refused key is logged once per route.
+- A repick that itself fails (policy rejection, invalid result, cancel) no
+  longer ends the walk.
+
+Not merged into `paymentrequired` when this entry was written.
+
 ## 402-v0.3.30 — 2026-12-21: Let the scorer start without a healthy embedder
 
 - The scorer container now starts as soon as the embedder container starts and
