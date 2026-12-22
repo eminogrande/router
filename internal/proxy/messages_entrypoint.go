@@ -209,7 +209,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		return err
 	}
 
-	env, overflowEstimate = (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, req, &routeRes, overflowEstimate, outputReserve, agentShadowMode)
+	env, overflowEstimate, decision = (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, req, &routeRes, overflowEstimate, outputReserve, agentShadowMode, reducedRerouteFor(reducedRerouteInput{service: s, strategy: strategy, request: req, endpoint: router.EndpointAnthropicMessages, excludeAdvisorOutranking: true, header: r.Header}))
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
 	setDecisionHeaders(w.Header(), decision)

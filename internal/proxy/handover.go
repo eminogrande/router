@@ -88,7 +88,11 @@ func (s *ProviderSummarizer) Summarize(ctx context.Context, env *translate.Reque
 		RouterRequest: summarizerRequest(scope, env),
 	}
 	var summaryErr error
-	for attempt := 1; ; attempt++ {
+	tried := make(map[string]struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", handover.Usage{}, err
+		}
 		plan, err := s.resolve(ctx, request)
 		if err != nil {
 			if summaryErr != nil {
@@ -96,23 +100,21 @@ func (s *ProviderSummarizer) Summarize(ctx context.Context, env *translate.Reque
 			}
 			return "", handover.Usage{}, err
 		}
+		target := plan.SelectedTarget().CatalogID
+		if _, seen := tried[target]; seen {
+			if summaryErr != nil {
+				return "", handover.Usage{}, summaryErr
+			}
+			return "", handover.Usage{}, errors.New("handover: summarizer made no route progress")
+		}
+		tried[target] = struct{}{}
 		text, usage, err := s.run(ctx, env, plan, handoverInstruction, s.maxTokens, s.timeout)
 		if err == nil {
 			return text, usage, nil
 		}
 		summaryErr = err
-		if attempt >= summarizerAttempts(plan) {
-			return "", handover.Usage{}, err
-		}
-		request.RouterRequest = excludingModel(request.RouterRequest, plan.SelectedTarget().CatalogID)
+		request.RouterRequest = excludingModel(request.RouterRequest, target)
 	}
-}
-
-func summarizerAttempts(plan policy.ResolvedPlan) int {
-	if attempts := plan.Budget().MaxAttempts; attempts > 0 {
-		return attempts
-	}
-	return 1
 }
 
 func singleAttemptPerCandidate(dispatch.Attempt, error) bool { return true }
@@ -139,6 +141,7 @@ func summarizerRequest(scope router.Request, env *translate.RequestEnvelope) rou
 		PlanProviders:        scope.PlanProviders,
 		ConversationMessages: scope.ConversationMessages,
 		PromptText:           scope.PromptText,
+		RoutingKnobs:         scope.RoutingKnobs,
 	}
 	if env != nil {
 		request.EstimatedInputTokens = env.ContextOverflowTokenEstimate()
@@ -153,19 +156,7 @@ func (s *ProviderSummarizer) resolve(ctx context.Context, request policy.Resolut
 	if s.service == nil {
 		return policy.ResolvedPlan{}, errors.New("handover: summarizer has no serving strategy")
 	}
-	if subscriptionStateModelsEnabled(ctx) {
-		paidCtx := context.WithValue(ctx, subscriptionStateAllowedModelsKey{}, candidates.ModelSet(installationSubscriptionModelsWhenInactiveFromContext(ctx)))
-		allowed := allowedModelsForRequest(paidCtx)
-		request.RouterRequest.Candidates.ExcludedModels = cloneStringSet(request.RouterRequest.Candidates.ExcludedModels)
-		if request.RouterRequest.Candidates.ExcludedModels == nil {
-			request.RouterRequest.Candidates.ExcludedModels = make(map[string]struct{})
-		}
-		for _, model := range catalog.Models {
-			if _, permitted := allowed[model.ID]; !permitted {
-				request.RouterRequest.Candidates.ExcludedModels[model.ID] = struct{}{}
-			}
-		}
-	}
+	request.RouterRequest = applySubscriptionExclusions(ctx, request.RouterRequest)
 	decision, err := s.service.routeWithStrategy(ctx, s.strategy, request.RouterRequest)
 	if err != nil {
 		observability.FromContext(ctx).Warn("Summarizer routing failed", "purpose", string(request.Purpose), "err", err)
@@ -178,6 +169,33 @@ func (s *ProviderSummarizer) resolve(ctx context.Context, request policy.Resolut
 		return policy.ResolvedPlan{}, fmt.Errorf("handover: resolve plan: %w", err)
 	}
 	return plan, nil
+}
+
+func (s *ProviderSummarizer) Admits(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) bool {
+	if s.service == nil || env == nil {
+		return false
+	}
+	request := applySubscriptionExclusions(ctx, summarizerRequest(scope, env))
+	_, err := s.service.routeWithStrategy(ctx, s.strategy, request)
+	return err == nil
+}
+
+func applySubscriptionExclusions(ctx context.Context, request router.Request) router.Request {
+	if !subscriptionStateModelsEnabled(ctx) {
+		return request
+	}
+	paidCtx := context.WithValue(ctx, subscriptionStateAllowedModelsKey{}, candidates.ModelSet(installationSubscriptionModelsWhenInactiveFromContext(ctx)))
+	allowed := allowedModelsForRequest(paidCtx)
+	request.Candidates.ExcludedModels = cloneStringSet(request.Candidates.ExcludedModels)
+	if request.Candidates.ExcludedModels == nil {
+		request.Candidates.ExcludedModels = make(map[string]struct{})
+	}
+	for _, model := range catalog.Models {
+		if _, permitted := allowed[model.ID]; !permitted {
+			request.Candidates.ExcludedModels[model.ID] = struct{}{}
+		}
+	}
+	return request
 }
 
 func (s *ProviderSummarizer) run(ctx context.Context, env *translate.RequestEnvelope, plan policy.ResolvedPlan, instruction string, maxTokens int, timeout time.Duration) (string, handover.Usage, error) {

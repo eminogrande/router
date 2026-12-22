@@ -185,7 +185,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	ctx = withTurnOverloadProbe(ctx, s.throttling.Overload, routeRes)
 	ctx = withRouteSessionState(ctx, routeRes)
 	routeRes.SuggestionMode = r.Header.Get("x-weave-suggestion-mode") == "true"
-	decision := routeRes.Decision
+	decision, overflowEstimateOAI := routeRes.Decision, prefiltered.OverflowEstimate
 	s.firePolicyShadowForServingDecision(ctx, strategy, decision, routeRequest)
 	tt := routeRes.TurnType
 	stickyHit := routeRes.StickyHit
@@ -193,7 +193,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	pinAgeSec := routeRes.PinAgeSec
 	logPlannerOutcome(ctx, s.strategyPorts, routeRes)
 
-	env, overflowEstimateOAI := (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, routeRequest, &routeRes, prefiltered.OverflowEstimate, outputReserveOAI, isResponsesWriter)
+	env, overflowEstimateOAI, decision = (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, routeRequest, &routeRes, overflowEstimateOAI, outputReserveOAI, isResponsesWriter, reducedRerouteFor(reducedRerouteInput{service: s, strategy: strategy, request: routeRequest, endpoint: router.EndpointOpenAIChat, header: r.Header}))
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
 	if _, err := s.provider(decision.Provider); err != nil {

@@ -1,6 +1,6 @@
 {
   "schema_version": "inference_policy_registry_v2",
-  "registry_revision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8",
+  "registry_revision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1",
   "policies": [
     {
       "purpose": "agent_shadow_evaluation",
@@ -253,9 +253,9 @@
       "purpose": "handover_summary",
       "dispatch_class": "auxiliary_inference",
       "policy_id": "aux-handover-summary",
-      "policy_revision": "3",
+      "policy_revision": "4",
       "owner": "@steventohme",
-      "rationale": "Route the handover summary like an ordinary turn over the routable catalog, so a long session can move to a model with a different context window; failure preserves the full prior history.",
+      "rationale": "Route the handover summary like an ordinary turn over the routable catalog, so a long session can move to a model with a different context window; every authorized route is tried once and the walk ends only when none is left, and failure preserves the full prior history.",
       "selection_strategy": "router",
       "candidate_source": "routable_catalog",
       "hard_constraints": [
@@ -270,7 +270,7 @@
       ],
       "budget": {
         "source": "policy",
-        "max_attempts": 2,
+        "max_attempts": 1,
         "timeout_millis": 8000,
         "max_output_tokens": 800
       },

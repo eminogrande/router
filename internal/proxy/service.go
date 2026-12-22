@@ -1113,9 +1113,7 @@ func (s *Service) emitBilling(ctx context.Context, requestID, externalID, reques
 	settlement := captureSubscriberSettlementState(ctx)
 	settlement.billing = debitResult
 
-	if routeRes.Handover.Invoked && !routeRes.Handover.FallbackToFullHistory {
-		s.billAuxiliaryInference(ctx, requestID, auxSuffixHandoverSummary, externalID, routeRes.Handover.SummaryUsage)
-	}
+	billHandoverSummaries(ctx, s, requestID, externalID, routeRes.Handover)
 	return settlement
 }
 

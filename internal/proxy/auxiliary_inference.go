@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"strconv"
 
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/billing"
@@ -128,4 +129,17 @@ func (s *Service) recordEscalationJudgeInference(ctx context.Context, installati
 		ActualOutputCostUSD:      outputCost,
 		SessionID:                job.Lifetime,
 	})
+}
+
+func billHandoverSummaries(ctx context.Context, s *Service, requestID, externalID string, outcome handover.Outcome) {
+	if !outcome.Invoked {
+		return
+	}
+	for i, usage := range outcome.SummaryUsages() {
+		suffix := auxSuffixHandoverSummary
+		if i > 0 {
+			suffix = auxSuffixHandoverSummary + "_" + strconv.Itoa(i+1)
+		}
+		s.billAuxiliaryInference(ctx, requestID, suffix, externalID, usage)
+	}
 }

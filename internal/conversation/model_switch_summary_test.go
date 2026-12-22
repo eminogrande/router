@@ -32,6 +32,10 @@ func (f *switchSummarizer) Summarize(ctx context.Context, _ *translate.RequestEn
 
 func (*switchSummarizer) Provider() string { return "provider-b" }
 
+func (*switchSummarizer) Admits(context.Context, *translate.RequestEnvelope, router.Request) bool {
+	return true
+}
+
 type switchAccess struct {
 	allowed   bool
 	providers []string
@@ -82,7 +86,7 @@ func TestModelSwitchSummaryRewritesEnvelope(t *testing.T) {
 	assert.Equal(t, "scoped", summarizer.sawScope)
 	assert.Equal(t, int64(1000), out.LatencyMS)
 	assert.Equal(t, 4, out.SummaryTokens)
-	assert.Equal(t, 9, out.SummaryUsage.OutputTokens)
+	assert.Equal(t, 9, out.SummaryUsages()[0].OutputTokens)
 	prep, err := env.PrepareAnthropic(nil, translate.EmitOptions{TargetModel: "fresh-model"})
 	require.NoError(t, err)
 	assert.Contains(t, string(prep.Body), "the summary text")

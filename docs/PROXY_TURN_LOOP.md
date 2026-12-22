@@ -1,5 +1,5 @@
 Created: 2026-11-15
-Last edited: 2026-11-19
+Last edited: 2026-12-22
 
 # Proxy turn loop, session keys, force-model and handover
 
@@ -145,6 +145,37 @@ non-deployment-funded.
 
 The guard is pinned by
 `TestTurnLoop_HandoverSkippedWhenStoredBYOKKeyIsForAnotherProvider`.
+
+## Total-overflow reduction
+
+An auto-routed session whose history exceeds every model window cannot be
+served as it is. The pre-filter admits the widest model so the turn still
+reaches a provider, and `handover.Reducer` then reduces the
+session until an authorized model can consume it:
+
+- Only the plain-text run between the first and the last text-bearing user
+  turn is reducible. Tool blocks, the first user turn and the latest user turn
+  stay untouched, so the reduced session keeps the request's decisions and its
+  current intent.
+- The reducer summarizes through the ordinary auto router. When no single
+  summarizer can consume the run, the run is split into chunks, each chunk is
+  summarized, and the summaries are combined. A combined summary that still
+  exceeds every window is summarized again; every level must strictly shrink
+  the estimate, so a repeated or growing summary is a failed attempt, never a
+  loop.
+- A refused route moves to the next authorized route. The walk ends only when
+  every authorized route refused or none is left, so the two-attempt budget no
+  longer ends recovery while an untried route remains.
+- The original envelope survives every failure. The reduced replacement is
+  only used when the router admits it, and the main answer is routed again over
+  the reduced history instead of staying with the model the oversized history
+  was routed to.
+- Every summary call that served is billed once against the binding that
+  served it.
+
+The behavior is pinned by
+`TestProxyMessagesAnswersAnOversizedSessionThroughReduction` and
+`TestHandoverSummarizerRejectsTotalOverflowBeforeReduction`.
 
 ## Client-selected model passthrough
 

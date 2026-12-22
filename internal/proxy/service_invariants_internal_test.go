@@ -372,8 +372,9 @@ func TestEmitBilling_HandoverSummaryDebitedOnceAlongsideTurn(t *testing.T) {
 		want     []string
 	}{
 		{"no handover", handover.Outcome{}, []string{auxTestRequestID}},
-		{"summary served", handover.Outcome{Invoked: true, SummaryUsage: auxTestUsage()}, []string{auxTestRequestID, auxTestRequestID + auxSuffixHandoverSummary}},
-		{"fell back to full history", handover.Outcome{Invoked: true, FallbackToFullHistory: true, SummaryUsage: auxTestUsage()}, []string{auxTestRequestID}},
+		{"summary served", handoverOutcomeWithUsage(false, auxTestUsage()), []string{auxTestRequestID, auxTestRequestID + auxSuffixHandoverSummary}},
+		{"served summary discarded by the fallback", handoverOutcomeWithUsage(true, auxTestUsage()), []string{auxTestRequestID, auxTestRequestID + auxSuffixHandoverSummary}},
+		{"fallback without a served summary", handover.Outcome{Invoked: true, FallbackToFullHistory: true}, []string{auxTestRequestID}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -411,4 +412,12 @@ func TestUsageBypassEngaged_UnsetThresholdDefaultsToNinetyFivePercent(t *testing
 			t.Fatalf("used %.2f with no threshold chosen: engaged = %v, want %v", c.used, ok, c.want)
 		}
 	}
+}
+
+// handoverOutcomeWithUsage builds an outcome that recorded one serving
+// summary inference.
+func handoverOutcomeWithUsage(fallback bool, usage handover.Usage) handover.Outcome {
+	out := handover.Outcome{Invoked: true, FallbackToFullHistory: fallback}
+	out.RecordSummaryUsage(usage)
+	return out
 }

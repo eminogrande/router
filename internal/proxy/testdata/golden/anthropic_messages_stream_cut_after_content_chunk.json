@@ -45,7 +45,7 @@
             "PolicyID": "main-anthropic-messages",
             "PolicyRevision": "3",
             "Purpose": "anthropic_messages",
-            "RegistryRevision": "sha256:dc165643d6455d1012eeaf2bcb0779f2f651719d979c5e6ce0dc2ddef2780eb8"
+            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
           },
           "Target": {
             "CatalogID": "deepseek/deepseek-v4-pro",
