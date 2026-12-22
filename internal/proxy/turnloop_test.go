@@ -51,6 +51,10 @@ func (f *fakeSummarizer) Summarize(ctx context.Context, env *translate.RequestEn
 
 func (f *fakeSummarizer) Provider() string { return providers.ProviderAnthropic }
 
+func (f *fakeSummarizer) Admits(context.Context, *translate.RequestEnvelope, router.Request) bool {
+	return true
+}
+
 // usageProvider writes an Anthropic response with the configured token
 // usage so the OTel UsageExtractor surfaces it to the cache-stats writeback.
 type usageProvider struct {

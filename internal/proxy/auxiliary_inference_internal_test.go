@@ -14,10 +14,12 @@ import (
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/handover"
 	"weave-os/router/internal/router/llmescalation"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/routingpolicy"
 	"weave-os/router/internal/telemetry/turnrecord"
 
 	"github.com/google/uuid"
@@ -428,4 +430,24 @@ func TestBillAuxiliaryInferenceUsesServedProviderPricing(t *testing.T) {
 	require.Len(t, debits, 1)
 	wantMicros := int64((openrouterPrice.InputUSDPer1M+openrouterPrice.OutputUSDPer1M)*1_000_000 + 0.5)
 	assert.Equal(t, -wantMicros, debits[0].DeltaUsdMicros)
+}
+
+// TestEmitBillingDebitsEveryServingSummaryCallOnce pins the accounting of a
+// reduced session: every auxiliary inference that served is billed once
+// against its own binding, never twice and never skipped.
+func TestEmitBillingDebitsEveryServingSummaryCallOnce(t *testing.T) {
+	s, billingRepo, _ := auxTestService(t)
+	outcome := handover.Outcome{Invoked: true}
+	outcome.RecordSummaryUsage(handover.Usage{Model: auxTestModel, Provider: "anthropic", InputTokens: 10, OutputTokens: 5})
+	outcome.RecordSummaryUsage(handover.Usage{Model: "claude-sonnet-4-5", Provider: "anthropic", InputTokens: 20, OutputTokens: 7})
+
+	s.emitBilling(auxTestContext(uuid.New()), auxTestRequestID, auxTestOrgID, auxTestModel,
+		router.Decision{Provider: "anthropic", Model: auxTestModel}, catalog.Pricing{}, routingpolicy.TurnRoute{Handover: outcome},
+		4000, 700, 0, 0, catalog.UsageModifiers{})
+
+	var ids []string
+	for _, debit := range billingRepo.snapshot() {
+		ids = append(ids, debit.RouterRequestID)
+	}
+	assert.Equal(t, []string{auxTestRequestID, auxTestRequestID + auxSuffixHandoverSummary, auxTestRequestID + auxSuffixHandoverSummary + "_2"}, ids)
 }

@@ -54,13 +54,13 @@ func TestAutoHandoverRequiresTotalOverflowAndFitsBeforeDispatch(t *testing.T) {
 	route := routingpolicy.TurnRoute{Decision: router.Decision{Model: uuid.NewString(), Provider: uuid.NewString()}}
 	est := env.ContextOverflowTokenEstimate()
 	reserve := catalog.DefaultContextWindow - est + 1
-	original, _ := turn.overflowHistory(t.Context(), req, &route, est, reserve, false)
+	original, _, _ := turn.overflowHistory(t.Context(), req, &route, est, reserve, false, nil)
 	require.Same(t, env, original)
 	req.Candidates.OverflowAdmittedModels = map[string]struct{}{route.Decision.Model: {}}
-	original, _ = turn.overflowHistory(t.Context(), req, &route, est, reserve-1, false)
+	original, _, _ = turn.overflowHistory(t.Context(), req, &route, est, reserve-1, false, nil)
 	require.Same(t, env, original)
 	require.Zero(t, summarizer.calls)
-	compact, reduced := turn.overflowHistory(t.Context(), req, &route, est, reserve, false)
+	compact, reduced, _ := turn.overflowHistory(t.Context(), req, &route, est, reserve, false, nil)
 	require.NotSame(t, env, compact)
 	require.Less(t, reduced, est)
 	require.Equal(t, reduced, route.ContextEstimate)
@@ -68,7 +68,7 @@ func TestAutoHandoverRequiresTotalOverflowAndFitsBeforeDispatch(t *testing.T) {
 	require.Equal(t, 1, summarizer.calls)
 	require.True(t, route.Handover.Invoked)
 	require.False(t, route.Handover.FallbackToFullHistory)
-	original, _ = turn.overflowHistory(t.Context(), req, &route, est, catalog.DefaultContextWindow, false)
+	original, _, _ = turn.overflowHistory(t.Context(), req, &route, est, catalog.DefaultContextWindow, false, nil)
 	require.Same(t, env, original)
 	require.True(t, route.Handover.FallbackToFullHistory)
 }

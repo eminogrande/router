@@ -21,6 +21,7 @@ type Usage struct {
 type Summarizer interface {
 	Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) (summary string, usage Usage, err error)
 	Provider() string
+	Admits(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) bool
 }
 
 func RewriteEnvelope(env *translate.RequestEnvelope, summary string) int {

@@ -49,6 +49,10 @@ func (s *authoritativeHandoverSummarizer) Provider() string {
 	return providers.ProviderAnthropic
 }
 
+func (s *authoritativeHandoverSummarizer) Admits(context.Context, *translate.RequestEnvelope, router.Request) bool {
+	return true
+}
+
 func TestAuthoritativePolicySelectsEveryEligibleTurn(t *testing.T) {
 	strategy := router.Strategy("authoritative-test")
 	tests := []struct {

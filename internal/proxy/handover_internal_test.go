@@ -172,10 +172,10 @@ func TestHandoverPreservesHistoryOnSummaryCutoff(t *testing.T) {
 			require.Equal(t, !tc.fallback, rewritten)
 			if tc.fallback {
 				require.Equal(t, beforeBody, after.Body)
-				require.Zero(t, out.SummaryUsage)
+				require.Empty(t, out.SummaryUsages())
 			} else {
 				require.Contains(t, string(after.Body), "[handover summary]")
-				require.Equal(t, 17, out.SummaryUsage.OutputTokens)
+				require.Equal(t, 17, out.SummaryUsages()[0].OutputTokens)
 			}
 		})
 	}

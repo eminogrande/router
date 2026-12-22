@@ -7,6 +7,25 @@ import (
 )
 
 func (e *RequestEnvelope) OverflowHistory() (*RequestEnvelope, func(string) *RequestEnvelope) {
+	raw := rawMessageList(gjson.GetBytes(e.body, "messages").Array())
+	first, start, end, ok := e.overflowRun()
+	if !ok {
+		return nil, nil
+	}
+	input := e.deriveWithMessages(append([]string{raw[first]}, raw[start:end]...))
+	return input, func(summary string) *RequestEnvelope {
+		if strings.TrimSpace(summary) == "" {
+			return nil
+		}
+		block := openAIAssistantSummaryMessage(summary)
+		if e.format == FormatAnthropic {
+			block = anthropicAssistantSummaryBlock(summary)
+		}
+		return e.deriveWithMessages(append(append(raw[:start:start], block), raw[end:]...))
+	}
+}
+
+func (e *RequestEnvelope) overflowRun() (first, start, end int, ok bool) {
 	messages := gjson.GetBytes(e.body, "messages").Array()
 	first, last := -1, -1
 	for i, message := range messages {
@@ -18,10 +37,9 @@ func (e *RequestEnvelope) OverflowHistory() (*RequestEnvelope, func(string) *Req
 		}
 	}
 	if last <= first+1 {
-		return nil, nil
+		return 0, 0, 0, false
 	}
-
-	start, end, largest := 0, 0, 0
+	largest := 0
 	for i, left, size := first+1, first+1, 0; i < last; i++ {
 		if !plainHistoryMessage(messages[i]) {
 			left, size = i+1, 0
@@ -33,31 +51,25 @@ func (e *RequestEnvelope) OverflowHistory() (*RequestEnvelope, func(string) *Req
 		}
 	}
 	if largest == 0 {
-		return nil, nil
+		return 0, 0, 0, false
 	}
+	return first, start, end, true
+}
 
-	derive := func(messages []string) *RequestEnvelope {
-		out := &RequestEnvelope{body: e.body, format: e.format, threadDiscriminator: e.threadDiscriminator}
-		if out.setMessages(messages, 1) == 0 {
-			return nil
-		}
-		return out
-	}
+func rawMessageList(messages []gjson.Result) []string {
 	raw := make([]string, len(messages))
 	for i, message := range messages {
 		raw[i] = message.Raw
 	}
-	input := derive(append([]string{raw[first]}, raw[start:end]...))
-	return input, func(summary string) *RequestEnvelope {
-		if strings.TrimSpace(summary) == "" {
-			return nil
-		}
-		block := openAIAssistantSummaryMessage(summary)
-		if e.format == FormatAnthropic {
-			block = anthropicAssistantSummaryBlock(summary)
-		}
-		return derive(append(append(raw[:start:start], block), raw[end:]...))
+	return raw
+}
+
+func (e *RequestEnvelope) deriveWithMessages(messages []string) *RequestEnvelope {
+	out := &RequestEnvelope{body: e.body, format: e.format, threadDiscriminator: e.threadDiscriminator}
+	if out.setMessages(messages, 1) == 0 {
+		return nil
 	}
+	return out
 }
 
 func plainHistoryMessage(message gjson.Result) bool {

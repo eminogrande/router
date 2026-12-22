@@ -74,7 +74,7 @@ func TestHandoverSummarizesOnAnotherEligibleModelWhenPinnedModelIsUnreachable(t 
 	require.False(t, out.FallbackToFullHistory, "a model switch must still summarize when the pinned summarizer is unreachable")
 	require.True(t, rewritten, "the envelope must be rewritten with the summary")
 	assert.Equal(t, []string{handoverRoutedModel}, fake.wireModels, "the summary must come from another eligible model")
-	assert.Equal(t, handoverRoutedModel, out.SummaryUsage.Model)
+	assert.Equal(t, handoverRoutedModel, out.SummaryUsages()[0].Model)
 
 	after, err := env.PrepareAnthropic(nil, translate.EmitOptions{TargetModel: handoverRoutedModel})
 	require.NoError(t, err)
