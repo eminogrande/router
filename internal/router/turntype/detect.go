@@ -87,9 +87,13 @@ func Detect(env *translate.RequestEnvelope, feats translate.RoutingFeatures, sub
 		return TitleGen
 	}
 	systemText := env.SystemText()
-	lastUserText := env.LastUserMessage().Text
+	lastUser := env.LastUserMessage()
+	lastUserText := lastUser.Text
 
 	if env.SourceFormat() == translate.FormatAnthropic && isCompaction(systemText, lastUserText) {
+		return Compaction
+	}
+	if env.SourceFormat() == translate.FormatAnthropic && !lastUser.HasToolResult && isHandoffSummary(lastUserText) {
 		return Compaction
 	}
 	if isCodexCompaction(lastUserText) {
@@ -212,6 +216,27 @@ func isCompaction(systemText, lastUserText string) bool {
 
 func hasCompactionMarker(text string) bool {
 	return strings.Contains(strings.ToLower(text), compactionMarkerPhrase)
+}
+
+var handoffSummaryPhrases = []string{
+	"handoff summary",
+	"summarize the conversation",
+}
+
+func isHandoffSummary(lastUserText string) bool {
+	if len(lastUserText) > compactionSniffLen {
+		lastUserText = lastUserText[:compactionSniffLen]
+	}
+	lower := strings.ToLower(lastUserText)
+	if !strings.Contains(lower, compactionNoToolsPhrase) {
+		return false
+	}
+	for _, phrase := range handoffSummaryPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func isCodexCompaction(lastUserText string) bool {

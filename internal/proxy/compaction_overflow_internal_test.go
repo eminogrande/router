@@ -45,6 +45,30 @@ func TestGatewayCompactionContextOverflowRescuesToFittingModel(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "Compact the conversation")
 }
 
+// A third-party agent's handoff summary is a compaction turn too: when no
+// summarizer fits, the client must never be told to compact the very turn
+// that is already a compaction.
+func TestThirdPartyHandoffOverflowNeverAsksToCompact(t *testing.T) {
+	svc, ctx, _, openAIGateway := gatewayCompactionFixture(cortexPromptTooLong())
+	openAIGateway.failWith = lunaOverflow()
+	body := []byte(`{"model":"claude-opus-5-5","max_tokens":20000,"stream":true,"messages":[
+		{"role":"user","content":"implement the parser"},
+		{"role":"assistant","content":"Done, tests pass."},
+		{"role":"user","content":"You are about to run out of context. Create a handoff summary of the conversation so far for the agent that will resume the task. Do not call any tools."}
+	]}`)
+	rec := httptest.NewRecorder()
+
+	err := svc.ProxyMessages(ctx, body, rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", bytes.NewReader(body)))
+
+	require.Error(t, err)
+	require.ErrorAs(t, err, new(*CompactionUnservableError))
+	class, ok := ClassifyDispatchError(err)
+	require.True(t, ok)
+	assert.NotContains(t, class.Message, "Compact the conversation")
+	assert.NotContains(t, rec.Body.String(), "Compact the conversation")
+	assert.NotContains(t, rec.Body.String(), "prompt is too long")
+}
+
 // When the utility pin is itself a Claude alias, only the crossProvider-window rescuer
 // can summarize the conversation.
 func TestGatewayCompactionContextOverflowReachesCrossGatewayRescuer(t *testing.T) {
