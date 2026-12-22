@@ -69,7 +69,7 @@ func ResponsesHandler(svc Responses, authSvc *auth.Service, vocab ingress.ErrorV
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")
 				}
-				writeOpenAIErrorWithCode(c, cls.Status, openAIErrorType(cls), cls.Message, ingress.OpenAIErrorCode(cls.Kind))
+				writeOpenAIClassifiedError(c, cls)
 				return
 			}
 			log.Error("Proxy failed", "err", err)

@@ -113,6 +113,7 @@ func (m *MessagesRescue) FlushErrAsAnthropic(w http.ResponseWriter, err error) {
 	env := m.Env
 	preludeBuf := m.PreludeBuf
 	err = m.Overflow.AsRequestedWindowOverflow(err, m.RequestedWindowPassed, preludeBuf.Committed())
+	err = m.Overflow.WithOverflowDetail(m.Decision, m.OverflowEstimate, m.MaxTokens, err)
 	if env.Stream() && preludeBuf.PreludeSent() {
 		_ = m.Render.EmitAnthropicSSEError(w, err)
 		return
@@ -204,6 +205,7 @@ func (m *MessagesRescue) FlushDeferredErr() {
 	m.DeferredErrFlushed = true
 	m.ProxyErr = m.Overflow.AsCompactionUnservable(m.RouteRes.TurnType, m.Decision, m.ProxyErr)
 	m.ProxyErr = m.Overflow.AsRequestedWindowOverflow(m.ProxyErr, m.RequestedWindowPassed, preludeBuf.Committed())
+	m.ProxyErr = m.Overflow.WithOverflowDetail(m.Decision, m.OverflowEstimate, m.MaxTokens, m.ProxyErr)
 	m.hideExhausted(m.HTTPRequest.Context())
 	if preludeBuf.Committed() {
 		m.NoteStreamCut(m.ProxyErr)

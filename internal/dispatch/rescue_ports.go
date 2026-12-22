@@ -88,6 +88,7 @@ type RescueOverflow interface {
 	PastRequestedWindow(requestedModel, servedModel string, estimate, outputReserve int) bool
 	AsRequestedWindowOverflow(err error, pastWindow, committed bool) error
 	WithClientTrimCounts(ctx context.Context, err, primaryErr error) error
+	WithOverflowDetail(decision router.Decision, estimate, maxTokens int, err error) error
 	ObservedOverflowModels(ctx context.Context) []string
 	ClientRequestedModel(ctx context.Context, requested string) string
 }

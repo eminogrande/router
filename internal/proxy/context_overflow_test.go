@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	anthropicapi "weave-os/router/internal/api/anthropic"
+	openaiapi "weave-os/router/internal/api/openai"
+	"weave-os/router/internal/auth"
 
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/ingress"
@@ -21,6 +26,7 @@ import (
 	"weave-os/router/internal/router/hmm"
 	"weave-os/router/internal/router/policy"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -360,4 +366,129 @@ func TestHMMPolicyEmptiedPoolStaysNoRoutableModels(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ingress.DispatchErrorNoRoutableModels, cls.Kind, "got %v", err)
 	assert.Empty(t, upstream.proxyBodies)
+}
+
+// overflowDetailService serves one forced model through upstream, which always
+// answers with a counted prompt-too-long refusal.
+func overflowDetailService(t *testing.T, provider, model, reply string) (*proxy.Service, *fakeProvider) {
+	t.Helper()
+	upstream := overflowingProvider(reply)
+	svc := proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: router.Decision{Provider: provider, Model: model, Reason: "cluster"}},
+		dispatch.NewClients(map[string]providers.Client{provider: upstream}),
+		nil, newFakePinStore(), false, provider, model, nil), hmm.ServingPorts())
+	return svc, upstream
+}
+
+const countedOverflow = `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1050000 tokens > 1000000 maximum"}}`
+
+type overflowSend func(s *proxy.Service, ctx context.Context, body []byte, w http.ResponseWriter, r *http.Request) error
+
+func directSend(send overflowSend) func(*proxy.Service) overflowSend {
+	return func(*proxy.Service) overflowSend { return send }
+}
+
+// handlerSend serves through the production handler, which renders the
+// classified 400 for a non-streaming request.
+func handlerSend[P any](route string, handler func(P, *auth.Service, ingress.ErrorVocabulary) gin.HandlerFunc) func(*proxy.Service) overflowSend {
+	return func(svc *proxy.Service) overflowSend {
+		return func(s *proxy.Service, ctx context.Context, body []byte, w http.ResponseWriter, _ *http.Request) error {
+			port, _ := any(s).(P)
+			engine := gin.New()
+			engine.POST(route, handler(port, nil, ingress.ErrorVocabulary{Classify: proxy.ClassifyDispatchError, TerminalMessage: proxy.TerminalErrorMessage}))
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
+			engine.ServeHTTP(w, req)
+			return nil
+		}
+	}
+}
+
+// The 400 for a context overflow keeps its human message and adds the served
+// model, its window, the router's estimate, the requested max_tokens and the
+// upstream's own counts, so a client can decide to compact, retry or switch.
+func TestContextOverflowDetailReachesEveryIngress(t *testing.T) {
+	type surface struct {
+		name     string
+		provider string
+		model    string
+		body     string
+		prefix   string
+		send     func(*proxy.Service) overflowSend
+	}
+	messagesBody := func(stream bool) string {
+		return fmt.Sprintf(`{"model":"claude-haiku-4-5","max_tokens":777,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)
+	}
+	chatBody := func(stream bool) string {
+		return fmt.Sprintf(`{"model":"gpt-5-mini","max_tokens":777,"stream":%t,"messages":[{"role":"user","content":"hi"}]}`, stream)
+	}
+	responsesBody := func(stream bool) string {
+		// The Responses API names its output cap max_output_tokens.
+		return fmt.Sprintf(`{"model":"gpt-5-mini","max_output_tokens":777,"input":"hi","stream":%t}`, stream)
+	}
+	surfaces := []surface{
+		{"messages", providers.ProviderAnthropic, "claude-haiku-4-5", messagesBody(false), `"type":"error"`,
+			handlerSend("/v1/messages", anthropicapi.MessagesHandler)},
+		{"messages_stream", providers.ProviderAnthropic, "claude-haiku-4-5", messagesBody(true), `"type":"error"`,
+			handlerSend("/v1/messages", anthropicapi.MessagesHandler)},
+		{"chat", providers.ProviderOpenAI, "gpt-5-mini", chatBody(false), `"context_length_exceeded"`,
+			handlerSend("/v1/chat/completions", openaiapi.ChatCompletionHandler)},
+		{"chat_stream", providers.ProviderOpenAI, "gpt-5-mini", chatBody(true), `"context_length_exceeded"`,
+			handlerSend("/v1/chat/completions", openaiapi.ChatCompletionHandler)},
+		{"responses", providers.ProviderOpenAI, "gpt-5-mini", responsesBody(false), `"context_length_exceeded"`,
+			directSend((*proxy.Service).ProxyOpenAIResponses)},
+		{"responses_stream", providers.ProviderOpenAI, "gpt-5-mini", responsesBody(true), "event: response.failed",
+			directSend((*proxy.Service).ProxyOpenAIResponses)},
+	}
+	for _, tc := range surfaces {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, upstream := overflowDetailService(t, tc.provider, tc.model, countedOverflow)
+			rec := httptest.NewRecorder()
+			err := tc.send(svc)(svc, authedCtx(overflowInstallationID), []byte(tc.body), rec,
+				httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil))
+			require.Len(t, upstream.proxyBodies, 1, "an overflow is not retried against the same window")
+
+			out := rec.Body.String()
+			assert.Contains(t, out, tc.prefix)
+			assert.Contains(t, out, `"context_overflow"`)
+			assert.Contains(t, out, `"model":"`+tc.model+`"`)
+			assert.Contains(t, out, `"provider":"`+tc.provider+`"`)
+			assert.Contains(t, out, `"context_window":`+strconv.Itoa(catalog.ContextWindowFor(tc.model)))
+			assert.Contains(t, out, `"max_tokens":777`)
+			assert.Contains(t, out, `"estimate_tokens":`)
+			assert.Contains(t, out, `"upstream_tokens":1050000`)
+			assert.Contains(t, out, `"upstream_limit":1000000`)
+			assert.Contains(t, out, "prompt is too long", "the human message is unchanged")
+			assert.NotContains(t, out, "1050000 tokens > 1000000 maximum", "the upstream's own body never leaks")
+
+			// The handler-rendered surfaces return no error; the direct ones do,
+			// and it classifies with the same detail the body carries.
+			if err == nil {
+				return
+			}
+			cls, ok := proxy.ClassifyDispatchError(err)
+			require.True(t, ok)
+			assert.Equal(t, ingress.DispatchErrorContextWindowExceeded, cls.Kind)
+			require.NotNil(t, cls.ContextOverflow)
+			assert.Equal(t, tc.model, cls.ContextOverflow.Model)
+			assert.Equal(t, catalog.ContextWindowFor(tc.model), cls.ContextOverflow.ContextWindow)
+			assert.Equal(t, 777, cls.ContextOverflow.MaxTokens)
+			assert.Positive(t, cls.ContextOverflow.EstimateTokens)
+			assert.Equal(t, 1050000, cls.ContextOverflow.UpstreamTokens)
+			assert.Equal(t, 1000000, cls.ContextOverflow.UpstreamLimit)
+			assert.True(t, strings.HasPrefix(cls.Message, "prompt is too long"), "the human message is unchanged")
+		})
+	}
+}
+
+// A non-overflow upstream 400 carries no overflow detail.
+func TestContextOverflowDetailStaysAbsentForOtherErrors(t *testing.T) {
+	svc, _ := overflowDetailService(t, providers.ProviderAnthropic, "claude-haiku-4-5", `{"error":{"message":"tools.0.name: invalid"}}`)
+	err := svc.ProxyMessages(authedCtx(overflowInstallationID),
+		[]byte(`{"model":"claude-haiku-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`),
+		httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil))
+	require.Error(t, err)
+	cls, ok := proxy.ClassifyDispatchError(err)
+	require.True(t, ok)
+	assert.NotEqual(t, ingress.DispatchErrorContextWindowExceeded, cls.Kind)
+	assert.Nil(t, cls.ContextOverflow)
 }

@@ -198,8 +198,8 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 }
 
 func anthropicErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
-	return []byte(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":%q}}`,
-		errorFrameType(cls), cls.Message))
+	return []byte(fmt.Sprintf(`{"type":"error","error":%s}`, classifiedErrorFields(cls,
+		"type", errorFrameType(cls), "message", cls.Message)))
 }
 
 func openAIErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
@@ -207,8 +207,23 @@ func openAIErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
 	if code == "" {
 		code = "upstream_error"
 	}
-	return []byte(fmt.Sprintf(`{"error":{"message":%q,"type":%q,"code":%q}}`,
-		cls.Message, errorFrameType(cls), code))
+	return []byte(fmt.Sprintf(`{"error":%s}`, classifiedErrorFields(cls,
+		"message", cls.Message, "type", errorFrameType(cls), "code", code)))
+}
+
+func classifiedErrorFields(cls ingress.DispatchErrorClass, kv ...string) string {
+	body := make(map[string]any, len(kv)/2+1)
+	for i := 0; i+1 < len(kv); i += 2 {
+		body[kv[i]] = kv[i+1]
+	}
+	if cls.ContextOverflow != nil {
+		body["context_overflow"] = cls.ContextOverflow
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Sprintf("{%q:%q}", "message", cls.Message)
+	}
+	return string(encoded)
 }
 
 func errorFrameType(cls ingress.DispatchErrorClass) string {

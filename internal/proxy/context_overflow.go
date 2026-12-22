@@ -82,6 +82,50 @@ var contextWindowExceededClass = ingress.DispatchErrorClass{
 	LogMessage: "Request exceeds the served model's context window; returned to the client to compact",
 }
 
+type contextOverflowError struct {
+	cause  error
+	detail ingress.ContextOverflowDetail
+}
+
+func (e *contextOverflowError) Error() string { return e.cause.Error() }
+func (e *contextOverflowError) Unwrap() error { return e.cause }
+
+func withOverflowDetail(decision router.Decision, estimate, maxTokens int, err error) error {
+	if err == nil || !isContextOverflow(err) {
+		return err
+	}
+	var unservable *CompactionUnservableError
+	var annotated *contextOverflowError
+	if errors.As(err, &unservable) || errors.As(err, &annotated) {
+		return err
+	}
+	detail := ingress.ContextOverflowDetail{
+		Model:          decision.Model,
+		Provider:       decision.Provider,
+		ContextWindow:  candidates.ContextWindow(decision.Model, decision.Provider),
+		EstimateTokens: estimate,
+		MaxTokens:      maxTokens,
+	}
+	if tokens, limit, ok := promptTooLongCounts(err); ok {
+		detail.UpstreamTokens, detail.UpstreamLimit = tokens, limit
+	}
+	return &contextOverflowError{cause: err, detail: detail}
+}
+
+func contextWindowExceededClassFor(err error) ingress.DispatchErrorClass {
+	cls := contextWindowExceededClass
+	cls.ContextOverflow = contextOverflowDetailFrom(err)
+	return cls
+}
+
+func contextOverflowDetailFrom(err error) *ingress.ContextOverflowDetail {
+	var annotated *contextOverflowError
+	if errors.As(err, &annotated) {
+		return &annotated.detail
+	}
+	return nil
+}
+
 type CompactionUnservableError struct {
 	Provider string
 	Model    string

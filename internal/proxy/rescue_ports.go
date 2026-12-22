@@ -311,6 +311,10 @@ func (rescueOverflowPort) WithClientTrimCounts(ctx context.Context, err, primary
 	return withClientTrimCounts(ctx, err, primaryErr)
 }
 
+func (rescueOverflowPort) WithOverflowDetail(decision router.Decision, estimate, maxTokens int, err error) error {
+	return withOverflowDetail(decision, estimate, maxTokens, err)
+}
+
 func (rescueOverflowPort) ObservedOverflowModels(ctx context.Context) []string {
 	return observedOverflowModelsFromContext(ctx)
 }
