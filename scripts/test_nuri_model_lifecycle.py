@@ -66,8 +66,32 @@ def empty_state():
 
 class GeneratedFileTests(unittest.TestCase):
     def test_repository_file_parses_and_renders_to_itself(self):
+        # The actor gofmts what it writes, and gofmt pads map keys of different
+        # lengths, so the file is gofmt of the render, never the raw render.
         text = GENERATED.read_text(encoding="utf-8")
-        self.assertEqual(text, actor.render_generated(actor.parse_generated(text)))
+        rendered = actor.render_generated(actor.parse_generated(text))
+        formatted = subprocess.run(
+            ["gofmt"], input=rendered, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertEqual(text, formatted)
+
+    def test_retirements_of_different_key_lengths_render_to_gofmt_output(self):
+        # Retiring models whose ids differ in length is what aligned the keys
+        # in the nightly run and broke the identity above.
+        state = {
+            "models": {},
+            "bindings": {},
+            "retired": {
+                "vendor/m2": ["ProviderMiniMax"],
+                "vendor/longer-known": ["ProviderOpenAIGateway"],
+            },
+        }
+        rendered = actor.render_generated(state)
+        formatted = subprocess.run(
+            ["gofmt"], input=rendered, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertNotEqual(rendered, formatted)
+        self.assertEqual(state, actor.parse_generated(formatted))
 
     def test_round_trip_keeps_models_bindings_and_retirements(self):
         state = {
