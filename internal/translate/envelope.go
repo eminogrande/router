@@ -29,8 +29,9 @@ const (
 )
 
 type RequestEnvelope struct {
-	body   []byte
-	format Format
+	body       []byte
+	routeShape *claudeRouteShape
+	format     Format
 
 	threadDiscriminator *string
 
@@ -52,6 +53,7 @@ type envelopeBodyStats struct {
 
 func (e *RequestEnvelope) setBody(body []byte) {
 	e.body = body
+	e.routeShape = nil
 	e.stats.Store(nil)
 }
 
@@ -115,17 +117,17 @@ func (e *RequestEnvelope) Stream() bool {
 }
 
 func (e *RequestEnvelope) Model() string {
-	return gjson.GetBytes(e.body, "model").String()
+	return gjson.GetBytes(e.structuralBody(), "model").String()
 }
 
 func (e *RequestEnvelope) MetadataUserID() string {
-	return gjson.GetBytes(e.body, "metadata.user_id").String()
+	return gjson.GetBytes(e.structuralBody(), "metadata.user_id").String()
 }
 
 func (e *RequestEnvelope) ClientSessionID() string {
 	switch e.format {
 	case FormatAnthropic:
-		return requestcontext.BodySessionID(e.body, requestcontext.ConversationAnthropic)
+		return requestcontext.BodySessionID(e.structuralBody(), requestcontext.ConversationAnthropic)
 	case FormatGemini:
 		return requestcontext.BodySessionID(e.body, requestcontext.ConversationGemini)
 	case FormatOpenAI:
@@ -138,7 +140,7 @@ func (e *RequestEnvelope) ClientSessionID() string {
 func (e *RequestEnvelope) SystemText() string {
 	switch e.format {
 	case FormatAnthropic:
-		return systemTextGJSON(gjson.GetBytes(e.body, "system"))
+		return systemTextGJSON(gjson.GetBytes(e.structuralBody(), "system"))
 	case FormatOpenAI:
 		return openAISystemText(e.body)
 	case FormatGemini:
@@ -170,7 +172,7 @@ type LastUserMessageInfo struct {
 func (e *RequestEnvelope) LastUserMessage() LastUserMessageInfo {
 	switch e.format {
 	case FormatAnthropic:
-		return anthropicLastUserMessage(e.body)
+		return e.anthropicLastUserMessage()
 	case FormatOpenAI:
 		return openAILastUserMessage(e.body)
 	case FormatGemini:
@@ -218,7 +220,7 @@ func (e *RequestEnvelope) captureThreadDiscriminator() {
 }
 
 func (e *RequestEnvelope) HasTools() bool {
-	r := gjson.GetBytes(e.body, "tools.#")
+	r := gjson.GetBytes(e.structuralBody(), "tools.#")
 	return r.Int() > 0
 }
 
@@ -257,23 +259,6 @@ func anthropicToolShapeFromOpenAI(tools gjson.Result) []byte {
 	})
 	jw.EndArr()
 	return jw.Bytes()
-}
-
-func (e *RequestEnvelope) ImageCount() int {
-	switch e.format {
-	case FormatAnthropic:
-		return anthropicImageCount(e.body)
-	case FormatOpenAI:
-		return openAIImageCount(e.body)
-	case FormatGemini:
-		return geminiImageCount(e.body)
-	default:
-		return 0
-	}
-}
-
-func (e *RequestEnvelope) HasImages() bool {
-	return e.ImageCount() > 0
 }
 
 func (e *RequestEnvelope) RequestsTitleSchema() bool {

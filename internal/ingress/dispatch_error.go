@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"log/slog"
+	"weave-os/router/internal/observability/logsafe"
 	"weave-os/router/internal/refusal"
 )
 
@@ -95,7 +96,7 @@ func (k DispatchErrorKind) IsClientError() bool {
 }
 
 func LogDispatchErrorClass(log *slog.Logger, cls DispatchErrorClass, err error) {
-	attrs := []any{"err", err}
+	attrs := []any{"err", logsafe.Error(err)}
 	if d := cls.ContextOverflow; d != nil {
 		attrs = append(attrs,
 			"model", d.Model, "provider", d.Provider,

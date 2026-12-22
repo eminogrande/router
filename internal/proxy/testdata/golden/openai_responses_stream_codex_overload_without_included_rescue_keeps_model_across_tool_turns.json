@@ -89,7 +89,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -525,10 +525,12 @@
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-sonnet-4-5",
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "deepseek/deepseek-flash",
             "deepseek/deepseek-v4-flash",
             "deepseek/deepseek-v4-flash-0731",
@@ -768,7 +770,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -789,7 +791,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "claude-haiku-4-5",
@@ -807,7 +809,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -1274,7 +1276,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -1627,7 +1629,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
