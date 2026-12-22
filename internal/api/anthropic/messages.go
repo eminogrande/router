@@ -86,7 +86,7 @@ func MessagesHandler(svc MessagesProxy, authSvc *auth.Service, vocab ingress.Err
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")
 				}
-				writeAnthropicError(c, cls.Status, anthropicErrorType(cls), cls.Message)
+				writeAnthropicClassifiedError(c, cls)
 				return
 			}
 			log.Error("Proxy failed", "err", err)
@@ -177,4 +177,12 @@ func writeAnthropicError(c *gin.Context, status int, errType, message string) {
 			"message": message,
 		},
 	})
+}
+
+func writeAnthropicClassifiedError(c *gin.Context, cls ingress.DispatchErrorClass) {
+	body := gin.H{"type": anthropicErrorType(cls), "message": cls.Message}
+	if cls.ContextOverflow != nil {
+		body["context_overflow"] = cls.ContextOverflow
+	}
+	c.AbortWithStatusJSON(cls.Status, gin.H{"type": "error", "error": body})
 }

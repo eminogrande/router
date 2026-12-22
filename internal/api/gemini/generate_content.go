@@ -93,7 +93,7 @@ func GenerateContentHandler(svc GenerateContent, authSvc *auth.Service, vocab in
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")
 				}
-				writeGeminiError(c, cls.Status, geminiErrorStatus(cls), cls.Message)
+				writeGeminiClassifiedError(c, cls)
 				return
 			}
 			log.Error("Gemini proxy failed", "err", err)
@@ -163,4 +163,12 @@ func writeGeminiError(c *gin.Context, status int, errStatus, message string) {
 			"status":  errStatus,
 		},
 	})
+}
+
+func writeGeminiClassifiedError(c *gin.Context, cls ingress.DispatchErrorClass) {
+	body := gin.H{"code": cls.Status, "message": cls.Message, "status": geminiErrorStatus(cls)}
+	if cls.ContextOverflow != nil {
+		body["context_overflow"] = cls.ContextOverflow
+	}
+	c.AbortWithStatusJSON(cls.Status, gin.H{"error": body})
 }

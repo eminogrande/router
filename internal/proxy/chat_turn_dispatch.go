@@ -276,6 +276,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 			Surface:          surfacePurpose,
 			OverflowEstimate: t.overflowEstimateOAI,
 			OutputReserve:    t.outputReserveOAI,
+			MaxTokens:        t.env.RequestedMaxTokens(),
 			RespSummary:      &t.respSummary,
 			Decision:         t.decision,
 			Bindings:         t.bindings,

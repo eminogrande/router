@@ -78,6 +78,7 @@ func (o *ChatRescue) ArmSubscriptionRetries(ctx context.Context) {
 }
 
 func (o *ChatRescue) FlushErrAsOpenAI(w http.ResponseWriter, err error) {
+	err = o.Overflow.WithOverflowDetail(o.Decision, o.OverflowEstimate, o.MaxTokens, err)
 	if o.IsResponses && o.ResponsesPreludeBuf != nil && o.ResponsesPreludeBuf.PreludeSent() {
 		return
 	}
@@ -97,6 +98,7 @@ func (o *ChatRescue) FlushDeferredErr() {
 	}
 	o.DeferredErrFlushed = true
 	o.ProxyErr = o.Overflow.AsCompactionUnservable(o.RouteRes.TurnType, o.Decision, o.ProxyErr)
+	o.ProxyErr = o.Overflow.WithOverflowDetail(o.Decision, o.OverflowEstimate, o.MaxTokens, o.ProxyErr)
 	o.hideExhausted(o.HTTPRequest.Context())
 	if o.IsResponses && o.ResponsesPreludeBuf != nil && o.ResponsesPreludeBuf.PreludeSent() {
 		return

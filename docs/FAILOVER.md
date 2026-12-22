@@ -65,7 +65,7 @@ OpenAI's cybersecurity classifier declines the turn itself, so the retry must le
 
 ## Context overflow
 
-- The router never rewrites client history. The client receives its native prompt-too-long error and compacts itself. `contextOverflowMessage` starts with "prompt is too long" because Claude Code and opencode key reactive compaction on that phrase; OpenAI clients get `context_length_exceeded`.
+- The router never rewrites client history. The client receives its native prompt-too-long error and compacts itself. `contextOverflowMessage` starts with "prompt is too long" because Claude Code and opencode key reactive compaction on that phrase; OpenAI clients get `context_length_exceeded`. Beside the unchanged message, every client surface (Anthropic, OpenAI chat and Responses, Gemini, and the in-stream error frames) and the `contextWindowExceededClass` log line carry a `context_overflow` object: the served `model` and `provider`, the served model's `context_window`, the router's `estimate_tokens`, the requested `max_tokens`, and the upstream's own `upstream_tokens` / `upstream_limit` when it reported them.
 - Upstream overflow is detected from provider error bodies (`upstreamContextOverflowMarkers`); rate limits never qualify.
 - A request served on a larger-window model past the requested model's window is answered as an overflow, because the client budgets compaction against the window it asked for.
 - A compaction turn that overflows every summarizer reports `CompactionUnservableError`, which does not unwrap to the overflow: answering a compaction turn with prompt-too-long would loop.

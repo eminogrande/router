@@ -48,6 +48,7 @@ type RescueChain struct {
 	Surface          inference.Purpose
 	OverflowEstimate int
 	OutputReserve    int
+	MaxTokens        int
 	RespSummary      *translate.ResponseSummary
 	ReqStats         *providers.RequestMutationStats
 

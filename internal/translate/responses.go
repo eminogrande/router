@@ -381,6 +381,7 @@ type ResponsesWriter struct {
 
 	failureCode    string
 	failureMessage string
+	failureDetail  any
 
 	statusCode       int
 	streaming        bool
@@ -1520,7 +1521,7 @@ func (t *ResponsesWriter) FinalizeError(err error) error {
 
 func (t *ResponsesWriter) failureError() map[string]any {
 	if t.failureCode != "" {
-		return map[string]any{"code": t.failureCode, "message": t.failureMessage}
+		return t.failureErrorObject(t.failureCode, t.failureMessage)
 	}
 	return map[string]any{"code": "upstream_error", "message": "Upstream call failed."}
 }
@@ -1537,9 +1538,7 @@ func (t *ResponsesWriter) FailContextOverflow(streaming bool, code, message stri
 		if t.httpHeadersSent {
 			return nil
 		}
-		body, err := json.Marshal(map[string]any{"error": map[string]any{
-			"message": message, "type": "invalid_request_error", "param": nil, "code": code,
-		}})
+		body, err := json.Marshal(map[string]any{"error": t.contextOverflowErrorObject(code, message)})
 		if err != nil {
 			return err
 		}

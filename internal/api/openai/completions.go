@@ -67,7 +67,7 @@ func ChatCompletionHandler(svc ChatCompletions, authSvc *auth.Service, vocab ing
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")
 				}
-				writeOpenAIErrorWithCode(c, cls.Status, openAIErrorType(cls), cls.Message, ingress.OpenAIErrorCode(cls.Kind))
+				writeOpenAIClassifiedError(c, cls)
 				return
 			}
 			log.Error("Proxy failed", "err", err)
@@ -104,4 +104,17 @@ func writeOpenAIErrorWithCode(c *gin.Context, status int, errType, message, code
 			"code":    codeValue,
 		},
 	})
+}
+
+func writeOpenAIClassifiedError(c *gin.Context, cls ingress.DispatchErrorClass) {
+	body := gin.H{"message": cls.Message, "type": openAIErrorType(cls), "param": nil}
+	if code := ingress.OpenAIErrorCode(cls.Kind); code != "" {
+		body["code"] = code
+	} else {
+		body["code"] = nil
+	}
+	if cls.ContextOverflow != nil {
+		body["context_overflow"] = cls.ContextOverflow
+	}
+	c.AbortWithStatusJSON(cls.Status, gin.H{"error": body})
 }

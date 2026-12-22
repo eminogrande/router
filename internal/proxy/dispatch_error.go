@@ -120,7 +120,7 @@ func ClassifyDispatchError(err error) (ingress.DispatchErrorClass, bool) {
 	case errors.As(err, &compactionUnservable):
 		return compactionUnservableClassFor(compactionUnservable), true
 	case isContextOverflow(err):
-		return contextWindowExceededClass, true
+		return contextWindowExceededClassFor(err), true
 	case errors.As(err, &statusErr):
 		return ingress.DispatchErrorClass{
 			Kind:    ingress.DispatchErrorUpstreamStatus,

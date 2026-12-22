@@ -92,6 +92,7 @@ func (s *Service) ProxyOpenAIResponses(ctx context.Context, body []byte, w http.
 		}
 		finalize := func() error { return wrapper.FinalizeError(proxyErr) }
 		if shouldFailContextOverflow(proxyErr) {
+			wrapper.SetContextOverflowDetail(contextOverflowDetailFrom(proxyErr))
 			finalize = func() error {
 				return wrapper.FailContextOverflow(gjson.GetBytes(chatBody, "stream").Bool(), ingress.OpenAIContextOverflowCode, contextOverflowMessage)
 			}

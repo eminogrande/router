@@ -61,15 +61,26 @@ const (
 	DispatchErrorToolSchemaTooLarge
 )
 
+type ContextOverflowDetail struct {
+	Model          string `json:"model"`
+	Provider       string `json:"provider"`
+	ContextWindow  int    `json:"context_window,omitempty"`
+	EstimateTokens int    `json:"estimate_tokens,omitempty"`
+	MaxTokens      int    `json:"max_tokens,omitempty"`
+	UpstreamTokens int    `json:"upstream_tokens,omitempty"`
+	UpstreamLimit  int    `json:"upstream_limit,omitempty"`
+}
+
 type DispatchErrorClass struct {
-	Kind          DispatchErrorKind
-	Status        int
-	Message       string
-	RetryAfter    bool
-	NoClientRetry bool
-	LogLevel      string
-	LogMessage    string
-	Refusal       *refusal.Contract
+	Kind            DispatchErrorKind
+	Status          int
+	Message         string
+	RetryAfter      bool
+	NoClientRetry   bool
+	LogLevel        string
+	LogMessage      string
+	Refusal         *refusal.Contract
+	ContextOverflow *ContextOverflowDetail
 }
 
 func (k DispatchErrorKind) IsClientError() bool {
@@ -84,11 +95,18 @@ func (k DispatchErrorKind) IsClientError() bool {
 }
 
 func LogDispatchErrorClass(log *slog.Logger, cls DispatchErrorClass, err error) {
+	attrs := []any{"err", err}
+	if d := cls.ContextOverflow; d != nil {
+		attrs = append(attrs,
+			"model", d.Model, "provider", d.Provider,
+			"context_window", d.ContextWindow, "estimate_tokens", d.EstimateTokens,
+			"max_tokens", d.MaxTokens, "upstream_tokens", d.UpstreamTokens, "upstream_limit", d.UpstreamLimit)
+	}
 	switch cls.LogLevel {
 	case "warn":
-		log.Warn(cls.LogMessage, "err", err)
+		log.Warn(cls.LogMessage, attrs...)
 	case "error":
-		log.Error(cls.LogMessage, "err", err)
+		log.Error(cls.LogMessage, attrs...)
 	}
 }
 

@@ -307,6 +307,7 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 			EffortServed:     t.effortServed,
 			OverflowEstimate: t.overflowEstimate,
 			OutputReserve:    t.outputReserve,
+			MaxTokens:        t.env.RequestedMaxTokens(),
 		},
 		Feats:           t.feats,
 		AgentShadowMode: t.agentShadowMode,
