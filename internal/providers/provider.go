@@ -48,7 +48,6 @@ const (
 	ProviderFireworks            = "fireworks"
 	ProviderDeepInfra            = "deepinfra"
 	ProviderBedrock              = "bedrock"
-	ProviderMakora               = "makora"
 	ProviderMiniMax              = "minimax"
 	ProviderSynthetic            = "synthetic"
 	ProviderTogether             = "together"
@@ -79,7 +78,6 @@ var ProviderFamilies = map[string]TranslationFamily{
 	ProviderFireworks:  FamilyOpenAICompat,
 	ProviderDeepInfra:  FamilyOpenAICompat,
 	ProviderBedrock:    FamilyOpenAICompat,
-	ProviderMakora:     FamilyOpenAICompat,
 	ProviderMiniMax:    FamilyOpenAICompat,
 	ProviderSynthetic:  FamilyOpenAICompat,
 	ProviderTogether:   FamilyOpenAICompat,
@@ -142,7 +140,6 @@ var APIKeyEnvVars = map[string]string{
 	ProviderFireworks:            "FIREWORKS_API_KEY",
 	ProviderDeepInfra:            "DEEPINFRA_API_KEY",
 	ProviderBedrock:              "AWS_BEARER_TOKEN_BEDROCK",
-	ProviderMakora:               "MAKORA_API_KEY",
 	ProviderMiniMax:              "MINIMAX_API_KEY",
 	ProviderSynthetic:            "SYNTHETIC_API_KEY",
 	ProviderTogether:             "TOGETHER_API_KEY",

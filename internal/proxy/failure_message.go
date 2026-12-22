@@ -37,7 +37,6 @@ var providerDisplayNames = map[string]string{
 	providers.ProviderFireworks:            "Fireworks",
 	providers.ProviderDeepInfra:            "DeepInfra",
 	providers.ProviderBedrock:              "Bedrock",
-	providers.ProviderMakora:               "Makora",
 	providers.ProviderMiniMax:              "MiniMax",
 	providers.ProviderTogether:             "Together",
 	providers.ProviderXAI:                  "xAI",

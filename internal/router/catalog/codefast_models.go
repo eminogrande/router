@@ -72,8 +72,6 @@ func codeFastPAYGOpenAIBinding(upstream string, price Pricing) ProviderBinding {
 
 var codefastModels = []Model{
 	{ID: "deepseek/deepseek-v4.1-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 1_048_576, MaxOutputTokens: 32_000, Providers: append(codeFastUnlimitedBindings("deepseek-v4.1-flash-1017"),
-		ProviderBinding{Provider: providers.ProviderMakora, UpstreamID: "deepseek-ai/DeepSeek-V4.1-Flash",
-			Price: Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 0.990, CacheReadMultiplier: 0.006 / 0.200}},
 		ProviderBinding{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/deepseek-v4p1-flash",
 			Price: Pricing{InputUSDPer1M: 0.220, OutputUSDPer1M: 0.660, CacheReadMultiplier: 0.007 / 0.220}},
 		codeFastPAYGOpenAIBinding("deepseek-v4.1-flash-1017", Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 0.990, CacheReadMultiplier: 0.006 / 0.200}),
