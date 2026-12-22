@@ -111,9 +111,15 @@ services:
       NURI_ROUTE_BUDGET_MS: "${NURI_ROUTE_BUDGET_MS:-240}"
       NURI_CAPABILITY_TABLE: /config/nuri-models.yaml
     volumes:
-      - ../../config:/config:ro
       # Long syntax: an unquoted ${…:-default} source holds colons that the
-      # short form cannot parse.
+      # short form cannot parse. The release ships its own pool and artifacts;
+      # the host's env file points both at the directories the nightly loop
+      # writes into (NURI_CONFIG_DIR, NURI_ARTIFACTS_DIR). The scorer
+      # hot-reloads the mounted pool when the file changes.
+      - type: bind
+        source: ${NURI_CONFIG_DIR:-../../config}
+        target: /config
+        read_only: true
       - type: bind
         source: ${NURI_ARTIFACTS_DIR:-../../sidecars/nuri-scorer/artifacts}
         target: /app/artifacts
