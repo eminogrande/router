@@ -2,8 +2,22 @@
 
 package catalog
 
+import "weave-os/router/internal/providers"
+
 var discoveredModels = []Model{}
 
 var discoveredBindings = map[string][]ProviderBinding{}
 
-var retiredBindings = map[string][]string{}
+var retiredBindings = map[string][]string{
+	"claude-haiku-4-5":  {providers.ProviderOpenAIGateway},
+	"claude-opus-4-5":   {providers.ProviderOpenAIGateway},
+	"claude-opus-4-6":   {providers.ProviderOpenAIGateway},
+	"claude-opus-4-7":   {providers.ProviderOpenAIGateway},
+	"claude-opus-5":     {providers.ProviderOpenAIGateway},
+	"claude-opus-5-5":   {providers.ProviderOpenAIGateway},
+	"claude-sonnet-4-5": {providers.ProviderOpenAIGateway},
+	"claude-sonnet-4-6": {providers.ProviderOpenAIGateway},
+	"gpt-5":             {providers.ProviderOpenAIGateway},
+	"gpt-5-mini":        {providers.ProviderOpenAIGateway},
+	"gpt-5.4":           {providers.ProviderOpenAIGateway},
+}
