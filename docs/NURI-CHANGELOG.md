@@ -2,6 +2,44 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.38 — 2026-12-22: Reduce oversized histories, name the overflow, see third-party compaction
+
+- An auto-routed request whose history exceeds every model window is now
+  reduced until an authorized model can answer (#327, #333). The handover
+  reducer chunks the oversized plain-text run, summarizes every chunk,
+  combines the summaries and summarizes again while the result still exceeds
+  every window; each level must strictly shrink the estimate, so a repeated or
+  growing summary is a failed attempt, never a loop. The walk tries every
+  authorized route before it gives up instead of stopping after two attempts.
+  The original envelope survives every failure and the main answer is routed
+  again over the reduced history. Every summary call that served is billed
+  once against the binding that served it. The handover policy revision moves
+  to 4; generated policy projections and golden decision traces follow.
+- The context-overflow 400 now carries a `context_overflow` object beside the
+  unchanged "prompt is too long" message: served model and provider, the
+  served model's window, the router's token estimate, the requested
+  `max_tokens` and the upstream's own counts when it reported them (#65,
+  #332). It is rendered on Anthropic, OpenAI chat, OpenAI Responses, Gemini,
+  the in-stream error frames and the server log line. Routing keeps its own
+  `max_tokens` reader, so no routing decision changes.
+- A trailing user instruction that pairs a handoff-summary phrase with a
+  tool-suppression clause and carries no tool results is classified as
+  compaction, as Claude Code's and Codex's markers already were (#64, #331).
+  When every summarizer overflows, such a turn now ends as
+  compaction-unservable instead of asking the client to compact and retry the
+  same summary until the turn fails.
+- A request no model can serve names the context window as the reason only
+  when the window-excluded model had a provider binding; otherwise the
+  provider diagnostics decide the error (#316, #325).
+- The model lifecycle actor's render test compares the catalog file with
+  gofmt of the render, so a run that retires models of differing name lengths
+  no longer fails its final check (#309, #326). Test only.
+
+No migration, Compose, model pool or sidecar change. Verified in CI on each
+merge: full test suite, race detector on core packages, smoke replay,
+inference boundary, architecture ratchet and secret scan. Serving on the host
+is confirmed only by `/v1/version` and `/readyz` after the updater runs.
+
 ## 402-v0.3.37 — 2026-12-21: Release-visible nightly pool updates
 
 - The released Compose file reads `NURI_CONFIG_DIR` and defaults to the model
