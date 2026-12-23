@@ -7,7 +7,7 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:93e659b7e0c43f58";
+export const PRICING_VERSION = "catalog-sha256:7040075c96129156";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
 	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
@@ -140,6 +140,8 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"synthetic/ergo": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
 	"synthetic/glm-4.7-flash": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
 	"synthetic/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
+	"synthetic/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.26666666666666666 },
+	"synthetic/gpt-oss-120b": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.1, cacheReadMultiplier: 0.2 },
 	"synthetic/inkling-2-mini": { inputUsdPerMillion: 0.08, outputUsdPerMillion: 0.4, cacheReadMultiplier: 0.25 },
 	"synthetic/kimi-k3.1-pro": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
 	"synthetic/qwen3.8-27b": { inputUsdPerMillion: 0.45, outputUsdPerMillion: 2.2, cacheReadMultiplier: 0.2 },

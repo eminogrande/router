@@ -284,8 +284,8 @@ models:
       reasoning: 0.3875
       general: 0.985
       overall_win_rate: 0.7916666666666666
-    input_usd: 0.15
-    output_usd: 0.60
+    input_usd: 0.60
+    output_usd: 1.20
 
   synthetic/kimi-k3.1-pro:
     enabled: true
@@ -308,7 +308,7 @@ models:
     tier: fast
     capability: 0.50
     difficulty_center: 0.20
-    input_usd: 0.15
+    input_usd: 0.10
     output_usd: 0.50
 
   synthetic/qwen3.8-27b:
@@ -317,8 +317,8 @@ models:
     tier: mid
     capability: 0.50
     difficulty_center: 0.42
-    input_usd: 0.20
-    output_usd: 2.50
+    input_usd: 0.45
+    output_usd: 2.20
 
   synthetic/inkling-2-mini:
     enabled: true
@@ -332,8 +332,8 @@ models:
       reasoning: 0.0
       general: 1.0
       overall_win_rate: 0.67
-    input_usd: 0.30
-    output_usd: 0.90
+    input_usd: 0.08
+    output_usd: 0.40
 
   synthetic/ergo:
     enabled: true
@@ -347,8 +347,28 @@ models:
       reasoning: 0.175
       general: 1.0
       overall_win_rate: 0.56
-    input_usd: 0.50
-    output_usd: 1.50
+    input_usd: 1.00
+    output_usd: 3.00
+
+  # New on 2026-12-22: both answer text and tool calls. Quality fields are
+  # uncalibrated priors copied from the closest entry of the same family.
+  synthetic/glm-5.3-flash:
+    enabled: true
+    provider: synthetic
+    tier: fast
+    capability: 0.50
+    difficulty_center: 0.20
+    input_usd: 0.15
+    output_usd: 0.50
+
+  synthetic/gpt-oss-120b:
+    enabled: true
+    provider: synthetic
+    tier: mid
+    capability: 0.50
+    difficulty_center: 0.42
+    input_usd: 0.10
+    output_usd: 0.10
 
   # --- Abliterated / uncensored models (refusal turns only) -------------------
   # Prices come from the AllModels catalog bindings. Quality fields are priors
