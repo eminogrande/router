@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:93e659b7e0c43f58",
+  "pricing_version": "catalog-sha256:7040075c96129156",
   "models": {
     "amazon/ergo-1.0": {
       "input_usd_per_million": 0.5,
@@ -779,6 +779,18 @@
       "input_usd_per_million": 1.4,
       "output_usd_per_million": 4.4,
       "cache_read_multiplier": 0.18571428571428572,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/glm-5.3-flash": {
+      "input_usd_per_million": 0.15,
+      "output_usd_per_million": 0.5,
+      "cache_read_multiplier": 0.26666666666666666,
+      "cache_write_multiplier": 1.25
+    },
+    "synthetic/gpt-oss-120b": {
+      "input_usd_per_million": 0.1,
+      "output_usd_per_million": 0.1,
+      "cache_read_multiplier": 0.2,
       "cache_write_multiplier": 1.25
     },
     "synthetic/inkling-2-mini": {

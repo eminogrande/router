@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:79800de287c71e91",
+  "pricing_version": "catalog-sha256:d4f4bc96d6dfe1ab",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -2969,6 +2969,36 @@
         "cache_read_pico_usd_per_token": 260000,
         "cache_write_pico_usd_per_token": 1750000,
         "cache_write_1h_pico_usd_per_token": 1750000
+      }
+    },
+    {
+      "id": "synthetic/glm-5.3-flash",
+      "routable": true,
+      "tier": "low",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/glm-5.3-flash",
+      "price": {
+        "input_pico_usd_per_token": 150000,
+        "output_pico_usd_per_token": 500000,
+        "cache_read_pico_usd_per_token": 40000,
+        "cache_write_pico_usd_per_token": 187500,
+        "cache_write_1h_pico_usd_per_token": 187500
+      }
+    },
+    {
+      "id": "synthetic/gpt-oss-120b",
+      "routable": true,
+      "tier": "low",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/gpt-oss-120b",
+      "price": {
+        "input_pico_usd_per_token": 100000,
+        "output_pico_usd_per_token": 100000,
+        "cache_read_pico_usd_per_token": 20000,
+        "cache_write_pico_usd_per_token": 125000,
+        "cache_write_1h_pico_usd_per_token": 125000
       }
     },
     {

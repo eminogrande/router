@@ -31,4 +31,12 @@ var syntheticModels = []Model{
 		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:Amazon-FMR/Ergo",
 			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.000, CacheReadMultiplier: 0.03 / 1.000}},
 	}},
+	{ID: "synthetic/glm-5.3-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 524_288, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
+		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:zai-org/GLM-5.3-Flash",
+			Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.500, CacheReadMultiplier: 0.04 / 0.150}},
+	}},
+	{ID: "synthetic/gpt-oss-120b", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 131_072, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
+		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:openai/gpt-oss-120b",
+			Price: Pricing{InputUSDPer1M: 0.100, OutputUSDPer1M: 0.100, CacheReadMultiplier: 0.02 / 0.100}},
+	}},
 }
