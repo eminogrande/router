@@ -9,7 +9,8 @@
     "node": ">=22.19.0"
   },
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": ["./src/index.ts"],
+    "skills": ["./skills"]
   },
   "files": ["src", "skills", "README.md", "LICENSE", "NOTICE"],
   "scripts": {
