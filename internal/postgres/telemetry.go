@@ -18,6 +18,8 @@ import (
 
 const usdPerMicro = 1.0 / 1_000_000.0
 
+const dashboardQueryTimeout = 8 * time.Second
+
 func microsToUSD(micros int64) float64 {
 	return float64(micros) * usdPerMicro
 }
@@ -298,7 +300,7 @@ func (r *TelemetryRepo) GetTelemetryDashboardFacts(ctx context.Context, installa
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbbudget.Queries(r.tx).GetTelemetryDashboardFacts(ctx, sqlc.GetTelemetryDashboardFactsParams{
+	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardFacts(ctx, sqlc.GetTelemetryDashboardFactsParams{
 		Granularity:    granularity,
 		FromTime:       pgtype.Timestamptz{Time: from, Valid: true},
 		ToTime:         pgtype.Timestamptz{Time: to, Valid: true},
@@ -329,7 +331,7 @@ func (r *TelemetryRepo) GetTelemetryDashboardActiveUsers(ctx context.Context, in
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbbudget.Queries(r.tx).GetTelemetryDashboardActiveUsers(ctx, sqlc.GetTelemetryDashboardActiveUsersParams{
+	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardActiveUsers(ctx, sqlc.GetTelemetryDashboardActiveUsersParams{
 		Granularity:    granularity,
 		FromTime:       pgtype.Timestamptz{Time: from, Valid: true},
 		ToTime:         pgtype.Timestamptz{Time: to, Valid: true},
@@ -348,7 +350,7 @@ func (r *TelemetryRepo) GetTelemetryDashboardPeople(ctx context.Context, install
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbbudget.Queries(r.tx).GetTelemetryDashboardPeople(ctx, installation)
+	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardPeople(ctx, installation)
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +837,7 @@ func (r *TelemetryRepo) GetTelemetryDashboardDrillDown(ctx context.Context, inst
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbbudget.Queries(r.tx).GetTelemetryDashboardDrillDown(ctx, sqlc.GetTelemetryDashboardDrillDownParams{
+	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardDrillDown(ctx, sqlc.GetTelemetryDashboardDrillDownParams{
 		FromTime:       pgtype.Timestamptz{Time: from, Valid: true},
 		ToTime:         pgtype.Timestamptz{Time: to, Valid: true},
 		InstallationID: installation,
@@ -877,7 +879,7 @@ func (r *TelemetryRepo) GetTelemetryDashboardIndividualFacts(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	rows, err := dbbudget.Queries(r.tx).GetTelemetryDashboardIndividualFacts(ctx, sqlc.GetTelemetryDashboardIndividualFactsParams{
+	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardIndividualFacts(ctx, sqlc.GetTelemetryDashboardIndividualFactsParams{
 		Granularity:    granularity,
 		FromTime:       pgtype.Timestamptz{Time: from, Valid: true},
 		ToTime:         pgtype.Timestamptz{Time: to, Valid: true},

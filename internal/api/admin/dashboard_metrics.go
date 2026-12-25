@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
@@ -118,6 +119,7 @@ func MetricsSeriesHandler(queries turnrecord.Queries) gin.HandlerFunc {
 			}
 			users, err := queries.MetricsActiveUsers(ctx, installationID, from, to, activeUsersGranularity)
 			if err != nil {
+				observability.FromGin(c).Error("Failed to fetch dashboard active users", "installation_id", installationID, "err", err)
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch active users."})
 				return
 			}
@@ -125,6 +127,7 @@ func MetricsSeriesHandler(queries turnrecord.Queries) gin.HandlerFunc {
 		} else {
 			facts, err := queries.MetricsDashboardFacts(ctx, installationID, from, to, granularity)
 			if err != nil {
+				observability.FromGin(c).Error("Failed to fetch dashboard metric series", "installation_id", installationID, "err", err)
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch metric series."})
 				return
 			}
@@ -148,6 +151,7 @@ func MetricsReportSummaryHandler(queries turnrecord.Queries) gin.HandlerFunc {
 		}
 		facts, err := queries.MetricsDashboardFacts(c.Request.Context(), installationID, from, to, "hour")
 		if err != nil {
+			observability.FromGin(c).Error("Failed to fetch dashboard report summary", "installation_id", installationID, "err", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch summary."})
 			return
 		}
@@ -175,6 +179,7 @@ func MetricsPeopleHandler(queries turnrecord.Queries) gin.HandlerFunc {
 		}
 		people, err := queries.MetricsPeople(c.Request.Context(), installationID)
 		if err != nil {
+			observability.FromGin(c).Error("Failed to fetch dashboard people", "installation_id", installationID, "err", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch people."})
 			return
 		}
