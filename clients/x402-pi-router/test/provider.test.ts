@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -30,7 +31,7 @@ function harness() {
 }
 
 function preserveEnv() {
-	const names = ["X402_ROUTER_KEY", "X402_ROUTER_KEY_FILE", "X402_ROUTER_URL", "X402_PI_SUBAGENT"] as const;
+	const names = ["X402_ROUTER_KEY", "X402_ROUTER_KEY_FILE", "X402_ROUTER_URL", "X402_PI_SUBAGENT", "PI_CODING_AGENT_DIR"] as const;
 	const saved = new Map<string, string | undefined>(names.map((name) => [name, process.env[name]]));
 	return () => {
 		for (const name of names) {
@@ -39,6 +40,14 @@ function preserveEnv() {
 			else process.env[name] = value;
 		}
 	};
+}
+
+/** Scratch agent dir so the machine's real models.json never leaks into tests. */
+function isolatedAgentDir(t: { after: (fn: () => void) => void }): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-provider-test-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	return dir;
 }
 
 test("registers bearer auth and the X402 model catalog without logging keys", () => {
@@ -77,9 +86,10 @@ test("passes an rk key through unchanged and honors a URL override", () => {
 	}
 });
 
-test("does not register an unauthenticated main provider", () => {
+test("does not register an unauthenticated main provider", (t) => {
 	const restore = preserveEnv();
 	try {
+		isolatedAgentDir(t);
 		delete process.env.X402_ROUTER_KEY;
 		delete process.env.X402_PI_SUBAGENT;
 		process.env.X402_ROUTER_KEY_FILE = path.join(os.tmpdir(), "x402-definitely-missing-key");
@@ -91,9 +101,10 @@ test("does not register an unauthenticated main provider", () => {
 	}
 });
 
-test("fails closed for a dispatched child without a key", () => {
+test("fails closed for a dispatched child without a key", (t) => {
 	const restore = preserveEnv();
 	try {
+		isolatedAgentDir(t);
 		delete process.env.X402_ROUTER_KEY;
 		process.env.X402_ROUTER_KEY_FILE = path.join(os.tmpdir(), "x402-definitely-missing-key");
 		process.env.X402_PI_SUBAGENT = "1";
