@@ -1,14 +1,19 @@
 # Nuri changes vs upstream
 
-Snapshot on 2026-12-13, before the documentation refresh. Reproduce it with:
+Snapshot on 2026-12-27, after the sync that merged upstream `main` through
+`3cd9af838`. Reproduce it with:
 
 ```sh
-git diff --stat 193ce0592d40f043ac84ef1fafd85e1874a80a84...ec4973c2dcad8120fd34bdc8b0a5f642c48cb843
+git diff --stat 3cd9af838270c1d6a80495f1b157d62773217918...85b7ccb3f
 ```
 
-The fork contained all 51 incoming commits. At this snapshot it was 119 commits
+The fork contains all 24 incoming commits. At this snapshot it is 301 commits
 ahead of upstream and none behind. This comparison describes source, not the
 revision running on a server.
+
+That sync retired Makora (upstream #3360): no Makora registration, bindings or
+rescue route remains, and `deepseek/deepseek-v4.1-flash` now prices from
+Fireworks instead of Makora.
 
 ## Human summary
 

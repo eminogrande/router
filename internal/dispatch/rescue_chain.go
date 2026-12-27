@@ -108,20 +108,20 @@ func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) conte
 	return ctx
 }
 
-type paidRescueFilter interface {
-	PaidRescueDecisions(ctx context.Context, candidates []router.Decision) []router.Decision
-}
-
 func (c *RescueChain) armSiblingTargets(ctx context.Context, targets []router.Decision) {
 	c.SiblingDecisions = targets
-	if filter, ok := c.Funding.(paidRescueFilter); ok {
-		c.SiblingDecisions = filter.PaidRescueDecisions(ctx, targets)
-	}
 	c.SiblingViable = len(c.SiblingDecisions) > 0 && !c.rescueBlocked
 	c.SubscriptionOnlySibling = c.SiblingViable && !c.Routing.ShouldFailover(ctx) &&
 		!c.Routing.GatewaySiblingAllowed(ctx, c.SiblingDecisions[0]) && c.Credentials.SubscriptionSiblingAllowed(ctx)
 	c.RescueArmed = c.SiblingViable || c.OverflowRescueViable
 	c.OverflowRescueOnly = c.OverflowRescueViable && !c.SiblingViable
+}
+
+func (c *RescueChain) armAutoTargets(ctx context.Context, targets []router.Decision) {
+	if !c.Routing.AutoRescueAllowed(ctx) {
+		return
+	}
+	c.armSiblingTargets(ctx, targets)
 }
 
 func (c *RescueChain) HoldPrimary() {
@@ -226,7 +226,7 @@ func (c *RescueChain) prepareAutoRescue(ctx context.Context) {
 	if mixed && len(targets) == 0 {
 		targets = c.Auto.takeNext(ctx)
 		c.customerKeyOnly = c.Auto.SavedKeys
-		c.armSiblingTargets(ctx, targets)
+		c.armAutoTargets(ctx, targets)
 		return
 	}
 	if !c.customerKeyOnly {

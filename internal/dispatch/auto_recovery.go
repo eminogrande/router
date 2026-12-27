@@ -152,6 +152,9 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || !c.canExtendAuto() {
 			return
 		}
+		if !c.Routing.AutoRescueAllowed(ctx) {
+			return
+		}
 		order = c.Auto.takeNext(ctx)
 	}
 }

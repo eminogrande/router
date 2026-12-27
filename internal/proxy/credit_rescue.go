@@ -100,7 +100,7 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 	if len(credentials.ExternalKeysFromContext(ctx)) > 0 || credentials.CredentialsFromContext(ctx) != nil {
 		return siblings
 	}
-	remaining := p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx))
+	remaining := keyedProvidersExcluding(p.s, p.s.excludedProvidersForRequest(ctx))
 	delete(remaining, failed.Provider)
 	return p.repickAuto(ctx, strategy, req, failed, siblings, remaining)
 }

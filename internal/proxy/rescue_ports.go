@@ -124,6 +124,10 @@ func (p rescueRoutingPort) SiblingRescueAllowed(ctx context.Context, gatewayHeld
 	return p.s.siblingRescueAllowed(ctx, gatewayHeld)
 }
 
+func (p rescueRoutingPort) AutoRescueAllowed(ctx context.Context) bool {
+	return !credentials.ClaudeEnterpriseTurn(ctx) && p.s.rescueConfig.SiblingFailoverEnabled(ctx)
+}
+
 func (p rescueRoutingPort) GatewaySiblingAllowed(ctx context.Context, sibling router.Decision) bool {
 	return p.s.gatewaySiblingAllowed(ctx, sibling)
 }

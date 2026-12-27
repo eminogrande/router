@@ -405,7 +405,7 @@ func rescueDecisionFor(failed router.Decision, model, provider, reason string) r
 	return out
 }
 
-func (s *Service) keyedProvidersExcluding(excluded map[string]struct{}) map[string]struct{} {
+func keyedProvidersExcluding(s *Service, excluded map[string]struct{}) map[string]struct{} {
 	if s.credentials.KeyedProviders == nil {
 		return nil
 	}
