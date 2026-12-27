@@ -68,10 +68,10 @@ func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.De
 	if gw := s.gatewayProvidersForRequest(ctx); len(gw) > 0 {
 		return s.gatewayRescueDecisions(ctx, failed, candidates, reason, gw)
 	}
-	if s.credentials.KeyedProviders == nil {
+	available := rescueKeyedProviders(ctx, s, reason)
+	if len(available) == 0 {
 		return nil
 	}
-	available := s.keyedProvidersExcluding(s.excludedProvidersForRequest(ctx))
 	var candidateProviders map[string]string
 	if failed.Metadata != nil {
 		candidateProviders = failed.Metadata.CandidateProviders
@@ -417,4 +417,36 @@ func (s *Service) keyedProvidersExcluding(excluded map[string]struct{}) map[stri
 		out[p] = struct{}{}
 	}
 	return out
+}
+
+func rescueKeyedProviders(ctx context.Context, s *Service, reason string) map[string]struct{} {
+	var available map[string]struct{}
+	if reason == ReasonSiblingFailover && credentials.PaidCapacityUnfunded(ctx) && !subscriptionStateModelsEnabled(ctx) {
+		available = credentials.UsableBYOKProviders(ctx)
+	} else {
+		available = maps.Clone(s.credentials.KeyedProviders)
+	}
+	for provider := range s.excludedProvidersForRequest(ctx) {
+		delete(available, provider)
+	}
+	return available
+}
+
+func allowedSiblingDecisions(ctx context.Context, s *Service, primary router.Decision, candidates []router.Decision) []router.Decision {
+	if !credentials.PaidCapacityUnfunded(ctx) || subscriptionStateModelsEnabled(ctx) {
+		allowed := subscriptionStatePaidRescueDecisions(ctx, candidates)
+		if len(allowed) > 0 && s.siblingRescueAllowed(ctx, s.gatewaySiblingAllowed(ctx, allowed[0])) {
+			return allowed
+		}
+		return nil
+	}
+	if credentials.ClaudeEnterpriseTurn(ctx) || !s.rescueConfig.SiblingFailoverEnabled(ctx) {
+		return nil
+	}
+	if !credentials.ServedOnSubscription(ctx) && !credentials.ManagedSubscriptionCanServe(ctx, primary.Provider, primary.Model) {
+		return nil
+	}
+	return slices.DeleteFunc(candidates, func(d router.Decision) bool {
+		return paidFallbackForbiddenForModelOnProvider(ctx, d.Provider, d.Model)
+	})
 }

@@ -1,6 +1,6 @@
 {
   "schema_version": "inference_policy_registry_v2",
-  "registry_revision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1",
+  "registry_revision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5",
   "policies": [
     {
       "purpose": "agent_shadow_evaluation",
@@ -465,6 +465,7 @@
         "claude-sonnet-4-5",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
+        "claude-sonnet-5-6",
         "claude-opus-4-0",
         "claude-opus-4-1",
         "claude-opus-4-5",
@@ -472,6 +473,7 @@
         "claude-opus-4-7",
         "claude-opus-4-8",
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-fable-5",
         "claude-fable-5-2"
       ],

@@ -113,7 +113,7 @@ func (p rescueRoutingPort) SiblingFailoverDecisions(ctx context.Context, failed 
 		order.endpoints = p.rankedEndpoints(ctx, failed, chain, order.models)
 		ranked = p.rescueDecisions(ctx, failed, order, ReasonSiblingFailover)
 	}
-	return withSavedEndpoints(ctx, chain, ranked)
+	return allowedSiblingDecisions(ctx, p.s, failed, withSavedEndpoints(ctx, chain, ranked))
 }
 
 func (p rescueRoutingPort) OverflowRescueDecisions(ctx context.Context, failed router.Decision) []router.Decision {
@@ -157,6 +157,14 @@ func (rescueRoutingPort) RecordTurnFailure(ctx context.Context, model string) {
 }
 
 type rescueFundingPort struct{ seats seatAdmission }
+
+func (rescueFundingPort) SiblingFundingAllowedAfterPrimary(ctx context.Context) bool {
+	if !credentials.PaidCapacityUnfunded(ctx) || subscriptionStateModelsEnabled(ctx) || credentials.ServedOnSubscription(ctx) {
+		return true
+	}
+	usage := managedSubscriptionUsageOf(ctx)
+	return usage != nil && usage.SubscriptionAttempted
+}
 
 var _ dispatch.RescueFunding = rescueFundingPort{}
 
