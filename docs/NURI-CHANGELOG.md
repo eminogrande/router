@@ -2,6 +2,38 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.39 — 2026-12-28: Upstream sync, one Amazon Ergo, lifecycle for every provider
+
+- Upstream `weave-os/router` main is merged through `77b7e3210` (33 commits).
+  The fork keeps every Nuri behavior; upstream's security and
+  credential-isolation fixes are taken in full: log redaction (`logsafe`),
+  customer-funded siblings after subscription exhaustion, the registry path
+  fix, cortexagents origin validation, policyclient ID token expiry,
+  benchmark pin middleware and screenshot fitting. Makora is retired
+  everywhere, following upstream #3360; the fork's last Makora binding is
+  removed, so `deepseek/deepseek-v4.1-flash` prices from Fireworks.
+- Amazon Ergo is one model. Synthetic's `hf:Amazon-FMR/Ergo` and OpenRouter's
+  `amazon/ergo-1.0` are the same weights (Hugging Face card "Amazon Ergo",
+  `amazon-ergo-open-weight-license`). The `synthetic/ergo` row is gone and
+  Synthetic serves `amazon/ergo-1.0`; the pool entry follows at the
+  Synthetic price.
+- The unattended model lifecycle follows every connected provider except
+  OpenRouter, binds every advertised model id, folds the same model across
+  providers and route variants, retires ids a provider dropped in two
+  listings, and never takes a price from another provider or another model
+  family. An existing calibrated pool row is never rewritten by a
+  three-sample measurement, and a retirement needs the confirmation listing.
+- The daily lifecycle job can open its pull request (repository Actions
+  permission) and no longer pins `minimax,openai_gateway`.
+- A new skill, `.agents/skills/model-catalog-sync`, carries the scan, fold,
+  pool, regenerate, verify and deploy steps with the pitfalls seen here.
+
+No migration, Compose or sidecar change. The model pool changes
+(`config/nuri-models.yaml`), so the host updater treats this as a stack
+change and asks for operator review before applying. Verified on the branch:
+full test suite, scorer tests, architecture ratchet against upstream main,
+inference boundary, secret scan and the lifecycle actor's 47 unit tests.
+
 ## 402-v0.3.38 — 2026-12-22: Reduce oversized histories, name the overflow, see third-party compaction
 
 - An auto-routed request whose history exceeds every model window is now

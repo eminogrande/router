@@ -210,8 +210,8 @@ models:
       reasoning: 0.175
       general: 1.0
       overall_win_rate: 0.56
-    input_usd: 0.50
-    output_usd: 1.50
+    input_usd: 1.00
+    output_usd: 3.00
 
   tencent/hy4:
     enabled: false
