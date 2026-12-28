@@ -735,7 +735,7 @@ def plan(
             source = canonical if canonical.get("priced") else (priced[0] if priced else None)
             estimated_from = ""
             if source is not None:
-                price = (float(source["input_usd_per_1m"]), float(source["output_usd_per_1m"]))
+                price = (float(source.get("input_usd_per_1m") or 0.0), float(source.get("output_usd_per_1m") or 0.0))
                 price_source = "published"
             else:
                 inherited = inherited_price(knowledge, name, key, identities, known_before, vendors)
