@@ -323,15 +323,14 @@ class PlanTests(unittest.TestCase):
         )
 
     def test_a_replaced_upstream_id_retargets_the_binding(self):
-        result = self.plan(
-            [
-                listed(
-                    "minimax",
-                    unbound=[unbound("Vendor-Known-0905", (0.5, 1.0), nearest="vendor/known", bound="Vendor-Known")],
-                    dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])],
-                )
-            ]
-        )
+        first = [
+            listed(
+                "minimax",
+                unbound=[unbound("Vendor-Known-0905", (0.5, 1.0), nearest="vendor/known", bound="Vendor-Known")],
+                dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])],
+            )
+        ]
+        result = self.plan(first, confirmation=first)
 
         self.assertEqual("retarget", result["bind"][0]["kind"])
         self.assertEqual("retargeted", result["retire"][0]["catalog"])
@@ -493,11 +492,29 @@ class FoldingTests(unittest.TestCase):
 
     def test_version_token_merges_when_the_base_is_advertised(self):
         result = self.plan(
-            [listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0)), unbound("vendor/model", (1.0, 2.0))])]
+            [listed("minimax", unbound=[unbound("vendor/model-2.0", (1.0, 2.0)), unbound("vendor/model", (1.0, 2.0))])]
         )
 
         self.assertEqual(["vendor/model"], [entry["model_id"] for entry in result["bind"]])
-        self.assertEqual(["vendor/model", "vendor/model-2"], result["bind"][0]["folded_ids"])
+        self.assertEqual(["vendor/model", "vendor/model-2.0"], result["bind"][0]["folded_ids"])
+
+    def test_single_number_token_never_merges_two_models(self):
+        result = self.plan(
+            [listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0)), unbound("vendor/model", (1.0, 2.0))])]
+        )
+
+        self.assertEqual(
+            ["vendor/model", "vendor/model-2"], sorted(entry["model_id"] for entry in result["bind"])
+        )
+
+    def test_long_dated_token_never_merges(self):
+        result = self.plan(
+            [listed("minimax", unbound=[unbound("vendor/model-20250514", (1.0, 2.0)), unbound("vendor/model", (1.0, 2.0))])]
+        )
+
+        self.assertEqual(
+            ["vendor/model", "vendor/model-20250514"], sorted(entry["model_id"] for entry in result["bind"])
+        )
 
     def test_version_token_merges_when_the_base_is_in_the_catalog(self):
         state = {
@@ -510,16 +527,16 @@ class FoldingTests(unittest.TestCase):
             "retired": {},
         }
 
-        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0))])], state=state)
+        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2.0", (1.0, 2.0))])], state=state)
 
         self.assertEqual("binding", result["bind"][0]["kind"])
         self.assertEqual("vendor/model", result["bind"][0]["model_id"])
 
     def test_version_token_stays_when_no_base_exists(self):
-        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0))])])
+        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2.0", (1.0, 2.0))])])
 
         self.assertEqual("new_model", result["bind"][0]["kind"])
-        self.assertEqual("vendor/model-2", result["bind"][0]["model_id"])
+        self.assertEqual("vendor/model-2.0", result["bind"][0]["model_id"])
 
     def test_build_tokens_stay_separate_models(self):
         result = self.plan(
@@ -547,7 +564,25 @@ class FoldingTests(unittest.TestCase):
         self.assertEqual("binding", result["bind"][0]["kind"])
         self.assertEqual("minimax/minimax-m2.5", result["bind"][0]["model_id"])
 
-    def test_unpriced_inherits_from_the_same_providers_nearest_bound_model(self):
+    def test_unpriced_inherits_from_the_same_providers_same_family(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "vendor/known": [
+                    {"const": "ProviderMiniMax", "upstream_id": "Vendor-Known", "input": 0.5, "output": 1.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("minimax", unbound=[unbound("Vendor-Known-1214", None)])], state=state)
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("estimated", result["bind"][0]["price_source"])
+        self.assertEqual("vendor/known", result["bind"][0]["estimated_from"])
+        self.assertEqual((0.5, 1.0), (result["bind"][0]["input"], result["bind"][0]["output"]))
+
+    def test_unpriced_never_inherits_from_a_similar_name(self):
         state = {
             "models": {},
             "bindings": {
@@ -560,10 +595,8 @@ class FoldingTests(unittest.TestCase):
 
         result = self.plan([listed("minimax", unbound=[unbound("Vendor-New", None)])], state=state)
 
-        self.assertEqual("new_model", result["bind"][0]["kind"])
-        self.assertEqual("estimated", result["bind"][0]["price_source"])
-        self.assertEqual("vendor/known", result["bind"][0]["estimated_from"])
-        self.assertEqual((0.5, 1.0), (result["bind"][0]["input"], result["bind"][0]["output"]))
+        self.assertEqual([], result["bind"])
+        self.assertIn("no same-provider bound model", result["skipped"][0]["reason"])
 
     def test_unpriced_never_inherits_from_another_provider(self):
         state = {
@@ -613,7 +646,7 @@ class FoldingTests(unittest.TestCase):
         }
         advertised = [
             unbound("Vendor-Brand-New", (1.0, 2.0)),
-            unbound("Vendor-Unpriced", None),
+            unbound("Vendor-Known-1214", None),
             unbound("Vendor-Known:floor", (0.5, 1.0)),
         ]
 

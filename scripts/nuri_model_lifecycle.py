@@ -84,8 +84,8 @@ BINDING_RE = re.compile(
 MAP_KEY_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{$')
 RETIRED_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{(?P<providers>[^}]*)\},$')
 WRAPPER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:")
-BUILD_RE = re.compile(r"-\d{4}$")
-VERSION_RE = re.compile(r"-(?:v\d+|\d+(?:\.\d+)?)$")
+BUILD_RE = re.compile(r"-\d{4,}$")
+VERSION_RE = re.compile(r"-(?:v\d+|\d+\.\d+)$")
 
 
 class ActorError(RuntimeError):
@@ -245,28 +245,62 @@ def match_catalog(key: str, index: Sequence[Tuple[str, str]], vendors: set) -> O
     return None
 
 
+def family_key(key: str) -> str:
+    """The identity key without its trailing build token: the model family.
+
+    Identity keys are compact, so the build token may arrive without its dash.
+    """
+    return re.sub(r"\d{4,}$", "", BUILD_RE.sub("", key))
+
+
+def family_forms(key: str, vendors: Sequence[str]) -> set:
+    """The family key, and the same key without a leading vendor token the catalog already uses."""
+    family = family_key(key)
+    forms = {family}
+    for vendor in vendors:
+        if family.startswith(vendor) and len(family) - len(vendor) >= 3:
+            forms.add(family[len(vendor):])
+    return forms
+
+
 def inherited_price(
     knowledge: Dict[str, Any],
     provider: str,
     key: str,
     identities: Identities,
     allowed: Optional[set] = None,
+    vendors: Sequence[str] = (),
 ) -> Optional[Tuple[str, Tuple[float, float]]]:
-    """The same provider's nearest bound model's price, never another provider's."""
-    best: Optional[Tuple[Tuple[int, int], str, Tuple[float, float]]] = None
+    """The same provider's price for the same model, never another model's and never another provider's.
+
+    A donor must share the identity family (the identity without its build token, with or without
+    a leading vendor token). Name similarity alone never qualifies: a prefix match priced one model
+    from another.
+    """
+    wanted = family_forms(key, vendors)
     for model_id in sorted(knowledge):
         if allowed is not None and model_id not in allowed:
             continue
         binding = knowledge[model_id]["providers"].get(provider)
         if not binding or binding["input"] is None:
             continue
-        other = identities.key(model_id)
-        score = (len(os.path.commonprefix([key, other])), -abs(len(key) - len(other)))
-        if best is None or score > best[0]:
-            best = (score, model_id, (binding["input"], binding["output"]))
-    if best is None:
-        return None
-    return best[1], best[2]
+        if wanted & family_forms(identities.key(model_id), vendors):
+            return model_id, (binding["input"], binding["output"])
+    return None
+
+
+def levenshtein(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left or not right:
+        return max(len(left), len(right))
+    previous = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        current = [i]
+        for j, b in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a != b)))
+        previous = current
+    return previous[-1]
 
 
 def canonical_entry(entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -626,13 +660,21 @@ def plan(
         for provider in findings["providers"]
         for entry in (provider.get("known") or []) + (provider.get("dropped") or [])
     }
-    confirmed = confirmation or findings
+    confirmed = confirmation or {"providers": []}
     confirmed_drops = {
         (provider["provider"], dropped["model_id"], dropped["upstream_id"])
         for provider in confirmed["providers"]
         if provider.get("status") == "listed"
         for dropped in provider.get("dropped") or []
     }
+    ambiguous: set = set()
+    fresh_keys = sorted({key for key in identities.memo.values() if key not in {identities.key(m) for m in knowledge}})
+    for i, left in enumerate(fresh_keys):
+        for right in fresh_keys[i + 1 :]:
+            if levenshtein(left, right) <= 1:
+                ambiguous.add(left)
+                ambiguous.add(right)
+
     for provider in findings["providers"]:
         name = provider["provider"]
         if name not in wanted:
@@ -651,6 +693,15 @@ def plan(
             groups.setdefault(identities.key(offered["id"], name), []).append(offered)
         merged: Dict[Any, Dict[str, Any]] = {}
         for key, entries in groups.items():
+            if key in ambiguous:
+                result["skipped"].append(
+                    {
+                        "model": sorted(entry["id"] for entry in entries)[0],
+                        "provider": name,
+                        "reason": "two advertised ids differ by one character from another new model; a person picks one",
+                    }
+                )
+                continue
             nearest = next(
                 (entry["nearest_model_id"] for entry in sorted(entries, key=lambda e: e["id"]) if entry.get("nearest_model_id")),
                 "",
@@ -687,7 +738,7 @@ def plan(
                 price = (float(source["input_usd_per_1m"]), float(source["output_usd_per_1m"]))
                 price_source = "published"
             else:
-                inherited = inherited_price(knowledge, name, key, identities, known_before)
+                inherited = inherited_price(knowledge, name, key, identities, known_before, vendors)
                 if inherited is None:
                     result["skipped"].append(
                         {
@@ -1092,6 +1143,12 @@ def run(args: argparse.Namespace) -> int:
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
+            if previous is not None:
+                notes.append(
+                    "- `%s` already has a calibrated pool row; the actor leaves it untouched."
+                    % entry["model_id"]
+                )
+                continue
             pool.upsert(entry["model_id"], pool_fields(entry, tier))
             (root / POOL_PATH).write_text(pool.render(), encoding="utf-8")
             report = measure(root, entry, args.router_url, args.limit, args.concurrency, args.timeout)
