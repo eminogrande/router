@@ -7,10 +7,10 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:6c6b0a31189d23c2";
+export const PRICING_VERSION = "catalog-sha256:90bca671feb0a023";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
-	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
+	"amazon/ergo-1.0": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
 	"amazon/ergo-abliterated": { inputUsdPerMillion: 1.1605, outputUsdPerMillion: 3.51315, cacheReadMultiplier: 0.3 },
 	"claude-fable-5": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.1 },
 	"claude-fable-5-1": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.025 },
@@ -139,7 +139,6 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"qwen/qwen4-max": { inputUsdPerMillion: 1.413, outputUsdPerMillion: 4.24, cacheReadMultiplier: 0.05024769992922859 },
 	"stepfun/step-5": { inputUsdPerMillion: 1, outputUsdPerMillion: 2.7, cacheReadMultiplier: 0.1 },
 	"synthetic/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.6, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.05 },
-	"synthetic/ergo": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
 	"synthetic/glm-4.7-flash": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
 	"synthetic/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"synthetic/inkling-2-mini": { inputUsdPerMillion: 0.08, outputUsdPerMillion: 0.4, cacheReadMultiplier: 0.25 },

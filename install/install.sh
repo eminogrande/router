@@ -9744,7 +9744,7 @@ normalize_model() {
 # BEGIN_GENERATED_PRICES
 prices='{
   "input": {
-    "amazon/ergo-1.0":                          0.0005,
+    "amazon/ergo-1.0":                          0.001,
     "amazon/ergo-abliterated":                  0.0011605,
     "claude-fable-5":                           0.01,
     "claude-fable-5-1":                         0.01,
@@ -9873,7 +9873,6 @@ prices='{
     "qwen/qwen4-max":                           0.001413,
     "stepfun/step-5":                           0.001,
     "synthetic/deepseek-v4.1-flash-1214":       0.0006,
-    "synthetic/ergo":                           0.001,
     "synthetic/glm-4.7-flash":                  0.0001,
     "synthetic/glm-5.3":                        0.0014,
     "synthetic/inkling-2-mini":                 0.00008,
@@ -9895,7 +9894,7 @@ prices='{
     "z-ai/glm-5.4":                             0.0014
   },
   "output": {
-    "amazon/ergo-1.0":                          0.0015,
+    "amazon/ergo-1.0":                          0.003,
     "amazon/ergo-abliterated":                  0.00351315,
     "claude-fable-5":                           0.05,
     "claude-fable-5-1":                         0.05,
@@ -10024,7 +10023,6 @@ prices='{
     "qwen/qwen4-max":                           0.00424,
     "stepfun/step-5":                           0.0027,
     "synthetic/deepseek-v4.1-flash-1214":       0.0012,
-    "synthetic/ergo":                           0.003,
     "synthetic/glm-4.7-flash":                  0.0005,
     "synthetic/glm-5.3":                        0.0044,
     "synthetic/inkling-2-mini":                 0.0004,
@@ -10046,7 +10044,7 @@ prices='{
     "z-ai/glm-5.4":                             0.0044
   },
   "cache_read": {
-    "amazon/ergo-1.0":                          0.5,
+    "amazon/ergo-1.0":                          0.03,
     "amazon/ergo-abliterated":                  0.3,
     "claude-fable-5":                           0.1,
     "claude-fable-5-1":                         0.025,
@@ -10175,7 +10173,6 @@ prices='{
     "qwen/qwen4-max":                           0.05024769992922859,
     "stepfun/step-5":                           0.1,
     "synthetic/deepseek-v4.1-flash-1214":       0.05,
-    "synthetic/ergo":                           0.03,
     "synthetic/glm-4.7-flash":                  0.2,
     "synthetic/glm-5.3":                        0.18571428571428572,
     "synthetic/inkling-2-mini":                 0.25,
