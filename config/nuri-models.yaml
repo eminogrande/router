@@ -200,7 +200,7 @@ models:
 
   amazon/ergo-1.0:
     enabled: true
-    provider: openrouter
+    provider: synthetic
     tier: high
     capability: 0.56
     difficulty_center: 0.72
@@ -335,20 +335,6 @@ models:
     input_usd: 0.30
     output_usd: 0.90
 
-  synthetic/ergo:
-    enabled: true
-    provider: synthetic
-    tier: high
-    capability: 0.56
-    difficulty_center: 0.72
-    speed_score: 0.78
-    skills:
-      coding: 0.6666666666666666
-      reasoning: 0.175
-      general: 1.0
-      overall_win_rate: 0.56
-    input_usd: 0.50
-    output_usd: 1.50
 
   # --- Abliterated / uncensored models (refusal turns only) -------------------
   # Prices come from the AllModels catalog bindings. Quality fields are priors
