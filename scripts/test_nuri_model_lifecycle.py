@@ -217,7 +217,7 @@ class PlanTests(unittest.TestCase):
         result = self.plan([listed("minimax", unbound=[unbound("Vendor-New", (1.5, 3.0))])])
 
         self.assertEqual(
-            [{"kind": "new_model", "model_id": "Vendor-New", "provider": "minimax", "upstream_id": "Vendor-New"}],
+            [{"kind": "new_model", "model_id": "minimax/vendor-new", "provider": "minimax", "upstream_id": "Vendor-New"}],
             [
                 {key: entry[key] for key in ("kind", "model_id", "provider", "upstream_id")}
                 for entry in result["bind"]
@@ -232,13 +232,20 @@ class PlanTests(unittest.TestCase):
         self.assertEqual("vendor/known", result["bind"][0]["model_id"])
         self.assertEqual(["vendor/known"], [entry["model_id"] for entry in result["offer"]])
 
-    def test_an_unpriced_model_is_left_for_a_person(self):
-        result = self.plan([listed("minimax", unbound=[unbound("Vendor-New", None)])])
+    def test_an_unpriced_model_with_no_same_provider_price_is_left_for_a_person(self):
+        result = actor.plan(
+            findings([listed("minimax", unbound=[unbound("Vendor-New", None)])]),
+            None,
+            empty_state(),
+            actor.Pool("models:\n"),
+            self.constants,
+            ["minimax"],
+        )
 
         self.assertEqual([], result["bind"])
-        self.assertEqual("the provider publishes no price", result["skipped"][0]["reason"])
+        self.assertIn("no same-provider bound model to inherit", result["skipped"][0]["reason"])
 
-    def test_a_second_id_for_a_bound_model_is_left_for_a_person(self):
+    def test_a_second_id_for_a_bound_model_folds_into_the_binding(self):
         result = self.plan(
             [
                 listed(
@@ -250,9 +257,10 @@ class PlanTests(unittest.TestCase):
         )
 
         self.assertEqual([], result["bind"])
-        self.assertIn("still offers the bound upstream id", result["skipped"][0]["reason"])
+        self.assertEqual("Vendor-Known", result["folded"][0]["bound_upstream_id"])
+        self.assertEqual(["Vendor-Known-0905"], result["folded"][0]["upstream_ids"])
 
-    def test_two_new_ids_for_one_model_bind_only_the_first(self):
+    def test_two_new_ids_for_one_model_fold_into_one_binding(self):
         result = self.plan(
             [
                 listed(
@@ -266,7 +274,8 @@ class PlanTests(unittest.TestCase):
         )
 
         self.assertEqual(["Vendor-Known-0905"], [entry["upstream_id"] for entry in result["bind"]])
-        self.assertIn("a second advertised id for this model", result["skipped"][0]["reason"])
+        self.assertEqual(["Vendor-Known-0905", "Vendor-Known-0912"], result["bind"][0]["folded_ids"])
+        self.assertEqual([], result["skipped"])
 
     def test_a_retired_discovered_binding_leaves_the_generated_file(self):
         state = {
@@ -357,7 +366,7 @@ class PlanTests(unittest.TestCase):
             ]
         )
 
-        self.assertEqual(["Vendor-New"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(["minimax/vendor-new"], [entry["model_id"] for entry in result["bind"]])
 
     def test_a_failed_listing_binds_nothing(self):
         result = self.plan([{"provider": "minimax", "status": "failed", "error_class": "transport"}])
@@ -370,7 +379,7 @@ class PlanTests(unittest.TestCase):
 
         result = self.plan([listed("minimax", unbound=many)])
 
-        self.assertEqual(["Vendor-%d" % index for index in range(27)], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(["minimax/vendor-%d" % index for index in range(27)], [entry["model_id"] for entry in result["bind"]])
         self.assertEqual(["new_model"] * 27, [entry["kind"] for entry in result["bind"]])
         self.assertEqual([], result["skipped"])
 
@@ -393,7 +402,7 @@ class PlanTests(unittest.TestCase):
             ["minimax"],
         )
 
-        self.assertFalse(state["models"]["Vendor-New"]["hmm_target"])
+        self.assertFalse(state["models"]["minimax/vendor-new"]["hmm_target"])
 
     def test_a_model_the_actor_bound_earlier_is_offered_once_deployed(self):
         state = {
@@ -414,6 +423,212 @@ class PlanTests(unittest.TestCase):
 
         self.assertEqual(["Vendor-New"], [entry["model_id"] for entry in result["offer"]])
         self.assertEqual("minimax", result["offer"][0]["provider"])
+
+
+class FoldingTests(unittest.TestCase):
+    def setUp(self):
+        self.constants = {
+            "minimax": "ProviderMiniMax",
+            "openrouter": "ProviderOpenRouter",
+            "codefast_x": "ProviderCodeFastX",
+        }
+        self.pool = actor.Pool("models:\n")
+
+    def plan(self, providers, allowlist=None, state=None, confirmation=None):
+        return actor.plan(
+            findings(providers),
+            findings(confirmation) if confirmation else None,
+            state or empty_state(),
+            self.pool,
+            self.constants,
+            allowlist if allowlist is not None else ["minimax"],
+        )
+
+    def test_variant_suffixes_fold_into_the_base_id(self):
+        result = self.plan(
+            [listed("minimax", unbound=[
+                unbound("vendor/model:floor", (1.0, 2.0)),
+                unbound("vendor/model:nitro", (1.0, 2.0)),
+                unbound("vendor/model", (1.0, 2.0)),
+            ])]
+        )
+
+        self.assertEqual(["vendor/model"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual(
+            ["vendor/model", "vendor/model:floor", "vendor/model:nitro"], result["bind"][0]["folded_ids"]
+        )
+
+    def test_route_wrappers_and_vendor_paths_strip_for_identity(self):
+        result = self.plan(
+            [listed("minimax", unbound=[
+                unbound("hf:vendor/model", (1.0, 2.0)),
+                unbound("accounts/x/models/model", (1.0, 2.0)),
+            ])]
+        )
+
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual(["accounts/x/models/model", "hf:vendor/model"], result["bind"][0]["folded_ids"])
+
+    def test_provider_alias_token_folds_when_enough_remains(self):
+        result = self.plan(
+            [
+                listed("openrouter", known=[{"model_id": "widget-9", "upstream_id": "widget-9"}]),
+                listed("codefast_x", unbound=[unbound("codefastwidget9", (1.0, 2.0))]),
+            ],
+            allowlist=["codefast_x"],
+        )
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("widget-9", result["bind"][0]["model_id"])
+
+    def test_provider_alias_token_stays_when_too_little_remains(self):
+        result = self.plan(
+            [listed("codefast_x", unbound=[unbound("codefastab", (1.0, 2.0))])],
+            allowlist=["codefast_x"],
+        )
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("codefast_x/codefastab", result["bind"][0]["model_id"])
+
+    def test_version_token_merges_when_the_base_is_advertised(self):
+        result = self.plan(
+            [listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0)), unbound("vendor/model", (1.0, 2.0))])]
+        )
+
+        self.assertEqual(["vendor/model"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(["vendor/model", "vendor/model-2"], result["bind"][0]["folded_ids"])
+
+    def test_version_token_merges_when_the_base_is_in_the_catalog(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "vendor/model": [
+                    {"const": "ProviderOpenRouter", "upstream_id": "vendor/model", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0))])], state=state)
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("vendor/model", result["bind"][0]["model_id"])
+
+    def test_version_token_stays_when_no_base_exists(self):
+        result = self.plan([listed("minimax", unbound=[unbound("vendor/model-2", (1.0, 2.0))])])
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("vendor/model-2", result["bind"][0]["model_id"])
+
+    def test_build_tokens_stay_separate_models(self):
+        result = self.plan(
+            [listed("minimax", unbound=[
+                unbound("vendor/model-1017", (1.0, 2.0)),
+                unbound("vendor/model-1214", (1.0, 2.0)),
+                unbound("vendor/model", (1.0, 2.0)),
+            ])]
+        )
+
+        self.assertEqual(
+            ["vendor/model", "vendor/model-1017", "vendor/model-1214"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(["new_model"] * 3, [entry["kind"] for entry in result["bind"]])
+
+    def test_vendor_suffix_folds_into_a_catalog_path_id(self):
+        result = self.plan(
+            [
+                listed("openrouter", known=[{"model_id": "minimax/minimax-m2.5", "upstream_id": "MiniMax-M2.5"}]),
+                listed("minimax", unbound=[unbound("MiniMax-M2.5", (1.0, 2.0))]),
+            ]
+        )
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("minimax/minimax-m2.5", result["bind"][0]["model_id"])
+
+    def test_unpriced_inherits_from_the_same_providers_nearest_bound_model(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "vendor/known": [
+                    {"const": "ProviderMiniMax", "upstream_id": "Vendor-Known", "input": 0.5, "output": 1.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("minimax", unbound=[unbound("Vendor-New", None)])], state=state)
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("estimated", result["bind"][0]["price_source"])
+        self.assertEqual("vendor/known", result["bind"][0]["estimated_from"])
+        self.assertEqual((0.5, 1.0), (result["bind"][0]["input"], result["bind"][0]["output"]))
+
+    def test_unpriced_never_inherits_from_another_provider(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "vendor/known": [
+                    {"const": "ProviderOpenRouter", "upstream_id": "Vendor-Known", "input": 0.5, "output": 1.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("minimax", unbound=[unbound("Vendor-New", None)])], state=state)
+
+        self.assertEqual([], result["bind"])
+        self.assertIn("no same-provider bound model to inherit", result["skipped"][0]["reason"])
+
+    def test_openrouter_is_skipped_when_following_every_provider(self):
+        result = self.plan(
+            [
+                listed("openrouter", unbound=[unbound("vendor/x", (1.0, 2.0))]),
+                listed("minimax", unbound=[unbound("Vendor-New", (1.0, 2.0))]),
+            ],
+            allowlist=[],
+        )
+
+        self.assertEqual(["minimax/vendor-new"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual("openrouter", result["skipped"][0]["provider"])
+
+    def test_openrouter_is_skipped_even_when_named(self):
+        result = self.plan(
+            [listed("openrouter", unbound=[unbound("vendor/x", (1.0, 2.0))])], allowlist=["openrouter"]
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual("openrouter", result["skipped"][0]["provider"])
+
+    def test_every_advertised_id_is_bound_or_folded(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "vendor/known": [
+                    {"const": "ProviderMiniMax", "upstream_id": "Vendor-Known", "input": 0.5, "output": 1.0}
+                ]
+            },
+            "retired": {},
+        }
+        advertised = [
+            unbound("Vendor-Brand-New", (1.0, 2.0)),
+            unbound("Vendor-Unpriced", None),
+            unbound("Vendor-Known:floor", (0.5, 1.0)),
+        ]
+
+        result = self.plan(
+            [listed("minimax", unbound=advertised, known=[{"model_id": "vendor/known", "upstream_id": "Vendor-Known"}])],
+            state=state,
+        )
+
+        covered = set()
+        for entry in result["bind"]:
+            covered.update(entry["folded_ids"])
+        for entry in result["folded"]:
+            covered.update(entry["upstream_ids"])
+        self.assertEqual({entry["id"] for entry in advertised}, covered)
+        self.assertEqual([], result["skipped"])
 
 
 class MeasurementTests(unittest.TestCase):
