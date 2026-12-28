@@ -56,7 +56,31 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 FINDINGS_SCHEMA = "nuri-model-discovery-findings-v1"
 CATALOG_SCHEMA = "nuri-model-catalog-v1"
-SKIP_PROVIDERS = ("openrouter",)
+POLICY_PATH = Path("config/nuri-lifecycle.json")
+POLICY_SCHEMA = "nuri-lifecycle-policy-v1"
+
+
+def load_policy(root: Optional[Path] = None) -> Dict[str, List[str]]:
+    """Which providers the actor never follows and which it only reports.
+
+    The names live in config/nuri-lifecycle.json, never in this file.
+    """
+    path = (root or Path(__file__).resolve().parent.parent) / POLICY_PATH
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ActorError("cannot read %s: %s" % (POLICY_PATH, error))
+    if document.get("schema_version") != POLICY_SCHEMA:
+        raise ActorError("%s is not a %s document" % (POLICY_PATH, POLICY_SCHEMA))
+    for field in ("skip_providers", "curated_providers"):
+        if not isinstance(document.get(field), list):
+            raise ActorError("%s has no %s list" % (POLICY_PATH, field))
+    return {"skip_providers": list(document["skip_providers"]), "curated_providers": list(document["curated_providers"])}
+
+
+POLICY = load_policy()
+SKIP_PROVIDERS = tuple(POLICY["skip_providers"])
+CURATED_PROVIDERS = tuple(POLICY["curated_providers"])
 GENERATED_PATH = Path("internal/router/catalog/catalog_discovered.go")
 POOL_PATH = Path("config/nuri-models.yaml")
 HOLDOUT_PATH = Path("bench/nuri/holdout/prompts.jsonl")
@@ -651,11 +675,15 @@ def plan(
     for name in wanted:
         if name in SKIP_PROVIDERS:
             result["skipped"].append(
-                {"provider": name, "reason": "the operator drops OpenRouter; its listings are never followed"}
+                {"provider": name, "reason": "config/nuri-lifecycle.json lists it under skip_providers; its listings are never followed"}
+            )
+        elif name in CURATED_PROVIDERS:
+            result["skipped"].append(
+                {"provider": name, "reason": "config/nuri-lifecycle.json lists it under curated_providers; its catalog rows are hand-picked, so the actor only reports it"}
             )
         elif name not in constants:
             result["skipped"].append({"provider": name, "reason": "no Go provider constant"})
-    wanted = [name for name in wanted if name not in SKIP_PROVIDERS and name in constants]
+    wanted = [name for name in wanted if name not in SKIP_PROVIDERS and name not in CURATED_PROVIDERS and name in constants]
     knowledge = catalog_knowledge(catalog, state, findings, pool, constants)
     known_before = set(knowledge)
     advertised = [

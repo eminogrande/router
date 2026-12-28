@@ -424,6 +424,53 @@ class PlanTests(unittest.TestCase):
         self.assertEqual("minimax", result["offer"][0]["provider"])
 
 
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.constants = {"minimax": "ProviderMiniMax", "openrouter": "ProviderOpenRouter"}
+        self.pool = actor.Pool("models:\n")
+
+    def plan(self, providers, confirmation=None):
+        return actor.plan(
+            findings(providers),
+            findings(confirmation) if confirmation else None,
+            empty_state(),
+            self.pool,
+            self.constants,
+            None,
+        )
+
+    def test_policy_names_come_from_the_config_file(self):
+        policy = actor.load_policy()
+        self.assertEqual("nuri-lifecycle-policy-v1", actor.POLICY_SCHEMA)
+        self.assertIsInstance(policy["skip_providers"], list)
+        self.assertIsInstance(policy["curated_providers"], list)
+
+    def test_a_skipped_provider_is_never_followed(self):
+        result = self.plan([listed(actor.SKIP_PROVIDERS[0], unbound=[unbound("Vendor-New", (1.0, 2.0))])])
+
+        self.assertEqual([], result["bind"])
+        self.assertIn("skip_providers", result["skipped"][0]["reason"])
+
+    def test_a_curated_provider_is_reported_and_never_bound_or_retired(self):
+        curated = actor.CURATED_PROVIDERS[0]
+        result = self.plan(
+            [
+                listed(
+                    curated,
+                    unbound=[unbound("Vendor-New", (1.0, 2.0))],
+                    dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])],
+                )
+            ],
+            confirmation=[
+                listed(curated, dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])])
+            ],
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["retire"])
+        self.assertIn("curated_providers", result["skipped"][0]["reason"])
+
+
 class FoldingTests(unittest.TestCase):
     def setUp(self):
         self.constants = {
