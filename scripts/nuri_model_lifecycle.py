@@ -289,6 +289,17 @@ def inherited_price(
     return None
 
 
+def usable_price(entry: Dict[str, Any]) -> bool:
+    """A published price both sides of which are positive. A provider that advertises zero is not a price:
+    every catalog row must list a positive primary price."""
+    if not entry.get("priced"):
+        return False
+    try:
+        return float(entry.get("input_usd_per_1m") or 0) > 0 and float(entry.get("output_usd_per_1m") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def levenshtein(left: str, right: str) -> int:
     if left == right:
         return 0
@@ -731,8 +742,8 @@ def plan(
                     }
                 )
                 continue
-            priced = sorted((entry for entry in entries if entry.get("priced")), key=lambda e: e["id"])
-            source = canonical if canonical.get("priced") else (priced[0] if priced else None)
+            priced = sorted((entry for entry in entries if usable_price(entry)), key=lambda e: e["id"])
+            source = canonical if usable_price(canonical) else (priced[0] if priced else None)
             estimated_from = ""
             if source is not None:
                 price = (float(source.get("input_usd_per_1m") or 0.0), float(source.get("output_usd_per_1m") or 0.0))

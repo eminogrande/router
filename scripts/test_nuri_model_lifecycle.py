@@ -582,6 +582,12 @@ class FoldingTests(unittest.TestCase):
         self.assertEqual("vendor/known", result["bind"][0]["estimated_from"])
         self.assertEqual((0.5, 1.0), (result["bind"][0]["input"], result["bind"][0]["output"]))
 
+    def test_zero_published_price_is_not_a_price(self):
+        result = self.plan([listed("minimax", unbound=[unbound("Vendor-Free", (0.0, 0.0))])])
+
+        self.assertEqual([], result["bind"])
+        self.assertIn("no published price", result["skipped"][0]["reason"])
+
     def test_unpriced_never_inherits_from_a_similar_name(self):
         state = {
             "models": {},
