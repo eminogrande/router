@@ -1,19 +1,21 @@
 # Nuri changes vs upstream
 
-Snapshot on 2026-12-27, after the sync that merged upstream `main` through
-`3cd9af838`. Reproduce it with:
+Snapshot on 2026-12-28, after the sync that merged upstream `main` through
+`77b7e3210`. Reproduce it with:
 
 ```sh
-git diff --stat 3cd9af838270c1d6a80495f1b157d62773217918...85b7ccb3f
+git diff --stat 77b7e3210...HEAD
 ```
 
-The fork contains all 24 incoming commits. At this snapshot it is 301 commits
-ahead of upstream and none behind. This comparison describes source, not the
+The fork contains all 33 incoming commits. At this snapshot it is 312 commits
+ahead of upstream and 0 behind. This comparison describes source, not the
 revision running on a server.
 
 That sync retired Makora (upstream #3360): no Makora registration, bindings or
 rescue route remains, and `deepseek/deepseek-v4.1-flash` now prices from
-Fireworks instead of Makora.
+Fireworks instead of Makora. It also unified Amazon Ergo: Synthetic's
+`hf:Amazon-FMR/Ergo` serves the `amazon/ergo-1.0` model, and the separate
+`synthetic/ergo` row is gone.
 
 ## Human summary
 
