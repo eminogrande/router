@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"weave-os/router/internal/httpbody"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/policyregistry"
 	"weave-os/router/internal/refusal"
@@ -58,7 +59,7 @@ func WithServingAdmission(cfg *ServingAdmissionConfig) gin.HandlerFunc {
 				return
 			}
 		}
-		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Request.Body = httpbody.Buffered(body)
 		if rejectMisdirectedChannelModel(c, cfg, body) {
 			return
 		}
@@ -68,14 +69,15 @@ func WithServingAdmission(cfg *ServingAdmissionConfig) gin.HandlerFunc {
 			abortRefusal(c, refusal.InvalidKey, nil)
 			return
 		}
-		assertion, decisionTime, bindingTime, err := directAssertion(c.Request.Context(), cfg, installation.ID, key.ID, c.Request, body)
+		release := cfg.Cache.ForRequest(c.Request.Context())
+		assertion, decisionTime, bindingTime, err := directAssertion(c.Request.Context(), cfg, release, installation.ID, key.ID, c.Request, body)
 		if err != nil {
 			observability.FromGin(c).Warn("Worker admission rejected", "err", err, "decision_ms", decisionTime.Milliseconds(), "resolve_binding_ms", bindingTime.Milliseconds())
 			abortAdmissionRejected(c, cfg, err)
 			return
 		}
 		snapshotStart := time.Now()
-		snapshot, err := cfg.Cache.Snapshot(c.Request.Context(), assertion.Admission)
+		snapshot, err := release.Snapshot(c.Request.Context(), assertion.Admission)
 		snapshotTime := time.Since(snapshotStart)
 		if err != nil {
 			observability.FromGin(c).Error("Admitted worker snapshot unavailable", "target", assertion.Admission.Target, "activation_id", assertion.Admission.ActivationID, "release_sha256", assertion.Admission.Selection.Release.SHA256, "err", err)

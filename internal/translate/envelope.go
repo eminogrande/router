@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -35,33 +34,33 @@ type RequestEnvelope struct {
 
 	threadDiscriminator *string
 
-	stats atomic.Pointer[envelopeBodyStats]
+	bodyMemos
 }
 
 type envelopeBodyStats struct {
-	imageBytes           int
-	imageCount           int
-	signatureBytes       int
-	carrierIDBytes       int
-	base64SignatureBytes int
-	contentBytes         int
-	keyBytes             int
-	escapeBytes          int
-	structuralTokens     int
-	contentDecoded       bool
+	imageBytes              int
+	imageBlocks, imageCount int
+	signatureBytes          int
+	carrierIDBytes          int
+	base64SignatureBytes    int
+	contentBytes            int
+	keyBytes                int
+	escapeBytes             int
+	structuralTokens        int
+	contentDecoded          bool
 }
 
 func (e *RequestEnvelope) setBody(body []byte) {
 	e.body = body
 	e.routeShape = nil
-	e.stats.Store(nil)
+	e.forget()
 }
 
 func (e *RequestEnvelope) bodyStats() *envelopeBodyStats {
 	if cached := e.stats.Load(); cached != nil {
 		return cached
 	}
-	stats := &envelopeBodyStats{}
+	stats := &envelopeBodyStats{imageBlocks: e.countImageBlocks()}
 	stats.imageBytes, stats.imageCount = e.base64ImageStats()
 	stats.signatureBytes, stats.carrierIDBytes = e.routerReasoningTransportBytes()
 	if e.format == FormatAnthropic {
