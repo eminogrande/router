@@ -4,9 +4,23 @@ package catalog
 
 import "weave-os/router/internal/providers"
 
-var discoveredModels = []Model{}
+var discoveredModels = []Model{
+	{ID: "minimax/minimax-m2", Source: SourceOpenSource, HMMTarget: false, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2", Price: Pricing{InputUSDPer1M: 0.3, OutputUSDPer1M: 1.2}},
+	}},
+	{ID: "minimax/minimax-m2.1", Source: SourceOpenSource, HMMTarget: false, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2.1", Price: Pricing{InputUSDPer1M: 0.8, OutputUSDPer1M: 3.1}},
+	}},
+	{ID: "minimax/minimax-m2.1-highspeed", Source: SourceOpenSource, HMMTarget: false, Providers: []ProviderBinding{
+		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M2.1-highspeed", Price: Pricing{InputUSDPer1M: 0.3, OutputUSDPer1M: 1.2}},
+	}},
+}
 
-var discoveredBindings = map[string][]ProviderBinding{}
+var discoveredBindings = map[string][]ProviderBinding{
+	"synthetic/deepseek-v4.1-flash-1214": {
+		{Provider: providers.ProviderOpenAIGateway, UpstreamID: "deepseek-v4.1-flash-1214", Price: Pricing{InputUSDPer1M: 0.01, OutputUSDPer1M: 0.01}},
+	},
+}
 
 var retiredBindings = map[string][]string{
 	"claude-haiku-4-5":  {providers.ProviderOpenAIGateway},

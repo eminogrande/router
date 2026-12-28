@@ -271,21 +271,20 @@ models:
     difficulty_center: 0.55
     input_usd: 1.40
     output_usd: 4.40
-
   synthetic/deepseek-v4.1-flash-1214:
     enabled: true
-    provider: synthetic
-    tier: fast
-    capability: 0.7916666666666666
-    difficulty_center: 0.15
-    speed_score: 0.8849
+    provider: openai_gateway
+    tier: low
+    capability: 0.25
+    difficulty_center: 0.1783
+    speed_score: 0.5
     skills:
-      coding: 0.9966666666666667
-      reasoning: 0.3875
-      general: 0.985
-      overall_win_rate: 0.7916666666666666
-    input_usd: 0.15
-    output_usd: 0.60
+      coding: 1
+      general: 1
+      overall_win_rate: 0.25
+    # Measured 2026-12-28 by scripts/nuri_model_lifecycle.py.
+    input_usd: 0.01
+    output_usd: 0.01
 
   synthetic/kimi-k3.1-pro:
     enabled: true

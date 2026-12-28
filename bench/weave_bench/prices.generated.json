@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:90bca671feb0a023",
+  "pricing_version": "catalog-sha256:c50ccb55d48ab6c1",
   "models": {
     "amazon/ergo-1.0": {
       "input_usd_per_million": 1,
@@ -557,6 +557,24 @@
       "input_usd_per_million": 1.25,
       "output_usd_per_million": 4.25,
       "cache_read_multiplier": 0.12,
+      "cache_write_multiplier": 1.25
+    },
+    "minimax/minimax-m2": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "minimax/minimax-m2.1": {
+      "input_usd_per_million": 0.8,
+      "output_usd_per_million": 3.1,
+      "cache_read_multiplier": 0.5,
+      "cache_write_multiplier": 1.25
+    },
+    "minimax/minimax-m2.1-highspeed": {
+      "input_usd_per_million": 0.3,
+      "output_usd_per_million": 1.2,
+      "cache_read_multiplier": 0.5,
       "cache_write_multiplier": 1.25
     },
     "minimax/minimax-m2.5": {

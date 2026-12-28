@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:62b60196905ac866",
+  "pricing_version": "catalog-sha256:8949de4755e85bf9",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -2275,6 +2275,51 @@
         "cache_read_pico_usd_per_token": 150000,
         "cache_write_pico_usd_per_token": 1562500,
         "cache_write_1h_pico_usd_per_token": 1562500
+      }
+    },
+    {
+      "id": "minimax/minimax-m2",
+      "routable": true,
+      "tier": "unknown",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 150000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
+      }
+    },
+    {
+      "id": "minimax/minimax-m2.1",
+      "routable": true,
+      "tier": "unknown",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2.1",
+      "price": {
+        "input_pico_usd_per_token": 800000,
+        "output_pico_usd_per_token": 3100000,
+        "cache_read_pico_usd_per_token": 400000,
+        "cache_write_pico_usd_per_token": 1000000,
+        "cache_write_1h_pico_usd_per_token": 1000000
+      }
+    },
+    {
+      "id": "minimax/minimax-m2.1-highspeed",
+      "routable": true,
+      "tier": "unknown",
+      "provider": "minimax",
+      "vendor": "minimax",
+      "roster_id": "minimax/minimax-m2.1-highspeed",
+      "price": {
+        "input_pico_usd_per_token": 300000,
+        "output_pico_usd_per_token": 1200000,
+        "cache_read_pico_usd_per_token": 150000,
+        "cache_write_pico_usd_per_token": 375000,
+        "cache_write_1h_pico_usd_per_token": 375000
       }
     },
     {

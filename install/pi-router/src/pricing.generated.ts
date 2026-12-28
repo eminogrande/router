@@ -7,7 +7,7 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:90bca671feb0a023";
+export const PRICING_VERSION = "catalog-sha256:c50ccb55d48ab6c1";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
 	"amazon/ergo-1.0": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
@@ -103,6 +103,9 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"meta/muse-ember-1.1": { inputUsdPerMillion: 0.07, outputUsdPerMillion: 0.35, cacheReadMultiplier: 0.02857142857142857 },
 	"meta/muse-glimmer-30b": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.13333333333333333 },
 	"meta/muse-spark-open": { inputUsdPerMillion: 1.25, outputUsdPerMillion: 4.25, cacheReadMultiplier: 0.12 },
+	"minimax/minimax-m2": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.5 },
+	"minimax/minimax-m2.1": { inputUsdPerMillion: 0.8, outputUsdPerMillion: 3.1, cacheReadMultiplier: 0.5 },
+	"minimax/minimax-m2.1-highspeed": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.5 },
 	"minimax/minimax-m2.5": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
 	"minimax/minimax-m2.5-highspeed": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
 	"minimax/minimax-m2.7": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.2 },
