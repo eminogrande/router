@@ -65,6 +65,9 @@ jobs:
           work="$RUNNER_TEMP/nuri-lifecycle"
           mkdir -p "$work"
           gh label create model-discovery --description "A provider offers a model the catalog does not bind, or dropped one" --color 0E8A16 --force
+          # The catalog the actor binds against: model ids, per-provider upstream ids and prices.
+          go run ./cmd/model-discovery --catalog-json "$work/catalog.json"
+          test -s "$work/catalog.json"
           # Two listings a few minutes apart: a binding a provider dropped in
           # both is retired, one that appears in only one is left alone.
           go run ./cmd/model-discovery --router-url "$NURI_BASE_URL" \
@@ -82,15 +85,16 @@ jobs:
         env:
           WEAVE_ROUTER_KEY: ${{ secrets.NURI_OPERATOR_TOKEN }}
           NURI_BASE_URL: https://auto.paymentrequired.com
-          # The operator's only input. OpenRouter is not on it: it resells every
-          # model it can reach, and the pool carries only chosen models.
-          NURI_LIFECYCLE_PROVIDERS: minimax,openai_gateway
+          # Optional allowlist; empty follows every listed provider except OpenRouter, which the
+          # operator drops because it resells every model it can reach.
+          NURI_LIFECYCLE_PROVIDERS: ${{ vars.NURI_LIFECYCLE_PROVIDERS }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/nuri-lifecycle"
           python3 scripts/nuri_model_lifecycle.py \
             --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
-            --providers "$NURI_LIFECYCLE_PROVIDERS" \
+            --catalog "$work/catalog.json" \
+            --providers "${NURI_LIFECYCLE_PROVIDERS:-}" \
             --measure --router-url "$NURI_BASE_URL/v1/chat/completions" \
             --report "$work/body.md"
           if [ -z "$(git status --porcelain)" ]; then
