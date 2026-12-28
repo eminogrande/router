@@ -145,7 +145,7 @@ jobs:
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
             if ! git merge-base --is-ancestor "origin/$branch" origin/paymentrequired && [ -n "$open_pr" ]; then
-              echo "::$error::origin/$branch carries commits that are not on paymentrequired and its pull request #$open_pr is open"
+              echo "::error::origin/$branch carries commits that are not on paymentrequired and its pull request #$open_pr is open"
               exit 1
             fi
           fi
