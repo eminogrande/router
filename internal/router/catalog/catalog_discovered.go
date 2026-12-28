@@ -6,7 +6,11 @@ import "weave-os/router/internal/providers"
 
 var discoveredModels = []Model{}
 
-var discoveredBindings = map[string][]ProviderBinding{}
+var discoveredBindings = map[string][]ProviderBinding{
+	"deepseek/deepseek-v4.1-flash-1214": {
+		{Provider: providers.ProviderCodeFastPAYGOpenAI, UpstreamID: "deepseek-v4.1-flash-1214", Price: Pricing{InputUSDPer1M: 0.2, OutputUSDPer1M: 0.99}},
+	},
+}
 
 var retiredBindings = map[string][]string{
 	"claude-haiku-4-5":  {providers.ProviderOpenAIGateway},
