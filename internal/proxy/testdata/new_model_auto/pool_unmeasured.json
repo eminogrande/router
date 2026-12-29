@@ -1,0 +1,33 @@
+{
+  "schema_version": "nuri_live_pool_v1",
+  "routing": {
+    "speed_bonus": {"enabled": true, "weight": 0.12, "easy_quality": 0.0},
+    "near_tie_band": {"enabled": true, "width": 0.02},
+    "tool_error_escalation": {"enabled": false, "threshold": 2},
+    "anti_collapse": {"enabled": true, "max_share": 0.6, "penalty": 0.5}
+  },
+  "tasks": {
+    "Summarize this short note.": 0.2,
+    "Refactor this Python function and fix the failing test.": 0.5,
+    "Analyze distributed systems trade-offs and prove the security audit design.": 0.9
+  },
+  "models": {
+    "minimax/minimax-m4": {
+      "enabled": true,
+      "provider": "minimax",
+      "tier": "frontier/hard",
+      "capability": 0.65,
+      "difficulty_center": 0.85,
+      "speed_score": 0.4,
+      "input_usd": 0.8,
+      "output_usd": 3.1,
+      "skills": {
+        "coding": 0.9,
+        "reasoning": 0.95,
+        "general": 0.4,
+        "tools": 0.9,
+        "overall_win_rate": 0.65
+      }
+    }
+  }
+}
