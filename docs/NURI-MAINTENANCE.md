@@ -29,7 +29,6 @@ Follow the dependencies in order. Only the first two steps normally need work fo
 | --- | --- | --- |
 | 0. Provider inventory | Daily and after a release | [Discovery and lifecycle](CHORES.md#model-lifecycle-actor) compare two listings from followed providers. Fold aliases into one catalog model, retain each provider route and price, and keep dated builds separate. Review the proposed catalog diff, release new bindings and verify the actual served IDs. |
 | 1. Nuri model bench | On a new binding or changed build, then weekly review | Screen reachable additions. Compare each pinned model with Auto on the same prompts. Use the 300 prompts and three verified judges for full calibration before adopting new skill scores. Keep a separate set of unseen tasks for comparison with upstream. |
-Each answer is judged independently. A failed judge keeps the other valid scores; if fewer than the required minimum (default three, configurable down to two with `--min-valid-judges` or `judge_min_valid`) arrive, the answer stays a success and is left ungraded instead of scored zero. Ungraded answers neither lower a model's measured quality nor count as evidence for its skills or a promotion.
 | 2. EmbeddingGemma 2 | Check after releases or a change in session mix | Check availability, latency and whether short follow-ups lose context. Keep the encoder fixed when the pool changes. Re-embed the training data if its representation changes. |
 | 3. XGBoost | Weekly when fresh labelled data exists | Use embeddings plus request signals to predict difficulty. Train a candidate and compare its held-out error and route latency with the current artifact and baseline. A new provider alone needs no retraining. |
 | 4. Speed bonus | Refresh timings daily, review weight after pool changes | Benchmark answer latency for each route. Test the ranking bonus separately on easy turns and check task completion before adopting a weight. |
@@ -96,11 +95,14 @@ python3 bench/nuri/eval_model.py --url "${CHAT_URL:?}" --model "${PINNED_MODEL:?
   with the serving revisions and panel. A forced request uses strict passthrough. The evaluator checks
   the router model header first, falling back to the response identity. This verifies what the endpoint
   reports. It cannot prove which weights a gateway loaded.
-- [ ] **Separate failures from weak answers.** Judges grade correctness, completeness and instruction
-  following from 0 to 1. The median of three is the grade. A failed grade is excluded from learned
-  skills but reduces the aggregate mean. A report with errors cannot pass the comparison. Fix the
-  failed requests and rerun. Keep the original error counts. Never treat a failed judge as evidence
-  that an answer deserved zero.
+- [ ] **Separate failures from weak answers.** The default grade is the median of three verified
+  scores. For a screening run, `--min-valid-judges 2` or `judge_min_valid: 2` allows two valid
+  scores. The CLI overrides the pool setting. Check `judge_failures` and the `graded` count.
+  Below the minimum, an answered request stays in `succeeded` with `quality: null`. It contributes
+  no grade to the mean or skills. Only inference failures reduce the mean as failed attempts.
+  A substituted or unidentified judge invalidates the panel even if two other judges answered.
+  This counts in report `errors`, separately from `inference_errors`. Any error or ungraded
+  answer blocks promotion. Review coverage before updating profiles and rerun incomplete samples.
 - [ ] **Compare by domain.** The `paired_quality` report matches prompt IDs and counts Auto wins, ties,
   losses and ungraded pairs per pinned model. Positive mean differences favor Auto. The counts include
   pairs where either answer came from a judge, flagged as `judge_overlap_pairs`. Review tool recovery

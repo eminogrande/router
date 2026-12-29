@@ -370,6 +370,7 @@ async def evaluate_one(
         "domain": domain,
         "selected_model": None,
         "status": None,
+        "inference_succeeded": False,
         "graded": False,
         "quality": None,
         "judge_scores": [],
@@ -392,6 +393,7 @@ async def evaluate_one(
             {
                 "selected_model": selected,
                 "status": 200,
+                "inference_succeeded": True,
                 "graded": True,
                 "quality": quality,
                 "judge_scores": [
@@ -446,6 +448,8 @@ async def evaluate_one(
             }
         )
 
+        base["inference_succeeded"] = True
+
         async def judge(model: str) -> float:
             judge_payload = {
                 "model": model,
@@ -465,20 +469,27 @@ async def evaluate_one(
         outcomes = await asyncio.gather(
             *(judge(model) for model in args.judge_models), return_exceptions=True
         )
-        for outcome in outcomes:
-            if isinstance(outcome, JudgeIdentityError):
-                raise outcome
+        scores = []
+        identity_error = None
+        for model, outcome in zip(args.judge_models, outcomes):
             if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
                 raise outcome
-        scores = []
-        failures = []
-        for model, outcome in zip(args.judge_models, outcomes):
-            if isinstance(outcome, BaseException):
-                failures.append({"model": model, "error": str(outcome)[:160]})
+            if isinstance(outcome, Exception):
+                # Never copy arbitrary provider or transport exception text into reports.
+                if isinstance(outcome, JudgeIdentityError):
+                    identity_error = outcome
+                    reason = "unverified identity"
+                elif isinstance(outcome, ValueError):
+                    reason = "invalid score"
+                else:
+                    reason = "judge request failed"
+                base["judge_failures"].append({"model": model, "error": reason})
             else:
                 scores.append(float(outcome))
+        # A substituted judge invalidates the panel even at reduced quorum.
+        if identity_error is not None:
+            raise identity_error
         base["judge_scores"] = scores
-        base["judge_failures"] = failures
         # An answer is judged only when enough judges score it; a judge outage
         # is neither the model's fault nor evidence of poor quality.
         if len(scores) >= getattr(args, "min_valid_judges", DEFAULT_MIN_VALID_JUDGES):
@@ -542,7 +553,10 @@ def summarize_results(
     summaries = {}
     for model in models:
         rows = [row for row in results if row["model"] == model]
-        successful = [row for row in rows if not row.get("error")]
+        # A panel identity error blocks the report even when inference succeeded.
+        successful = [
+            row for row in rows if row.get("inference_succeeded", not row.get("error"))
+        ]
         total_cost = sum(float(row.get("cost_usd") or 0.0) for row in rows)
         graded = [row for row in successful if _has_grade(row)]
         ungraded = [row for row in successful if not _has_grade(row)]
@@ -560,7 +574,8 @@ def summarize_results(
         summaries[model] = {
             "requests": len(rows),
             "succeeded": len(successful),
-            "errors": len(rows) - len(successful),
+            "inference_errors": len(rows) - len(successful),
+            "errors": sum(bool(row.get("error")) for row in rows),
             "graded": len(graded),
             "ungraded": len(ungraded),
             "mean_quality": mean_quality,
@@ -756,7 +771,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="valid judge scores required to grade an answer; defaults to 3 (config: judge_min_valid)",
+        help="valid scores required: 2 or 3 (default 3, config: judge_min_valid)",
     )
     return parser
 
@@ -780,10 +795,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             args.min_valid_judges if args.min_valid_judges is not None else configured_minimum
         )
         if isinstance(minimum, bool) or not isinstance(minimum, int) or not (
-            1 <= minimum <= len(args.judge_models)
+            2 <= minimum <= len(args.judge_models)
         ):
             raise ValueError(
-                "min valid judges must be an integer between 1 and %d" % len(args.judge_models)
+                "min valid judges must be an integer between 2 and %d" % len(args.judge_models)
             )
         args.min_valid_judges = minimum
         population = load_prompts(args.prompts)

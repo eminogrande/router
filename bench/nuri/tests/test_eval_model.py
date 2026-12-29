@@ -203,6 +203,45 @@ class EvalModelTests(unittest.TestCase):
                     config = {"models": {"a": self.entry(0.8, 1.0)}}
                     self.assertEqual(eval_model.update_config_skills(config, [result]), [])
 
+    def test_substituted_judge_invalidates_panel_without_penalizing_inference(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            served = "other" if model == "judge-b" else model
+            body = {"choices": [{"message": {"content": '{"score": 0.9}'}}]}
+            return 200, body, {"X-Router-Model": served}
+
+        args = self.live_args()
+        args.min_valid_judges = 2
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        with patch.object(eval_model, "post_json", side_effect=post):
+            row = asyncio.run(eval_model.evaluate_one(
+                self.prompt(), "a", config, args, None, asyncio.Semaphore(1)
+            ))
+        self.assertIn("judge-b", row["error"])
+        self.assertIsNone(row["quality"])
+        self.assertEqual(eval_model.update_config_skills(config, [row]), [])
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertEqual(summary["errors"], 1)
+        self.assertIsNone(summary["mean_quality"])
+        self.assertEqual([f["model"] for f in row["judge_failures"]], ["judge-b"])
+
+    def test_judge_exception_text_is_not_in_the_report(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            if model == "judge-a":
+                raise eval_model.RequestError("synthetic-private-diagnostic", 503)
+            body = {"choices": [{"message": {"content": '{"score": 0.9}'}}]}
+            return 200, body, {"X-Router-Model": model}
+
+        with patch.object(eval_model, "post_json", side_effect=post):
+            row = asyncio.run(eval_model.evaluate_one(
+                self.prompt(), "a", {}, self.live_args(), None, asyncio.Semaphore(1)
+            ))
+        self.assertNotIn("synthetic-private-diagnostic", json.dumps(row))
+        self.assertEqual(row["judge_failures"][0]["model"], "judge-a")
+
     def test_one_failed_judge_keeps_valid_scores_when_minimum_allows(self):
         scores = {"judge-a": 0.4, "judge-b": 0.6, "judge-c": 0.8}
 
@@ -334,7 +373,7 @@ class EvalModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "models.yaml"
             shutil.copyfile(REPO_ROOT / "config" / "nuri-models.yaml", config)
-            for value in ("0", "4"):
+            for value in ("0", "1", "4"):
                 with self.subTest(value=value), redirect_stderr(io.StringIO()), patch.object(
                     eval_model, "run_evaluation", side_effect=AssertionError("ran invalid minimum")
                 ), self.assertRaises(SystemExit):
