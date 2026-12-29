@@ -66,22 +66,35 @@ func TestIssue379LastCallableRouteBeyondShortRanking(t *testing.T) {
 
 func TestIssue379AllRoutesRefused(t *testing.T) {
 	choices := issue379RoutePool(t)
-	h, _, upstreams := issue379LastRouteHarness(t, issue379UpstreamError(http.StatusServiceUnavailable, `{"error":{"message":"last route down"}}`, ""))
+	h, _, _ := issue379LastRouteHarness(t, issue379UpstreamError(http.StatusServiceUnavailable, `{"error":{"message":"last route down"}}`, ""))
 	trace := issue379Serve(t, h, issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA})
 
 	require.NotNil(t, trace.DispatchError)
 	require.Empty(t, trace.Billing, "a total failure must not settle usage")
+	// Distinct bindings, not providers: a shared provider can host two bindings
+	// of one model, and one model exists only on the down provider. Set equality
+	// proves each was attempted regardless of how many retries each took.
+	expected := map[string]bool{}
 	for _, d := range choices {
-		calls, _ := upstreams[d.Provider].snapshot()
-		require.NotEmpty(t, calls, "every callable route must refuse before the walk ends: %s/%s", d.Provider, d.Model)
+		expected[d.Provider+"/"+d.Model] = true
 	}
+	for _, d := range []router.Decision{
+		{Model: goldenCompatModel, Provider: providers.ProviderOpenRouter},
+		{Model: choices[3].Model, Provider: providers.ProviderOpenRouter},
+		// The last ranked route also refuses here, so its alternate binding is
+		// walked too (unlike the success case in the test above).
+		{Model: choices[5].Model, Provider: providers.ProviderOpenRouter},
+	} {
+		_, ok := catalog.BindingFor(d.Model, d.Provider)
+		require.True(t, ok, "expected binding must exist in the catalog: %s/%s", d.Provider, d.Model)
+		expected[d.Provider+"/"+d.Model] = true
+	}
+	attempted := map[string]bool{}
 	for _, attempt := range trace.Attempts {
 		require.NotEqual(t, "ok", attempt.Outcome)
+		attempted[attempt.Provider+"/"+attempt.Model] = true
 	}
-	for provider, upstream := range upstreams {
-		calls, _ := upstream.snapshot()
-		require.NotEmpty(t, calls, "every provider with a client must be tried: %s", provider)
-	}
+	require.Equal(t, expected, attempted, "every distinct callable binding must refuse before the walk ends")
 }
 
 func TestIssue379RetryAfterWaitsOnlyForASoleRoute(t *testing.T) {
@@ -220,6 +233,10 @@ func TestIssue379OutageRecoveryAcrossTurnsAndInstallations(t *testing.T) {
 		require.Equal(t, tc.wantServed.Provider, issue379Served(t, trace).Provider, "turn %d", i+1)
 		require.Equal(t, []string{tc.wantServed.Model}, issue379DebitModels(t, trace), "turn %d", i+1)
 		require.Equal(t, tc.turn.advance, elapsed, "turn %d: no wall-clock sleep or hidden cooldown", i+1)
+		for _, event := range trace.PinEvents {
+			require.NotContains(t, []string{"disable_provider", "expire_and_demote_model", "expire_and_cool_down_model"}, event.Op,
+				"turn %d: an infrastructure outage must not demote quality or disable a route", i+1)
+		}
 		total = append(total, issue379DebitModels(t, trace)...)
 		t.Logf("turn=%d installation=%s attempts=%v served=%s/%s elapsed=%s debit=%v", i+1, tc.turn.installationID,
 			issue379Attempts(trace), tc.wantServed.Provider, tc.wantServed.Model, elapsed, issue379DebitModels(t, trace))
@@ -230,11 +247,10 @@ func TestIssue379OutageRecoveryAcrossTurnsAndInstallations(t *testing.T) {
 	calls, _ := upstreams[choices[0].Provider].snapshot()
 	require.Equal(t, issue379InstallationB, calls[len(calls)-1].InstallationID, "another installation must not inherit installation A's session state")
 	require.Equal(t, issue379OrganizationB, calls[len(calls)-1].OrganizationID)
-	_, decisions := ranking.snapshot()
-	require.NotEmpty(t, decisions)
-	for _, d := range decisions {
-		require.Equal(t, float32(1), d.Metadata.CandidateScores[choices[0].Model], "quality scores must not change after an outage")
-	}
+	// The ranking fake assigns fixed candidate scores, so asserting their values
+	// would be tautological and says nothing about production learning. Outage
+	// safety is pinned above through pin events (no demotion/disable) and below
+	// through intact catalog bindings.
 	for _, d := range choices {
 		_, ok := catalog.BindingFor(d.Model, d.Provider)
 		require.True(t, ok, "recovery must not delete %s/%s", d.Provider, d.Model)

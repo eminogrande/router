@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -122,9 +123,12 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 
 // TestIssue379InactiveEntitlementCooldownRegression is the precise regression
 // for the observed gap: a new session retries the same 403 provider one second
-// later. It stays skipped because #358 owns the runtime provider cooldown.
+// later. It stays skipped by default because #358 owns the runtime provider
+// cooldown; ROUTER_ISSUE379_KNOWN_GAPS=1 opts in and reproduces the failure.
 func TestIssue379InactiveEntitlementCooldownRegression(t *testing.T) {
-	t.Skip("known gap owned by #358: entitlement refusal has no provider cooldown across sessions")
+	if os.Getenv("ROUTER_ISSUE379_KNOWN_GAPS") != "1" {
+		t.Skip("known gap owned by #358: entitlement refusal has no provider cooldown across sessions; set ROUTER_ISSUE379_KNOWN_GAPS=1 to reproduce the failing assertion")
+	}
 	choices := backupPool(t, 3).choices
 	refusal := issue379Refusals()[2].step
 	first := &issue379Provider{respond: func(context.Context, router.Decision) goldenStep { return refusal }}
@@ -142,8 +146,11 @@ func TestIssue379InactiveEntitlementCooldownRegression(t *testing.T) {
 // TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression is the precise
 // regression for the observed gap: a credit rescue repins the alternate and
 // the same session does not return after the upstream balance is refilled.
+// Skipped by default (#177); ROUTER_ISSUE379_KNOWN_GAPS=1 opts in.
 func TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression(t *testing.T) {
-	t.Skip("known gap owned by #177: a recovered credit route does not win in the rescued session")
+	if os.Getenv("ROUTER_ISSUE379_KNOWN_GAPS") != "1" {
+		t.Skip("known gap owned by #177: a recovered credit route does not win in the rescued session; set ROUTER_ISSUE379_KNOWN_GAPS=1 to reproduce the failing assertion")
+	}
 	refusal := issue379Refusals()[0]
 	h, choices, _ := issue379CreditHarness(t, refusal.step)
 	initial := issue379Serve(t, h, issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA})

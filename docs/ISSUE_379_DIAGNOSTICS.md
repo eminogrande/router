@@ -5,7 +5,7 @@ Tests and diagnostics only. No serving defaults or runtime policy changed.
 ## Reproduce
 
 ```sh
-PATH=/usr/local/go/bin:$PATH GOMAXPROCS=1 go test -p 1 ./internal/proxy -run '^TestIssue379' -count=1 -v
+GOMAXPROCS=2 go test -p 1 ./internal/proxy -run '^TestIssue379' -count=1 -v
 ```
 
 The tests are offline by default: local fake providers, the golden harness fake
@@ -38,7 +38,7 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 | Temporary 503 across turns | Failed route is retried on each turn, sibling serves, original session pin recovers on the same Service once healthy. Another installation starts independently. No catalog removal or demotion event. |
 | Last callable route beyond short ranking | Ranking advertises two candidates; rescue rescoring reaches all six routes. Attempts include two bindings of one model, a model only on the failed provider, timeout retries, 429, 403 inactive package and the final route. One settlement on success. |
 | 429 Retry-After | With an alternate route, rescue is immediate; `Retry-After` does not delay it. With a sole route, default configuration retries after 250 ms; `ROUTER_TRANSIENT_RATE_LIMIT=true` honors `Retry-After: 4` and waits 4 s. |
-| All routes refused | Every provider with a client is attempted, no answer bytes, no billing. |
+| All routes refused | Every distinct callable binding is attempted before the walk ends, verified as a set over `trace.Attempts` independent of retry count: both bindings of the shared model, the model unique to the down provider, and the alternate binding of the fourth route's model. No answer bytes, no billing. |
 | Committed stream / cancellation | Committed partial stream never dispatches a second route and bills nothing. Cancellation produces no answer and no billing; the fork's existing golden also records a canceled second binding attempt. |
 | Listing offline, inference healthy | `ListUpstreamModels` returns the listing error; both inference turns still serve and bill once. Healthy listing with inference down fails with no billing. Catalog bindings stay present. |
 | 402 / 401 / 403 / 429 refusal then refill | First turn rescues to the funded alternate. Same session pins the alternate and does not retry the refused route on the next turn or after reset. A new session on the same Service serves the recovered route without restart. Another installation retries its own route independently. |
@@ -50,13 +50,13 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 ## Observed gaps (reproducible skipped regressions)
 
 1. **#358: no provider-level entitlement cooldown across sessions.**
-   `TestIssue379InactiveEntitlementCooldownRegression` skips with the owning
-   issue. Unskipped, it fails because a new session one second later attempts
-   the `PACKAGE_NOT_ACTIVE` provider again:
+   `TestIssue379InactiveEntitlementCooldownRegression` skips by default with the
+   owning issue. Opted in, it fails because a new session one second later
+   attempts the `PACKAGE_NOT_ACTIVE` provider again:
    `expected [bedrock/... ok]`, actual `[together/... upstream_status_403 bedrock/... ok]`.
 2. **#177: recovered credit route does not win in the rescued session.**
-   `TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression` skips with the
-   owning issue. Unskipped after the upstream balance recovers, it fails
+   `TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression` skips by default
+   with the owning issue. Opted in after the upstream balance recovers, it fails
    because the session stays on the alternate pin:
    `expected [together/... ok]`, actual `[bedrock/... ok]`.
 3. **#42: balance-aware gate / max-token clamp remains absent.** The current
@@ -70,13 +70,25 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 5. **#394 catalog/provider changes** are separate; no catalog entry is removed
    in these tests. **#400** owns image routing and is not covered here.
 
-To check a skipped regression, remove its `t.Skip` line and run that test with
-the same `-run` command; it reproduces the failure above with no live services.
+To reproduce a skipped regression without editing files, opt in via
+`ROUTER_ISSUE379_KNOWN_GAPS=1` (only these two tests read it):
+
+```sh
+ROUTER_ISSUE379_KNOWN_GAPS=1 GOMAXPROCS=2 go test -p 1 ./internal/proxy \
+  -run '^TestIssue379(InactiveEntitlementCooldown|RecoveredRouteWinsOnNextHealthyTurn)Regression$' -count=1
+```
+
+Both fail offline as described above. Without the variable they skip with a
+message naming the owning issue and the opt-in; every current-behavior check
+still runs in the normal suite, so coverage is not silently lost.
 
 ## Limitations
 
 - Fake providers and a fake clock only; no production incident logs or live
   provider timing were used.
+- The ranking fake assigns fixed candidate scores. Score values in these tests
+  are fixtures, not evidence about production learning; outage safety is pinned
+  through pin events (no demotion/disable) and intact catalog bindings instead.
 - Transient-rate-limit behavior was exercised through the existing test setter
   and dispatch-unit tests, not a live deployment.
 - Upstream `main` was compared statically; its tests were not run on this

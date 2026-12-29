@@ -25,15 +25,16 @@ import (
 	"weave-os/router/internal/router/sessionpin"
 )
 
+const issue379Strategy router.Strategy = "issue379-auto"
+
 const (
-	issue379Strategy      router.Strategy = "issue379-auto"
-	issue379InstallationA                 = "00000000-0000-4000-8000-000000000379"
-	issue379InstallationB                 = "00000000-0000-4000-8000-000000000380"
-	issue379OrganizationA                 = "issue379-org-a"
-	issue379OrganizationB                 = "issue379-org-b"
-	issue379SessionA                      = "issue379-session-a"
-	issue379SessionB                      = "issue379-session-b"
-	issue379Body                          = `{"model":"auto","stream":true,"messages":[{"role":"user","content":"Say hi"}]}`
+	issue379InstallationA = "00000000-0000-4000-8000-000000000379"
+	issue379InstallationB = "00000000-0000-4000-8000-000000000380"
+	issue379OrganizationA = "issue379-org-a"
+	issue379OrganizationB = "issue379-org-b"
+	issue379SessionA      = "issue379-session-a"
+	issue379SessionB      = "issue379-session-b"
+	issue379Body          = `{"model":"auto","stream":true,"messages":[{"role":"user","content":"Say hi"}]}`
 )
 
 type issue379Call struct {
