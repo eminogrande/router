@@ -55,6 +55,7 @@ Index of Markdown documentation in the `router/` repo.
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
+| [NURI-MAINTENANCE.md](NURI-MAINTENANCE.md) | Recurring measurement checklist, judge selection, calibration and paired task comparisons with upstream. |
 | [NURI-UPSTREAM-SYNC.md](NURI-UPSTREAM-SYNC.md) | Daily merge procedure from upstream `main`, fork-owned paths, shared files, conflict rules and fork releases. |
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |

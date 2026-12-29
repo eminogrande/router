@@ -51,8 +51,8 @@ for all options.
 ## Daily automation
 
 The GitHub workflow runs report mode first. Only a clean report continues to
-a merge, tests for the changed Go packages, the scorer tests when Python is
-available, and the architecture ratchet. It pushes `paymentrequired` only
+a merge, tests for the changed Go packages, the scorer tests, the [offline measurement checklist](NURI-MAINTENANCE.md)
+and the architecture ratchet. It pushes `paymentrequired` only
 when every check passes. Conflicts or a failed check leave the branch
 unpushed and open or update the issue **Upstream sync needs a human** in
 `eminogrande/router` with the conflicting paths and the failing checks.
@@ -108,10 +108,11 @@ install -m 0644 deploy/nuri/upstream-sync.cron /etc/cron.d/nuri-upstream-sync
    ```sh
    go test ./...
    /tmp/nuri-embed-bench/bin/pytest -q sidecars/nuri-scorer/tests/
+   /tmp/nuri-embed-bench/bin/python bench/nuri/maintenance.py
    make arch-ratchet BASE=origin/main
    ```
 
-   All three must pass. If Go dependencies changed, also run `go mod tidy` and
+   All four must pass. If Go dependencies changed, also run `go mod tidy` and
    include its intentional result in the merge commit. Finish a successful
    merge with `git -c commit.gpgsign=false commit --no-edit`.
 6. Review the merge and confirm Nuri-only files remain:
@@ -144,6 +145,7 @@ and have no upstream owner:
 - `sidecars/nuri-embedder/**`
 - `sidecars/nuri-scorer/**`
 - `bench/nuri/**`
+- `.github/workflows/nuri-measurement.yml`
 - `clients/x402-pi-router/**`
 - `config/nuri-models.yaml`
 - `deploy/nuri/**`

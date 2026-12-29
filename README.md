@@ -6,7 +6,7 @@
 inference providers, and give your coding agent or app one endpoint. Auto uses a local scorer to choose among
 your available open-weight models. The selected provider generates the answer.
 
-[Run it](#run-it) · [Connect providers](docs/CONFIGURATION.md#provider-api-keys) · [Configure models](#add-or-remove-models) · [Onboarding](docs/ONBOARDING.md) · [Status](docs/STATUS.md) · [Changelog](docs/NURI-CHANGELOG.md) · [Upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [Issues](https://github.com/eminogrande/router/issues)
+[Run it](#run-it) · [Connect providers](docs/CONFIGURATION.md#provider-api-keys) · [Configure models](#add-or-remove-models) · [Onboarding](docs/ONBOARDING.md) · [Status](docs/STATUS.md) · [Changelog](docs/NURI-CHANGELOG.md) · [Maintenance](docs/NURI-MAINTENANCE.md) · [Upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [Issues](https://github.com/eminogrande/router/issues)
 
 ## Vision and mission
 
@@ -108,7 +108,7 @@ the scorer can use request features alone. When deadline fallback is enabled, a 
 session choice or the configured default. [Other eligible routes can still be missed](https://github.com/eminogrande/router/issues/200).
 A malformed configuration update leaves the last valid pool in place.
 
-**Self-improvement loop.** `deploy/nuri/auto-improve.sh` runs daily: probe every enabled model (disable after three
+**Self-improvement loop.** When installed on the host, `deploy/nuri/auto-improve.sh` runs daily to probe every enabled model (disable after three
 failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
 version when new labelled rows appear, promote only when the 300-prompt holdout gate and the 50 ms p95 route budget
 pass, and roll back when the daily health test fails or a collapse warning persists for two days.
@@ -124,6 +124,24 @@ The Go proxy (`cmd/router`, `internal/proxy`), OpenAI- and Anthropic-compatible 
 tool handling, BYOK and subscription credential isolation, the `/ui/` dashboard, PostgreSQL storage and the telemetry
 pipeline. Go still owns candidate eligibility, session pins and dispatch; the Python sidecar only ranks the
 candidates it is given.
+
+## Maintaining routing quality
+
+Our target is more completed tasks with open models. Compare Auto with a pinned open model, the previous
+fork release and upstream on the same unseen tasks. Report correctness, retries, cost and speed separately.
+
+Run `python3 bench/nuri/maintenance.py` with Python 3.12 and PyYAML 6 for the **offline checklist**.
+It tests the benchmark and reports skill coverage, sample composition, judge overlap and the live call budget.
+Find the same report under **Actions → Nuri measurement checklist** on Mondays at 07:17 UTC.
+
+| When | What to review |
+| --- | --- |
+| Daily | Provider health, upstream sync, lifecycle PRs and host calibration failures |
+| Weekly or after a pool change | Judge identities, missing skills and paired Auto versus pinned answers |
+| Monthly and before routing releases | Held-out agent task completion against upstream, difficulty errors and routing tradeoffs |
+
+The daily host sample defaults to four prompts per model. The [maintenance runbook](docs/NURI-MAINTENANCE.md)
+explains which checks run unattended, how to run a funded comparison and when to recalibrate or retrain.
 
 ## Measured results
 
@@ -175,11 +193,10 @@ tokens. The scorer reloads valid edits without retraining.
 
 ```sh
 python3 bench/nuri/eval_model.py --all-enabled --dry-run   # offline contract check, no provider spend
-export WEAVE_ROUTER_KEY='nuri_sk_replace_with_your_token'
-python3 bench/nuri/eval_model.py --model provider/model \
-  --url https://auto.paymentrequired.com/v1/chat/completions \
-  --update-config config/nuri-models.yaml                  # measures skills; spends provider funds
 ```
+
+Use the [live comparison checklist](docs/NURI-MAINTENANCE.md#weekly-comparison-checklist) before updating
+skills. Measure into a disposable copy and review the diff before changing the serving pool.
 
 ## Payments: x402, L402/MPP and access tokens
 

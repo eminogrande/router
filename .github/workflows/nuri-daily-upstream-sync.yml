@@ -85,8 +85,12 @@ jobs:
           protected=(
             internal/paymentedge sidecars/nuri-embedder sidecars/nuri-scorer
             bench/nuri clients/x402-pi-router config/nuri-models.yaml
-            deploy/nuri docker-compose.nuri.yml README.nuri.md 'docs/NURI-*.md'
+            deploy/nuri docker-compose.nuri.yml 'docs/NURI-*.md' .github/workflows/nuri-measurement.yml
           )
+          grep -Fq '(docs/NURI-MAINTENANCE.md)' README.md || {
+            echo 'Restore the fork maintenance runbook link in README.md.' | tee "$RUNNER_TEMP/nuri-guard.txt"
+            exit 1
+          }
           changed=$(git diff --name-only HEAD -- "${protected[@]}")
           if [ -n "$changed" ]; then
             printf 'Nuri-owned paths changed by the merge:\n%s\n' "$changed" \
@@ -126,7 +130,7 @@ jobs:
           cat "$RUNNER_TEMP/nuri-go-tests.txt"
           exit "$status"
 
-      - name: Test Nuri scorer when Python is available
+      - name: Test Nuri scorer and measurement checks
         id: python-tests
         if: steps.preview.outputs.status == '0' && steps.preview.outputs.incoming != '0'
         run: |
@@ -144,11 +148,13 @@ jobs:
                 fi
               fi
               if [ "$status" -eq 0 ]; then
+                /tmp/nuri-embed-bench/bin/python bench/nuri/maintenance.py >> "$GITHUB_STEP_SUMMARY" || status=$?
                 /tmp/nuri-embed-bench/bin/pytest -q sidecars/nuri-scorer/tests/ \
                   || status=$?
               fi
             else
-              echo 'Python is unavailable; scorer tests skipped.'
+              echo 'Python is required for scorer and measurement checks.'
+              status=1
             fi
           } >"$RUNNER_TEMP/nuri-python-tests.txt" 2>&1
           cat "$RUNNER_TEMP/nuri-python-tests.txt"
@@ -199,7 +205,7 @@ jobs:
             echo "- report preview: ${{ steps.preview.outcome || 'not run' }}"
             echo "- merge: ${{ steps.merge.outcome || 'not run' }}"
             echo "- changed Go packages: ${{ steps.go-tests.outcome || 'not run' }}"
-            echo "- scorer tests: ${{ steps.python-tests.outcome || 'not run' }}"
+            echo "- scorer and measurement tests: ${{ steps.python-tests.outcome || 'not run' }}"
             echo "- architecture ratchet: ${{ steps.ratchet.outcome || 'not run' }}"
             echo
             echo '## Check output'

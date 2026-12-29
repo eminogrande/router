@@ -1,0 +1,113 @@
+# Maintaining open-model routing quality
+
+Start with one question. **On the same tasks, does Auto finish more work correctly than a strong pinned open model?**
+Track the previous fork release and upstream separately. A healthy endpoint, a lower difficulty prediction error
+and a faster response each answer a different question.
+
+## Start here
+
+From the repository root, use Python 3.12 with PyYAML 6 installed.
+
+```sh
+python3 bench/nuri/maintenance.py
+```
+
+This runs the offline benchmark tests, verifies the [frozen prompts](../bench/nuri/holdout/README.md)
+and prints a checklist. It needs no credentials. The table shows how many enabled entries have each
+skill recorded and how many prompts actually test that domain at each sample size. A recorded value
+can be stale. Missing skills fall back to general capability. A zero is a recorded value.
+
+Open **Actions → Nuri measurement checklist → Summary** for the [weekly report](../.github/workflows/nuri-measurement.yml).
+It also runs on relevant pull requests and on demand. A green check means the measurement code passed
+its offline tests. Read the coverage gaps and panel overlap even on a green run.
+
+## Who does what and when
+
+Times are UTC. Check run history and host reports to confirm each job ran. The host loop requires a
+separate installation. Scheduled live jobs consume provider quota.
+
+| When | Existing or scheduled work | Operator decision |
+| --- | --- | --- |
+| Daily 04:00, if installed | [Host loop](../deploy/nuri/auto-improve.sh) probes routes, calibrates the pool, collects labels, attempts retraining with new data and gates promotion or rollback. | Read the latest `reports/auto-YYYY-MM-DD.md` and measurement errors on the host. Investigate auth failures and repeated disables before trusting score changes. |
+| Daily 05:00 and every manual upstream merge | [Sync](NURI-UPSTREAM-SYNC.md) checks the merged source, including the offline measurement suite. | Resolve conflicts deliberately. Preserve the fork README, pool, scorer, benchmark and runbook. Recheck live comparisons if selection, session handling, prices or providers changed. |
+| Daily 05:30 and after successful releases | [Lifecycle](../.github/workflows/nuri-model-lifecycle.yml) compares provider listings, proposes bindings and retirements, and measures reachable additions. | Review the PR for model identity, open-weight status, authorized bindings, context, price and measured skills. A listing alone cannot establish availability. |
+| Daily 06:00 | [Router test](../.github/workflows/daily-router-test.yml) probes the public service. | Triage failures as availability incidents. Passing probes give no evidence of coding correctness. |
+| Monday 07:17 | Offline checklist reports the current sample mix, missing skills, judge overlap and call budget. | Review the panel, then run a paired live comparison when funded. Recheck new or changed models before relying on them. |
+| First Monday and before routing releases | The first weekly report of the month adds review reminders. | Run separate held-out agent tasks, compare with upstream, and decide whether to retain or revert each change. |
+
+The host loop defaults to **four prompts per model** and can update the live table with three successes.
+That is a small operational sample. It cannot cover the full range of tool use or establish a quality win.
+The weekly workflow adds no paid calls, subscriptions, config writes or deployments.
+
+## Weekly comparison checklist
+
+- [ ] **Choose the panel before seeing answers.** Start with two strong open models from different
+  families and one independently served judge outside the candidate pool. Shortlist using recent
+  independent coding results for the exact versions. Check grading accuracy on examples with known
+  test outcomes and deliberately broken answers. Prefer judges that catch real failures. Check family
+  aliases and replace a judge that would grade its own answer. If the panel changes, rerun the baseline.
+- [ ] **Verify access.** Use explicit IDs on the same authorized router endpoint. A Codex-backed model
+  can occupy the outside slot only if the endpoint can actually serve that exact ID. This CLI cannot
+  invoke an interactive chat or enroll a subscription. Keep the outside judge out of the open-model
+  serving pool. The defaults are fixed and can overlap with the pool. Selection remains manual.
+- [ ] **Start small.** Use the same config, task IDs, limits and panel for every arm. One pinned model
+  automatically includes Auto. A 30-prompt comparison plans 240 calls before retries
+  (two arms × 30 prompts × one answer and three grades). First try one prompt to verify access.
+  Raise the limit to 30 for screening and 300 for full calibration only when budget permits.
+
+Set `WEAVE_ROUTER_KEY` through the local secret environment. Supply the complete chat completions URL,
+an enabled model ID and three explicit judge IDs through the variables below. This example spends quota.
+
+```sh
+python3 bench/nuri/eval_model.py --url "${CHAT_URL:?}" --model "${PINNED_MODEL:?}" \
+  --judge-models "${OPEN_JUDGE_A:?}" "${OPEN_JUDGE_B:?}" "${OUTSIDE_JUDGE:?}" \
+  --limit 1 --concurrency 1 --output bench/nuri/out/pilot.json
+```
+
+- [ ] **Validate the report before using the scores.** Check the exit status, per-model successes,
+  selected IDs, judge overlap, sample domains, config and prompt hashes. Archive each run separately
+  with the serving revisions and panel. A forced request uses strict passthrough. The evaluator checks
+  the router model header first, falling back to the response identity. This verifies what the endpoint
+  reports. It cannot prove which weights a gateway loaded.
+- [ ] **Separate failures from weak answers.** Judges grade correctness, completeness and instruction
+  following from 0 to 1. The median of three is the grade. A failed grade is excluded from learned
+  skills but reduces the aggregate mean. A report with errors cannot pass the comparison. Fix the
+  failed requests and rerun. Keep the original error counts. Never treat a failed judge as evidence
+  that an answer deserved zero.
+- [ ] **Compare by domain.** The `paired_quality` report matches prompt IDs and counts Auto wins, ties,
+  losses and ungraded pairs per pinned model. Positive mean differences favor Auto. The counts include
+  pairs where either answer came from a judge, flagged as `judge_overlap_pairs`. Review tool recovery
+  and coding failures first. Short samples now interleave categories within tiers. The 300-prompt replay
+  keeps its previous order. Rerun old short baselines because the selected IDs and latency timing changed.
+  Answer latency excludes client semaphore waits and grading. Estimate judge spend separately from answer cost.
+
+For the whole pool, replace `--model "${PINNED_MODEL:?}"` with `--all-enabled`. Check the call count
+and overlap first. To propose skills, copy the pool file to an ignored working path and use
+`--update-config` on that copy only. Review the diff against the input. Only pinned results calibrate
+individual models. Never apply dry-run grades. Keep raw reports private.
+
+## How to decide whether the fork improved
+
+Use a separate, versioned set of unseen tasks with executable tests, including multi-turn failures and
+recovery. The [300 synthetic prompts](../bench/nuri/holdout/README.md) include simulated tool transcripts.
+Grading an explanation of a repair does not demonstrate that the repair works.
+
+Run candidate Auto, the previous release, a strong pinned open model and a fixed upstream revision on
+the same tasks. Hold the model pool, provider access, agent, tools, retry policy and budgets constant
+to isolate routing. Record actual served IDs, including fallback. Disclose any closed-model answer
+or different pool separately. A hosted comparison with different providers measures the whole product.
+
+Use [agent trial statistics](../bench/weave_bench/stats.py) where applicable. Record task count, paired
+pass-rate change with uncertainty, regressions, retries, cost per success and p95 completion time.
+Treat inconclusive differences as inconclusive. Claim a quality win only when the paired improvement
+is credible and critical tool or coding regressions are resolved. Report speed and cost wins separately.
+
+| Symptom | First action |
+| --- | --- |
+| A model changed or lacks a skill | Recalibrate that model. Verify the serving version and price. |
+| Hard tasks repeatedly look easy | Inspect session context and embedding failures. Evaluate a new XGBoost artifact on fresh labelled examples. Keep evaluation tasks out of training. |
+| Embedding model or input format changes | Rebuild training embeddings and validate the regressor with the new representation. |
+| Faster or less-used routes displace good answers | Test speed bonus, near-tie pricing and anti-collapse one at a time. [Offline replay](../bench/nuri/pref_ab.py) uses proxy scores. Confirm changes with real task outcomes. |
+
+Keep the existing [artifact gates](../sidecars/nuri-scorer/training/README.md) and rollback path.
+A difficulty gate or a quality-cost score alone cannot establish a win over upstream.

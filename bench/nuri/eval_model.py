@@ -105,6 +105,19 @@ def prompt_domain(prompt: Mapping[str, Any]) -> str:
     return "general"
 
 
+def evaluation_sample(prompts: Sequence[dict], limit: int) -> list[dict]:
+    """Interleave categories within each tier for short runs, keeping full replays stable."""
+    if limit < len(prompts):
+        counts = Counter()
+        ordered = []
+        for prompt in prompts:
+            key = (prompt.get("expected_tier"), prompt.get("category"))
+            ordered.append((counts[key], prompt))
+            counts[key] += 1
+        prompts = [prompt for _, prompt in sorted(ordered, key=lambda pair: pair[0])]
+    return balanced_sample(prompts, limit)
+
+
 def _finite_unit(value: Any, default: float = 0.0) -> float:
     if isinstance(value, bool):
         return default
@@ -255,22 +268,15 @@ def _judge_messages(prompt: Mapping[str, Any], answer: str) -> list[dict[str, st
 
 def _judge_score(content: str) -> float:
     text = content.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     try:
-        payload = json.loads(text)
-        value = payload.get("score") if isinstance(payload, Mapping) else payload
-        score = float(value)
-    except (json.JSONDecodeError, TypeError, ValueError, OverflowError):
-        json_match = re.search(r'"score"\s*:\s*(0(?:\.\d+)?|1(?:\.0+)?)', text)
-        if json_match:
-            score = float(json_match.group(1))
-        else:
-            match = re.fullmatch(r"\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*", text)
-            if not match:
-                raise ValueError("judge returned no numeric score") from None
-            score = float(match.group(1))
-    if not math.isfinite(score) or not 0 <= score <= 1:
-        raise ValueError("judge score is outside [0,1]")
-    return score
+        payload = json.loads(fenced.group(1) if fenced else text)
+    except json.JSONDecodeError:
+        raise ValueError("judge returned invalid JSON") from None
+    value = payload.get("score") if isinstance(payload, Mapping) else payload
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not 0 <= value <= 1:
+        raise ValueError("judge returned no valid numeric score")
+    return float(value)
 
 
 def post_json(
@@ -311,18 +317,28 @@ def post_json(
     return status, decoded, response_headers
 
 
+def _served_model(response: Mapping[str, Any], headers: Mapping[str, str]) -> str | None:
+    # The router reports the canonical selection in the header. Compatible
+    # endpoints without that header must at least identify the model in JSON.
+    routed = next((v for k, v in headers.items() if k.lower() == "x-router-model"), None)
+    model = routed or response.get("selected_roster_id") or response.get("model")
+    return model.strip() if isinstance(model, str) and model.strip() else None
+
+
+def _pin(model: str) -> dict[str, str]:
+    return {"x-weave-force-model": model, "x-weave-model-passthrough": "strict"}
+
+
 async def _post(
-    semaphore: asyncio.Semaphore,
     url: str,
     payload: Mapping[str, Any],
     api_key: Optional[str],
     timeout: float,
     request_headers: Optional[Mapping[str, str]] = None,
 ) -> tuple[int, dict[str, Any], dict[str, str]]:
-    async with semaphore:
-        status, response, response_headers = await asyncio.to_thread(
-            post_json, url, payload, api_key, timeout, request_headers
-        )
+    status, response, response_headers = await asyncio.to_thread(
+        post_json, url, payload, api_key, timeout, request_headers
+    )
     if response.get("error"):
         raise RequestError("endpoint returned an error", status)
     return status, response, response_headers
@@ -377,7 +393,6 @@ async def evaluate_one(
         base["latency_ms"] = (time.perf_counter() - started) * 1000
         return base
 
-    selected = requested_model
     status = None
     try:
         payload = {
@@ -386,36 +401,26 @@ async def evaluate_one(
             "messages": list(prompt["messages"]),
             "metadata": {"user_id": "nuri-eval-" + str(uuid.uuid4())},
         }
-        request_headers = (
-            None
-            if requested_model in AUTO_MODELS
-            else {"x-weave-force-model": requested_model}
-        )
-        status, response, response_headers = await _post(
-            semaphore, args.url, payload, api_key, args.timeout, request_headers
-        )
-        answer = _message_content(response)
-        routed = next(
-            (
-                value.strip()
-                for key, value in response_headers.items()
-                if key.lower() == "x-router-model"
-                and isinstance(value, str)
-                and value.strip()
-            ),
-            None,
-        )
-        if requested_model in AUTO_MODELS and not routed:
-            fallback = response.get("selected_roster_id") or response.get("model")
-            routed = fallback if isinstance(fallback, str) and fallback else requested_model
-        if routed:
-            selected = routed
+        request_headers = None if requested_model in AUTO_MODELS else _pin(requested_model)
+        async with semaphore:
+            started = time.perf_counter()
+            try:
+                status, response, response_headers = await _post(
+                    args.url, payload, api_key, args.timeout, request_headers
+                )
+            finally:
+                # The speed table must exclude queueing and all three judge calls.
+                base["latency_ms"] = (time.perf_counter() - started) * 1000
+        selected = _served_model(response, response_headers)
         base["selected_model"] = selected
-        if requested_model not in AUTO_MODELS and routed and routed != requested_model:
+        if not selected or selected in AUTO_MODELS:
+            raise RequestError("missing served model for %s" % requested_model, status)
+        if requested_model not in AUTO_MODELS and selected != requested_model:
             raise RequestError(
-                "router served %s instead of requested %s" % (routed, requested_model),
+                "router served %s instead of requested %s" % (selected, requested_model),
                 status,
             )
+        answer = _message_content(response)
         input_tokens, output_tokens = _usage(response, prompt, answer)
         raw = (config.get("models") or {}).get(selected) or (
             (config.get("models") or {}).get(requested_model) or {}
@@ -436,14 +441,12 @@ async def evaluate_one(
                 "messages": _judge_messages(prompt, answer),
                 "metadata": {"user_id": "nuri-judge-" + str(uuid.uuid4())},
             }
-            _, judged, _ = await _post(
-                semaphore,
-                args.url,
-                judge_payload,
-                api_key,
-                args.timeout,
-                {"x-weave-force-model": model},
-            )
+            async with semaphore:
+                _, judged, headers = await _post(
+                    args.url, judge_payload, api_key, args.timeout, _pin(model)
+                )
+            if _served_model(judged, headers) != model:
+                raise RequestError("unverified served identity for judge %s" % model)
             return _judge_score(_message_content(judged))
 
         scores = list(await asyncio.gather(*(judge(model) for model in args.judge_models)))
@@ -451,11 +454,7 @@ async def evaluate_one(
         base["quality"] = float(statistics.median(scores))
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
-    base["selected_model"] = base["selected_model"] or (
-        selected if requested_model in AUTO_MODELS and status is not None else None
-    )
     base["status"] = status
-    base["latency_ms"] = (time.perf_counter() - started) * 1000
     return base
 
 
@@ -530,6 +529,38 @@ def summarize_results(
     return summaries
 
 
+def paired_quality(
+    results: Sequence[Mapping[str, Any]], singles: Sequence[str], judges: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """Compare grades on the same prompt, retaining incomplete and self-judged counts."""
+    by_model = defaultdict(dict)
+    for row in results:
+        by_model[row["model"]][row["id"]] = row
+    auto = by_model[AUTO_MODEL]
+    comparisons = {}
+    for model in singles:
+        pinned = by_model[model]
+        deltas = []
+        overlap = 0
+        ids = auto.keys() | pinned.keys()
+        for prompt_id in sorted(ids):
+            left, right = auto.get(prompt_id, {}), pinned.get(prompt_id, {})
+            if not (_has_grade(left) and _has_grade(right)):
+                continue
+            deltas.append(left["quality"] - right["quality"])
+            if left["selected_model"] in judges or right["selected_model"] in judges:
+                overlap += 1
+        comparisons[model] = {
+            "auto_wins": sum(delta > 0 for delta in deltas),
+            "ties": deltas.count(0),
+            "auto_losses": sum(delta < 0 for delta in deltas),
+            "mean_auto_minus_pinned": statistics.fmean(deltas) if deltas else None,
+            "ungraded_pairs": len(ids) - len(deltas),
+            "judge_overlap_pairs": overlap,
+        }
+    return comparisons
+
+
 def anti_collapse_check(
     results: Sequence[Mapping[str, Any]], config: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -565,7 +596,8 @@ def promotion_proof(
     singles = [model for model in summaries if model != AUTO_MODEL]
     complete = bool(singles) and set(all_enabled).issubset(singles)
     routing = summaries.get(AUTO_MODEL)
-    beats_evaluated = bool(routing) and bool(singles) and all(
+    error_free = all(not summary.get("errors") for summary in summaries.values())
+    beats_evaluated = error_free and bool(routing) and bool(singles) and all(
         float(routing["quality_cost_score"]) > float(summaries[model]["quality_cost_score"])
         for model in singles
     )
@@ -573,6 +605,7 @@ def promotion_proof(
     return {
         "formula": QUALITY_COST_FORMULA,
         "all_enabled_evaluated": complete,
+        "error_free": error_free,
         "compared_models": singles,
         "routing_quality_cost_score": routing["quality_cost_score"] if routing else None,
         "single_model_quality_cost_scores": {
@@ -650,7 +683,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="deterministic offline mock; no network")
     parser.add_argument(
         "--judge-models",
-        nargs="*",
+        nargs=3,
         default=None,
         metavar="MODEL",
         help="three judges; defaults to CodeFast Kimi, MiniMax M4, CodeFast DeepSeek",
@@ -662,18 +695,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     args.judge_models = args.judge_models or list(DEFAULT_JUDGE_MODELS)
-    if len(args.judge_models) != 3:
-        parser.error("exactly three --judge-models are required for a median")
+    args.judge_models = [model.strip() for model in args.judge_models]
+    if len(set(args.judge_models)) != 3 or any(
+        not model or model in AUTO_MODELS for model in args.judge_models
+    ):
+        parser.error("specify three distinct, explicit judge model IDs")
     if args.limit <= 0 or args.concurrency <= 0 or args.timeout <= 0:
         parser.error("limit, concurrency, and timeout must be positive")
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
-        prompts = balanced_sample(load_prompts(args.prompts), args.limit)
+        population = load_prompts(args.prompts)
+        if not population or len({p.get("id") for p in population}) != len(population):
+            parser.error("prompts must contain unique IDs")
+        prompts = evaluation_sample(population, args.limit)
+        if len(prompts) != min(args.limit, len(population)):
+            parser.error("cannot sample requested prompts from the available difficulty tiers")
         singles = enabled_models(config) if args.all_enabled else [args.model]
         if not singles or any(model not in (config.get("models") or {}) for model in singles):
             parser.error("--model must exist in the selected model config")
         models = singles + [AUTO_MODEL]
+        config_sha = hashlib.sha256(config_path.read_bytes()).hexdigest()
         api_key = os.environ.get("WEAVE_ROUTER_KEY")
         if not args.dry_run and not api_key:
             parser.error("set WEAVE_ROUTER_KEY; credentials are accepted only through the environment")
@@ -683,8 +725,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.update_config:
             write_config(args.update_config, config)
         anti_collapse = anti_collapse_check(results, config)
+        proof = promotion_proof(summaries, enabled_models(config), anti_collapse)
+        if args.dry_run:
+            proof["promotion_passed"] = False
         report = {
             "schema_version": "nuri-model-evaluation-v1",
+            "config_sha256": config_sha,
+            "paired_quality": paired_quality(results, singles, args.judge_models),
+            "sample_domains": dict(Counter(prompt_domain(p) for p in prompts)),
+            "judge_pool_overlap": sorted(set(args.judge_models).intersection(enabled_models(config))),
             "created_at": datetime.now(timezone.utc).isoformat(),
             "dry_run": args.dry_run,
             "url": _safe_url(args.url),
@@ -692,7 +741,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
             "models": summaries,
             "anti_collapse": anti_collapse,
-            "promotion_proof": promotion_proof(summaries, enabled_models(config), anti_collapse),
+            "promotion_proof": proof,
             "config_update": (
                 {"path": str(args.update_config), "updated_models": updated}
                 if args.update_config
