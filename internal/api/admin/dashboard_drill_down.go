@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/telemetry/turnrecord"
 )
 
@@ -62,6 +63,7 @@ func MetricsDrillDownHandler(queries turnrecord.Queries) gin.HandlerFunc {
 		}
 		rows, err := queries.MetricsDrillDown(c.Request.Context(), installationID, from, to)
 		if err != nil {
+			observability.FromGin(c).Error("Failed to fetch dashboard drill-down", "installation_id", installationID, "err", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch drill-down."})
 			return
 		}

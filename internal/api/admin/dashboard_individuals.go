@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/telemetry/turnrecord"
 )
 
@@ -60,11 +61,13 @@ func MetricsIndividualsHandler(queries turnrecord.Queries) gin.HandlerFunc {
 		ctx := c.Request.Context()
 		facts, err := queries.MetricsIndividualFacts(ctx, installationID, from, to, granularity)
 		if err != nil {
+			observability.FromGin(c).Error("Failed to fetch dashboard individuals", "installation_id", installationID, "err", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch individuals."})
 			return
 		}
 		people, err := queries.MetricsPeople(ctx, installationID)
 		if err != nil {
+			observability.FromGin(c).Error("Failed to fetch dashboard people", "installation_id", installationID, "err", err)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch people."})
 			return
 		}
