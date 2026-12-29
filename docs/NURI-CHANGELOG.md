@@ -2,6 +2,19 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.41 — 2026-12-29: A routing key can list the router's models
+
+- `GET /v1/models` was wired as an Anthropic passthrough, so it forwarded the
+  client credential to Anthropic. A routing key (`rk_…`) is not an Anthropic
+  credential, so every OpenAI client that called `models.list()` with a routing
+  key failed before its first turn (#349). A routing key now gets the router's
+  own catalog in the OpenAI list shape, with the auto model first. Anthropic
+  credentials and Codex clients keep their existing paths.
+
+No migration, Compose, model pool or sidecar change. Verified in CI: full test
+suite, race detector on core packages, smoke replay, legacy runtime
+compatibility, inference boundary, architecture ratchet and secret scan.
+
 ## 402-v0.3.40 — 2026-12-29: Dashboard telemetry stops timing out
 
 - The five dashboard telemetry aggregations (facts, active users, people,
