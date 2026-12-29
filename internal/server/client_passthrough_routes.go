@@ -44,13 +44,29 @@ func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, 
 	)
 	passthroughGroup.Use(servingAdmissionMiddleware...)
 	passthroughGroup.POST("/v1/messages/count_tokens", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
-	passthroughGroup.GET("/v1/models", withCodexCatalogExperimentState, openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog))
+	passthroughGroup.GET("/v1/models", withCodexCatalogExperimentState, withRouterModelListForRoutingKeys(), openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog))
 	passthroughGroup.GET("/v1/models/:model", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
 	passthroughGroup.GET("/v1/codex/models", withCodexCatalogExperimentState, openaiapi.CodexCatalogHandler(services.CodexSelectionCatalog))
 	passthroughGroup.GET("/v1/display-settings", admin.DisplaySettingsHandler(authSvc, resolveCaller, authSvc, features.SeatUsage))
 	if services.CloudCode != nil {
 		passthroughGroup.POST("/v1internal/rpc/:method", withSubscriberPlanForModelListOnly(features), cloudcodeapi.RPCPassthroughHandler(services.CloudCode))
 		passthroughGroup.GET("/v1internal/:resource", cloudcodeapi.ResourcePassthroughHandler(services.CloudCode))
+	}
+}
+
+func withRouterModelListForRoutingKeys() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		key := middleware.APIKeyFrom(c)
+		if key == nil || key.Scope.Normalized() != auth.ScopeRouting {
+			c.Next()
+			return
+		}
+		if requestcontext.ClientIdentityFromHeaders(c.Request.Header).ClientApp == requestcontext.ClientAppCodex {
+			c.Next()
+			return
+		}
+		openaiapi.RouterModelsHandler()(c)
+		c.Abort()
 	}
 }
 

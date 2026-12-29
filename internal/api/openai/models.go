@@ -6,6 +6,8 @@ import (
 
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 
 	"github.com/gin-gonic/gin"
 )
@@ -44,5 +46,42 @@ func CodexCatalogHandler(catalog func(context.Context, http.Header, string) ([]b
 			return
 		}
 		c.Data(http.StatusOK, "application/json", body)
+	}
+}
+
+type routerModelEntry struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
+}
+
+type routerModelList struct {
+	Object string             `json:"object"`
+	Data   []routerModelEntry `json:"data"`
+}
+
+func RouterModelsHandler() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		entries := make([]routerModelEntry, 0, 64)
+		seen := map[string]struct{}{}
+		add := func(id string) {
+			if id == "" {
+				return
+			}
+			if _, ok := seen[id]; ok {
+				return
+			}
+			seen[id] = struct{}{}
+			entries = append(entries, routerModelEntry{ID: id, Object: "model", OwnedBy: "paymentrequired"})
+		}
+		add(router.ModelAutomaticAlias)
+		for _, choice := range catalog.ModelChoices() {
+			if choice.Kind == catalog.ModelChoiceRouter {
+				continue
+			}
+			add(choice.Model)
+		}
+		c.JSON(http.StatusOK, routerModelList{Object: "list", Data: entries})
 	}
 }
