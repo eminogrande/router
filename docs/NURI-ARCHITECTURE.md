@@ -600,6 +600,12 @@ known and dropped, stay visible in `unresolved` and `skipped` and change no cata
 id never reuses an id the catalog, generated file or pool already carries, so a rejected constraint match cannot merge
 through another path.
 
+Competing identities create nothing. When more than one existing catalog id could be the advertised id, the advertised id
+stays in `unresolved` with the competing ids, binds nothing and creates no new id, so two identities for one build never
+grow a third one and an unpriced alias never gets an estimated price for a model nobody confirmed. Strong unambiguous
+evidence still decides: the provider's own exact binding for the advertised upstream picks that existing id, and one
+existing id that matches the advertised id binds it.
+
 The generated Go binding carries an upstream id and price but no constraint metadata, and the actor stays conservative:
 a rerun of an already-bound upstream keeps the binding and reports the unknown constraints for review instead of
 guessing a new identity. Inside one run the actor does not persist constraints either; the declared constraints and

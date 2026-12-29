@@ -37,6 +37,11 @@ names in the code:
   different facts across listing pages or between findings and confirmation,
   and a binding listed as both known and dropped, stay visible in
   ``unresolved`` and ``skipped``;
+* competing identities create nothing: when more than one existing catalog id
+  could be the advertised id, the advertised id stays in ``unresolved`` with
+  the competing ids and binds nothing, so a second identity for one build
+  never grows a third one; strong unambiguous evidence (the provider's own
+  exact binding) still picks the existing id;
 * a new model id never reuses an id the catalog, generated file or pool
   already carries, so a rejected constraint match cannot merge through another
   path;
@@ -1122,12 +1127,14 @@ def identity_target(
                 "target": "",
                 "evidence": base,
                 "rejected": rejected,
+                "review": True,
                 "conflict": [
                     {
                         "model": record["raw"],
                         "provider": provider,
                         "reason": "conflicting identity evidence: %s binds %s"
                         % (provider, ", ".join(exact)),
+                        "candidates": sorted(exact),
                     }
                 ],
             }
@@ -1144,12 +1151,14 @@ def identity_target(
                 "target": "",
                 "evidence": base,
                 "rejected": rejected,
+                "review": True,
                 "conflict": [
                     {
                         "model": record["raw"],
                         "provider": provider,
                         "reason": "conflicting identity evidence: %s binds %s but findings point to %s"
                         % (provider, target, ", ".join(elsewhere)),
+                        "candidates": sorted({target} | set(elsewhere)),
                     }
                 ],
             }
@@ -1234,6 +1243,7 @@ def identity_target(
 
     result = {"target": "", "evidence": base, "rejected": rejected, "conflict": []}
     if len(candidates) > 1:
+        result["review"] = True
         result["conflict"].append(
             {
                 "model": record["raw"],
@@ -1243,6 +1253,7 @@ def identity_target(
                     "%s -> %s" % (target, ", ".join(sorted(sources)))
                     for target, sources in sorted(candidates.items())
                 ),
+                "candidates": sorted(candidates),
             }
         )
         return result
@@ -1438,6 +1449,9 @@ def plan(
             record["evidence"] = sorted(set(decision["evidence"]))
             record["rejected"] = decision["rejected"]
             record["conflict"] = decision["conflict"]
+            # Competing plausible existing targets: the identity is a person's
+            # decision, so this record binds nothing and creates no new id.
+            record["review"] = bool(decision.get("review"))
             if decision.get("unknown_constraints"):
                 note = {
                     "model": raw,
@@ -1458,7 +1472,12 @@ def plan(
             "records": records,
         }
 
-    all_records = [record for name in sorted(provider_rows, key=natural_key) for record in provider_rows[name]["records"]]
+    all_records = [
+        record
+        for name in sorted(provider_rows, key=natural_key)
+        for record in provider_rows[name]["records"]
+        if not record.get("review")
+    ]
 
     # Split same normalized key into separate clusters when publisher or constraints conflict.
     key_groups: Dict[str, List[Dict[str, Any]]] = {}

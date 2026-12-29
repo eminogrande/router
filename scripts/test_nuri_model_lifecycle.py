@@ -1503,6 +1503,211 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CompetingIdentityTests(unittest.TestCase):
+    """Two existing catalog identities for one build: a bare alias belongs to neither without proof.
+
+    The fixtures are invented: four endpoints, one build advertised as a bare alias, one
+    older build already priced on two endpoints and one measured pool row.
+    """
+
+    CONSTANTS = {
+        "endpointa": "ProviderEndpointA",
+        "endpointb": "ProviderEndpointB",
+        "endpointc": "ProviderEndpointC",
+        "endpointd": "ProviderEndpointD",
+    }
+
+    def setUp(self):
+        self.state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                },
+                "endpointb/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointB",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.1,
+                            "output": 2.2,
+                        }
+                    ],
+                },
+                "maker/drift-v3.1-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointC",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                        {
+                            "const": "ProviderEndpointD",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        self.pool = actor.Pool("models:\n")
+        self.pool.upsert(
+            "endpointb/drift-v3.1-flash-1214",
+            [
+                "enabled: true",
+                "provider: endpointb",
+                "tier: high",
+                "skills:",
+                "  coding: 0.93",
+                "input_usd: 1.1",
+                "output_usd: 2.2",
+            ],
+        )
+
+    def bare_aliases(self):
+        # The bare alias carries no price of its own.
+        return [
+            listed(name, unbound=[unbound("drift-v3.1-flash-1214", None)])
+            for name in ("endpointa", "endpointb", "endpointc", "endpointd")
+        ]
+
+    def plan(self, providers, state=None, pool=None):
+        return actor.plan(
+            findings(providers),
+            None,
+            state if state is not None else copy.deepcopy(self.state),
+            pool if pool is not None else actor.Pool(self.pool.render()),
+            self.CONSTANTS,
+            list(self.CONSTANTS),
+            None,
+        )
+
+    def test_competing_existing_identities_never_create_a_third_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(self.bare_aliases(), state=state, pool=pool)
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertEqual(sorted(self.state["models"]), sorted(state["models"]))
+        self.assertEqual(self.state, state)
+        self.assertEqual(self.pool.render(), pool.render())
+        # The review names the competing identities instead of guessing one.
+        reviews = [item for item in result["unresolved"] if "conflicting identity evidence" in item["reason"]]
+        self.assertEqual(4, len(reviews))
+        for item in reviews:
+            self.assertEqual(
+                ["endpointb/drift-v3.1-flash-1214", "maker/drift-v3.1-flash-1214"], item["candidates"]
+            )
+        self.assertNotIn("drift-v3.1-flash-1214", actor.canonical_json(state["models"]["maker/drift-v3.1-flash"]))
+
+    def test_a_bare_alias_with_one_existing_identity_binds_that_identity(self):
+        state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash-1214", (0.9, 1.8))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["bind"][0]["model_id"])
+        self.assertEqual(
+            ["maker/drift-v3.1-flash-1214"], sorted(state["models"])
+        )
+        self.assertEqual([], result["unresolved"])
+
+    def test_the_providers_own_exact_binding_wins_over_a_competing_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointa", unbound=[unbound("hf:maker-ai/Drift-V3.1-Flash-1214", (1.0, 2.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual(1, len(result["folded"]))
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
+
+    def test_the_review_is_stable_under_shuffled_order_and_a_repeated_run(self):
+        first = self.plan(self.bare_aliases())
+        first_evidence = actor.evidence_document(
+            self.bare_aliases(), None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, first
+        )
+
+        for order in itertools.permutations(self.bare_aliases()):
+            shuffled = [copy.deepcopy(row) for row in order]
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other = self.plan(shuffled)
+            other_evidence = actor.evidence_document(
+                shuffled, None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, other
+            )
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer", "unresolved"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+
+        repeat = self.plan(self.bare_aliases())
+        self.assertEqual(first["unresolved"], repeat["unresolved"])
+        self.assertEqual([], repeat["bind"])
+
+    def test_the_older_build_keeps_its_price_and_its_own_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash", (0.5, 1.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        # The older build stays its own model; it never folds into the newer build.
+        self.assertEqual([], result["bind"])
+        self.assertEqual("maker/drift-v3.1-flash", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
+
+
 class RunTests(unittest.TestCase):
     def build_root(self, work: Path) -> Path:
         root = work / "repo"
