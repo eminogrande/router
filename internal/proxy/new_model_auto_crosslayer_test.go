@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -128,12 +129,23 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 	})
 
 	t.Run("unavailable_client_is_never_called_and_rescue_serves_incumbent", func(t *testing.T) {
-		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json", noTelemetry: true})
+		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
 		result := h.serve(t, easy, keys)
 		require.NoError(t, result.Err)
 		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model, "initial eligibility is binding-based")
 		require.Equal(t, []string{providers.ProviderMiniMax}, newModelAutoAttemptProviders(result.Attempts),
 			"a route without a client is skipped, then Auto rescues to a callable route")
+		require.Equal(t, newModelAutoIncumbent, result.Response.Header().Get(requestcontext.HeaderRouterModel))
+		require.Len(t, result.Debits, 1)
+		h.requireNoSecrets(t, result)
+	})
+
+	t.Run("unavailable_client_rescues_from_anthropic_messages", func(t *testing.T) {
+		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
+		result := h.serveMessages(t, easy, keys)
+		require.NoError(t, result.Err)
+		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model)
+		require.Equal(t, []string{providers.ProviderMiniMax}, newModelAutoAttemptProviders(result.Attempts))
 		require.Equal(t, newModelAutoIncumbent, result.Response.Header().Get(requestcontext.HeaderRouterModel))
 		require.Len(t, result.Debits, 1)
 		h.requireNoSecrets(t, result)
@@ -155,7 +167,7 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 	t.Run("upstream_failure_rescues_to_independent_binding", func(t *testing.T) {
 		h := startNewModelAutoHarness(t, newModelAutoOptions{
 			table: "pool_unmeasured.json", customClient: true,
-			failures: map[string]error{newModelAutoProviderA: newModelAutoUpstreamError(http.StatusServiceUnavailable)},
+			failures: map[string]error{newModelAutoProviderA: newModelAutoServiceUnavailable()},
 		})
 		result := h.serve(t, easy, keys)
 		require.NoError(t, result.Err)
@@ -232,7 +244,10 @@ func TestNewModelAutoDiscoveryCanonicalizesAliasesButNotBuilds(t *testing.T) {
 	h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json", customClient: true})
 	payload, err := json.Marshal(map[string]any{"offered": offered})
 	require.NoError(t, err)
-	response, err := http.Post(h.serverURL+"/discovery", "application/json", strings.NewReader(string(payload)))
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, h.serverURL+"/discovery", strings.NewReader(string(payload)))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	require.Equal(t, http.StatusOK, response.StatusCode)

@@ -23,7 +23,7 @@ type autoRoutes struct {
 }
 
 func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked bool) {
-	if blocked || !automaticTurn(ctx, chain) {
+	if !automaticTurnCanRescue(ctx, *chain.Request, chain.RouteRes, chain.Decision, blocked) {
 		return
 	}
 	t := &autoRoutes{chain, s}
@@ -39,9 +39,8 @@ func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChai
 	chain.Auto = t.autoRecovery(ctx)
 }
 
-func automaticTurn(ctx context.Context, chain *dispatch.RescueChain) bool {
-	turn, req := chain.RouteRes, *chain.Request
-	if req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic {
+func automaticTurnCanRescue(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
+	if blocked || (req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic) {
 		return false
 	}
 	if turn.StickyHit && (turn.TurnType != turntype.MainLoop || !automaticSibling(ctx, req, router.Decision{Metadata: turn.FreshMetadata})) {
@@ -49,7 +48,7 @@ func automaticTurn(ctx context.Context, chain *dispatch.RescueChain) bool {
 	}
 	return !turn.HardPinned && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
 		!turn.CallerModelPassthrough && !subscriptionStateModelsEnabled(ctx) && !billing.SubscriptionOnlyFromContext(ctx) &&
-		automaticSibling(ctx, req, chain.Decision)
+		automaticSibling(ctx, req, decision)
 }
 
 func (t *autoRoutes) autoRecovery(ctx context.Context) *dispatch.AutoRecovery {

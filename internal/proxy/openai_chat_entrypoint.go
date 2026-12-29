@@ -188,7 +188,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	env, overflowEstimateOAI, decision = (turnServing{s: s, env: env, headers: r.Header}).overflowHistory(ctx, routeRequest, &routeRes, overflowEstimateOAI, outputReserveOAI, isResponsesWriter, reducedRerouteFor(reducedRerouteInput{service: s, strategy: strategy, request: routeRequest, endpoint: router.EndpointOpenAIChat, header: r.Header}))
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
-	if _, err := s.provider(decision.Provider); err != nil {
+	if _, err := s.provider(decision.Provider); err != nil && !automaticTurnCanRescue(ctx, routeRequest, rescueTurnOf(routeRes), decision, isResponsesWriter) {
 		return err
 	}
 

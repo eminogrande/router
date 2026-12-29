@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -127,14 +126,9 @@ func (c *newModelAutoClient) count() int {
 }
 
 type newModelAutoRoute struct {
-	Model                string
-	Provider             string
-	UpstreamID           string
-	Scores               map[string]float32
-	RescueModels         []string
-	RosterFailover       bool
-	AuthoritativePerTurn bool
-	Err                  string
+	Model    string
+	Provider string
+	Err      string
 }
 
 type newModelAutoRouter struct {
@@ -146,13 +140,6 @@ type newModelAutoRouter struct {
 func (r *newModelAutoRouter) Route(ctx context.Context, req router.Request) (router.Decision, error) {
 	decision, err := r.inner.Route(ctx, req)
 	route := newModelAutoRoute{Model: decision.Model, Provider: decision.Provider}
-	if decision.Metadata != nil {
-		route.UpstreamID = decision.Metadata.SelectedUpstreamID
-		route.Scores = decision.Metadata.CandidateScores
-		route.RescueModels = decision.Metadata.RescueModels
-		route.RosterFailover = decision.Metadata.RosterFailover
-		route.AuthoritativePerTurn = decision.Metadata.AuthoritativePerTurnSelection
-	}
 	if err != nil {
 		route.Err = err.Error()
 	}
@@ -175,7 +162,6 @@ func (r *newModelAutoRouter) count() int {
 }
 
 type newModelAutoBridgeCandidate struct {
-	ArmID        string `json:"arm_id"`
 	RosterID     string `json:"roster_id"`
 	CatalogID    string `json:"catalog_id"`
 	Provider     string `json:"provider"`
@@ -187,14 +173,12 @@ type newModelAutoBridgeCandidate struct {
 
 type newModelAutoBridgeRequest struct {
 	RequestedModel  string                        `json:"requested_model"`
-	PromptText      string                        `json:"prompt_text"`
 	PreferredModels []string                      `json:"preferred_models"`
 	Candidates      []newModelAutoBridgeCandidate `json:"candidates"`
 }
 
 type newModelAutoBridgeResponse struct {
 	Model            string             `json:"model"`
-	SelectedRosterID string             `json:"selected_roster_id"`
 	SelectedProvider string             `json:"selected_provider"`
 	CandidateScores  map[string]float64 `json:"candidate_scores"`
 	Timings          struct {
@@ -203,10 +187,9 @@ type newModelAutoBridgeResponse struct {
 		EmbedMS  float64 `json:"embed_ms"`
 	} `json:"timings"`
 	Debug struct {
-		Difficulty   float64 `json:"difficulty"`
-		Domain       string  `json:"domain"`
-		Quality      float64 `json:"quality_score"`
-		EstimatedUSD float64 `json:"estimated_cost_usd"`
+		Difficulty float64 `json:"difficulty"`
+		Domain     string  `json:"domain"`
+		Quality    float64 `json:"quality_score"`
 	} `json:"debug"`
 }
 
@@ -226,14 +209,13 @@ type newModelAutoResult struct {
 }
 
 type newModelAutoHarness struct {
-	svc         *proxy.Service
-	rec         *goldenRecorder
-	telemetry   *goldenTelemetry
-	client      *newModelAutoClient
-	router      *newModelAutoRouter
-	serverURL   string
-	exchangeAt  int
-	noTelemetry bool
+	svc        *proxy.Service
+	rec        *goldenRecorder
+	telemetry  *goldenTelemetry
+	client     *newModelAutoClient
+	router     *newModelAutoRouter
+	serverURL  string
+	exchangeAt int
 }
 
 type newModelAutoOptions struct {
@@ -241,7 +223,6 @@ type newModelAutoOptions struct {
 	models       []string
 	customClient bool
 	failures     map[string]error
-	noTelemetry  bool
 }
 
 func startNewModelAutoHarness(t *testing.T, opts newModelAutoOptions) *newModelAutoHarness {
@@ -281,7 +262,7 @@ func startNewModelAutoHarness(t *testing.T, opts newModelAutoOptions) *newModelA
 	sidecar := policy.NewSidecarRouter(policy.SidecarRouterConfig{Strategy: newModelAutoStrategy}, sidecarClient, resolver).WithCapabilities(capabilities)
 	recording := &newModelAutoRouter{inner: sidecar}
 	svc.WithPolicyStrategy(policy.StrategySpec{Strategy: newModelAutoStrategy, Router: recording, Capabilities: capabilities})
-	return &newModelAutoHarness{svc: svc, rec: rec, telemetry: telemetry, client: upstream, router: recording, serverURL: serverURL, noTelemetry: opts.noTelemetry}
+	return &newModelAutoHarness{svc: svc, rec: rec, telemetry: telemetry, client: upstream, router: recording, serverURL: serverURL}
 }
 
 func startNewModelAutoBridge(t *testing.T, table string) string {
@@ -319,10 +300,26 @@ func newModelAutoKeys(aliasA, aliasB string, credentialErrorA error) []*auth.Ext
 
 func (h *newModelAutoHarness) serve(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{
+	return h.serveSurface(t, prompt, keys, false, decorators...)
+}
+
+func (h *newModelAutoHarness) serveMessages(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
+	t.Helper()
+	return h.serveSurface(t, prompt, keys, true, decorators...)
+}
+
+func (h *newModelAutoHarness) serveSurface(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, anthropic bool, decorators ...func(context.Context) context.Context) newModelAutoResult {
+	t.Helper()
+	requestBody := map[string]any{
 		"model": "auto", "stream": false,
 		"messages": []map[string]string{{"role": "user", "content": prompt}},
-	})
+	}
+	path := "/v1/chat/completions"
+	if anthropic {
+		requestBody["max_tokens"] = 64
+		path = "/v1/messages"
+	}
+	body, err := json.Marshal(requestBody)
 	require.NoError(t, err)
 	ctx := context.WithValue(context.Background(), requestcontext.APIKeyIDContextKey{}, "new-model-auto-key")
 	ctx = context.WithValue(ctx, requestcontext.InstallationIDContextKey{}, newModelAutoInstallationID)
@@ -333,7 +330,7 @@ func (h *newModelAutoHarness) serve(t *testing.T, prompt string, keys []*auth.Ex
 	for _, decorate := range decorators {
 		ctx = decorate(ctx)
 	}
-	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 
@@ -342,10 +339,13 @@ func (h *newModelAutoHarness) serve(t *testing.T, prompt string, keys []*auth.Ex
 	debitAt, telemetryAt := len(h.rec.debits), len(h.rec.telemetry)
 	h.rec.mu.Unlock()
 
-	serveErr := h.svc.ProxyOpenAIChatCompletion(ctx, body, response, request)
-	if !h.noTelemetry {
-		h.awaitTelemetry(t, telemetryAt)
+	var serveErr error
+	if anthropic {
+		serveErr = h.svc.ProxyMessages(ctx, body, response, request)
+	} else {
+		serveErr = h.svc.ProxyOpenAIChatCompletion(ctx, body, response, request)
 	}
+	h.awaitTelemetry(t, telemetryAt)
 	h.rec.exposed.record(response, serveErr)
 	exchanges := h.exchanges(t)
 
@@ -379,7 +379,9 @@ func (h *newModelAutoHarness) awaitTelemetry(t *testing.T, before int) {
 
 func (h *newModelAutoHarness) exchanges(t *testing.T) []newModelAutoExchange {
 	t.Helper()
-	response, err := http.Get(h.serverURL + "/requests")
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, h.serverURL+"/requests", nil)
+	require.NoError(t, err)
+	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
 	defer func() { _ = response.Body.Close() }()
 	require.Equal(t, http.StatusOK, response.StatusCode)
@@ -436,9 +438,9 @@ func newModelAutoRecordField(t *testing.T, record any, field string) any {
 	return value
 }
 
-func newModelAutoUpstreamError(status int) error {
+func newModelAutoServiceUnavailable() error {
 	body := []byte(`{"error":{"message":"synthetic upstream failure"}}`)
-	return &providers.UpstreamErrorResponse{Status: status, Headers: http.Header{"Content-Type": {"application/json"}}, Body: body, BodyBytes: int64(len(body))}
+	return &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable, Headers: http.Header{"Content-Type": {"application/json"}}, Body: body, BodyBytes: int64(len(body))}
 }
 
 func newModelAutoFixture(t *testing.T, name string, target any) {
@@ -453,5 +455,3 @@ func newModelAutoExcluded(models ...string) func(context.Context) context.Contex
 		return context.WithValue(ctx, requestcontext.InstallationExcludedModelsContextKey{}, models)
 	}
 }
-
-func newModelAutoUnavailableError() error { return errors.New("synthetic unavailable binding") }
