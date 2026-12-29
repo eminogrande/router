@@ -10,26 +10,65 @@ import (
 
 const catalogSchema = "nuri-model-catalog-v1"
 
+type catalogImageCheck struct {
+	ImageCount       int `json:"image_count"`
+	BlockedModels    int `json:"blocked_models"`
+	UnverifiedModels int `json:"unverified_models"`
+}
+
 type catalogDocument struct {
-	SchemaVersion string         `json:"schema_version"`
-	Models        []catalogModel `json:"models"`
+	ImageCheck    *catalogImageCheck `json:"image_check,omitempty"`
+	SchemaVersion string             `json:"schema_version"`
+	Models        []catalogModel     `json:"models"`
 }
 
 type catalogModel struct {
-	ID       string           `json:"id"`
-	Tier     string           `json:"tier,omitempty"`
-	Bindings []catalogBinding `json:"bindings"`
+	ImageInput string           `json:"image_input,omitempty"`
+	ID         string           `json:"id"`
+	Tier       string           `json:"tier,omitempty"`
+	Bindings   []catalogBinding `json:"bindings"`
 }
 
 type catalogBinding struct {
-	Provider       string  `json:"provider"`
-	UpstreamID     string  `json:"upstream_id"`
-	InputUSDPer1M  float64 `json:"input_usd_per_1m"`
-	OutputUSDPer1M float64 `json:"output_usd_per_1m"`
+	MaxImagesPerRequest int     `json:"max_images_per_request,omitempty"`
+	ImageCheck          string  `json:"image_check,omitempty"`
+	Provider            string  `json:"provider"`
+	UpstreamID          string  `json:"upstream_id"`
+	InputUSDPer1M       float64 `json:"input_usd_per_1m"`
+	OutputUSDPer1M      float64 `json:"output_usd_per_1m"`
 }
 
-func writeCatalogJSON(path string) error {
+func (c *catalogImageCheck) check(model catalog.Model, entry *catalogModel) {
+	entry.ImageInput = "unknown"
+	if model.ImageInput == catalog.ImageInputUnsupported {
+		entry.ImageInput = "unsupported"
+	}
+	possible := false
+	for i, binding := range model.Providers {
+		row := &entry.Bindings[i]
+		row.MaxImagesPerRequest = binding.MaxImagesPerRequest
+		switch {
+		case model.ImageInput == catalog.ImageInputUnsupported:
+			row.ImageCheck = "unsupported"
+		case !binding.AcceptsImageCount(c.ImageCount):
+			row.ImageCheck = "over_limit"
+		default:
+			row.ImageCheck = "unverified"
+			possible = true
+		}
+	}
+	if possible {
+		c.UnverifiedModels++
+	} else {
+		c.BlockedModels++
+	}
+}
+
+func writeCatalogJSON(path string, imageCount int) error {
 	document := catalogDocument{SchemaVersion: catalogSchema, Models: make([]catalogModel, 0, len(catalog.Models))}
+	if imageCount > 0 {
+		document.ImageCheck = &catalogImageCheck{ImageCount: imageCount}
+	}
 	for _, model := range catalog.Models {
 		if model.ID == "" {
 			continue
@@ -42,6 +81,9 @@ func writeCatalogJSON(path string) error {
 				InputUSDPer1M:  binding.Price.InputUSDPer1M,
 				OutputUSDPer1M: binding.Price.OutputUSDPer1M,
 			})
+		}
+		if document.ImageCheck != nil {
+			document.ImageCheck.check(model, &entry)
 		}
 		document.Models = append(document.Models, entry)
 	}
