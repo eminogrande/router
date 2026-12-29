@@ -12,6 +12,10 @@ and review order. Treat its open tasks as planned work. The checks below work fr
 
 ## Decision
 
+**Preserve the last working route.** Reject a change that turns a previously answerable Auto
+request into a failure, even if average quality, speed, cost or provider diversity improves.
+Apply this rule to provider changes, model folding, scoring, health checks and upstream merges.
+
 Account for every advertised ID. Count a verified model build once for quality, and keep each
 provider binding's upstream ID, context, price, authorization and health separate. This keeps
 an alias from getting extra votes and an outage from becoming a bad quality label.
@@ -103,6 +107,35 @@ and inspect the diff. Follow the [architecture checks](../../../AGENTS.md) and
 against the baseline before accepting any updates. For release validation also run
 `go build ./...`, `go test ./...` and `go run ./scripts/arch_ratchet -base upstream/main`
 with their prerequisites available. Record blocked checks explicitly.
+
+## Reliability check
+
+Run this offline on the baseline and the proposed revision. The tests use fake providers.
+
+```sh
+go test -count=1 ./internal/proxy ./internal/dispatch \
+  -run '^(TestAutoOneSurvivor|TestAuto(Chat|Messages)ShortRanking|TestRescueDecisions_ExhaustedPoolReadmitsCoolingArms|TestRescueDecisions_ReadmitsOpenCircuitAsLastResort|TestRunTriesEveryRouteWhenPlanBudgetIsSet|TestRunDoesNotFailOverAfterCommit)$'
+```
+
+Check the outcomes below for the affected request type. Add a synthetic regression for any
+case the existing tests do not exercise. Record the attempted model and endpoint pairs,
+which one actually answered, and the number of settlements.
+
+| Scenario | Required outcome |
+| --- | --- |
+| Only one binding works, even outside the short ranking | Try it. Rotate the survivor across providers and across bindings of one model. Return one usable answer and settle once. |
+| The request requires an image or a tool | Preserve the input through rescue. Verify it reached a capable binding. An HTTP 200 alone proves nothing about the answer. |
+| A listing fails, the connection drops or an unlimited plan returns 429 | Keep the last good inventory and model scores. A temporary setback on one endpoint must not disable the provider, another plan or another installation. |
+| A route is tried later after a failure | Keep it reachable as a last resort within the caller's limits. Recheck after recovery without a restart or manual reactivation. |
+| All callable routes refuse before output | Account for every distinct model and endpoint pair, including multiple models on one provider. Return a clear failure with no charge. |
+| Output has started or the caller cancels | Never replay committed output or tool calls. Do not start new upstream work for a cancelled request. |
+
+Keep the [funding and stream boundaries](../../../docs/FAILOVER.md) intact. A route needs a
+client, a binding and credentials authorized for this turn. Never borrow another installation's
+key or silently switch an included plan to PAYG. Treat changes to cooldowns, automatic disabling
+or rescue eligibility as separate policy decisions. Show the failure, recovery path and rollback
+to the operator for review before changing behavior. [Issue #410](https://github.com/eminogrande/router/issues/410)
+tracks partial probe failures.
 
 ## 3. Verify what actually served
 
