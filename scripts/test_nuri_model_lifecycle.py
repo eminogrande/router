@@ -444,6 +444,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual("nuri-lifecycle-policy-v1", actor.POLICY_SCHEMA)
         self.assertIsInstance(policy["skip_providers"], list)
         self.assertIsInstance(policy["curated_providers"], list)
+        self.assertIn("vision", policy["capability_variants"])
+
+    def test_policy_refuses_a_capability_list_that_is_not_names(self):
+        with tempfile.TemporaryDirectory() as work:
+            policy_path = Path(work) / actor.POLICY_PATH
+            policy_path.parent.mkdir(parents=True)
+            policy_path.write_text(
+                json.dumps({"schema_version": actor.POLICY_SCHEMA, "skip_providers": [], "curated_providers": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(actor.ActorError):
+                actor.load_policy(Path(work))
 
     def test_a_skipped_provider_is_never_followed(self):
         result = self.plan([listed(actor.SKIP_PROVIDERS[0], unbound=[unbound("Vendor-New", (1.0, 2.0))])])
@@ -477,6 +489,7 @@ class FoldingTests(unittest.TestCase):
             "minimax": "ProviderMiniMax",
             "openrouter": "ProviderOpenRouter",
             "codefast_x": "ProviderCodeFastX",
+            "synthetic": "ProviderSynthetic",
         }
         self.pool = actor.Pool("models:\n")
 
@@ -503,6 +516,222 @@ class FoldingTests(unittest.TestCase):
         self.assertEqual("new_model", result["bind"][0]["kind"])
         self.assertEqual(
             ["vendor/model", "vendor/model:floor", "vendor/model:nitro"], result["bind"][0]["folded_ids"]
+        )
+
+    def test_modality_variants_stay_separate_candidates(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[
+                unbound("syn:large", (1.0, 2.0)),
+                unbound("syn:large:text", (1.0, 2.0)),
+                unbound("syn:large:vision", (3.0, 6.0)),
+            ])],
+            allowlist=["synthetic"],
+        )
+
+        self.assertEqual(
+            ["syn:large", "syn:large:text", "syn:large:vision"],
+            sorted(entry["upstream_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(
+            ["synthetic/large", "synthetic/large:text", "synthetic/large:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        by_upstream = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(
+            (3.0, 6.0), (by_upstream["syn:large:vision"]["input"], by_upstream["syn:large:vision"]["output"])
+        )
+        self.assertEqual([], result["skipped"])
+
+    def test_modality_variant_does_not_fold_into_a_bound_base(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "synthetic/large": [
+                    {"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("syn:large:vision", (3.0, 6.0))])],
+            allowlist=["synthetic"],
+            state=state,
+        )
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("synthetic/large:vision", result["bind"][0]["model_id"])
+        self.assertEqual([], result["folded"])
+        self.assertEqual(
+            [{"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}],
+            state["bindings"]["synthetic/large"],
+        )
+        self.assertEqual(
+            "syn:large:vision", state["models"]["synthetic/large:vision"]["bindings"][0]["upstream_id"]
+        )
+
+    def test_real_alias_folds_across_providers_and_keeps_both_bindings_and_prices(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "deepseek/deepseek-v4.1-flash-1017": [
+                    {
+                        "const": "ProviderDeepInfra",
+                        "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                        "input": 0.3,
+                        "output": 1.2,
+                    }
+                ]
+            },
+            "retired": {},
+        }
+        constants = {"synthetic": "ProviderSynthetic", "deepinfra": "ProviderDeepInfra"}
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[
+                unbound("hf:deepseek-ai/DeepSeek-V4.1-Flash-1017", (0.6, 1.2)),
+            ])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("deepseek/deepseek-v4.1-flash-1017", result["bind"][0]["model_id"])
+        self.assertEqual((0.6, 1.2), (result["bind"][0]["input"], result["bind"][0]["output"]))
+        bindings = {binding["const"]: binding for binding in state["bindings"]["deepseek/deepseek-v4.1-flash-1017"]}
+        self.assertEqual({"ProviderDeepInfra", "ProviderSynthetic"}, set(bindings))
+        self.assertEqual(
+            (0.3, 1.2),
+            (bindings["ProviderDeepInfra"]["input"], bindings["ProviderDeepInfra"]["output"]),
+        )
+        self.assertEqual(
+            (0.6, 1.2),
+            (bindings["ProviderSynthetic"]["input"], bindings["ProviderSynthetic"]["output"]),
+        )
+
+    def test_distinct_builds_and_spellings_stay_separate_models(self):
+        state = {
+            "models": {
+                "deepseek/deepseek-v4-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderWafer", "upstream_id": "DeepSeek-V4-Flash-0731-Fast", "input": 0.2, "output": 0.8}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1017": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderDeepInfra", "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "input": 0.3, "output": 1.2}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderFireworks", "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash-1214", "input": 0.5, "output": 1.0}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "deepseek/deepseek-v4.1-flash-abliterated", "input": 0.4, "output": 1.1}
+                    ],
+                },
+                "amazon/ergo-1.0": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderOpenRouter", "upstream_id": "amazon/ergo-1.0", "input": 0.5, "output": 1.5}
+                    ],
+                },
+                "amazon/ergo-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        constants = {
+            "synthetic": "ProviderSynthetic",
+            "openrouter": "ProviderOpenRouter",
+            "wafer": "ProviderWafer",
+            "deepinfra": "ProviderDeepInfra",
+            "fireworks": "ProviderFireworks",
+            "allmodels": "ProviderAllModels",
+        }
+        advertised = [
+            "hf:Amazon-FMR/Ergo",
+            "hf:deepseek-ai/DeepSeek-V4-Flash",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated",
+        ]
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[unbound(identifier, (0.7, 1.4)) for identifier in advertised])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        bound = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(set(advertised), set(bound))
+        self.assertEqual("amazon/ergo-1.0", bound["hf:Amazon-FMR/Ergo"]["model_id"])
+        self.assertEqual("binding", bound["hf:Amazon-FMR/Ergo"]["kind"])
+        self.assertEqual("deepseek/deepseek-v4-flash", bound["hf:deepseek-ai/DeepSeek-V4-Flash"]["model_id"])
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1017", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1017"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1214", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-abliterated",
+            bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated"]["model_id"],
+        )
+        ergo = {
+            binding["const"]: binding for binding in state["models"]["amazon/ergo-1.0"]["bindings"]
+        }
+        self.assertEqual({"ProviderOpenRouter", "ProviderSynthetic"}, set(ergo))
+        self.assertEqual(
+            (0.5, 1.5), (ergo["ProviderOpenRouter"]["input"], ergo["ProviderOpenRouter"]["output"])
+        )
+        self.assertEqual(
+            (0.7, 1.4), (ergo["ProviderSynthetic"]["input"], ergo["ProviderSynthetic"]["output"])
+        )
+        self.assertEqual("hf:Amazon-FMR/Ergo", ergo["ProviderSynthetic"]["upstream_id"])
+        self.assertNotIn("synthetic/ergo", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}],
+            state["models"]["amazon/ergo-abliterated"]["bindings"],
+        )
+        self.assertEqual(
+            {"ProviderWafer", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4-flash"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderDeepInfra", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1017"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderFireworks", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1214"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderAllModels", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-abliterated"]["bindings"]},
         )
 
     def test_route_wrappers_and_vendor_paths_strip_for_identity(self):
@@ -750,10 +979,12 @@ class RunTests(unittest.TestCase):
         (root / actor.POOL_PATH).parent.mkdir(parents=True)
         (root / actor.EVAL_PATH).parent.mkdir(parents=True)
         (root / actor.HOLDOUT_PATH).parent.mkdir(parents=True)
+        (root / actor.POLICY_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (root / actor.POLICY_PATH).write_text((REPO / actor.POLICY_PATH).read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.GENERATED_PATH).write_text(EMPTY_GENERATED, encoding="utf-8")
         (root / actor.POOL_PATH).write_text(POOL.read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.PROVIDERS_DIR / "provider.go").write_text(
-            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n)\n', encoding="utf-8"
+            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n\tProviderSynthetic = "synthetic"\n)\n', encoding="utf-8"
         )
         (root / actor.HOLDOUT_PATH).write_text(
             '{"id": "nuri-001", "target_difficulty": 0.1}\n{"id": "nuri-002", "target_difficulty": 0.9}\n',
@@ -828,6 +1059,65 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+
+    def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("syn:large:text", (1.0, 2.0)),
+                                    unbound("syn:large:vision", (3.0, 6.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--report",
+                str(report_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            generated_first = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            pool_first = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            state = actor.parse_generated(generated_first)
+            self.assertEqual(generated_first, actor.render_generated(state))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("| new_model | `synthetic/large:text` | `synthetic` | `syn:large:text` |", body)
+            self.assertIn("| new_model | `synthetic/large:vision` | `synthetic` | `syn:large:vision` |", body)
+            self.assertEqual({"synthetic/large:text", "synthetic/large:vision"}, set(state["models"]))
+            self.assertEqual(
+                "syn:large:text", state["models"]["synthetic/large:text"]["bindings"][0]["upstream_id"]
+            )
+            self.assertEqual(
+                (3.0, 6.0),
+                (
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["input"],
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["output"],
+                ),
+            )
+
+            self.assertEqual(0, actor.main(args))
+
+            self.assertEqual(generated_first, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            self.assertEqual(pool_first, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
 
     def test_a_failed_measurement_keeps_an_existing_pool_row(self):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"

@@ -17,7 +17,9 @@ names in the code:
   ``token:``) and any vendor path prefix (``a/b/...``, ``accounts/x/models/``)
   are stripped for identity;
 * variant suffixes after a colon (``:floor``, ``:nitro``, ``:batch``, any
-  ``:x``) fold into the base id;
+  ``:x``) fold into the base id, unless a suffix names a capability the
+  policy lists under ``capability_variants`` (``:text``, ``:vision``): a
+  capability variant stays its own candidate;
 * a leading provider-alias token derived from the provider name (``codefast``
   for ``codefast_*``) is stripped when at least 4 characters remain;
 * a trailing version token (``-N``, ``-N.N``, ``-vN``) merges with the base
@@ -75,7 +77,14 @@ def load_policy(root: Optional[Path] = None) -> Dict[str, List[str]]:
     for field in ("skip_providers", "curated_providers"):
         if not isinstance(document.get(field), list):
             raise ActorError("%s has no %s list" % (POLICY_PATH, field))
-    return {"skip_providers": list(document["skip_providers"]), "curated_providers": list(document["curated_providers"])}
+    capabilities = document.get("capability_variants")
+    if not isinstance(capabilities, list) or not all(isinstance(token, str) for token in capabilities):
+        raise ActorError("%s has no capability_variants list of names" % POLICY_PATH)
+    return {
+        "skip_providers": list(document["skip_providers"]),
+        "curated_providers": list(document["curated_providers"]),
+        "capability_variants": list(capabilities),
+    }
 
 
 POLICY = load_policy()
@@ -139,37 +148,59 @@ def compact(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def capability_tokens(policy: Dict[str, List[str]]) -> set:
+    return {compact(token) for token in policy["capability_variants"]}
+
+
+CAPABILITY_TOKENS = capability_tokens(POLICY)
+
+
 ACCOUNTS_RE = re.compile(r"^accounts/[^/]+/models/")
 
 
-def normalized_identity(raw: str, provider: Optional[str] = None) -> str:
+def capability_variant(suffix: str, capabilities: Optional[set] = None) -> bool:
+    """A colon-separated variant suffix names a capability difference, so its route is its own model."""
+    tokens = CAPABILITY_TOKENS if capabilities is None else capabilities
+    return any(compact(part) in tokens for part in suffix.split(":") if part.strip())
+
+
+def normalized_identity(raw: str, provider: Optional[str] = None, capabilities: Optional[set] = None) -> str:
     text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", raw.strip()), count=1)
     if "/" in text:
         text = text.rsplit("/", 1)[1]
-    text = text.split(":", 1)[0]
+    base, _, suffix = text.partition(":")
+    kept = ":" + suffix.lower() if capability_variant(suffix, capabilities) else ""
     if provider:
         alias = provider.split("_", 1)[0].lower()
-        if text.lower().startswith(alias):
-            rest = text[len(alias):].lstrip("-_.")
+        if base.lower().startswith(alias):
+            rest = base[len(alias):].lstrip("-_.")
             if len(rest) >= 4:
-                text = rest
-    return text.lower()
+                base = rest
+    return base.lower() + kept
 
 
-def new_model_id(upstream: str, provider: str) -> str:
-    """The catalog id for a model no catalog row knows: no route wrapper, no variant suffix, and the
-    provider name when the advertised id carries no vendor path."""
+def new_model_id(upstream: str, provider: str, capabilities: Optional[set] = None) -> str:
+    """The catalog id for a model no catalog row knows: no route wrapper, no foldable variant suffix,
+    and the provider name when the advertised id carries no vendor path."""
     text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", upstream.strip()), count=1)
-    text = text.split(":", 1)[0].lower()
+    base, _, suffix = text.partition(":")
+    if capability_variant(suffix, capabilities):
+        base = base + ":" + suffix
+    text = base.lower()
     return text if "/" in text else "%s/%s" % (provider, text)
 
 
 class Identities:
     """Resolves advertised and catalog ids to one group key per model."""
 
-    def __init__(self, advertised: Sequence[str], catalog_ids: Sequence[str]) -> None:
-        self.universe = {compact(normalized_identity(raw)) for raw in advertised}
-        self.universe |= {compact(normalized_identity(raw)) for raw in catalog_ids}
+    def __init__(
+        self, advertised: Sequence[str], catalog_ids: Sequence[str], capabilities: Optional[set] = None
+    ) -> None:
+        self.capabilities = CAPABILITY_TOKENS if capabilities is None else capabilities
+        self.universe = {compact(normalized_identity(raw, capabilities=self.capabilities)) for raw in advertised}
+        self.universe |= {
+            compact(normalized_identity(raw, capabilities=self.capabilities)) for raw in catalog_ids
+        }
         self.memo: Dict[str, str] = {}
 
     def resolve(self, norm: str) -> str:
@@ -186,7 +217,7 @@ class Identities:
         return result
 
     def key(self, raw: str, provider: Optional[str] = None) -> str:
-        return compact(self.resolve(normalized_identity(raw, provider)))
+        return compact(self.resolve(normalized_identity(raw, provider, self.capabilities)))
 
 
 def catalog_knowledge(
@@ -660,6 +691,7 @@ def plan(
     constants: Dict[str, str],
     providers: Sequence[str],
     catalog: Optional[Dict[str, Any]] = None,
+    capabilities: Optional[set] = None,
 ) -> Dict[str, Any]:
     """Decide what to bind, offer and retire from one discovery run."""
     result: Dict[str, Any] = {
@@ -691,7 +723,7 @@ def plan(
     ] + [
         binding["upstream_id"] for provider in findings["providers"] for binding in provider.get("known") or []
     ]
-    identities = Identities(advertised, list(knowledge))
+    identities = Identities(advertised, list(knowledge), CAPABILITY_TOKENS if capabilities is None else capabilities)
     index = sorted((model_id, identities.key(model_id)) for model_id in knowledge)
     vendors = {compact(model_id.split("/", 1)[0]) for model_id in knowledge if "/" in model_id}
     tiers = {
@@ -791,7 +823,7 @@ def plan(
                 price_source = "estimated"
             binding = {"const": const, "upstream_id": upstream, "input": price[0], "output": price[1]}
             if bound:
-                model_id = target or new_model_id(upstream, name)
+                model_id = target or new_model_id(upstream, name, identities.capabilities)
                 retire_binding(state, model_id, const, bound)
                 retargeted[model_id] = upstream
                 kind = "retarget"
@@ -799,7 +831,7 @@ def plan(
                 model_id = target
                 kind = "binding"
             else:
-                model_id = new_model_id(upstream, name)
+                model_id = new_model_id(upstream, name, identities.capabilities)
                 kind = "new_model"
             if kind == "new_model" and model_id not in state["models"]:
                 state["models"][model_id] = {
@@ -1112,7 +1144,8 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
             "### Folded into an existing binding",
             "",
             "These advertised ids are the same model as an upstream id the provider already serves, so they need",
-            "no second binding: variant suffixes, route wrappers and version tokens fold into one candidate.",
+            "no second binding: variant suffixes other than capability variants, route wrappers and version",
+            "tokens fold into one candidate.",
             "",
         ]
         for entry in result["folded"]:
@@ -1164,12 +1197,13 @@ def run(args: argparse.Namespace) -> int:
     findings = load_findings(Path(args.findings))
     confirmation = load_findings(Path(args.confirmation)) if args.confirmation else None
     constants = provider_constants(root)
+    capabilities = capability_tokens(load_policy(root))
     generated_path = root / GENERATED_PATH
     state = parse_generated(generated_path.read_text(encoding="utf-8"))
     pool = Pool((root / POOL_PATH).read_text(encoding="utf-8"))
     providers = [name.strip() for name in args.providers.split(",") if name.strip()]
     catalog = load_catalog(Path(args.catalog)) if args.catalog else None
-    result = plan(findings, confirmation, state, pool, constants, providers, catalog)
+    result = plan(findings, confirmation, state, pool, constants, providers, catalog, capabilities)
 
     notes: List[str] = []
     measurements: List[Dict[str, Any]] = []
