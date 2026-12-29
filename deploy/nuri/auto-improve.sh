@@ -245,6 +245,33 @@ def config_mount(compose, env_file):
     return ""
 
 
+def running_config_mount(container):
+    """(running, /config mounts) of the scorer container as Docker actually runs it.
+
+    Only mount type/source pairs and the running flag are read: the container's
+    environment is never fetched, so credentials cannot leak through this path.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        ["docker", "inspect", container, "--format",
+         '{{if not .State.Running}}not-running{{"\\n"}}{{end}}'
+         '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Type}} {{.Source}}{{"\\n"}}{{end}}{{end}}'],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("could not inspect the scorer container %s" % container)
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    running = "not-running" not in lines
+    mounts = []
+    for line in lines:
+        if line == "not-running":
+            continue
+        kind, _, source = line.partition(" ")
+        mounts.append({"type": kind, "source": source})
+    return running, mounts
+
+
 def json_field(path, key, default=""):
     try:
         payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -441,9 +468,11 @@ fi
 # profiles written under $ROOT/config reach the scorer only while the env file
 # points the release's /config mount at that directory; editing a copy nothing
 # serves is a silent no-op (#297), so refuse before anything is changed.
-# Before a release the checkout's Compose file resolves its default to the same
-# directory, so that path keeps working unchanged.
-if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" <<'PY'
+# Rendered Compose can also disagree with the running scorer (#318): the env
+# file may have changed since the container was created, so verify the running
+# container's /config mount too. Before a release the checkout's Compose file
+# resolves its default to the same directory, so that path keeps working unchanged.
+if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" "$SCORER_CONTAINER" 2> "$WORK/guard.err" <<'PY'
 import pathlib
 import sys
 
@@ -451,19 +480,43 @@ sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
 compose, env_file, config = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
+container = sys.argv[5]
+pool = config.parent.resolve()
 try:
     mount = na.config_mount(compose, env_file)
+    running, mounts = na.running_config_mount(container)
 except (OSError, ValueError) as exc:
     raise SystemExit("%s; nothing changed" % exc)
-if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
+if not mount or pathlib.Path(mount).resolve() != pool:
     raise SystemExit(
-        "compose file mounts %s, not %s, into the scorer; set NURI_CONFIG_DIR=%s in %s"
-        % (mount or "nothing", config.parent, config.parent, env_file)
+        "the scorer does not mount %s; set NURI_CONFIG_DIR=%s in %s; nothing changed"
+        % (pool, pool, env_file)
+    )
+if not running:
+    raise SystemExit(
+        "scorer container %s is not running; recreate it from the active release; nothing changed"
+        % container
+    )
+if len(mounts) > 1:
+    raise SystemExit(
+        "ambiguous: scorer container %s has %d /config mounts; nothing changed"
+        % (container, len(mounts))
+    )
+if not mounts:
+    raise SystemExit(
+        "the running scorer mounts nothing at /config; recreate the scorer from the active release; nothing changed"
+    )
+source = mounts[0]["source"]
+if mounts[0]["type"] != "bind" or not source or pathlib.Path(source).resolve() != pool:
+    raise SystemExit(
+        "the running scorer mounts %s at /config, not %s; recreate the scorer from the active release; nothing changed"
+        % (source or mounts[0]["type"], pool)
     )
 PY
 then
   STATUS="aborted"
-  POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
+  POOL_LINE="$(cat "$WORK/guard.err" 2>/dev/null || echo 'the pool guard failed; nothing changed')"
+  echo "$POOL_LINE" >&2
   report
   exit 0
 fi
