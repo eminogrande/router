@@ -61,6 +61,10 @@ func withRouterModelListForRoutingKeys() gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if requestcontext.ClientIdentityFromHeaders(c.Request.Header).ClientApp == requestcontext.ClientAppCodex {
+			c.Next()
+			return
+		}
 		openaiapi.RouterModelsHandler()(c)
 		c.Abort()
 	}
