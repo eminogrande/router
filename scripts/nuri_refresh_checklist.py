@@ -13,7 +13,7 @@ Steps and the file each expects (all optional; an absent file is ``missing``):
   normalize   coverage JSON from ``scripts/nuri_model_coverage.py --json-out``
               (no timestamp of its own; fresh only while linked to --discover)
   reconcile   JSON stdout of ``scripts/nuri_model_lifecycle.py`` (undated)
-  probe       per-binding probe results (#382; no producer yet)
+  probe       per-binding evidence from scripts/nuri_binding_probe.py (#382)
   benchmark   JSON from ``bench/nuri/eval_model.py --output``
   simulate    ``bench/nuri/baseline.py`` output
   compare     any JSON holding ``current``, ``baseline`` and ``candidate`` metrics
@@ -189,8 +189,7 @@ def check_reconcile(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
 
 
 def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
-    # Pending the probe producer (#382), accept a bare list of
-    # {binding, generated_at, verified_served, result} rows. Tighten when it lands.
+    # Bare rows still provide diagnostics, but cannot prove deployment coverage.
     rows = doc.get("bindings") if isinstance(doc, Mapping) and "bindings" in doc else doc
     if not isinstance(rows, list) or not rows:
         raise InputError("expected a list of per-binding probe results")
@@ -216,6 +215,19 @@ def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Di
     if unavailable or stale_rows:
         return {"state": "review", "age_hours": fresh_age, "reason": "%d of %d probe rows unavailable, %d stale"
                 % (unavailable, len(rows), stale_rows)}
+    if (not isinstance(doc, Mapping) or doc.get("schema_version") != "nuri-binding-evidence-v1"
+            or doc.get("dry_run") is not False or doc.get("complete") is not True
+            or doc.get("problems") or doc.get("coverage_problems")):
+        return {"state": "review", "age_hours": fresh_age, "reason": "incomplete probe evidence"}
+    discovery, coverage = inputs.get("discover"), inputs.get("normalize")
+    if (not discovery or not coverage or doc.get("snapshot", {}).get("findings_sha256") != discovery[0]
+            or doc.get("inputs", {}).get("coverage_sha256") != coverage[0]
+            or coverage[1].get("inputs", {}).get("findings_sha256") != discovery[0]):
+        return {"state": "review", "age_hours": fresh_age, "reason": "probe evidence belongs to another inventory"}
+    # Only deployment offers can establish the requested scope. Folded aliases share a binding.
+    expected = {f"{offer['provider']}/{offer['binding']}" for offer in coverage[1]["offers"] if offer.get("binding")}
+    if len(rows) != len(expected) or {r["binding"] for r in rows} != expected:
+        return {"state": "review", "age_hours": fresh_age, "reason": "probe rows do not match deployment bindings"}
     return {"state": "pass", "age_hours": fresh_age, "bindings": len(rows)}
 
 

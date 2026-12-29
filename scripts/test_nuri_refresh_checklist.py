@@ -30,7 +30,8 @@ def coverage(complete=True, findings_sha256="auto", **counts):
     base = {k: 0 for k in ("measured", "awaiting_measurement", "verified_fold", "unpriced", "needs_review",
                             "disabled", "policy_skipped", "unavailable", "unknown_listing")}
     base.update(counts or {"measured": 1})
-    offers = [{"endpoint": "alpha", "upstream_id": f"{kind}-{i}", "outcome": kind}
+    offers = [{"endpoint": "alpha", "upstream_id": f"{kind}-{i}", "outcome": kind,
+               "provider": "alpha", "binding": "m" if i == 0 else f"m{i}"}
               for kind, count in base.items() for i in range(count)]
     return {"schema_version": "nuri-model-coverage-v1", "inputs": {"findings_sha256": findings_sha256},
             "scope": {"expected_endpoints": ["alpha"], "unexpected_endpoints": [], "global_only_endpoints": []},
@@ -56,6 +57,12 @@ def probe_row(binding="alpha/m", verified_served="alpha/m", result="served", gen
     return {"binding": binding, "generated_at": generated_at, "verified_served": verified_served, "result": result}
 
 
+def probe_report(*rows):
+    return {"schema_version": "nuri-binding-evidence-v1", "dry_run": False, "complete": True,
+            "snapshot": {"findings_sha256": "auto"}, "inputs": {"coverage_sha256": "auto"},
+            "bindings": list(rows), "problems": [], "coverage_problems": []}
+
+
 def metrics(score):
     return {"quality_cost_score": score, "p95_ms": 10.0}
 
@@ -67,7 +74,7 @@ GOOD = {
     "discover": findings(),
     "normalize": coverage(),
     "reconcile": {**LIFECYCLE, "generated_at": FRESH},
-    "probe": [probe_row()],
+    "probe": probe_report(probe_row()),
     "benchmark": evaluation(),
     "simulate": baseline(),
     "compare": {"generated_at": FRESH, "current": metrics(1.0), "baseline": metrics(0.9), "candidate": metrics(1.1)},
@@ -89,6 +96,13 @@ class ChecklistTest(unittest.TestCase):
                     and docs["normalize"].get("inputs", {}).get("findings_sha256") == "auto":
                 docs["normalize"]["inputs"]["findings_sha256"] = hashlib.sha256(paths["discover"].read_bytes()).hexdigest()
                 paths["normalize"].write_text(json.dumps(docs["normalize"]), encoding="utf-8")
+            probe = docs.get("probe")
+            if isinstance(probe, dict) and "snapshot" in probe and "inputs" in probe:
+                for step, section, key in (("discover", "snapshot", "findings_sha256"),
+                                           ("normalize", "inputs", "coverage_sha256")):
+                    if step in paths and probe[section].get(key) == "auto":
+                        probe[section][key] = hashlib.sha256(paths[step].read_bytes()).hexdigest()
+                paths["probe"].write_text(json.dumps(probe), encoding="utf-8")
             report = rc.evaluate(rc.CHECKS, paths, rc.parse_time(as_of), max_age)
             return report, argv, paths
 
@@ -160,9 +174,10 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(report["counts"]["missing"], 8)
 
     def test_repeat_and_reversed_input_are_deterministic(self):
-        docs = {**GOOD, "probe": [probe_row("alpha/m"), probe_row("beta/m", "beta/m")]}
+        docs = {**GOOD, "normalize": coverage(measured=2),
+                "probe": probe_report(probe_row(), probe_row("alpha/m1", "alpha/m1"))}
         first, _ = self.states(docs)
-        docs["probe"] = list(reversed(docs["probe"])) + [docs["probe"][0]]
+        docs["probe"]["bindings"].reverse()
         second, report = self.states(docs)
         self.assertEqual(first, second)
         self.assertEqual(report["counts"]["pass"], 8)
@@ -242,6 +257,18 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(self.row(report, "normalize")["detail"]["inventory"]["awaiting_measurement"], 3)
 
     # --- 5, 6, 7. probe rows --
+
+    def test_probe_success_requires_complete_matching_deployment_evidence(self):
+        for change in ({"complete": False}, {"problems": [{}]}, {"coverage_problems": [{}]},
+                       {"inputs": {"coverage_sha256": "wrong"}}, {"snapshot": {"findings_sha256": "wrong"}},
+                       {"bindings": [probe_row(), probe_row()]}, {"schema_version": "unknown"},
+                       {"bindings": [probe_row("outside/m", "outside/m")]}):
+            with self.subTest(change=change):
+                states, _ = self.states({**GOOD, "probe": {**GOOD["probe"], **change}})
+                self.assertNotEqual(states["probe"], "pass")
+        for docs in ({"normalize": coverage(measured=2)}, {"probe": [probe_row()]}):
+            with self.subTest(docs=docs):
+                self.assertNotEqual(self.states({**GOOD, **docs})[0]["probe"], "pass")
 
     def test_all_probe_rows_unavailable_is_failed(self):
         states, _ = self.states({**GOOD, "probe": [probe_row("a/m", None, "unavailable"), probe_row("b/m", None, "unavailable")]})
