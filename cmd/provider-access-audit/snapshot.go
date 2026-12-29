@@ -1,11 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
-	"strings"
 	"time"
 
 	"weave-os/router/internal/providers"
@@ -66,11 +67,26 @@ func loadSnapshot(path string) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return snapshot{}, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, required := range []string{"endpoints", "bindings"} {
+		if value, ok := keys[required]; !ok || string(value) == "null" {
+			return snapshot{}, fmt.Errorf("%s: missing %s array", path, required)
+		}
+	}
 	var doc snapshot
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&doc); err != nil {
 		return snapshot{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return snapshot{}, fmt.Errorf("%s: trailing data after snapshot", path)
+	}
+	if doc.Endpoints == nil || doc.Bindings == nil {
+		return snapshot{}, fmt.Errorf("%s: endpoints and bindings must be arrays", path)
 	}
 	if err := doc.validate(); err != nil {
 		return snapshot{}, fmt.Errorf("%s: %w", path, err)
@@ -119,6 +135,9 @@ func (s snapshot) validate() error {
 		default:
 			return fmt.Errorf("binding %s/%s: unknown price provenance %q", b.Model, b.Endpoint, b.Price.Provenance)
 		}
+		if err := b.Price.validate(); err != nil {
+			return fmt.Errorf("binding %s/%s: %w", b.Model, b.Endpoint, err)
+		}
 		key := routeKey(b.Model, b.Endpoint)
 		if seen[key] {
 			return fmt.Errorf("duplicate route %s via %s", b.Model, b.Endpoint)
@@ -128,12 +147,27 @@ func (s snapshot) validate() error {
 	return nil
 }
 
+func (p price) validate() error {
+	for _, rate := range []*float64{p.InputUSDPer1M, p.OutputUSDPer1M} {
+		if rate != nil && *rate < 0 {
+			return fmt.Errorf("negative rate %v", *rate)
+		}
+	}
+	switch p.Provenance {
+	case provenanceExplicitZero:
+		for _, rate := range []*float64{p.InputUSDPer1M, p.OutputUSDPer1M} {
+			if rate != nil && *rate != 0 {
+				return fmt.Errorf("explicit_zero with nonzero rate %v", *rate)
+			}
+		}
+	}
+	return nil
+}
+
 func routeKey(model, endpointID string) string {
 	return model + "\x00" + endpointID
 }
 
-// exportCatalogSnapshot reads the same catalog and provider metadata the router
-// serves from, with no live call and no file write apart from the caller's path.
 func exportCatalogSnapshot(now time.Time) snapshot {
 	doc := snapshot{
 		SchemaVersion: snapshotSchema,
@@ -202,14 +236,8 @@ func endpointPlan(provider string) string {
 	case providers.CodeFastPoolPAYG:
 		return planPayg
 	}
-	if provider == providers.ProviderCodeFastCodex || provider == providers.ProviderCodeFastNova {
+	if providers.IsCodeFastProvider(provider) {
 		return planSubscription
-	}
-	if _, ok := providers.ProviderFamilies[provider]; ok {
-		return planPayg
-	}
-	if providers.CustomProtocol(provider) != "" {
-		return planPayg
 	}
 	return planUnknown
 }

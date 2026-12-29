@@ -1,6 +1,3 @@
-// Command provider-access-audit compares two offline snapshots of configured
-// endpoints and bindings. It never calls a provider, never edits configuration
-// and never changes routing, ranking, dispatch or billing.
 package main
 
 import (

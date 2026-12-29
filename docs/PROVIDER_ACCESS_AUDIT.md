@@ -7,7 +7,7 @@ changes ranking, dispatch, failover or billing.
 
 ## Commands
 
-Export this week's snapshot from the router's current catalog and provider metadata (offline):
+Export this week's snapshot from the router's static compiled catalog and built-in provider metadata (offline):
 
 ```sh
 PATH=/usr/local/go/bin:$PATH go run ./cmd/provider-access-audit -snapshot this-week.json
@@ -23,16 +23,27 @@ PATH=/usr/local/go/bin:$PATH go run ./cmd/provider-access-audit -before last-wee
 Keep snapshot files outside committed paths (for example in `.context/`); identical replays produce `No changes.`.
 The command writes only the file named by `-snapshot`; the diff mode writes stdout and nothing else.
 
-Run the synthetic fixtures and tests:
+Run the synthetic fixtures and checks:
 
 ```sh
-PATH=/usr/local/go/bin:$PATH go run ./cmd/provider-access-audit \
+export PATH=/usr/local/go/bin:$PATH
+go run ./cmd/provider-access-audit \
   -before cmd/provider-access-audit/testdata/before.json \
   -after cmd/provider-access-audit/testdata/after.json
-PATH=/usr/local/go/bin:$PATH go run ./cmd/provider-access-audit \
+go run ./cmd/provider-access-audit \
   -before cmd/provider-access-audit/testdata/outage-before.json \
   -after cmd/provider-access-audit/testdata/outage-after.json
-PATH=/usr/local/go/bin:$PATH go test ./cmd/provider-access-audit/...
+go test -count=1 ./cmd/provider-access-audit/...
+go vet ./cmd/provider-access-audit/
+go run ./scripts/arch_ratchet -base origin/paymentrequired
+```
+
+Identical replay check:
+
+```sh
+go run ./cmd/provider-access-audit \
+  -before cmd/provider-access-audit/testdata/outage-after.json \
+  -after cmd/provider-access-audit/testdata/outage-after.json
 ```
 
 ## Snapshot format
@@ -50,10 +61,23 @@ protocol or plan from substrings.
 - `included` is subscription inclusion and may carry plan limits. `explicit_zero` is an operator-configured zero
   incremental price. `missing` and `estimated` are never treated as free service.
 
-The exporter reads the live Go catalog (`catalog.Models`), `catalog.UpstreamIDFor`, `providers.FamilyFor`,
-`providers.CodeFastBillingPool` and `binding.CodeFastIncluded`. CodeFast unlimited-pool bindings become subscription
-routes with `included` provenance; CodeFast PAYG-pool bindings become separate `payg` routes. Catalog entries without
-positive rates export as `missing`, never as explicit zero.
+The exporter reads the statically compiled Go catalog (`catalog.Models`), `catalog.UpstreamIDFor`,
+`providers.FamilyFor`, `providers.CodeFastBillingPool` and `binding.CodeFastIncluded`. It does not read runtime
+configuration, environment-driven endpoints, database state or live provider listings: `-snapshot` describes what the
+built binary's catalog knows, not what a deployment is configured to call. To audit configured endpoints, write a
+snapshot by hand or from deployment configuration using the schema above; `-before`/`-after` only read snapshot files.
+
+Plans come only from explicit metadata: CodeFast billing pool metadata (`unlimited` becomes `subscription`, `payg`
+becomes `payg`) and the explicit CodeFast subscription providers. Every other provider, including providers in a known
+protocol family or registered custom protocol, exports `plan: unknown`; the audit never assumes a provider is PAYG
+from its protocol, family or registration. CodeFast unlimited-pool bindings become subscription routes with
+`included` provenance; CodeFast PAYG-pool bindings become separate `payg` routes. Catalog entries without positive
+rates export as `missing`, never as explicit zero.
+
+Snapshots are validated before comparison: `endpoints` and `bindings` must both be present arrays (an empty array is
+valid, a missing key or `null` is rejected), unknown fields and trailing data after the JSON document are rejected,
+rates may not be negative, and an `explicit_zero` price with a nonzero rate is rejected. Malformed input is an error
+rather than a route loss.
 
 ## What the report sections mean
 
@@ -61,12 +85,35 @@ positive rates export as `missing`, never as explicit zero.
   `listing_failed` is an outage and leaves access unknown.
 - **Routes added/removed/changed/unverified (outage)**: every route shows provider, protocol, plan, plan limits,
   upstream build, price provenance/rates and `auto`, `forced-only` or `overflow-only` eligibility.
-- **Models**: gains, last-route loss, outage-unknown, newly metered-only or explicitly-zero-only transitions, and Auto
-  eligibility changes. Outages never appear as last-route loss or deliberate route removal.
+- **Models**: gains, last-route loss, outage-unknown, newly metered-only, unknown-price-only or explicitly-zero-only
+  transitions, and Auto eligibility changes. Outages never appear as last-route loss or deliberate route removal.
+- **Paid transition rules**: a model counts as newly metered-only only when it had a free route before (subscription
+  `included` or `explicit_zero`) and every remaining available route now carries explicit metered terms (`payg` or
+  `catalog` with positive input and output rates). An `explicit_zero` route still counts as free, so metered plus
+  zero is not a paid transition. Losing `included` while only `explicit_zero` routes remain is reported separately as
+  explicit-zero-only; `explicit_zero` to metered is a paid transition. If any remaining route has missing, estimated
+  or mixed pricing the model is listed as unknown-price-only with a "possible paid transition" review flag, not as
+  proof of a paid plan. If the former free route is behind a `listing_failed` endpoint the transition is reported as
+  outage uncertainty instead of a deliberate plan change.
 - **Unknowns**: missing/estimated prices, explicit zero rates, subscription limits, plan contradictions and failed
-  listings.
-- **Review flags**: paid transitions, lost last routes, lost Auto eligibility with only forced routes remaining, and
-  plan changes. These are review prompts, not automatic config edits.
+  listings. Unknowns are retained on replays even when nothing changed.
+- **Review flags**: paid transitions, possible paid transitions, lost last routes, lost Auto eligibility with only
+  forced routes remaining, and plan changes. These are review prompts, not automatic config edits.
+- **No changes**: replaying identical snapshots reports `No changes.` even when both contain a persistent
+  `listing_failed` endpoint or an existing plan warning; those stay in Unknowns. A newly failed or recovered endpoint,
+  or a changed route, is reported as a change.
+
+## Eligibility and funding boundaries
+
+`eligibility` classifies one binding as `auto`, `forced-only` or `overflow-only` by reusing
+`catalog.RoutableBindings` on that binding. It is a static catalog classification only: it does not prove that a
+request will select the route, that a credential exists, or that the turn can be funded.
+
+Existing funding restrictions are not evaluated or changed by this tool: a client-supplied key serves only its
+inbound surface's provider, a BYOK gateway displaces other providers, BYOK and subscription credentials never fund
+another installation's turn, subscription overflow routes are only reached under the existing overflow rules, and
+credits fund a turn only after the customer's own options are exhausted. Eligibility, overflow-only and forced-only
+flags are reported for review; they do not widen credentials or authorize a paid fallback.
 
 ## Fixtures
 
@@ -94,8 +141,10 @@ PATH=/usr/local/go/bin:$PATH go test ./internal/proxy -run 'TestCodeFastUnlimite
 - Price provenance comes from the explicit snapshot fields or catalog metadata; estimated prices remain unverified and
   missing rates remain unknown. The audit does not calculate spend or ranking cost.
 - Subscription limits are reported textually; the audit does not enforce or measure quota headroom.
-- Paid-transition flags compare included and metered routes in the two snapshots; they do not authorize paid fallback
-  or prove what a particular request will select.
+- Paid-transition flags compare free and metered routes in the two snapshots; they do not authorize paid fallback,
+  prove what a particular request will select, or prove that a metered route is billable to a given tenant.
+- Plans for non-CodeFast providers stay `unknown` in exported snapshots because the catalog carries no pool metadata
+  for them; an operator-provided snapshot may set an explicit plan, and the tool trusts only that field.
 - Read-only by construction: it does not write `config/nuri-models.yaml`, measured skills or serving defaults.
 
 ## Operator action

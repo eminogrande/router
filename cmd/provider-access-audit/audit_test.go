@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"weave-os/router/internal/providers"
 )
 
 func fixture(t *testing.T, name string) snapshot {
@@ -58,7 +60,7 @@ func TestAuditAddedRemovedAndChanged(t *testing.T) {
 		t.Fatalf("removal misreported as outage: %+v", report)
 	}
 	// Metered-only transition is flagged for review.
-	if !contains(report.Models.NewlyMeteredOnly, "shared/model-alpha") || !contains(report.Review, "paid transition: model was included before and is now available only through metered or unknown-price routes: shared/model-alpha") {
+	if !contains(report.Models.NewlyMeteredOnly, "shared/model-alpha") || !contains(report.Review, "paid transition: model was free before and is now available only through explicit metered rates: shared/model-alpha") {
 		t.Fatalf("missing paid transition: models=%v review=%v", report.Models.NewlyMeteredOnly, report.Review)
 	}
 	// Different builds stay distinct: no folding by substring or suffix.
@@ -362,5 +364,160 @@ func TestExplicitZeroTransitionAndFundingRestrictions(t *testing.T) {
 		if got := summarize(overflow.Bindings[0], overflow.Endpoints[0]).Eligibility; got != "overflow-only" {
 			t.Fatalf("overflow restriction = %q, want overflow-only", got)
 		}
+	}
+}
+
+func TestIdenticalReplayWithPersistentOutageAndWarningSaysNoChanges(t *testing.T) {
+	doc := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			{ID: "flaky", Provider: "vendor-flaky", Protocol: "openai", Plan: planSubscription, Status: statusListingFailed},
+			{ID: "odd", Provider: "vendor-odd", Protocol: "anthropic", Plan: planPayg, Status: statusAvailable},
+		},
+		Bindings: []binding{
+			{Model: "m-out", Endpoint: "flaky", UpstreamID: "out", Price: price{Provenance: provenanceIncluded}},
+			{Model: "m-odd", Endpoint: "odd", UpstreamID: "odd", Price: price{Provenance: provenanceIncluded}},
+		},
+	}
+	report := audit(doc, doc)
+	if report.HasChanges {
+		t.Fatalf("persistent outage and warning reported as changes: %+v", report)
+	}
+	if !strings.Contains(report.text(), "No changes.") {
+		t.Fatalf("missing no changes line:\n%s", report.text())
+	}
+	unknowns := strings.Join(report.Unknowns, "\n")
+	for _, want := range []string{
+		"endpoint flaky: listing failed, access unknown (not a deliberate removal)",
+		"m-odd via odd: included price on non-subscription plan payg",
+	} {
+		if !strings.Contains(unknowns, want) {
+			t.Errorf("persistent unknown %q dropped:\n%s", want, unknowns)
+		}
+	}
+	// A new outage with no bindings is still a state change.
+	flipped := doc
+	flipped.Endpoints = append([]endpoint(nil), doc.Endpoints...)
+	flipped.Endpoints[1].Status = statusListingFailed
+	if !audit(doc, flipped).HasChanges {
+		t.Fatal("new listing failure not reported as a change")
+	}
+}
+
+func TestMeteredOnlyRequiresEveryRemainingRouteExplicitlyMetered(t *testing.T) {
+	endpoints := []endpoint{
+		{ID: "sub", Provider: "p-sub", Protocol: "openai", Plan: planSubscription, Status: statusAvailable},
+		{ID: "payg", Provider: "p-payg", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+		{ID: "zero", Provider: "p-zero", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+		{ID: "gap", Provider: "p-gap", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+	}
+	metered := binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}
+	zero := binding{Model: "m", Endpoint: "zero", UpstreamID: "m", Price: price{Provenance: provenanceExplicitZero, InputUSDPer1M: floatPtr(0), OutputUSDPer1M: floatPtr(0)}}
+	gap := binding{Model: "m", Endpoint: "gap", UpstreamID: "m", Price: price{Provenance: provenanceMissing}}
+	included := binding{Model: "m", Endpoint: "sub", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}}
+	snap := func(bindings ...binding) snapshot {
+		return snapshot{SchemaVersion: snapshotSchema, Endpoints: endpoints, Bindings: bindings}
+	}
+	cases := []struct {
+		name       string
+		before     snapshot
+		after      snapshot
+		metered    bool
+		unknown    bool
+		reviewHas  string
+		reviewLack string
+	}{
+		{name: "metered plus explicit zero keeps a free route", before: snap(included), after: snap(metered, zero)},
+		{name: "metered plus missing price is an unverified possible paid transition",
+			before: snap(included), after: snap(metered, gap), unknown: true,
+			reviewHas: "possible paid transition: model was free before and remaining routes include unknown or estimated prices: m"},
+		{name: "zero to metered is a paid transition", before: snap(zero), after: snap(metered), metered: true,
+			reviewHas: "paid transition: model was free before and is now available only through explicit metered rates: m"},
+	}
+	for _, tc := range cases {
+		report := audit(tc.before, tc.after)
+		if contains(report.Models.NewlyMeteredOnly, "m") != tc.metered {
+			t.Errorf("%s: newly metered only = %v, want %v", tc.name, report.Models.NewlyMeteredOnly, tc.metered)
+		}
+		if contains(report.Models.NewlyUnknownPrice, "m") != tc.unknown {
+			t.Errorf("%s: newly unknown price = %v, want %v", tc.name, report.Models.NewlyUnknownPrice, tc.unknown)
+		}
+		review := strings.Join(report.Review, "\n")
+		if tc.reviewHas != "" && !strings.Contains(review, tc.reviewHas) {
+			t.Errorf("%s: review missing %q: %v", tc.name, tc.reviewHas, report.Review)
+		}
+		if tc.reviewLack != "" && strings.Contains(review, tc.reviewLack) {
+			t.Errorf("%s: review has %q: %v", tc.name, tc.reviewLack, report.Review)
+		}
+	}
+
+	// An outage on the former included route is uncertainty, not a plan change.
+	outageEndpoints := []endpoint{
+		{ID: "sub", Provider: "p-sub", Protocol: "openai", Plan: planSubscription, Status: statusListingFailed},
+		endpoints[1],
+	}
+	before := snapshot{SchemaVersion: snapshotSchema, Endpoints: endpoints[:2], Bindings: []binding{included}}
+	after := snapshot{SchemaVersion: snapshotSchema, Endpoints: outageEndpoints, Bindings: []binding{included, metered}}
+	report := audit(before, after)
+	if contains(report.Models.NewlyMeteredOnly, "m") || contains(report.Models.NewlyUnknownPrice, "m") {
+		t.Fatalf("outage reported as paid transition: %+v", report.Models)
+	}
+	if !contains(report.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("outage uncertainty missing: %+v", report.Models)
+	}
+}
+
+func TestRouteChangeDetectsProviderAndProtocolChange(t *testing.T) {
+	before := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints:     []endpoint{{ID: "ep", Provider: "vendor-a", Protocol: "openai", Plan: planPayg, Status: statusAvailable}},
+		Bindings:      []binding{{Model: "m", Endpoint: "ep", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}},
+	}
+	after := before
+	after.Endpoints = []endpoint{{ID: "ep", Provider: "vendor-b", Protocol: "anthropic", Plan: planPayg, Status: statusAvailable}}
+	report := audit(before, after)
+	if len(report.Routes.Changed) != 1 || report.Routes.Changed[0].Before.Provider != "vendor-a" || report.Routes.Changed[0].After.Protocol != "anthropic" {
+		t.Fatalf("provider/protocol change not reported as route change: %+v", report.Routes.Changed)
+	}
+}
+
+func TestLoadSnapshotRejectsIncompleteData(t *testing.T) {
+	valid := `{"schema_version":"provider-access-snapshot-v1","endpoints":[],"bindings":[]}`
+	if _, err := loadSnapshotFile(t, valid); err != nil {
+		t.Fatalf("valid empty arrays rejected: %v", err)
+	}
+	bad := map[string]string{
+		"missing endpoints":               `{"schema_version":"provider-access-snapshot-v1","bindings":[]}`,
+		"missing bindings":                `{"schema_version":"provider-access-snapshot-v1","endpoints":[]}`,
+		"null bindings":                   `{"schema_version":"provider-access-snapshot-v1","endpoints":[],"bindings":null}`,
+		"trailing document":               valid + ` {}`,
+		"trailing garbage":                valid + `x`,
+		"explicit zero with nonzero rate": `{"schema_version":"provider-access-snapshot-v1","endpoints":[{"id":"e","provider":"p","protocol":"openai","plan":"payg","status":"available"}],"bindings":[{"model":"m","endpoint":"e","upstream_id":"m","price":{"provenance":"explicit_zero","input_usd_per_1m":0.5,"output_usd_per_1m":0}}]}`,
+		"negative rate":                   `{"schema_version":"provider-access-snapshot-v1","endpoints":[{"id":"e","provider":"p","protocol":"openai","plan":"payg","status":"available"}],"bindings":[{"model":"m","endpoint":"e","upstream_id":"m","price":{"provenance":"catalog","input_usd_per_1m":-1,"output_usd_per_1m":2}}]}`,
+	}
+	for name, raw := range bad {
+		if _, err := loadSnapshotFile(t, raw); err == nil {
+			t.Errorf("%s: accepted malformed snapshot", name)
+		}
+	}
+}
+
+func loadSnapshotFile(t *testing.T, raw string) (snapshot, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "snap.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return loadSnapshot(path)
+}
+
+func TestEndpointPlanUsesOnlyExplicitPoolMetadata(t *testing.T) {
+	for provider := range providers.ProviderFamilies {
+		if !providers.IsCodeFastProvider(provider) && endpointPlan(provider) != planUnknown {
+			t.Errorf("provider %s: plan inferred as %q without pool metadata", provider, endpointPlan(provider))
+		}
+	}
+	if endpointPlan("unregistered-vendor") != planUnknown {
+		t.Fatal("unregistered vendor plan not unknown")
 	}
 }
