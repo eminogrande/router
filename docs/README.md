@@ -12,6 +12,7 @@ Start with the task you need to complete:
 | Understand per-action routing | [Canonical semantics](SEMANTICS.md) |
 | Configure providers, credentials, or telemetry | [Configuration reference](CONFIGURATION.md) |
 | Read session costs and routing decisions | [Session cost](SESSION_COST.md) and [analytics export](ANALYTICS_EXPORT.md) |
+| See whether the release answers requests and the catalog is ready | [Health tab](HEALTH_TAB.md) |
 | Inspect cross-format behavior | [Translation compatibility](TRANSLATION_COMPATIBILITY.md) |
 
 Use the instructions for your deployment: the hosted quickstart and self-hosted stack have different setup and credential requirements.
@@ -54,6 +55,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
+| [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
