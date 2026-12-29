@@ -9,6 +9,7 @@ import (
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/server/middleware"
 	"weave-os/router/internal/telemetry/turnrecord"
 	"weave-os/router/internal/version"
 
@@ -16,27 +17,31 @@ import (
 )
 
 type HealthOverviewHandler struct {
-	Auth         *auth.Service
-	Policy       PolicyStatusSource
-	Version      VersionDetails
-	Readiness    HealthChecker
-	Outcomes     turnrecord.ServingOutcomeReader
-	EnvProviders []string
-	Now          func() time.Time
+	Auth                *auth.Service
+	Policy              PolicyStatusSource
+	Version             VersionDetails
+	Readiness           HealthChecker
+	Outcomes            turnrecord.ServingOutcomeReader
+	ConfiguredProviders []string
+	Now                 func() time.Time
 }
 
-const healthOutcomeWindow = 24 * time.Hour
+const (
+	healthOutcomeWindow     = 24 * time.Hour
+	HealthStepStatusUnknown = "unknown"
+	healthChecklistCommand  = "python3 scripts/nuri_refresh_checklist.py --json-out refresh-checklist.json --discover findings.json --normalize coverage.json --reconcile lifecycle.json --probe probes.json --benchmark evaluation.json --simulate simulation.json --compare metrics.json --publish release.json"
+)
 
 type HealthRelease struct {
-	Display           string         `json:"display"`
-	CommitShort       string         `json:"commit_short"`
-	BuildTime         string         `json:"build_time"`
-	PolicyReleaseID   string         `json:"policy_release_id"`
-	PolicySHA256      string         `json:"policy_sha256"`
-	SchemaVersion     *int64         `json:"schema_version"`
-	ServingSource     *ServingSource `json:"serving_source"`
-	LastPolicyRefresh *string        `json:"last_policy_refresh"`
-	PolicyPolling     bool           `json:"policy_polling"`
+	Display                string         `json:"display"`
+	CommitShort            string         `json:"commit_short"`
+	BuildTime              string         `json:"build_time"`
+	ServingPolicyReleaseID string         `json:"serving_policy_release_id"`
+	ServingPolicySHA256    string         `json:"serving_policy_sha256"`
+	SchemaVersion          *int64         `json:"schema_version"`
+	ServingSource          *ServingSource `json:"serving_source"`
+	LastPolicyRefresh      *string        `json:"last_policy_refresh"`
+	PolicyPolling          bool           `json:"policy_polling"`
 }
 
 type HealthReadiness struct {
@@ -49,6 +54,7 @@ type HealthBinding struct {
 	UpstreamID string `json:"upstream_id"`
 	Priced     bool   `json:"priced"`
 	Alias      bool   `json:"alias"`
+	Configured bool   `json:"configured"`
 }
 
 type HealthModel struct {
@@ -61,15 +67,16 @@ type HealthModel struct {
 }
 
 type HealthCatalog struct {
-	ModelCount           int           `json:"model_count"`
-	BindingCount         int           `json:"binding_count"`
-	CatalogProviders     []string      `json:"catalog_providers"`
-	ConnectedProviders   []string      `json:"connected_providers"`
-	UnconnectedProviders []string      `json:"unconnected_providers"`
-	Models               []HealthModel `json:"models"`
+	ModelCount            int           `json:"model_count"`
+	BindingCount          int           `json:"binding_count"`
+	CatalogProviders      []string      `json:"catalog_providers"`
+	ConfiguredProviders   []string      `json:"configured_providers"`
+	UnconfiguredProviders []string      `json:"unconfigured_providers"`
+	Models                []HealthModel `json:"models"`
 }
 
 type HealthEndpoints struct {
+	Status      string         `json:"status"`
 	Configured  int            `json:"configured"`
 	ByProvider  map[string]int `json:"by_provider"`
 	AliasCount  int            `json:"alias_count"`
@@ -77,44 +84,78 @@ type HealthEndpoints struct {
 }
 
 type HealthOutcomes struct {
-	Status     string `json:"status"`
-	From       string `json:"from"`
-	To         string `json:"to"`
-	Operations int64  `json:"operations"`
-	Answered   int64  `json:"answered"`
-	Rescued    int64  `json:"rescued"`
-	Unanswered int64  `json:"unanswered"`
+	Status             string `json:"status"`
+	From               string `json:"from"`
+	To                 string `json:"to"`
+	RecordedOperations int64  `json:"recorded_operations"`
+	Answered           int64  `json:"answered"`
+	Rescued            int64  `json:"rescued"`
+	Unanswered         int64  `json:"unanswered"`
 }
 
 type HealthStep struct {
 	ID         string `json:"id"`
 	Label      string `json:"label"`
 	Status     string `json:"status"`
-	Evidence   string `json:"evidence,omitempty"`
-	ObservedAt string `json:"observed_at,omitempty"`
 	Command    string `json:"command,omitempty"`
 	NextAction string `json:"next_action,omitempty"`
 }
 
 type HealthOverviewResponse struct {
-	GeneratedAt string          `json:"generated_at"`
-	Release     HealthRelease   `json:"release"`
-	Readiness   HealthReadiness `json:"readiness"`
-	Catalog     HealthCatalog   `json:"catalog"`
-	Endpoints   HealthEndpoints `json:"endpoints"`
-	Outcomes    HealthOutcomes  `json:"outcomes"`
-	Steps       []HealthStep    `json:"steps"`
+	GeneratedAt      string          `json:"generated_at"`
+	Release          HealthRelease   `json:"release"`
+	Readiness        HealthReadiness `json:"readiness"`
+	Catalog          HealthCatalog   `json:"catalog"`
+	Endpoints        HealthEndpoints `json:"endpoints"`
+	Outcomes         HealthOutcomes  `json:"outcomes"`
+	ChecklistCommand string          `json:"checklist_command"`
+	Steps            []HealthStep    `json:"steps"`
 }
 
 var healthRefreshSteps = []HealthStep{
-	{ID: "discovery", Label: "Discovery: every connected provider's advertised models are listed", Command: "go run ./cmd/model-discovery --router-url <url> --out report.md --json findings.json", NextAction: "Run discovery against the running router and file unbound or dropped ids."},
-	{ID: "normalization", Label: "Normalization: advertised ids fold into one canonical model per build", NextAction: "Review the discovery report for folds left for a person before changing the catalog."},
-	{ID: "reconciliation", Label: "Reconciliation: catalog and pool match the discovery report", NextAction: "Compare the report with catalog bindings and config/nuri-models.yaml."},
-	{ID: "provider-change", Label: "Provider change: new providers are typed data, not name branches", NextAction: "Follow the add-model-or-quirk skill for any provider change since the last release."},
-	{ID: "pool", Label: "Pool: every served model has a config/nuri-models.yaml entry", NextAction: "Add or edit the pool entry; provider is a preference hint only."},
-	{ID: "regenerate", Label: "Regenerate: prices, statusline, exports and goldens are current", Command: "go run ./cmd/genprices", NextAction: "Regenerate and commit the generated files."},
-	{ID: "verify", Label: "Verify: build, tests, architecture ratchet and lifecycle tests pass", Command: "go build ./... && go test ./...", NextAction: "Run the checks on the release branch; record the result."},
-	{ID: "ship", Label: "Ship: deployed release is ready and post-deploy discovery ran", NextAction: "Confirm /readyz and /v1/version after deploy, then run discovery once."},
+	{
+		ID:         "discover",
+		Label:      "Discovery: every configured provider's advertised models are listed",
+		Command:    "go run ./cmd/model-discovery --json findings.json --out findings.md",
+		NextAction: "Run discovery against the running router and pass its findings JSON as --discover.",
+	},
+	{
+		ID:         "normalize",
+		Label:      "Normalize: advertised ids fold into one canonical model per build",
+		Command:    "python3 scripts/nuri_model_coverage.py --findings findings.json --json-out coverage.json",
+		NextAction: "Review needs_review, unpriced and unknown_listing offers before proceeding.",
+	},
+	{
+		ID:         "reconcile",
+		Label:      "Reconcile: catalog and model pool match the discovery report",
+		Command:    "python3 scripts/nuri_model_lifecycle.py --findings findings.json",
+		NextAction: "Resolve every left_for_a_person decision, then pass the lifecycle JSON as --reconcile.",
+	},
+	{
+		ID:         "probe",
+		Label:      "Probe: every deployment binding answered as the requested wire id",
+		NextAction: "Collect per-binding samples with the separate collector (#382), run nuri_binding_probe.py with --samples, and pass its JSON as --probe; a dry-run plan never proves coverage.",
+	},
+	{
+		ID:         "benchmark",
+		Label:      "Benchmark: measured quality with promotion proof",
+		NextAction: "Operator-triggered weekly evaluation; pass its JSON report as --benchmark. A dry run never passes.",
+	},
+	{
+		ID:         "simulate",
+		Label:      "Simulate: router replay of the frozen holdout",
+		NextAction: "Replay the frozen holdout against the router and pass the JSON report as --simulate.",
+	},
+	{
+		ID:         "compare",
+		Label:      "Compare: candidate beats current and baseline inside the latency budget",
+		NextAction: "Pass a metrics JSON with current, baseline and candidate to --compare; the promotion gate fails closed.",
+	},
+	{
+		ID:         "publish",
+		Label:      "Publish: a dated, non-dry-run release record exists",
+		NextAction: "After a release, pass its release record as --publish; a dry run or plan never passes.",
+	},
 }
 
 func (h HealthOverviewHandler) Handle(c *gin.Context) {
@@ -124,23 +165,33 @@ func (h HealthOverviewHandler) Handle(c *gin.Context) {
 	}
 	generated := now()
 	response := HealthOverviewResponse{
-		GeneratedAt: generated.UTC().Format(time.RFC3339),
-		Readiness:   HealthReadiness{Status: "unknown"},
-		Outcomes:    HealthOutcomes{Status: "unknown"},
-		Steps:       slices.Clone(healthRefreshSteps),
+		GeneratedAt:      generated.UTC().Format(time.RFC3339),
+		Readiness:        HealthReadiness{Status: "unknown"},
+		Outcomes:         HealthOutcomes{Status: "unknown"},
+		ChecklistCommand: healthChecklistCommand,
+		Steps:            healthStepViews(),
 	}
-	for i := range response.Steps {
-		response.Steps[i].Status = "unknown"
-	}
-
 	response.Release = h.release(c)
 	response.Readiness = h.readiness(c, generated)
-	response.Catalog = catalogHealth(h.EnvProviders)
 	response.Endpoints = h.endpoints(c)
+	configured := append([]string{}, h.ConfiguredProviders...)
+	if response.Endpoints.Status == "ok" {
+		for provider := range response.Endpoints.ByProvider {
+			configured = append(configured, provider)
+		}
+	}
+	response.Catalog = catalogHealth(configured)
 	response.Outcomes = h.outcomes(c, generated)
-	response.Steps[len(response.Steps)-1] = h.shipStep(response.Readiness, response.Release, generated)
-
 	c.JSON(http.StatusOK, response)
+}
+
+func healthStepViews() []HealthStep {
+	steps := make([]HealthStep, 0, len(healthRefreshSteps))
+	for _, step := range healthRefreshSteps {
+		step.Status = HealthStepStatusUnknown
+		steps = append(steps, step)
+	}
+	return steps
 }
 
 func (h HealthOverviewHandler) release(c *gin.Context) HealthRelease {
@@ -152,8 +203,8 @@ func (h HealthOverviewHandler) release(c *gin.Context) HealthRelease {
 	}
 	if h.Policy != nil {
 		status := h.Policy.Status()
-		release.PolicyReleaseID = status.ActiveReleaseID
-		release.PolicySHA256 = status.ActivePolicySHA256
+		release.ServingPolicyReleaseID = status.ActiveReleaseID
+		release.ServingPolicySHA256 = status.ActivePolicySHA256
 		release.PolicyPolling = status.Polling
 		release.LastPolicyRefresh = formatOptionalTime(&status.LastSuccessfulRefresh)
 	}
@@ -191,13 +242,21 @@ func toolQualityLabel(value catalog.ToolUseQuality) string {
 	return "unknown"
 }
 
-func catalogHealth(envProviders []string) HealthCatalog {
-	connected := map[string]struct{}{}
-	for _, name := range envProviders {
-		connected[name] = struct{}{}
+func catalogHealth(configuredProviders []string) HealthCatalog {
+	configured := map[string]struct{}{}
+	for _, name := range configuredProviders {
+		configured[name] = struct{}{}
 	}
-	out := HealthCatalog{ConnectedProviders: slices.Clone(envProviders)}
-	slices.Sort(out.ConnectedProviders)
+	out := HealthCatalog{
+		CatalogProviders:      []string{},
+		ConfiguredProviders:   []string{},
+		UnconfiguredProviders: []string{},
+		Models:                []HealthModel{},
+	}
+	for name := range configured {
+		out.ConfiguredProviders = append(out.ConfiguredProviders, name)
+	}
+	slices.Sort(out.ConfiguredProviders)
 	catalogProviders := map[string]struct{}{}
 	for _, model := range catalog.Models {
 		if model.ID == "" {
@@ -205,6 +264,8 @@ func catalogHealth(envProviders []string) HealthCatalog {
 		}
 		entry := HealthModel{
 			Model: model.ID, Provider: model.PrimaryProvider(),
+			Providers:  []string{},
+			Bindings:   []HealthBinding{},
 			ImageInput: imageInputLabel(model.ImageInput), ToolQuality: toolQualityLabel(model.ToolUseQuality),
 		}
 		seen := map[string]struct{}{}
@@ -214,12 +275,14 @@ func catalogHealth(envProviders []string) HealthCatalog {
 				continue
 			}
 			seen[binding.Provider] = struct{}{}
+			_, isConfigured := configured[binding.Provider]
 			entry.Providers = append(entry.Providers, binding.Provider)
 			entry.Bindings = append(entry.Bindings, HealthBinding{
 				Provider:   binding.Provider,
 				UpstreamID: binding.UpstreamID,
 				Priced:     binding.Price.InputUSDPer1M > 0 || binding.Price.OutputUSDPer1M > 0,
 				Alias:      binding.UpstreamID != "" && binding.UpstreamID != model.ID,
+				Configured: isConfigured,
 			})
 		}
 		out.ModelCount++
@@ -228,29 +291,38 @@ func catalogHealth(envProviders []string) HealthCatalog {
 	}
 	for provider := range catalogProviders {
 		out.CatalogProviders = append(out.CatalogProviders, provider)
-		if _, ok := connected[provider]; !ok {
-			out.UnconnectedProviders = append(out.UnconnectedProviders, provider)
+		if _, ok := configured[provider]; !ok {
+			out.UnconfiguredProviders = append(out.UnconfiguredProviders, provider)
 		}
 	}
 	slices.Sort(out.CatalogProviders)
-	slices.Sort(out.UnconnectedProviders)
+	slices.Sort(out.UnconfiguredProviders)
 	return out
 }
 
 func (h HealthOverviewHandler) endpoints(c *gin.Context) HealthEndpoints {
-	out := HealthEndpoints{ByProvider: map[string]int{}}
+	out := HealthEndpoints{Status: "unknown", ByProvider: map[string]int{}}
 	if h.Auth == nil {
 		return out
 	}
-	installation, ok := resolveInstallation(c, h.Auth)
-	if !ok {
-		return out
+	installation := middleware.InstallationFrom(c)
+	if installation == nil {
+		existing, found, err := h.Auth.FindAdminInstallation(c.Request.Context())
+		if err != nil {
+			observability.FromGin(c).Warn("Health overview could not read the admin installation", "err", err)
+			return out
+		}
+		if !found {
+			return out
+		}
+		installation = existing
 	}
 	keys, err := h.Auth.ListExternalAPIKeys(c.Request.Context(), installation.ID)
 	if err != nil {
 		observability.FromGin(c).Warn("Health overview could not list provider endpoints", "err", err)
 		return out
 	}
+	out.Status = "ok"
 	for _, key := range keys {
 		out.Configured++
 		out.ByProvider[key.Provider]++
@@ -266,39 +338,16 @@ func (h HealthOverviewHandler) outcomes(c *gin.Context, now time.Time) HealthOut
 	to := now.UTC()
 	from := to.Add(-healthOutcomeWindow)
 	out := HealthOutcomes{Status: "unknown", From: from.Format(time.RFC3339), To: to.Format(time.RFC3339)}
-	if h.Outcomes == nil {
+	if h.Outcomes == nil || middleware.AdminPrincipalFrom(c) == nil {
 		return out
 	}
 	out.Status = "unavailable"
-	installationID := ""
-	if all, id, ok := metricsScope(c); ok && !all {
-		installationID = id
-	} else if !ok {
-		return out
-	}
-	result, err := h.Outcomes.ServingOutcomes(c.Request.Context(), installationID, from, to)
+	result, err := h.Outcomes.ServingOutcomes(c.Request.Context(), "", from, to)
 	if err != nil {
 		observability.FromGin(c).Warn("Health overview could not read serving outcomes", "err", err)
 		return out
 	}
 	out.Status = "ok"
-	out.Operations, out.Answered, out.Rescued, out.Unanswered = result.Operations, result.Answered, result.Rescued, result.Unanswered
+	out.RecordedOperations, out.Answered, out.Rescued, out.Unanswered = result.Operations, result.Answered, result.Rescued, result.Unanswered
 	return out
-}
-
-func (h HealthOverviewHandler) shipStep(readiness HealthReadiness, release HealthRelease, now time.Time) HealthStep {
-	step := healthRefreshSteps[len(healthRefreshSteps)-1]
-	step.Status = "unknown"
-	switch {
-	case readiness.Status == "unknown" || release.Display == "":
-		return step
-	case readiness.Status == "ready":
-		step.Status = "observed"
-		step.Evidence = "This process is ready and reports release " + release.Display
-	default:
-		step.Status = "failed"
-		step.Evidence = "This process reports release " + release.Display + " but failed its readiness check"
-	}
-	step.ObservedAt = now.UTC().Format(time.RFC3339)
-	return step
 }

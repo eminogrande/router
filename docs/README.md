@@ -26,7 +26,6 @@ Index of Markdown documentation in the `router/` repo.
 | [SEMANTICS.md](SEMANTICS.md) | **Canonical terminology** for sessions, rounds, turns, actions, and steps. Read this first before other docs. |
 | [ROUTER_ARCHITECTURE.md](ROUTER_ARCHITECTURE.md) | Serving and router layers, atoms with their owner packages, the strategy contract and the check that enforces each rule. |
 | [ENDPOINTS.md](ENDPOINTS.md) | API endpoints, health checks, and cost response fields. |
-| [HEALTH_TAB.md](HEALTH_TAB.md) | Read-only dashboard Health page: release, readiness, answered/rescued/unanswered evidence, catalog and binding coverage, the eight-step refresh checklist. |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, provider keys (gateways, model aliases, key-pair auth), BYOK encryption, OTel knobs. |
 | [INFERENCE_BOUNDARY.md](INFERENCE_BOUNDARY.md) | Inference operation inventory, policy-boundary exceptions, and staged migration enforcement. |
 | [POLICY_INFERENCE.md](POLICY_INFERENCE.md) | Generated static registry of inference purposes, selection policy, constraints, fallback, and migration status. |
@@ -56,6 +55,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
+| [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |

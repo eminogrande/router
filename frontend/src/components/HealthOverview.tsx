@@ -6,7 +6,9 @@ import { Card } from "@/shared/components/molecules/Card";
 import { useEffect, useMemo, useState } from "react";
 
 import {
+  endpointsLabel,
   filterHealthModels,
+  releaseLabel,
   formatUtc,
   healthProviders,
   healthSteps,
@@ -33,6 +35,26 @@ function Status({ status, label }: { status: string; label: string }) {
 
 function Evidence({ at }: { at: string }) {
   return at ? <time dateTime={at}>{formatUtc(at)}</time> : <span>no dated evidence</span>;
+}
+
+function CopyButton({
+  command,
+  copied,
+  onCopy,
+}: {
+  command: string;
+  copied: string;
+  onCopy: (command: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onCopy(command)}
+      className="rounded-md border border-wv-subtle px-2 py-0.5 hover:underline"
+    >
+      {copied === command ? "Copied" : "Copy"}
+    </button>
+  );
 }
 
 export function HealthOverviewPanel() {
@@ -95,8 +117,9 @@ export function HealthOverviewPanel() {
           </button>
         </div>
         <p className="mt-1 text-caption text-wv-secondary">
-          Read-only. Observed service health is separate from catalog readiness. Missing or stale
-          evidence is unknown, never green. This view makes no provider calls and changes no route.
+          Read-only and admin-only. Observed service health is separate from catalog readiness.
+          Missing or stale evidence is unknown, never green. This view makes no provider calls and
+          changes no route.
         </p>
         <div className="mt-4 text-body" aria-live="polite">
           {!data ? (
@@ -116,13 +139,16 @@ export function HealthOverviewPanel() {
           </Card.Title>
           <p className="mt-1 text-caption text-wv-secondary">
             {data.catalog.model_count} canonical models, {data.catalog.binding_count} provider
-            bindings across {data.catalog.catalog_providers.length} catalog providers.{" "}
-            {data.catalog.connected_providers.length} providers are connected by configuration;{" "}
-            {data.endpoints.configured} saved endpoints. Unconnected providers:{" "}
-            {data.catalog.unconnected_providers.length
-              ? data.catalog.unconnected_providers.join(", ")
-              : "none"}
-            .
+            bindings across {(data.catalog.catalog_providers ?? []).length} catalog providers.{" "}
+            {(data.catalog.configured_providers ?? []).length
+              ? `Providers configured (environment or saved endpoints): ${data.catalog.configured_providers.join(", ")}. `
+              : "No provider is configured. "}
+            {data.endpoints.status === "ok"
+              ? (data.catalog.unconfigured_providers ?? []).length
+                ? `Not configured: ${data.catalog.unconfigured_providers.join(", ")}.`
+                : "Every catalog provider is configured."
+              : "Saved endpoint lookup unavailable; remaining providers are unconfirmed, not known to be disconnected."}{" "}
+            Configuration does not mean a binding is available: no provider call is made here.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-caption">
             <label className="flex items-center gap-2">
@@ -158,7 +184,7 @@ export function HealthOverviewPanel() {
                 checked={connectedOnly}
                 onChange={e => setConnectedOnly(e.target.checked)}
               />
-              Connected only
+              Configured bindings only
             </label>
             <span className="text-wv-secondary">{models.length} shown</span>
           </div>
@@ -188,11 +214,21 @@ export function HealthOverviewPanel() {
                     </th>
                     <td className="px-3 py-3 text-caption">
                       {model.bindings.map(b => (
-                        <span key={b.provider} className="mr-3 inline-block">
+                        <span
+                          key={b.provider}
+                          className={`mr-3 inline-block ${b.configured ? "" : "text-wv-secondary"}`}
+                        >
                           {b.provider}
                           {b.upstream_id ? (
                             <span className="font-mono"> ({b.upstream_id})</span>
                           ) : null}
+                          {b.configured ? (
+                            <span> configured</span>
+                          ) : data.endpoints.status === "ok" ? (
+                            <span> not configured</span>
+                          ) : (
+                            <span> unconfirmed</span>
+                          )}
                           {b.alias ? <span className="text-wv-secondary"> alias</span> : null}
                           {b.priced ? null : <span className="text-wv-secondary"> unpriced</span>}
                         </span>
@@ -237,26 +273,31 @@ function HealthBody({
           </dd>
         </div>
         <div>
-          <dt className="text-wv-secondary">Answered requests (24 h)</dt>
+          <dt className="text-wv-secondary">Recorded operations (24 h)</dt>
           <dd>
             <Status status={outcomes.status} label={outcomesLabel(data)} />
             {outcomes.status === "ok" && (
               <span className="ml-2">
-                {outcomes.answered}/{outcomes.operations} answered, {outcomes.rescued} rescued,{" "}
-                {outcomes.unanswered} unanswered
+                {outcomes.answered}/{outcomes.recorded_operations} answered, {outcomes.rescued}{" "}
+                rescued, {outcomes.unanswered} unanswered
               </span>
             )}
           </dd>
+          <dd className="text-wv-secondary">Counted per recorded operation, not per request.</dd>
         </div>
         <div>
           <dt className="text-wv-secondary">Deployed release</dt>
-          <dd className="font-mono">{data.release.display || "unknown"}</dd>
+          <dd className="font-mono">{releaseLabel(data)}</dd>
           <dd className="text-wv-secondary">
-            pool {data.release.policy_release_id || "unknown"} · schema{" "}
+            serving policy {data.release.serving_policy_release_id || "unknown"} · schema{" "}
             {data.release.schema_version ?? "unknown"}
           </dd>
           <dd className="text-wv-secondary">
-            last pool refresh: <Evidence at={data.release.last_policy_refresh ?? ""} />
+            last successful policy refresh (historical):{" "}
+            <Evidence at={data.release.last_policy_refresh ?? ""} />
+          </dd>
+          <dd className="text-wv-secondary">
+            saved endpoints: <Status status={data.endpoints.status} label={endpointsLabel(data)} />
           </dd>
         </div>
       </dl>
@@ -266,34 +307,31 @@ function HealthBody({
           Catalog refresh checklist
         </h4>
         <p className="text-caption text-wv-secondary">
-          Evidence from this process only. A passing checklist never proves a request was answered.
+          The eight steps from scripts/nuri_refresh_checklist.py. Steps stay unknown until operator
+          report files are passed in; this process reads no report files and never proves a request
+          was answered.
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-caption">
+          <code className="select-all break-all font-mono">{data.checklist_command}</code>
+          <CopyButton command={data.checklist_command} copied={copied} onCopy={onCopy} />
+        </div>
         <ol className="mt-2 flex flex-col gap-2">
           {healthSteps(data).map((step, index) => (
             <li key={step.id} className="rounded-md border border-wv-subtle px-3 py-2 text-caption">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span>
-                  {index + 1}. {step.label}
+                  {index + 1}. {step.label}{" "}
+                  <span className="font-mono text-wv-secondary">{step.id}</span>
                 </span>
                 <Status status={step.status} label={STATUS_LABEL[step.status]} />
               </div>
-              <div className="mt-1 text-wv-secondary">
-                {step.evidence ? <span>{step.evidence} · </span> : null}
-                <Evidence at={step.observedAt} />
-                {step.status === "unknown" && step.nextAction ? (
-                  <span> · Next: {step.nextAction}</span>
-                ) : null}
-              </div>
+              {step.nextAction ? (
+                <div className="mt-1 text-wv-secondary">Next: {step.nextAction}</div>
+              ) : null}
               {step.command ? (
                 <div className="mt-1 flex items-center gap-2">
-                  <code className="select-all font-mono">{step.command}</code>
-                  <button
-                    type="button"
-                    onClick={() => onCopy(step.command)}
-                    className="rounded-md border border-wv-subtle px-2 py-0.5 hover:underline"
-                  >
-                    {copied === step.command ? "Copied" : "Copy"}
-                  </button>
+                  <code className="select-all break-all font-mono">{step.command}</code>
+                  <CopyButton command={step.command} copied={copied} onCopy={onCopy} />
                 </div>
               ) : null}
             </li>

@@ -382,8 +382,8 @@ export interface HealthOverview {
     display: string;
     commit_short: string;
     build_time: string;
-    policy_release_id: string;
-    policy_sha256: string;
+    serving_policy_release_id: string;
+    serving_policy_sha256: string;
     schema_version: number | null;
     serving_source: { target: string; activation_id: string; selection_set_sha256: string } | null;
     last_policy_refresh: string | null;
@@ -394,18 +394,25 @@ export interface HealthOverview {
     model_count: number;
     binding_count: number;
     catalog_providers: string[];
-    connected_providers: string[];
-    unconnected_providers: string[];
+    configured_providers: string[];
+    unconfigured_providers: string[];
     models: {
       model: string;
       provider: string;
       providers: string[];
       image_input: string;
       tool_quality: string;
-      bindings: { provider: string; upstream_id: string; priced: boolean; alias: boolean }[];
+      bindings: {
+        provider: string;
+        upstream_id: string;
+        priced: boolean;
+        alias: boolean;
+        configured: boolean;
+      }[];
     }[];
   };
   endpoints: {
+    status: string;
     configured: number;
     by_provider: Record<string, number>;
     alias_count: number;
@@ -415,17 +422,16 @@ export interface HealthOverview {
     status: string;
     from: string;
     to: string;
-    operations: number;
+    recorded_operations: number;
     answered: number;
     rescued: number;
     unanswered: number;
   };
+  checklist_command: string;
   steps: {
     id: string;
     label: string;
     status: string;
-    evidence?: string;
-    observed_at?: string;
     command?: string;
     next_action?: string;
   }[];

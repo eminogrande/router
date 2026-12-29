@@ -143,6 +143,13 @@ func (s *Service) EnsureAdminInstallation(ctx context.Context) (*Installation, e
 	return nil, createErr
 }
 
+func (s *Service) FindAdminInstallation(ctx context.Context) (*Installation, bool, error) {
+	if s.installations == nil {
+		return nil, false, nil
+	}
+	return s.findAdminInstallation(ctx)
+}
+
 func (s *Service) findAdminInstallation(ctx context.Context) (*Installation, bool, error) {
 	existing, err := s.installations.ListForExternalID(ctx, AdminInstallationExternalID)
 	if err != nil {

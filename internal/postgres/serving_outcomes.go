@@ -15,7 +15,7 @@ import (
 var _ turnrecord.ServingOutcomeReader = (*TelemetryRepo)(nil)
 
 func (r *TelemetryRepo) ServingOutcomes(ctx context.Context, installationID string, from, to time.Time) (turnrecord.ServingOutcomes, error) {
-	q := dbbudget.Queries(r.tx)
+	q := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout)
 	if installationID == "" {
 		row, err := q.GetInferenceAttemptOutcomesAll(ctx, sqlc.GetInferenceAttemptOutcomesAllParams{
 			FromTime: pgtype.Timestamptz{Time: from, Valid: true},

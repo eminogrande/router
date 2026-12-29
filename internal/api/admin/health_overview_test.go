@@ -33,34 +33,62 @@ func (f healthOutcomeReaderFunc) ServingOutcomes(ctx context.Context, installati
 	return f(ctx, installationID, from, to)
 }
 
+// healthInstallationRepo returns the configured admin installation without
+// ever creating one; the handler must not write during a GET.
+type healthInstallationRepo struct {
+	*fastModeInstallationRepo
+	installations []*auth.Installation
+	createCalls   int
+	listErr       error
+}
+
+func (r *healthInstallationRepo) Create(context.Context, auth.CreateInstallationParams) (*auth.Installation, error) {
+	r.createCalls++
+	return nil, errors.New("GET must not create an installation")
+}
+
+func (r *healthInstallationRepo) ListForExternalID(context.Context, string) ([]*auth.Installation, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	return r.installations, nil
+}
+
 type healthOverview struct {
 	admin.HealthOverviewResponse
 	raw map[string]json.RawMessage
 }
 
-// healthEngine mounts the route exactly as the self-hosted server does: the
-// admin-or-auth middleware in front of the handler, plus the installation the
-// middleware would resolve for a saved provider key.
-func healthEngine(handler admin.HealthOverviewHandler, keys ...*auth.ExternalAPIKey) *gin.Engine {
+type healthFixture struct {
+	repo *healthInstallationRepo
+	keys []*auth.ExternalAPIKey
+}
+
+// healthEngine mounts the route the way the self-hosted server does: an
+// admin-only route, never the routing-key path.
+func healthEngine(handler admin.HealthOverviewHandler, fixture healthFixture) *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	repo := &fakeExternalAPIKeyRepo{keys: keys}
-	svc := auth.NewService(nil, nil, repo, nil, auth.NoOpAPIKeyCache{}, nil, time.Now).WithAdminPassword("operator-password")
+	repo := fixture.repo
+	if repo == nil {
+		repo = &healthInstallationRepo{fastModeInstallationRepo: &fastModeInstallationRepo{}}
+	}
+	keys := &fakeExternalAPIKeyRepo{keys: fixture.keys}
+	svc := auth.NewService(repo, nil, keys, nil, auth.NoOpAPIKeyCache{}, nil, time.Now).WithAdminPassword("operator-password")
 	handler.Auth = svc
 	engine := gin.New()
 	engine.POST("/admin/v1/auth/login", admin.LoginHandler(svc, admin.Config{}))
-	inject := func(c *gin.Context) { c.Set("router_installation", &auth.Installation{ID: testInstallationID}) }
-	engine.GET("/admin/v1/health", inject, middleware.WithAdminOrAuth(svc, false), handler.Handle)
+	engine.GET("/admin/v1/health", middleware.WithAdminOnly(svc), handler.Handle)
 	return engine
 }
 
-func requestHealth(t *testing.T, handler admin.HealthOverviewHandler) (int, healthOverview) {
+func requestHealthWithKeys(t *testing.T, handler admin.HealthOverviewHandler, keys ...*auth.ExternalAPIKey) (int, healthOverview) {
 	t.Helper()
-	return requestHealthWithKeys(t, handler, "/admin/v1/health")
+	return requestHealthFixture(t, handler, healthFixture{keys: keys})
 }
 
-func requestHealthWithKeys(t *testing.T, handler admin.HealthOverviewHandler, path string, keys ...*auth.ExternalAPIKey) (int, healthOverview) {
+func requestHealthFixture(t *testing.T, handler admin.HealthOverviewHandler, fixture healthFixture) (int, healthOverview) {
 	t.Helper()
-	engine := healthEngine(handler, keys...)
+	engine := healthEngine(handler, fixture)
 	login := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/admin/v1/auth/login", strings.NewReader(`{"password":"operator-password"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -70,7 +98,7 @@ func requestHealthWithKeys(t *testing.T, handler admin.HealthOverviewHandler, pa
 	cookies := login.Result().Cookies()
 
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/health", nil)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
@@ -83,15 +111,17 @@ func requestHealthWithKeys(t *testing.T, handler admin.HealthOverviewHandler, pa
 	return recorder.Code, response
 }
 
-func stepByID(t *testing.T, response healthOverview, id string) admin.HealthStep {
+func requestHealth(t *testing.T, handler admin.HealthOverviewHandler) (int, healthOverview) {
 	t.Helper()
+	return requestHealthWithKeys(t, handler)
+}
+
+func stepIDs(response healthOverview) []string {
+	ids := make([]string, 0, len(response.Steps))
 	for _, step := range response.Steps {
-		if step.ID == id {
-			return step
-		}
+		ids = append(ids, string(step.ID))
 	}
-	t.Fatalf("step %q missing", id)
-	return admin.HealthStep{}
+	return ids
 }
 
 func TestHealthOverviewReportsUnknownWhenEvidenceIsMissing(t *testing.T) {
@@ -103,22 +133,64 @@ func TestHealthOverviewReportsUnknownWhenEvidenceIsMissing(t *testing.T) {
 	assert.Equal(t, "2026-12-30T09:00:00Z", response.GeneratedAt)
 	assert.Equal(t, "unknown", response.Readiness.Status)
 	assert.Equal(t, "unknown", response.Outcomes.Status)
+	assert.Equal(t, "unknown", response.Endpoints.Status)
 	assert.Equal(t, 0, response.Endpoints.Configured)
+
+	assert.Equal(t, []string{"discover", "normalize", "reconcile", "probe", "benchmark", "simulate", "compare", "publish"}, stepIDs(response))
 	require.Len(t, response.Steps, 8)
 	for _, step := range response.Steps {
-		assert.Equal(t, "unknown", step.Status, step.ID)
-		assert.Empty(t, step.ObservedAt, step.ID)
+		assert.Equal(t, admin.HealthStepStatusUnknown, step.Status, step.ID)
 	}
+
 	// Release facts the binary always carries are present; deployment facts are not.
 	assert.NotEmpty(t, response.Release.Display)
 	assert.Nil(t, response.Release.LastPolicyRefresh)
 	assert.Nil(t, response.Release.SchemaVersion)
 	assert.Nil(t, response.Release.ServingSource)
+	// The policy release is named as serving policy, never as a model pool revision.
+	release := mustObject(t, response.raw["release"])
+	assert.Contains(t, release, "serving_policy_release_id")
+	assert.NotContains(t, release, "policy_release_id")
+}
+
+func TestHealthOverviewSerializesEmptyArraysAsArrays(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	var catalog map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(response.raw["catalog"], &catalog))
+	assert.Equal(t, "[]", string(catalog["configured_providers"]))
+	var endpoints map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(response.raw["endpoints"], &endpoints))
+	assert.Equal(t, "{}", string(endpoints["by_provider"]))
+
+	// A fully configured catalog leaves the unconfigured list empty, never null.
+	_, full := requestHealth(t, admin.HealthOverviewHandler{ConfiguredProviders: response.Catalog.CatalogProviders})
+	var fullCatalog map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(full.raw["catalog"], &fullCatalog))
+	assert.Equal(t, "[]", string(fullCatalog["unconfigured_providers"]))
+	for _, raw := range []json.RawMessage{response.raw["steps"], catalog["catalog_providers"], catalog["models"]} {
+		assert.NotEqual(t, "null", string(raw))
+	}
+}
+
+func mustObject(t *testing.T, raw json.RawMessage) map[string]json.RawMessage {
+	t.Helper()
+	var object map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &object))
+	return object
+}
+
+func mustField(t *testing.T, raw json.RawMessage, field string) json.RawMessage {
+	t.Helper()
+	var object map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &object))
+	return object[field]
 }
 
 func TestHealthOverviewSeparatesReadinessReleaseAndServingEvidence(t *testing.T) {
 	refreshed := time.Date(2026, 12, 30, 8, 55, 0, 0, time.UTC)
-	var gotInstallation, gotFrom, gotTo = "", time.Time{}, time.Time{}
+	var gotInstallation string
+	var gotFrom, gotTo time.Time
 	code, response := requestHealth(t, admin.HealthOverviewHandler{
 		Policy: healthPolicyStatus(policyregistry.ManagerStatus{ActiveReleaseID: "rel-7", ActivePolicySHA256: "abc", LastSuccessfulRefresh: refreshed, Polling: true}),
 		Version: admin.VersionDetails{
@@ -130,12 +202,12 @@ func TestHealthOverviewSeparatesReadinessReleaseAndServingEvidence(t *testing.T)
 			gotInstallation, gotFrom, gotTo = installationID, from, to
 			return turnrecord.ServingOutcomes{Operations: 12, Answered: 10, Rescued: 3, Unanswered: 2}, nil
 		}),
-		EnvProviders: []string{"provider-b"},
+		ConfiguredProviders: []string{"provider-b"},
 	})
 	require.Equal(t, http.StatusOK, code)
 
 	assert.Equal(t, "ready", response.Readiness.Status)
-	assert.Equal(t, "rel-7", response.Release.PolicyReleaseID)
+	assert.Equal(t, "rel-7", response.Release.ServingPolicyReleaseID)
 	require.NotNil(t, response.Release.LastPolicyRefresh)
 	assert.Equal(t, "2026-12-30T08:55:00Z", *response.Release.LastPolicyRefresh)
 	assert.True(t, response.Release.PolicyPolling)
@@ -145,20 +217,18 @@ func TestHealthOverviewSeparatesReadinessReleaseAndServingEvidence(t *testing.T)
 	assert.Equal(t, "candidate", response.Release.ServingSource.Target)
 
 	assert.Equal(t, "ok", response.Outcomes.Status)
-	assert.EqualValues(t, 12, response.Outcomes.Operations)
+	assert.EqualValues(t, 12, response.Outcomes.RecordedOperations)
 	assert.EqualValues(t, 10, response.Outcomes.Answered)
 	assert.EqualValues(t, 3, response.Outcomes.Rescued)
 	assert.EqualValues(t, 2, response.Outcomes.Unanswered)
-	// A dashboard without a principal reads every installation over the last 24 hours.
 	assert.Empty(t, gotInstallation)
 	assert.Equal(t, 24*time.Hour, gotTo.Sub(gotFrom))
 
-	ship := stepByID(t, response, "ship")
-	assert.Equal(t, "observed", ship.Status)
-	assert.Contains(t, ship.Evidence, response.Release.Display)
-	assert.Equal(t, response.GeneratedAt, ship.ObservedAt)
-	for _, step := range response.Steps[:7] {
-		assert.Equal(t, "unknown", step.Status, step.ID)
+	// No refresh step can turn observed from process state alone: the report
+	// files are not read by the router.
+	assert.Equal(t, []string{"discover", "normalize", "reconcile", "probe", "benchmark", "simulate", "compare", "publish"}, stepIDs(response))
+	for _, step := range response.Steps {
+		assert.Equal(t, admin.HealthStepStatusUnknown, step.Status, step.ID)
 	}
 }
 
@@ -172,11 +242,8 @@ func TestHealthOverviewFailedReadinessIsNotMaskedByCatalog(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, "not_ready", response.Readiness.Status)
 	assert.Equal(t, "ok", response.Outcomes.Status)
-	assert.EqualValues(t, 0, response.Outcomes.Operations)
-	ship := stepByID(t, response, "ship")
-	assert.Equal(t, "failed", ship.Status)
-	assert.NotContains(t, ship.Evidence, "private db detail")
-	assert.NotContains(t, ship.Evidence, "rel-")
+	assert.EqualValues(t, 0, response.Outcomes.RecordedOperations)
+	assert.NotContains(t, string(mustField(t, response.raw["readiness"], "status")), "private db detail")
 }
 
 func TestHealthOverviewOutcomeStoreFailureLeavesOtherSignalsStanding(t *testing.T) {
@@ -190,16 +257,14 @@ func TestHealthOverviewOutcomeStoreFailureLeavesOtherSignalsStanding(t *testing.
 	assert.Equal(t, "ready", response.Readiness.Status)
 	assert.Equal(t, "unavailable", response.Outcomes.Status)
 	assert.Positive(t, response.Catalog.ModelCount)
-	assert.NotContains(t, response.raw, "error")
+	assert.NotContains(t, string(mustField(t, response.raw["outcomes"], "status")), "private db detail")
 }
 
-func TestHealthOverviewCatalogSeparatesConnectedAndUnconnectedProviders(t *testing.T) {
+func TestHealthOverviewCatalogSeparatesConfiguredAndUnconfiguredProviders(t *testing.T) {
 	_, response := requestHealth(t, admin.HealthOverviewHandler{})
 	require.NotEmpty(t, response.Catalog.CatalogProviders)
-	// No provider is connected in this test, so every catalog provider is listed as unconnected.
-	assert.Empty(t, response.Catalog.ConnectedProviders)
-	assert.Equal(t, response.Catalog.CatalogProviders, response.Catalog.UnconnectedProviders)
-	assert.Len(t, response.Catalog.UnconnectedProviders, len(response.Catalog.CatalogProviders))
+	assert.Empty(t, response.Catalog.ConfiguredProviders)
+	assert.Equal(t, response.Catalog.CatalogProviders, response.Catalog.UnconfiguredProviders)
 	assert.Len(t, response.Catalog.Models, response.Catalog.ModelCount)
 
 	var aliased int
@@ -210,6 +275,7 @@ func TestHealthOverviewCatalogSeparatesConnectedAndUnconnectedProviders(t *testi
 			if binding.Alias {
 				aliased++
 			}
+			assert.False(t, binding.Configured, "no provider is configured in this fixture")
 			if seen[model.Model][binding.Provider] != "" {
 				t.Fatalf("duplicate binding %s/%s", model.Model, binding.Provider)
 			}
@@ -220,30 +286,27 @@ func TestHealthOverviewCatalogSeparatesConnectedAndUnconnectedProviders(t *testi
 		}
 	}
 	assert.Positive(t, aliased, "catalog carries at least one provider alias")
-	assert.Equal(t, response.Catalog.BindingCount, func() int {
-		n := 0
-		for _, m := range response.Catalog.Models {
-			n += len(m.Bindings)
+	total := 0
+	for _, model := range response.Catalog.Models {
+		total += len(model.Bindings)
+	}
+	assert.Equal(t, response.Catalog.BindingCount, total)
+
+	// Configuring one provider moves exactly that provider out of the unconfigured set
+	// and marks only its bindings configured: configured is not availability.
+	configured := response.Catalog.UnconfiguredProviders[:1]
+	_, connected := requestHealth(t, admin.HealthOverviewHandler{ConfiguredProviders: configured})
+	assert.Equal(t, configured, connected.Catalog.ConfiguredProviders)
+	assert.Equal(t, response.Catalog.UnconfiguredProviders[1:], connected.Catalog.UnconfiguredProviders)
+	assert.Equal(t, response.Catalog.ModelCount, connected.Catalog.ModelCount, "configuring a provider does not change the catalog")
+	for _, model := range connected.Catalog.Models {
+		for _, binding := range model.Bindings {
+			assert.Equal(t, binding.Provider == configured[0], binding.Configured, binding.Provider)
 		}
-		return n
-	}())
-
-	// Connecting one provider moves exactly that provider out of the unconnected set.
-	_, connected := requestHealth(t, admin.HealthOverviewHandler{EnvProviders: response.Catalog.UnconnectedProviders[:1]})
-	assert.Equal(t, response.Catalog.UnconnectedProviders[:1], connected.Catalog.ConnectedProviders)
-	assert.Equal(t, response.Catalog.UnconnectedProviders[1:], connected.Catalog.UnconnectedProviders)
-	assert.Equal(t, response.Catalog.ModelCount, connected.Catalog.ModelCount, "connecting a provider does not change the catalog")
+	}
 }
 
-func TestHealthOverviewRejectsUnauthorizedCallers(t *testing.T) {
-	engine := healthEngine(admin.HealthOverviewHandler{})
-	recorder := httptest.NewRecorder()
-	engine.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/health", nil))
-	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
-	assert.NotContains(t, recorder.Body.String(), "catalog")
-}
-
-func TestHealthOverviewCountsConnectedEndpointsAndAliasesWithoutKeyMaterial(t *testing.T) {
+func TestHealthOverviewReadsConfiguredEndpointsWithoutWritingOrLeakingKeys(t *testing.T) {
 	host := "https://provider.example/v1"
 	name := "team endpoint"
 	keys := []*auth.ExternalAPIKey{
@@ -251,16 +314,47 @@ func TestHealthOverviewCountsConnectedEndpointsAndAliasesWithoutKeyMaterial(t *t
 		{ID: "b", InstallationID: testInstallationID, Provider: "provider-a", KeyPrefix: "sk-bbbbb", KeySuffix: "yyyy"},
 		{ID: "c", InstallationID: testInstallationID, Provider: "provider-b", KeyPrefix: "sk-ccccc", KeySuffix: "xxxx"},
 	}
-	code, response := requestHealthWithKeys(t, admin.HealthOverviewHandler{}, "/admin/v1/health", keys...)
+	repo := &healthInstallationRepo{
+		fastModeInstallationRepo: &fastModeInstallationRepo{},
+		installations:            []*auth.Installation{{ID: testInstallationID, ExternalID: auth.AdminInstallationExternalID}},
+	}
+	code, response := requestHealthFixture(t, admin.HealthOverviewHandler{ConfiguredProviders: []string{"provider-a"}}, healthFixture{repo: repo, keys: keys})
 	require.Equal(t, http.StatusOK, code)
+	assert.Zero(t, repo.createCalls, "a GET must read the admin installation, never create one")
+	assert.Equal(t, "ok", response.Endpoints.Status)
+	assert.Equal(t, []string{"provider-a", "provider-b"}, response.Catalog.ConfiguredProviders, "saved endpoint providers union with env configured providers, deduped")
+	assert.NotContains(t, response.Catalog.UnconfiguredProviders, "provider-a")
+	assert.NotContains(t, response.Catalog.UnconfiguredProviders, "provider-b")
 	assert.Equal(t, 3, response.Endpoints.Configured)
 	assert.Equal(t, map[string]int{"provider-a": 2, "provider-b": 1}, response.Endpoints.ByProvider)
 	assert.Equal(t, 1, response.Endpoints.AliasCount)
 	assert.Equal(t, 1, response.Endpoints.CustomHosts)
-	body := response.raw
-	for _, raw := range body {
+	for _, raw := range response.raw {
 		assert.NotContains(t, string(raw), "sk-aaaaa")
 		assert.NotContains(t, string(raw), host)
 		assert.NotContains(t, string(raw), name)
 	}
+}
+
+func TestHealthOverviewEndpointLookupFailureStaysUnknownWithoutWriting(t *testing.T) {
+	repo := &healthInstallationRepo{
+		fastModeInstallationRepo: &fastModeInstallationRepo{},
+		listErr:                  errors.New("private database detail"),
+	}
+	code, response := requestHealthFixture(t, admin.HealthOverviewHandler{ConfiguredProviders: []string{"provider-a"}}, healthFixture{repo: repo})
+	require.Equal(t, http.StatusOK, code)
+	assert.Zero(t, repo.createCalls)
+	assert.Equal(t, "unknown", response.Endpoints.Status)
+	assert.Equal(t, 0, response.Endpoints.Configured)
+	assert.Equal(t, "unknown", response.Readiness.Status)
+	assert.Equal(t, []string{"provider-a"}, response.Catalog.ConfiguredProviders, "failed saved lookup must not add unconfirmed providers")
+	assert.NotContains(t, string(response.raw["endpoints"]), "private database detail")
+}
+
+func TestHealthOverviewRejectsUnauthorizedCallers(t *testing.T) {
+	engine := healthEngine(admin.HealthOverviewHandler{}, healthFixture{})
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/v1/health", nil))
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+	assert.NotContains(t, recorder.Body.String(), "catalog")
 }

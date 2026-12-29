@@ -7,25 +7,25 @@ import { HealthOverviewPanel } from "./HealthOverview";
 
 function overview(): HealthOverview {
   return {
-    generated_at: "2026-12-30T09:00:00Z",
+    generated_at: "2026-12-29T09:00:00Z",
     release: {
-      display: "402-v0.3.41",
+      display: "402-v0.3.42",
       commit_short: "abc1234",
       build_time: "2026-12-29T00:00:00Z",
-      policy_release_id: "rel-7",
-      policy_sha256: "abc",
+      serving_policy_release_id: "rel-7",
+      serving_policy_sha256: "abc",
       schema_version: 154,
       serving_source: null,
-      last_policy_refresh: "2026-12-30T08:55:00Z",
+      last_policy_refresh: "2026-12-29T08:55:00Z",
       policy_polling: true,
     },
-    readiness: { status: "ready", checked_at: "2026-12-30T09:00:00Z" },
+    readiness: { status: "ready", checked_at: "2026-12-29T09:00:00Z" },
     catalog: {
       model_count: 1,
       binding_count: 2,
       catalog_providers: ["alpha", "beta"],
-      connected_providers: ["alpha"],
-      unconnected_providers: ["beta"],
+      configured_providers: ["alpha"],
+      unconfigured_providers: ["beta"],
       models: [
         {
           model: "model-one",
@@ -34,36 +34,54 @@ function overview(): HealthOverview {
           image_input: "unknown",
           tool_quality: "unknown",
           bindings: [
-            { provider: "alpha", upstream_id: "", priced: true, alias: false },
-            { provider: "beta", upstream_id: "vendor/model-one", priced: false, alias: true },
+            {
+              provider: "alpha",
+              upstream_id: "",
+              priced: true,
+              alias: false,
+              configured: true,
+            },
+            {
+              provider: "beta",
+              upstream_id: "vendor/model-one",
+              priced: false,
+              alias: true,
+              configured: false,
+            },
           ],
         },
       ],
     },
-    endpoints: { configured: 2, by_provider: { alpha: 2 }, alias_count: 1, custom_hosts: 1 },
+    endpoints: {
+      status: "ok",
+      configured: 2,
+      by_provider: { alpha: 2 },
+      alias_count: 1,
+      custom_hosts: 1,
+    },
     outcomes: {
       status: "ok",
-      from: "2026-12-29T09:00:00Z",
-      to: "2026-12-30T09:00:00Z",
-      operations: 4,
+      from: "2026-12-28T09:00:00Z",
+      to: "2026-12-29T09:00:00Z",
+      recorded_operations: 4,
       answered: 3,
       rescued: 1,
       unanswered: 1,
     },
+    checklist_command: "python3 scripts/nuri_refresh_checklist.py --discover findings.json",
     steps: [
       {
-        id: "discovery",
+        id: "discover",
         label: "Discovery",
         status: "unknown",
-        command: "go run ./cmd/model-discovery",
-        next_action: "Run discovery.",
+        command: "go run ./cmd/model-discovery --json findings.json",
+        next_action: "Run discovery against the running router.",
       },
       {
-        id: "ship",
-        label: "Ship",
-        status: "observed",
-        evidence: "ready",
-        observed_at: "2026-12-30T09:00:00Z",
+        id: "publish",
+        label: "Publish",
+        status: "unknown",
+        next_action: "Pass the release record as --publish.",
       },
     ],
   };
@@ -74,33 +92,52 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("shows readiness, answered requests and release separately with dated evidence", async () => {
+test("shows readiness, recorded operations, serving policy and endpoints separately", async () => {
   vi.spyOn(api.health, "overview").mockResolvedValue(overview());
   render(<HealthOverviewPanel />);
   expect(await screen.findByText("Ready")).toBeVisible();
   expect(screen.getByText("75% answered")).toBeVisible();
   expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
-  expect(screen.getByText("402-v0.3.41")).toBeVisible();
-  expect(screen.getAllByText("2026-12-30 08:55 UTC").length).toBeGreaterThan(0);
-  const rows = screen.getAllByRole("listitem");
-  expect(within(rows[0]).getByText("Unknown")).toBeVisible();
-  expect(within(rows[1]).getByText("Observed")).toBeVisible();
-  expect(within(rows[0]).getByText(/Next: Run discovery/)).toBeVisible();
+  expect(screen.getByText("Recorded operations (24 h)")).toBeVisible();
+  expect(screen.getByText(/serving policy rel-7/)).toBeVisible();
+  expect(screen.queryByText(/pool rel-7/)).not.toBeInTheDocument();
+  expect(screen.getByText("2 configured")).toBeVisible();
+  expect(screen.getByText("402-v0.3.42")).toBeVisible();
+  expect(screen.getByText("2026-12-29 08:55 UTC")).toBeVisible();
+  expect(screen.getByText(/last successful policy refresh \(historical\)/)).toBeVisible();
 });
 
-test("search and provider filter narrow the catalog; aliases and unpriced bindings are visible", async () => {
+test("checklist steps stay unknown and offer safe commands and next actions", async () => {
+  vi.spyOn(api.health, "overview").mockResolvedValue(overview());
+  render(<HealthOverviewPanel />);
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(within(rows[0]).getByText("Unknown")).toBeVisible();
+  expect(within(rows[0]).getByText("discover")).toBeVisible();
+  expect(within(rows[0]).getByText(/Next: Run discovery/)).toBeVisible();
+  expect(within(rows[1]).getByText("Unknown")).toBeVisible();
+  expect(screen.getByText(/--discover findings\.json/)).toBeVisible();
+  expect(screen.queryByText(/pay|billing|charge/i)).not.toBeInTheDocument();
+});
+
+test("binding table shows which bindings are configured; search and filters compose", async () => {
   vi.spyOn(api.health, "overview").mockResolvedValue(overview());
   const user = userEvent.setup();
   render(<HealthOverviewPanel />);
   await screen.findByText("model-one");
   expect(screen.getByText(/vendor\/model-one/)).toBeVisible();
   expect(screen.getByText("unpriced")).toBeVisible();
-  await user.type(screen.getByLabelText("Search models"), "vendor/model-one");
+  expect(screen.getAllByText("configured").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("not configured").length).toBeGreaterThan(0);
+  expect(screen.getByText(/Configuration does not mean a binding is available/)).toBeVisible();
+
+  await user.click(screen.getByLabelText("Configured bindings only"));
   expect(screen.getByText("model-one")).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("Filter by provider"), "beta");
+  expect(screen.getByText("No models match.")).toBeVisible();
   await user.clear(screen.getByLabelText("Search models"));
   await user.type(screen.getByLabelText("Search models"), "missing");
   expect(screen.getByText("No models match.")).toBeVisible();
-  expect(screen.queryByText("model-one")).not.toBeInTheDocument();
 });
 
 test("a failed load leaves serving untouched and offers retry without leaking the error", async () => {
@@ -121,6 +158,7 @@ test("missing evidence reads unknown, not green", async () => {
   const data = overview();
   data.readiness = { status: "unknown", checked_at: "" };
   data.outcomes = { ...data.outcomes, status: "unknown" };
+  data.endpoints = { ...data.endpoints, status: "unknown" };
   data.release.last_policy_refresh = null;
   data.release.schema_version = null;
   vi.spyOn(api.health, "overview").mockResolvedValue(data);
@@ -128,4 +166,42 @@ test("missing evidence reads unknown, not green", async () => {
   expect(await screen.findAllByText("Unknown")).not.toHaveLength(0);
   expect(screen.getAllByText("no dated evidence").length).toBeGreaterThan(0);
   expect(screen.queryByText("Ready")).not.toBeInTheDocument();
+});
+
+test("an unknown build display reads Unknown, not evidence", async () => {
+  const data = overview();
+  data.release.display = "unknown";
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  const release = screen.getByText("Deployed release").closest("div");
+  expect(within(release!).getByText("Unknown")).toBeVisible();
+  expect(within(release!).queryByText("unknown")).not.toBeInTheDocument();
+});
+
+test("a failed saved-endpoint lookup reads unknown and leaves providers unconfirmed", async () => {
+  const data = overview();
+  data.endpoints = { ...data.endpoints, status: "unknown", configured: 0, by_provider: {} };
+  data.catalog.configured_providers = ["alpha"];
+  data.catalog.unconfigured_providers = ["beta"];
+  data.catalog.models[0].bindings[0].configured = true;
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  await screen.findByText("model-one");
+  expect(screen.queryByText("0 configured")).not.toBeInTheDocument();
+  expect(screen.getByText(/remaining providers are unconfirmed/)).toBeVisible();
+  expect(screen.getByText("unconfirmed")).toBeVisible();
+  expect(screen.queryByText("not configured")).not.toBeInTheDocument();
+});
+
+test("null provider lists render without crashing", async () => {
+  const data = overview();
+  data.catalog.catalog_providers = null as unknown as string[];
+  data.catalog.configured_providers = null as unknown as string[];
+  data.catalog.unconfigured_providers = null as unknown as string[];
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  await screen.findByText("model-one");
+  expect(screen.getByText("1 shown")).toBeVisible();
+  expect(screen.getByLabelText("Filter by provider")).toBeVisible();
 });
