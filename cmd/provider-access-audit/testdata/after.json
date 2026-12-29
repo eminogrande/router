@@ -1,0 +1,155 @@
+{
+  "schema_version": "provider-access-snapshot-v1",
+  "captured_at": "2026-07-06T00:00:00Z",
+  "endpoints": [
+    {
+      "id": "metered-openai",
+      "provider": "metered_vendor",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "included-anthropic",
+      "provider": "plan_pool_anthropic",
+      "protocol": "anthropic",
+      "plan": "subscription",
+      "plan_limits": "shared weekly token window",
+      "status": "available"
+    },
+    {
+      "id": "other-provider",
+      "provider": "other_vendor",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-build",
+      "provider": "vendor-build",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-missing",
+      "provider": "vendor-missing",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-new-estimated",
+      "provider": "vendor-estimate",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-new-zero",
+      "provider": "vendor-zero",
+      "protocol": "anthropic",
+      "plan": "payg",
+      "status": "available"
+    }
+  ],
+  "bindings": [
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "metered-openai",
+      "upstream_id": "alpha-payg",
+      "price": {
+        "provenance": "payg",
+        "input_usd_per_1m": 1.0,
+        "output_usd_per_1m": 3.0
+      }
+    },
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "other-provider",
+      "upstream_id": "alpha-other",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 1.2,
+        "output_usd_per_1m": 3.6
+      }
+    },
+    {
+      "model": "kept/model-beta",
+      "endpoint": "other-provider",
+      "upstream_id": "beta",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 2.0,
+        "output_usd_per_1m": 6.0
+      }
+    },
+    {
+      "model": "build/model-1214",
+      "endpoint": "ep-build",
+      "upstream_id": "build-1214",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 0.3,
+        "output_usd_per_1m": 0.9
+      }
+    },
+    {
+      "model": "missing/model-epsilon",
+      "endpoint": "ep-missing",
+      "upstream_id": "epsilon",
+      "price": {
+        "provenance": "missing"
+      }
+    },
+    {
+      "model": "added/model-delta",
+      "endpoint": "ep-new-estimated",
+      "upstream_id": "delta",
+      "price": {
+        "provenance": "estimated",
+        "input_usd_per_1m": 0.4,
+        "output_usd_per_1m": 1.2
+      }
+    },
+    {
+      "model": "added/model-zeta",
+      "endpoint": "ep-new-zero",
+      "upstream_id": "zeta",
+      "price": {
+        "provenance": "explicit_zero",
+        "input_usd_per_1m": 0.0,
+        "output_usd_per_1m": 0.0
+      }
+    },
+    {
+      "model": "kept/model-iota",
+      "endpoint": "included-anthropic",
+      "upstream_id": "iota",
+      "price": {
+        "provenance": "included"
+      }
+    },
+    {
+      "model": "changed/model-lambda",
+      "endpoint": "other-provider",
+      "upstream_id": "lambda-build-b",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 1.4,
+        "output_usd_per_1m": 4.2
+      }
+    },
+    {
+      "model": "flagged/model-kappa",
+      "endpoint": "other-provider",
+      "upstream_id": "kappa",
+      "force_model_only": true,
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 0.9,
+        "output_usd_per_1m": 2.7
+      }
+    }
+  ]
+}
