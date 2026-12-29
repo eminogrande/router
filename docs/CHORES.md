@@ -229,11 +229,14 @@ tags or releases.
 secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well. Then
 `scripts/nuri_model_lifecycle.py` decides and edits:
 
-- **Bind.** Every model a followed provider advertises without a binding gets the advertised upstream id and the
-  advertised price. A model the catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row
+- **Bind.** Every model a followed provider advertises without a binding gets the advertised upstream id. A model the
+  catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row
   in the generated `internal/router/catalog/catalog_discovered.go`, which is the only catalog file the actor writes.
-  An untiered row is not an auto-router target, so nothing routes to it before a measurement. A model the provider
-  publishes no price for stays out; every advertised model is bound in the same run, with no cap on new rows
+  An untiered row is not an auto-router target, so nothing routes to it before a measurement. Same-model ids fold into
+  one candidate by the rules below. The price is the provider's published price; when the provider publishes none, the
+  id inherits the price of the same provider's nearest bound model for that identity and the report marks it
+  `estimated`. A price is never taken from another provider, and an id with neither a published nor an inheritable
+  price stays out. Every advertised model is bound in the same run, with no cap on new rows
   under the standing authorisation of #279.
 - **Measure and offer.** Every model the running router already serves is measured through
   `bench/nuri/eval_model.py` under the standing authorisation of #279 (no budget, no model limit and no daily cap),
@@ -243,12 +246,36 @@ secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed
 - **Retire.** A binding a provider dropped in both listings is removed from the catalog when another binding remains,
   and its pool row goes. The last binding of a model is left for a person; only the pool row is removed.
 
-The followed providers are the operator's input, set as `NURI_LIFECYCLE_PROVIDERS` in the workflow: `minimax` and
-`openai_gateway`. OpenRouter is deliberately absent, because it resells every model it can reach. Measurement uses the
+The followed providers are every provider in the findings whose listing is `listed`, except OpenRouter, which the
+operator drops because it resells every model it can reach. `--providers` is an optional allowlist; the workflow
+passes the repository variable `NURI_LIFECYCLE_PROVIDERS` through it, and an empty value follows every listed
+provider. Measurement uses the
 repository secret `NURI_OPERATOR_TOKEN`. The run checks its own change (gofmt, the secret scan, `go build ./...`,
 `go vet`, the catalog and discovery tests, the actor's tests, the pool dry run and the scorer's pool loader) and opens
 no pull request when a check fails. A pull request opened with the job's own token starts no workflow run, so re-run
 the checks from the pull request before merging.
+
+`cmd/model-discovery --catalog-json` writes the checkout's catalog (model ids, per-provider upstream ids and prices)
+and the actor reads it with `--catalog`; without it the actor falls back to the findings, the generated catalog file
+and the pool file.
+
+### Same-model folding rules
+
+The actor decides that two ids are the same model with generic rules, with no model or provider name in the code:
+
+- a route wrapper prefix (`hf:`, `syn:`, `infinite:`, `accounts/<x>/models/`, any leading `token:`) and any vendor
+  path prefix (`a/b/...`) are stripped for identity;
+- variant suffixes after a colon (`:floor`, `:nitro`, `:batch`, `:tee`, `:free`, any `:x`) fold into the base id;
+- a leading provider-alias token derived from the provider name (`codefast` for `codefast_*`) is stripped when at
+  least 4 characters remain;
+- a trailing version token (`-N`, `-N.N`, `-vN`) merges with the base only when the base id exists in the same run's
+  advertised set or in the catalog;
+- a trailing 4-digit build token (`-1017`, `-1214`) never merges: builds stay different models;
+- two ids are one model when their compact forms (lowercase, separators removed) are equal, or when one is a suffix
+  of the other and the extra leading part is a vendor token some catalog model id uses as a path prefix.
+
+A folded id whose model the provider already binds adds no second binding; the report lists it under "Folded into an
+existing binding".
 
 Move a row out of `catalog_discovered.go` into the hand-written catalog only together with its removal there, or the
 catalog's duplicate-ID test fails the next run.

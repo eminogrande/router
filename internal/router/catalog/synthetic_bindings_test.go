@@ -33,7 +33,7 @@ var syntheticCatalogIDs = []string{
 	"synthetic/glm-4.7-flash",
 	"synthetic/qwen3.8-27b",
 	"synthetic/inkling-2-mini",
-	"synthetic/ergo",
+	"amazon/ergo-1.0",
 }
 
 func TestSyntheticCatalogBindingsUseFixedUpstreamIDs(t *testing.T) {

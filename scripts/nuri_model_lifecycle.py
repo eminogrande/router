@@ -2,9 +2,39 @@
 """Unattended model lifecycle actor.
 
 Reads the findings JSON that ``cmd/model-discovery --json`` writes, decides what
-changed at a pool provider, edits the checkout (a generated catalog data file
-and the pool file), measures every model the running router can already serve
-and writes a Markdown report for the pull request body.
+changed at a connected provider, edits the checkout (a generated catalog data
+file and the pool file), measures every model the running router can already
+serve and writes a Markdown report for the pull request body.
+
+Every provider in the findings whose listing is ``listed`` is followed, except
+``openrouter`` (the operator drops OpenRouter); ``--providers`` is an optional
+allowlist. Every advertised id becomes a catalog candidate: a new untiered
+model, or a binding on the catalog model it is the same model as. Same-model
+ids fold into one candidate by these generic rules, with no model or provider
+names in the code:
+
+* a route wrapper prefix (``hf:``, ``syn:``, ``infinite:``, any leading
+  ``token:``) and any vendor path prefix (``a/b/...``, ``accounts/x/models/``)
+  are stripped for identity;
+* variant suffixes after a colon (``:floor``, ``:nitro``, ``:batch``, any
+  ``:x``) fold into the base id;
+* a leading provider-alias token derived from the provider name (``codefast``
+  for ``codefast_*``) is stripped when at least 4 characters remain;
+* a trailing version token (``-N``, ``-N.N``, ``-vN``) merges with the base
+  only when the base id exists in the same run's advertised set or catalog;
+* a trailing 4-digit build token (``-1017``, ``-1214``) never merges: builds
+  stay different models;
+* two ids are one model when their compact forms (lowercase, separators
+  removed) are equal, or one is a suffix of the other and the extra leading
+  part is a vendor token some catalog model id uses as a path prefix.
+
+Price: the provider's published price wins; an unpriced id inherits the price
+of the same provider's nearest bound model for that identity and is marked
+``estimated`` in the report (never in generated code). A price is never taken
+from another provider. ``--catalog`` reads the catalog JSON that
+``cmd/model-discovery --catalog-json`` writes (model ids, per-provider upstream
+ids and prices); without it the actor falls back to the findings, the generated
+catalog file and the pool.
 
 It never merges, tags or releases, never writes outside the checkout and never
 prints a credential. Every step fails closed: an edit it cannot make exactly,
@@ -25,6 +55,32 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 FINDINGS_SCHEMA = "nuri-model-discovery-findings-v1"
+CATALOG_SCHEMA = "nuri-model-catalog-v1"
+POLICY_PATH = Path("config/nuri-lifecycle.json")
+POLICY_SCHEMA = "nuri-lifecycle-policy-v1"
+
+
+def load_policy(root: Optional[Path] = None) -> Dict[str, List[str]]:
+    """Which providers the actor never follows and which it only reports.
+
+    The names live in config/nuri-lifecycle.json, never in this file.
+    """
+    path = (root or Path(__file__).resolve().parent.parent) / POLICY_PATH
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ActorError("cannot read %s: %s" % (POLICY_PATH, error))
+    if document.get("schema_version") != POLICY_SCHEMA:
+        raise ActorError("%s is not a %s document" % (POLICY_PATH, POLICY_SCHEMA))
+    for field in ("skip_providers", "curated_providers"):
+        if not isinstance(document.get(field), list):
+            raise ActorError("%s has no %s list" % (POLICY_PATH, field))
+    return {"skip_providers": list(document["skip_providers"]), "curated_providers": list(document["curated_providers"])}
+
+
+POLICY = load_policy()
+SKIP_PROVIDERS = tuple(POLICY["skip_providers"])
+CURATED_PROVIDERS = tuple(POLICY["curated_providers"])
 GENERATED_PATH = Path("internal/router/catalog/catalog_discovered.go")
 POOL_PATH = Path("config/nuri-models.yaml")
 HOLDOUT_PATH = Path("bench/nuri/holdout/prompts.jsonl")
@@ -38,8 +94,8 @@ SPEED_FLOOR = 0.05
 SKILL_ORDER = ("coding", "reasoning", "tools", "general")
 
 KEY_RE = re.compile(r"^  (?P<id>[^\s#][^:]*):\s*$")
-FIELD_RE = re.compile(r"^ {4}\S")
-PROVIDER_CONST_RE = re.compile(r'^\s*(Provider\w+)\s*=\s*"([^"]+)"')
+FIELD_RE = re.compile(r"^ {4,}\S")
+PROVIDER_CONST_RE = re.compile(r'^\s*(?:const\s+)?(Provider\w+)\s*=\s*"([^"]+)"')
 MODEL_ROW_RE = re.compile(
     r'^\t\{ID: "(?P<id>[^"]+)", Source: (?P<source>\w+), '
     r"HMMTarget: (?P<hmm>true|false), Providers: \[\]ProviderBinding\{$"
@@ -51,6 +107,9 @@ BINDING_RE = re.compile(
 )
 MAP_KEY_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{$')
 RETIRED_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{(?P<providers>[^}]*)\},$')
+WRAPPER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:")
+BUILD_RE = re.compile(r"-\d{4,}$")
+VERSION_RE = re.compile(r"-(?:v\d+|\d+\.\d+)$")
 
 
 class ActorError(RuntimeError):
@@ -65,6 +124,225 @@ def load_findings(path: Path) -> Dict[str, Any]:
     if not isinstance(providers, list):
         raise ActorError(f"{path} has no providers list")
     return document
+
+
+def load_catalog(path: Path) -> Dict[str, Any]:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("schema_version") != CATALOG_SCHEMA:
+        raise ActorError(f"{path} is not a {CATALOG_SCHEMA} document")
+    if not isinstance(document.get("models"), list):
+        raise ActorError(f"{path} has no models list")
+    return document
+
+
+def compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+ACCOUNTS_RE = re.compile(r"^accounts/[^/]+/models/")
+
+
+def normalized_identity(raw: str, provider: Optional[str] = None) -> str:
+    text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", raw.strip()), count=1)
+    if "/" in text:
+        text = text.rsplit("/", 1)[1]
+    text = text.split(":", 1)[0]
+    if provider:
+        alias = provider.split("_", 1)[0].lower()
+        if text.lower().startswith(alias):
+            rest = text[len(alias):].lstrip("-_.")
+            if len(rest) >= 4:
+                text = rest
+    return text.lower()
+
+
+def new_model_id(upstream: str, provider: str) -> str:
+    """The catalog id for a model no catalog row knows: no route wrapper, no variant suffix, and the
+    provider name when the advertised id carries no vendor path."""
+    text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", upstream.strip()), count=1)
+    text = text.split(":", 1)[0].lower()
+    return text if "/" in text else "%s/%s" % (provider, text)
+
+
+class Identities:
+    """Resolves advertised and catalog ids to one group key per model."""
+
+    def __init__(self, advertised: Sequence[str], catalog_ids: Sequence[str]) -> None:
+        self.universe = {compact(normalized_identity(raw)) for raw in advertised}
+        self.universe |= {compact(normalized_identity(raw)) for raw in catalog_ids}
+        self.memo: Dict[str, str] = {}
+
+    def resolve(self, norm: str) -> str:
+        if norm in self.memo:
+            return self.memo[norm]
+        result = norm
+        if not BUILD_RE.search(norm):
+            match = VERSION_RE.search(norm)
+            if match:
+                base = norm[: match.start()]
+                if base and compact(base) in self.universe:
+                    result = self.resolve(base)
+        self.memo[norm] = result
+        return result
+
+    def key(self, raw: str, provider: Optional[str] = None) -> str:
+        return compact(self.resolve(normalized_identity(raw, provider)))
+
+
+def catalog_knowledge(
+    catalog: Optional[Dict[str, Any]],
+    state: Dict[str, Any],
+    findings: Dict[str, Any],
+    pool: Pool,
+    constants: Dict[str, str],
+) -> Dict[str, Any]:
+    """Model ids, per-provider upstream ids and prices the actor can trust."""
+    knowledge: Dict[str, Any] = {}
+    const_names = {const: name for name, const in constants.items()}
+
+    def note(
+        model_id: str,
+        provider: Optional[str] = None,
+        upstream: str = "",
+        price: Optional[Tuple[float, float]] = None,
+        tier: str = "",
+    ) -> None:
+        entry = knowledge.setdefault(model_id, {"tier": "unknown", "providers": {}})
+        if tier:
+            entry["tier"] = tier
+        if provider:
+            binding = entry["providers"].setdefault(
+                provider, {"upstream_id": "", "input": None, "output": None}
+            )
+            if upstream:
+                binding["upstream_id"] = upstream
+            if price is not None and binding["input"] is None:
+                binding["input"], binding["output"] = price
+
+    if catalog:
+        for model in catalog["models"]:
+            note(model["id"], tier=model.get("tier") or "")
+            for binding in model.get("bindings") or []:
+                note(
+                    model["id"],
+                    provider=binding["provider"],
+                    upstream=binding.get("upstream_id") or "",
+                    price=(float(binding["input_usd_per_1m"]), float(binding["output_usd_per_1m"])),
+                )
+    generated = [(model_id, model["bindings"]) for model_id, model in state["models"].items()]
+    generated += list(state["bindings"].items())
+    for model_id, bindings in generated:
+        note(model_id)
+        for binding in bindings:
+            note(
+                model_id,
+                provider=const_names.get(binding["const"], binding["const"]),
+                upstream=binding["upstream_id"],
+                price=(binding["input"], binding["output"]),
+            )
+    for model_id in pool.model_ids():
+        price = None
+        inputs, outputs = pool.field(model_id, "input_usd"), pool.field(model_id, "output_usd")
+        if inputs and outputs:
+            try:
+                price = (float(inputs), float(outputs))
+            except ValueError:
+                price = None
+        note(model_id, provider=pool.field(model_id, "provider"), price=price)
+    for provider in findings["providers"]:
+        for entry in (provider.get("known") or []) + (provider.get("dropped") or []):
+            note(entry["model_id"], tier=entry.get("tier") or "")
+        for entry in provider.get("known") or []:
+            note(entry["model_id"], provider=provider["provider"], upstream=entry["upstream_id"])
+    return knowledge
+
+
+def match_catalog(key: str, index: Sequence[Tuple[str, str]], vendors: set) -> Optional[str]:
+    for model_id, catalog_key in index:
+        if catalog_key == key:
+            return model_id
+    for model_id, catalog_key in index:
+        if len(catalog_key) > len(key) and catalog_key.endswith(key) and catalog_key[: -len(key)] in vendors:
+            return model_id
+        if len(key) > len(catalog_key) and key.endswith(catalog_key) and key[: -len(catalog_key)] in vendors:
+            return model_id
+    return None
+
+
+def family_key(key: str) -> str:
+    """The identity key without its trailing build token: the model family.
+
+    Identity keys are compact, so the build token may arrive without its dash.
+    """
+    return re.sub(r"\d{4,}$", "", BUILD_RE.sub("", key))
+
+
+def family_forms(key: str, vendors: Sequence[str]) -> set:
+    """The family key, and the same key without a leading vendor token the catalog already uses."""
+    family = family_key(key)
+    forms = {family}
+    for vendor in vendors:
+        if family.startswith(vendor) and len(family) - len(vendor) >= 3:
+            forms.add(family[len(vendor):])
+    return forms
+
+
+def inherited_price(
+    knowledge: Dict[str, Any],
+    provider: str,
+    key: str,
+    identities: Identities,
+    allowed: Optional[set] = None,
+    vendors: Sequence[str] = (),
+) -> Optional[Tuple[str, Tuple[float, float]]]:
+    """The same provider's price for the same model, never another model's and never another provider's.
+
+    A donor must share the identity family (the identity without its build token, with or without
+    a leading vendor token). Name similarity alone never qualifies: a prefix match priced one model
+    from another.
+    """
+    wanted = family_forms(key, vendors)
+    for model_id in sorted(knowledge):
+        if allowed is not None and model_id not in allowed:
+            continue
+        binding = knowledge[model_id]["providers"].get(provider)
+        if not binding or binding["input"] is None:
+            continue
+        if wanted & family_forms(identities.key(model_id), vendors):
+            return model_id, (binding["input"], binding["output"])
+    return None
+
+
+def usable_price(entry: Dict[str, Any]) -> bool:
+    """A published price both sides of which are positive. A provider that advertises zero is not a price:
+    every catalog row must list a positive primary price."""
+    if not entry.get("priced"):
+        return False
+    try:
+        return float(entry.get("input_usd_per_1m") or 0) > 0 and float(entry.get("output_usd_per_1m") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def levenshtein(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left or not right:
+        return max(len(left), len(right))
+    previous = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        current = [i]
+        for j, b in enumerate(right, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a != b)))
+        previous = current
+    return previous[-1]
+
+
+def canonical_entry(entries: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    return min(
+        entries,
+        key=lambda entry: (":" in entry["id"], bool(WRAPPER_RE.match(entry["id"])), len(entry["id"]), entry["id"]),
+    )
 
 
 def provider_constants(root: Path) -> Dict[str, str]:
@@ -381,6 +659,7 @@ def plan(
     pool: Pool,
     constants: Dict[str, str],
     providers: Sequence[str],
+    catalog: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Decide what to bind, offer and retire from one discovery run."""
     result: Dict[str, Any] = {
@@ -389,24 +668,52 @@ def plan(
         "offer": [],
         "remove_pool": [],
         "skipped": [],
+        "folded": [],
     }
     deployed_before = set(state["models"]) | set(state["bindings"])
-    wanted = [name for name in providers if name in constants]
-    for name in providers:
-        if name not in constants:
+    wanted = list(providers) if providers else [entry["provider"] for entry in findings["providers"]]
+    for name in wanted:
+        if name in SKIP_PROVIDERS:
+            result["skipped"].append(
+                {"provider": name, "reason": "config/nuri-lifecycle.json lists it under skip_providers; its listings are never followed"}
+            )
+        elif name in CURATED_PROVIDERS:
+            result["skipped"].append(
+                {"provider": name, "reason": "config/nuri-lifecycle.json lists it under curated_providers; its catalog rows are hand-picked, so the actor only reports it"}
+            )
+        elif name not in constants:
             result["skipped"].append({"provider": name, "reason": "no Go provider constant"})
+    wanted = [name for name in wanted if name not in SKIP_PROVIDERS and name not in CURATED_PROVIDERS and name in constants]
+    knowledge = catalog_knowledge(catalog, state, findings, pool, constants)
+    known_before = set(knowledge)
+    advertised = [
+        offered["id"] for provider in findings["providers"] for offered in provider.get("unbound") or []
+    ] + [
+        binding["upstream_id"] for provider in findings["providers"] for binding in provider.get("known") or []
+    ]
+    identities = Identities(advertised, list(knowledge))
+    index = sorted((model_id, identities.key(model_id)) for model_id in knowledge)
+    vendors = {compact(model_id.split("/", 1)[0]) for model_id in knowledge if "/" in model_id}
     tiers = {
         entry["model_id"]: entry.get("tier") or "unknown"
         for provider in findings["providers"]
         for entry in (provider.get("known") or []) + (provider.get("dropped") or [])
     }
-    confirmed = confirmation or findings
+    confirmed = confirmation or {"providers": []}
     confirmed_drops = {
         (provider["provider"], dropped["model_id"], dropped["upstream_id"])
         for provider in confirmed["providers"]
         if provider.get("status") == "listed"
         for dropped in provider.get("dropped") or []
     }
+    ambiguous: set = set()
+    fresh_keys = sorted({key for key in identities.memo.values() if key not in {identities.key(m) for m in knowledge}})
+    for i, left in enumerate(fresh_keys):
+        for right in fresh_keys[i + 1 :]:
+            if levenshtein(left, right) <= 1:
+                ambiguous.add(left)
+                ambiguous.add(right)
+
     for provider in findings["providers"]:
         name = provider["provider"]
         if name not in wanted:
@@ -416,47 +723,98 @@ def plan(
             continue
         const = constants[name]
         dropped = {(entry["model_id"], entry["upstream_id"]): entry for entry in provider.get("dropped") or []}
-        retargeted: Dict[str, str] = {}
-        taken: Dict[str, str] = {}
+        known_upstreams = {entry["upstream_id"] for entry in provider.get("known") or []}
+        known_by_key: Dict[str, Tuple[str, str]] = {}
+        for entry in provider.get("known") or []:
+            known_by_key.setdefault(identities.key(entry["upstream_id"], name), (entry["model_id"], entry["upstream_id"]))
+        groups: Dict[str, List[Dict[str, Any]]] = {}
         for offered in provider.get("unbound") or []:
-            upstream = offered["id"]
-            model_id = offered.get("nearest_model_id") or upstream
-            if not offered.get("priced"):
-                result["skipped"].append({"model": model_id, "provider": name, "reason": "the provider publishes no price"})
-                continue
-            if model_id in taken:
+            groups.setdefault(identities.key(offered["id"], name), []).append(offered)
+        merged: Dict[Any, Dict[str, Any]] = {}
+        for key, entries in groups.items():
+            if key in ambiguous:
                 result["skipped"].append(
-                    {"model": model_id, "provider": name, "reason": "a second advertised id for this model; a person picks the upstream id"}
+                    {
+                        "model": sorted(entry["id"] for entry in entries)[0],
+                        "provider": name,
+                        "reason": "two advertised ids differ by one character from another new model; a person picks one",
+                    }
                 )
                 continue
-            taken[model_id] = upstream
-            binding = {
-                "const": const,
-                "upstream_id": upstream,
-                "input": float(offered["input_usd_per_1m"]),
-                "output": float(offered["output_usd_per_1m"]),
-            }
-            if offered.get("bound_upstream_id"):
-                if (model_id, offered["bound_upstream_id"]) not in dropped:
+            nearest = next(
+                (entry["nearest_model_id"] for entry in sorted(entries, key=lambda e: e["id"]) if entry.get("nearest_model_id")),
+                "",
+            )
+            hit = known_by_key.get(key)
+            target = nearest or match_catalog(key, index, vendors) or (hit[0] if hit else "")
+            group_key = ("model", target) if target else ("id", key)
+            bucket = merged.setdefault(group_key, {"target": target, "key": key, "entries": []})
+            bucket["entries"].extend(entries)
+        retargeted: Dict[str, str] = {}
+        for bucket in merged.values():
+            target, key, entries = bucket["target"], bucket["key"], bucket["entries"]
+            canonical = canonical_entry(entries)
+            upstream = canonical["id"]
+            bound = next((entry["bound_upstream_id"] for entry in entries if entry.get("bound_upstream_id")), "")
+            if not bound and target:
+                bound = (knowledge.get(target, {}).get("providers", {}).get(name) or {}).get("upstream_id", "")
+            if not bound and key in known_by_key:
+                bound = known_by_key[key][1]
+            if bound and bound in known_upstreams:
+                result["folded"].append(
+                    {
+                        "model_id": target or upstream,
+                        "provider": name,
+                        "upstream_ids": sorted(entry["id"] for entry in entries),
+                        "bound_upstream_id": bound,
+                    }
+                )
+                continue
+            priced = sorted((entry for entry in entries if usable_price(entry)), key=lambda e: e["id"])
+            source = canonical if usable_price(canonical) else (priced[0] if priced else None)
+            estimated_from = ""
+            if source is not None:
+                price = (float(source.get("input_usd_per_1m") or 0.0), float(source.get("output_usd_per_1m") or 0.0))
+                price_source = "published"
+            else:
+                inherited = inherited_price(knowledge, name, key, identities, known_before, vendors)
+                if inherited is None:
                     result["skipped"].append(
-                        {"model": model_id, "provider": name, "reason": "the provider still offers the bound upstream id as well"}
+                        {
+                            "model": target or upstream,
+                            "provider": name,
+                            "reason": "no published price and no same-provider bound model to inherit one from",
+                        }
                     )
                     continue
-                retire_binding(state, model_id, const, offered["bound_upstream_id"])
+                estimated_from, price = inherited
+                price_source = "estimated"
+            binding = {"const": const, "upstream_id": upstream, "input": price[0], "output": price[1]}
+            if bound:
+                model_id = target or new_model_id(upstream, name)
+                retire_binding(state, model_id, const, bound)
                 retargeted[model_id] = upstream
                 kind = "retarget"
-            elif offered.get("nearest_model_id"):
+            elif target:
+                model_id = target
                 kind = "binding"
             else:
+                model_id = new_model_id(upstream, name)
                 kind = "new_model"
-            if model_id in state["models"] or kind != "new_model":
-                add_discovered_binding(state, model_id, binding)
-            else:
+            if kind == "new_model" and model_id not in state["models"]:
                 state["models"][model_id] = {
                     "source": "SourceOpenSource",
                     "hmm_target": False,
                     "bindings": [binding],
                 }
+            else:
+                add_discovered_binding(state, model_id, binding)
+            knowledge.setdefault(model_id, {"tier": "unknown", "providers": {}})["providers"][name] = {
+                "upstream_id": upstream,
+                "input": price[0],
+                "output": price[1],
+            }
+            index.append((model_id, identities.key(model_id)))
             result["bind"].append(
                 {
                     "kind": kind,
@@ -465,6 +823,9 @@ def plan(
                     "upstream_id": upstream,
                     "input": binding["input"],
                     "output": binding["output"],
+                    "price_source": price_source,
+                    "estimated_from": estimated_from,
+                    "folded_ids": sorted(entry["id"] for entry in entries),
                 }
             )
         for (model_id, upstream), entry in sorted(dropped.items()):
@@ -650,20 +1011,21 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
         "## Unattended model lifecycle",
         "",
         "This pull request was opened by `.github/workflows/nuri-model-lifecycle.yml` from a scheduled run of",
-        "`scripts/nuri_model_lifecycle.py`. It binds what a pool provider advertises, measures what the running",
-        "router already serves, and retires what the provider dropped. Nobody merged, tagged or released anything.",
+        "`scripts/nuri_model_lifecycle.py`. It binds what every connected provider except OpenRouter advertises,",
+        "measures what the running router already serves, and retires what a provider dropped. Nobody merged,",
+        "tagged or released anything.",
         "",
     ]
     if result["bind"]:
         lines += [
             "### Bound",
             "",
-            "| Kind | Catalog model | Provider | Upstream id | Input USD/1M | Output USD/1M |",
-            "| --- | --- | --- | --- | ---: | ---: |",
+            "| Kind | Catalog model | Provider | Upstream id | Input USD/1M | Output USD/1M | Price |",
+            "| --- | --- | --- | --- | ---: | ---: | --- |",
         ]
         for entry in result["bind"]:
             lines.append(
-                "| %s | `%s` | `%s` | `%s` | %s | %s |"
+                "| %s | `%s` | `%s` | `%s` | %s | %s | %s |"
                 % (
                     entry["kind"],
                     entry["model_id"],
@@ -671,9 +1033,36 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
                     entry["upstream_id"],
                     number(entry["input"]),
                     number(entry["output"]),
+                    entry.get("price_source", "published"),
                 )
             )
         lines.append("")
+        estimated = [entry for entry in result["bind"] if entry.get("price_source") == "estimated"]
+        if estimated:
+            lines.append(
+                "An `estimated` price is inherited from the same provider's nearest bound model for that identity,"
+                " because the provider publishes no price for the advertised id; it is never taken from another"
+                " provider. Re-check it when the provider publishes a price:"
+            )
+            for entry in estimated:
+                lines.append(
+                    "- `%s` on `%s`: inherited from `%s`."
+                    % (entry["upstream_id"], entry["provider"], entry["estimated_from"])
+                )
+            lines.append("")
+        folded_binds = [entry for entry in result["bind"] if len(entry.get("folded_ids") or []) > 1]
+        if folded_binds:
+            lines.append("Same-model advertised ids folded into one binding:")
+            for entry in folded_binds:
+                lines.append(
+                    "- `%s` on `%s`: %s."
+                    % (
+                        entry["model_id"],
+                        entry["provider"],
+                        ", ".join("`%s`" % upstream for upstream in entry["folded_ids"]),
+                    )
+                )
+            lines.append("")
         lines.append(
             "A `new_model` row is untiered and not an auto-router target, so nothing routes to it before a"
             " measurement; `/force-model` reaches it. The run that measures it sets `HMMTarget` and adds its pool"
@@ -718,6 +1107,25 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
             " the 0.5 default until the daily pool measurement rewrites it."
         )
         lines.append("")
+    if result.get("folded"):
+        lines += [
+            "### Folded into an existing binding",
+            "",
+            "These advertised ids are the same model as an upstream id the provider already serves, so they need",
+            "no second binding: variant suffixes, route wrappers and version tokens fold into one candidate.",
+            "",
+        ]
+        for entry in result["folded"]:
+            lines.append(
+                "- `%s` on `%s`: %s fold into bound upstream `%s`."
+                % (
+                    entry["model_id"],
+                    entry["provider"],
+                    ", ".join("`%s`" % upstream for upstream in entry["upstream_ids"]),
+                    entry["bound_upstream_id"],
+                )
+            )
+        lines.append("")
     if result["retire"] or result["remove_pool"]:
         lines += ["### Retired", "", "| Catalog model | Provider | Upstream id | Catalog binding | Pool row |", "| --- | --- | --- | --- | --- |"]
         for entry in result["retire"]:
@@ -760,9 +1168,8 @@ def run(args: argparse.Namespace) -> int:
     state = parse_generated(generated_path.read_text(encoding="utf-8"))
     pool = Pool((root / POOL_PATH).read_text(encoding="utf-8"))
     providers = [name.strip() for name in args.providers.split(",") if name.strip()]
-    if not providers:
-        raise ActorError("--providers names no provider")
-    result = plan(findings, confirmation, state, pool, constants, providers)
+    catalog = load_catalog(Path(args.catalog)) if args.catalog else None
+    result = plan(findings, confirmation, state, pool, constants, providers, catalog)
 
     notes: List[str] = []
     measurements: List[Dict[str, Any]] = []
@@ -775,6 +1182,12 @@ def run(args: argparse.Namespace) -> int:
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
+            if previous is not None:
+                notes.append(
+                    "- `%s` already has a calibrated pool row; the actor leaves it untouched."
+                    % entry["model_id"]
+                )
+                continue
             pool.upsert(entry["model_id"], pool_fields(entry, tier))
             (root / POOL_PATH).write_text(pool.render(), encoding="utf-8")
             report = measure(root, entry, args.router_url, args.limit, args.concurrency, args.timeout)
@@ -829,6 +1242,7 @@ def run(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "bound": len(result["bind"]),
+                "folded": len(result["folded"]),
                 "offered": len(measurements),
                 "retired": len(result["retire"]),
                 "pool_rows_removed": len(result["remove_pool"]),
@@ -846,8 +1260,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--confirmation", help="second findings JSON; a drop must appear in both to retire")
     parser.add_argument(
         "--providers",
-        required=True,
-        help="comma-separated pool providers the operator wants the lifecycle to follow; the actor never guesses this list",
+        default="",
+        help="optional comma-separated allowlist; empty follows every listed provider except openrouter",
+    )
+    parser.add_argument(
+        "--catalog",
+        help="catalog JSON written by cmd/model-discovery --catalog-json; without it the actor falls back to findings, the generated catalog file and the pool",
     )
     parser.add_argument("--measure", action="store_true", help="measure every offered model through the router")
     parser.add_argument("--router-url", default="http://127.0.0.1:8080/v1/chat/completions")

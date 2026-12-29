@@ -132,7 +132,6 @@
             "qwen/qwen4-max",
             "stepfun/step-5",
             "synthetic/deepseek-v4.1-flash-1214",
-            "synthetic/ergo",
             "synthetic/glm-4.7-flash",
             "synthetic/glm-5.3",
             "synthetic/inkling-2-mini",
@@ -259,7 +258,6 @@
             "qwen/qwen4-max",
             "stepfun/step-5",
             "synthetic/deepseek-v4.1-flash-1214",
-            "synthetic/ergo",
             "synthetic/glm-4.7-flash",
             "synthetic/glm-5.3",
             "synthetic/inkling-2-mini",
@@ -387,7 +385,6 @@
             "qwen/qwen4-max",
             "stepfun/step-5",
             "synthetic/deepseek-v4.1-flash-1214",
-            "synthetic/ergo",
             "synthetic/glm-4.7-flash",
             "synthetic/glm-5.3",
             "synthetic/inkling-2-mini",
@@ -495,7 +492,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -516,7 +513,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "claude-haiku-4-5",
@@ -536,7 +533,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-6-sol",
@@ -555,7 +552,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",
@@ -1164,7 +1161,6 @@
             "qwen/qwen4-max",
             "stepfun/step-5",
             "synthetic/deepseek-v4.1-flash-1214",
-            "synthetic/ergo",
             "synthetic/glm-4.7-flash",
             "synthetic/glm-5.3",
             "synthetic/inkling-2-mini",
@@ -1301,7 +1297,6 @@
             "qwen/qwen4-max",
             "stepfun/step-5",
             "synthetic/deepseek-v4.1-flash-1214",
-            "synthetic/ergo",
             "synthetic/glm-4.7-flash",
             "synthetic/glm-5.3",
             "synthetic/inkling-2-mini",
@@ -1362,7 +1357,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "claude-haiku-4-5",
@@ -1380,7 +1375,7 @@
             "PolicyID": "main-openai-responses",
             "PolicyRevision": "3",
             "Purpose": "openai_responses",
-            "RegistryRevision": "sha256:0b45c27c260a22e437e14a72200212950fa183a884d3efa7e3588d8a9d38c7f1"
+            "RegistryRevision": "sha256:9085456547e83db4310790f9027b014d2304760d9b35a40937e072226b1ad6d5"
           },
           "Target": {
             "CatalogID": "gpt-5.6-sol",

@@ -15,7 +15,7 @@ func (e *RequestEnvelope) EndsWithUserPrompt() bool {
 	default:
 		return false
 	}
-	msgs := gjson.GetBytes(e.body, "messages")
+	msgs := gjson.GetBytes(e.structuralBody(), "messages")
 	if !msgs.IsArray() {
 		return false
 	}
@@ -97,44 +97,4 @@ func assistantCallsTools(assistant gjson.Result) bool {
 		}
 	}
 	return false
-}
-
-func (e *RequestEnvelope) LatestToolCallOutcomes() []ToolCallOutcome {
-	if e.format != FormatAnthropic {
-		return nil
-	}
-	msgs := gjson.GetBytes(e.body, "messages")
-	if !msgs.IsArray() {
-		return nil
-	}
-	all := msgs.Array()
-	latest := -1
-	for i := len(all) - 1; i >= 0; i-- {
-		if all[i].Get("role").String() == "assistant" {
-			latest = i
-			break
-		}
-	}
-	if latest < 0 {
-		return nil
-	}
-	content := all[latest].Get("content")
-	if !content.IsArray() {
-		return nil
-	}
-	errored := toolResultOutcomesByID(msgs)
-	var out []ToolCallOutcome
-	content.ForEach(func(_, block gjson.Result) bool {
-		if block.Get("type").String() != "tool_use" {
-			return true
-		}
-		name := block.Get("name").String()
-		if name == "" {
-			return true
-		}
-		isErr, resolved := errored[block.Get("id").String()]
-		out = append(out, ToolCallOutcome{Name: name, Resolved: resolved, Errored: isErr})
-		return true
-	})
-	return out
 }

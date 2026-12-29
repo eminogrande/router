@@ -65,7 +65,7 @@ func TestCodeFastPAYGAnthropicBindsOnlyExplicitClaudeModels(t *testing.T) {
 func TestCodeFastUnlimitedPrimaryBindingKeepsPaidListPricing(t *testing.T) {
 	for id, want := range map[string]Pricing{
 		"moonshotai/kimi-k3.1":         {InputUSDPer1M: 2.000, OutputUSDPer1M: 10.000, CacheReadMultiplier: 0.10},
-		"deepseek/deepseek-v4.1-flash": {InputUSDPer1M: 0.200, OutputUSDPer1M: 0.990, CacheReadMultiplier: 0.006 / 0.200},
+		"deepseek/deepseek-v4.1-flash": {InputUSDPer1M: 0.220, OutputUSDPer1M: 0.660, CacheReadMultiplier: 0.007 / 0.220},
 		"z-ai/glm-5.4":                 {InputUSDPer1M: 1.400, OutputUSDPer1M: 4.400, CacheReadMultiplier: 0.26 / 1.400},
 		"qwen/qwen4-max":               {InputUSDPer1M: 1.413, OutputUSDPer1M: 4.240, CacheReadMultiplier: 0.071 / 1.413},
 	} {

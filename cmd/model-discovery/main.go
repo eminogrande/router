@@ -31,15 +31,16 @@ const (
 )
 
 type options struct {
-	out       string
-	jsonPath  string
-	routerURL string
-	providers []string
-	repo      string
-	apiBase   string
-	token     string
-	now       time.Time
-	getenv    func(string) string
+	out         string
+	jsonPath    string
+	catalogJSON string
+	routerURL   string
+	providers   []string
+	repo        string
+	apiBase     string
+	token       string
+	now         time.Time
+	getenv      func(string) string
 }
 
 type outcome int
@@ -84,6 +85,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
+	if opts.catalogJSON != "" {
+		return writeCatalogJSON(opts.catalogJSON)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	return discover(ctx, opts, stdout, stderr)
@@ -94,6 +98,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	flags.SetOutput(io.Discard)
 	out := flags.String("out", "-", "report path, - for stdout")
 	jsonPath := flags.String("json", "", "findings JSON path; empty writes no findings file")
+	catalogJSON := flags.String("catalog-json", "", "write the checkout's catalog as JSON to this path and exit; no router call")
 	routerURL := flags.String("router-url", defaultRouterURL, "base URL of the running router that owns the provider credentials")
 	providersFlag := flags.String("providers", "", "comma-separated providers to check; empty checks every configured provider")
 	repo := flags.String("github-repo", defaultRepo, "owner/name for issue filing; empty disables")
@@ -114,15 +119,16 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 		token = strings.TrimSpace(string(payload))
 	}
 	return options{
-		out:       *out,
-		jsonPath:  strings.TrimSpace(*jsonPath),
-		routerURL: strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
-		providers: splitProviders(*providersFlag),
-		repo:      strings.TrimSpace(*repo),
-		apiBase:   *apiBase,
-		token:     strings.TrimSpace(token),
-		now:       time.Now().UTC(),
-		getenv:    getenv,
+		out:         *out,
+		jsonPath:    strings.TrimSpace(*jsonPath),
+		catalogJSON: strings.TrimSpace(*catalogJSON),
+		routerURL:   strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
+		providers:   splitProviders(*providersFlag),
+		repo:        strings.TrimSpace(*repo),
+		apiBase:     *apiBase,
+		token:       strings.TrimSpace(token),
+		now:         time.Now().UTC(),
+		getenv:      getenv,
 	}, nil
 }
 

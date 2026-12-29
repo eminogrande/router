@@ -89,7 +89,7 @@ func (t *autoRoutes) recoveryProviders(ctx context.Context, saved bool) map[stri
 			}
 		}
 	} else {
-		for provider := range t.s.keyedProvidersExcluding(t.s.excludedProvidersForRequest(ctx)) {
+		for provider := range keyedProvidersExcluding(t.s, t.s.excludedProvidersForRequest(ctx)) {
 			available[provider] = ""
 		}
 		for provider := range credentials.BuildCredentialsMap(credentials.ExternalKeysFromContext(ctx)) {

@@ -7,10 +7,10 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:93e659b7e0c43f58";
+export const PRICING_VERSION = "catalog-sha256:90bca671feb0a023";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
-	"amazon/ergo-1.0": { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cacheReadMultiplier: 0.5 },
+	"amazon/ergo-1.0": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
 	"amazon/ergo-abliterated": { inputUsdPerMillion: 1.1605, outputUsdPerMillion: 3.51315, cacheReadMultiplier: 0.3 },
 	"claude-fable-5": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.1 },
 	"claude-fable-5-1": { inputUsdPerMillion: 10, outputUsdPerMillion: 50, cacheReadMultiplier: 0.025 },
@@ -26,17 +26,19 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"claude-opus-4-8": { inputUsdPerMillion: 5, outputUsdPerMillion: 25, cacheReadMultiplier: 0.1 },
 	"claude-opus-5": { inputUsdPerMillion: 5, outputUsdPerMillion: 25, cacheReadMultiplier: 0.1 },
 	"claude-opus-5-5": { inputUsdPerMillion: 4, outputUsdPerMillion: 20, cacheReadMultiplier: 0.05 },
+	"claude-opus-5-6": { inputUsdPerMillion: 4, outputUsdPerMillion: 20, cacheReadMultiplier: 0.05 },
 	"claude-sonnet-4-5": { inputUsdPerMillion: 3, outputUsdPerMillion: 15, cacheReadMultiplier: 0.1 },
 	"claude-sonnet-4-6": { inputUsdPerMillion: 3, outputUsdPerMillion: 15, cacheReadMultiplier: 0.1 },
 	"claude-sonnet-5": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
 	"claude-sonnet-5-5": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.05 },
+	"claude-sonnet-5-6": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.05 },
 	"deepseek/deepseek-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.1 },
 	"deepseek/deepseek-v4-flash": { inputUsdPerMillion: 0.14, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.1 },
 	"deepseek/deepseek-v4-flash-0731": { inputUsdPerMillion: 0.06, outputUsdPerMillion: 0.18, cacheReadMultiplier: 0.25 },
 	"deepseek/deepseek-v4-flash-vision-exp": { inputUsdPerMillion: 0.44, outputUsdPerMillion: 1.32, cacheReadMultiplier: 0.031818181818181815 },
 	"deepseek/deepseek-v4-pro": { inputUsdPerMillion: 1.74, outputUsdPerMillion: 3.48, cacheReadMultiplier: 0.0862 },
 	"deepseek/deepseek-v4-pro-0813": { inputUsdPerMillion: 1.74, outputUsdPerMillion: 3.48, cacheReadMultiplier: 0.0862 },
-	"deepseek/deepseek-v4.1-flash": { inputUsdPerMillion: 0.2, outputUsdPerMillion: 0.99, cacheReadMultiplier: 0.03 },
+	"deepseek/deepseek-v4.1-flash": { inputUsdPerMillion: 0.22, outputUsdPerMillion: 0.66, cacheReadMultiplier: 0.031818181818181815 },
 	"deepseek/deepseek-v4.1-flash-1017": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.02 },
 	"deepseek/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cacheReadMultiplier: 0.02 },
 	"deepseek/deepseek-v4.1-flash-abliterated": { inputUsdPerMillion: 0.1266, outputUsdPerMillion: 0.47475, cacheReadMultiplier: 0.15833333333333333 },
@@ -137,7 +139,6 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"qwen/qwen4-max": { inputUsdPerMillion: 1.413, outputUsdPerMillion: 4.24, cacheReadMultiplier: 0.05024769992922859 },
 	"stepfun/step-5": { inputUsdPerMillion: 1, outputUsdPerMillion: 2.7, cacheReadMultiplier: 0.1 },
 	"synthetic/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.6, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.05 },
-	"synthetic/ergo": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
 	"synthetic/glm-4.7-flash": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
 	"synthetic/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"synthetic/inkling-2-mini": { inputUsdPerMillion: 0.08, outputUsdPerMillion: 0.4, cacheReadMultiplier: 0.25 },
@@ -147,7 +148,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"tencent/hy4-flash": { inputUsdPerMillion: 0.07, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.04285714285714286 },
 	"thinkingmachines/inkling-2-small": { inputUsdPerMillion: 0.3, outputUsdPerMillion: 0.9, cacheReadMultiplier: 0.5 },
 	"xiaomi/mimo-v2.5-pro": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.1 },
-	"xiaomi/mimo-v2.6-flash": { inputUsdPerMillion: 0.13, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.015384615384615385 },
+	"xiaomi/mimo-v2.6-flash": { inputUsdPerMillion: 0.14, outputUsdPerMillion: 0.28, cacheReadMultiplier: 0.02 },
 	"xiaomi/mimo-v2.6-pro": { inputUsdPerMillion: 0.435, outputUsdPerMillion: 0.87, cacheReadMultiplier: 0.008275862068965517 },
 	"z-ai/glm-5": { inputUsdPerMillion: 1, outputUsdPerMillion: 3.2, cacheReadMultiplier: 0.2 },
 	"z-ai/glm-5.1": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },

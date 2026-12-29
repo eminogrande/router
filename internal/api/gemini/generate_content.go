@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
 	"weave-os/router/internal/auth"
+	"weave-os/router/internal/httpbody"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/observability/logsafe"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/server/middleware"
 
@@ -39,7 +40,7 @@ func GenerateContentHandler(svc GenerateContent, authSvc *auth.Service, vocab in
 			return
 		}
 
-		body, err := io.ReadAll(io.LimitReader(c.Request.Body, requestcontext.MaxRequestBodyBytes+1))
+		body, err := httpbody.Read(c.Request.Body)
 		if err != nil {
 			log.Debug("Failed to read request body", "err", err)
 			writeGeminiError(c, http.StatusBadRequest, "INVALID_ARGUMENT", "Failed to read request body.")
@@ -78,7 +79,7 @@ func GenerateContentHandler(svc GenerateContent, authSvc *auth.Service, vocab in
 				return
 			}
 			if c.Writer.Written() {
-				log.Error("Proxy failed mid-stream", "err", err)
+				log.Error("Proxy failed mid-stream", "err", logsafe.Error(err))
 				return
 			}
 			if errors.Is(err, ingress.ErrGeminiCrossFormatUnsupported) {
@@ -96,7 +97,7 @@ func GenerateContentHandler(svc GenerateContent, authSvc *auth.Service, vocab in
 				writeGeminiClassifiedError(c, cls)
 				return
 			}
-			log.Error("Gemini proxy failed", "err", err)
+			log.Error("Gemini proxy failed", "err", logsafe.Error(err))
 			writeGeminiError(c, http.StatusBadGateway, "UPSTREAM_ERROR", vocab.TerminalMessage(err))
 		}
 	}

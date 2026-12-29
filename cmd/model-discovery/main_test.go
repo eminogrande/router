@@ -462,6 +462,29 @@ func TestDiscoverWritesTheFindingsJSON(t *testing.T) {
 	assert.InDelta(t, 0.3, document.Providers[1].Unbound[0].InputUSDPer1M, 1e-9)
 }
 
+func TestCatalogJSONWritesTheCatalogWithoutARouter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.json")
+
+	require.NoError(t, run([]string{"--catalog-json", path}, envLookup(nil), &bytes.Buffer{}, &bytes.Buffer{}))
+
+	payload, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var document catalogDocument
+	require.NoError(t, json.Unmarshal(payload, &document))
+	assert.Equal(t, catalogSchema, document.SchemaVersion)
+	require.NotEmpty(t, document.Models)
+	bound := 0
+	for _, model := range document.Models {
+		assert.NotEmpty(t, model.ID)
+		for _, binding := range model.Bindings {
+			assert.NotEmpty(t, binding.Provider)
+			assert.NotEmpty(t, binding.UpstreamID)
+			bound++
+		}
+	}
+	assert.Positive(t, bound)
+}
+
 func TestDiscoverWritesNoFindingsFileWithoutTheFlag(t *testing.T) {
 	router := routerStub(t, admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
 		listedProvider(providers.ProviderOpenAI),
