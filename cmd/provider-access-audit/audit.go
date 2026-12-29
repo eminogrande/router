@@ -64,7 +64,7 @@ type modelDiff struct {
 	UnknownDueToOutage  []string `json:"unknown_due_to_outage"`
 	NewlyMeteredOnly    []string `json:"newly_metered_only"`
 	NewlyExplicitZero   []string `json:"newly_explicit_zero_only"`
-	NewlyUnknownPrice   []string `json:"newly_unknown_price_only"`
+	NewlyUnknownPlan    []string `json:"newly_unknown_plan_only"`
 	GainedAuto          []string `json:"gained_auto"`
 	LostAutoStillForced []string `json:"lost_auto_still_forced_only"`
 }
@@ -88,7 +88,7 @@ func newReport() auditReport {
 		Models: modelDiff{
 			GainedAccess: []string{}, LostLastRoute: []string{},
 			UnknownDueToOutage: []string{}, NewlyMeteredOnly: []string{},
-			NewlyExplicitZero: []string{}, NewlyUnknownPrice: []string{},
+			NewlyExplicitZero: []string{}, NewlyUnknownPlan: []string{},
 			GainedAuto: []string{}, LostAutoStillForced: []string{},
 		},
 		Unknowns: []string{},
@@ -254,15 +254,14 @@ func isIncluded(r routeSummary) bool {
 
 func isExplicitZero(r routeSummary) bool { return r.Provenance == provenanceExplicitZero }
 
-func isFree(r routeSummary) bool { return isIncluded(r) || isExplicitZero(r) }
+func isNoIncrementalPrice(r routeSummary) bool { return isIncluded(r) || isExplicitZero(r) }
 
-func isExplicitMetered(r routeSummary) bool {
-	switch r.Provenance {
-	case provenancePayg, provenanceCatalog:
-		return r.InputUSD != nil && r.OutputUSD != nil && *r.InputUSD > 0 && *r.OutputUSD > 0
-	default:
-		return false
-	}
+func isPaygPlan(r routeSummary) bool {
+	return r.Plan == planPayg && !isNoIncrementalPrice(r)
+}
+
+func isRateUnknown(r routeSummary) bool {
+	return r.InputUSD == nil || r.OutputUSD == nil
 }
 
 func isAuto(r routeSummary) bool { return r.Eligibility == "auto" }
@@ -273,6 +272,11 @@ func collectUnknowns(after map[string]routeSummary, afterEP map[string]endpoint,
 		case provenanceMissing:
 			report.Unknowns = append(report.Unknowns,
 				fmt.Sprintf("%s via %s: price missing, not treated as free", r.Model, r.Endpoint))
+		case provenancePayg, provenanceCatalog:
+			if isRateUnknown(r) {
+				report.Unknowns = append(report.Unknowns,
+					fmt.Sprintf("%s via %s: %s price without rates, rate unknown", r.Model, r.Endpoint, r.Provenance))
+			}
 		case provenanceEstimated:
 			report.Unknowns = append(report.Unknowns,
 				fmt.Sprintf("%s via %s: price estimated, not a verified rate", r.Model, r.Endpoint))

@@ -85,19 +85,26 @@ rather than a route loss.
   `listing_failed` is an outage and leaves access unknown.
 - **Routes added/removed/changed/unverified (outage)**: every route shows provider, protocol, plan, plan limits,
   upstream build, price provenance/rates and `auto`, `forced-only` or `overflow-only` eligibility.
-- **Models**: gains, last-route loss, outage-unknown, newly metered-only, unknown-price-only or explicitly-zero-only
-  transitions, and Auto eligibility changes. Outages never appear as last-route loss or deliberate route removal.
-- **Paid transition rules**: a model counts as newly metered-only only when it had a free route before (subscription
-  `included` or `explicit_zero`) and every remaining available route now carries explicit metered terms (`payg` or
-  `catalog` with positive input and output rates). An `explicit_zero` route still counts as free, so metered plus
-  zero is not a paid transition. Losing `included` while only `explicit_zero` routes remain is reported separately as
-  explicit-zero-only; `explicit_zero` to metered is a paid transition. If any remaining route has missing, estimated
-  or mixed pricing the model is listed as unknown-price-only with a "possible paid transition" review flag, not as
-  proof of a paid plan. If the former free route is behind a `listing_failed` endpoint the transition is reported as
-  outage uncertainty instead of a deliberate plan change.
-- **Unknowns**: missing/estimated prices, explicit zero rates, subscription limits, plan contradictions and failed
-  listings. Unknowns are retained on replays even when nothing changed.
-- **Review flags**: paid transitions, possible paid transitions, lost last routes, lost Auto eligibility with only
+- **Models**: gains, last-route loss, outage-unknown, newly metered-only (explicit payg plan), unknown-plan-only
+  or explicitly-zero-only transitions, and Auto eligibility changes. Outages never appear as last-route loss or
+  deliberate route removal.
+- **Plan transition rules**: plan access and numeric price are separate facts. A model counts as newly metered-only
+  only when it had a no-incremental-price route before (subscription `included` or `explicit_zero`) and every
+  remaining available route is now on an endpoint whose plan is explicitly `payg`. The numeric rate is reported
+  separately: a `payg` route without input/output rates is listed in Unknowns as `rate unknown`, and `missing` or
+  `estimated` prices stay unverified; neither upgrades nor downgrades the plan claim. Positive `catalog` numbers on
+  an endpoint whose plan is `unknown` do not establish a metered plan, so such a model is listed as
+  unknown-plan-only with a "possible plan transition" review flag instead. An `explicit_zero` route still has no
+  incremental price, so metered plus zero is not a plan transition. Losing `included` while only `explicit_zero`
+  routes remain is reported separately as explicit-zero-only; `explicit_zero` to an explicit `payg` plan is a plan
+  transition. If the former included route is behind a `listing_failed` endpoint the transition is reported as
+  outage uncertainty instead of a deliberate plan change, even when an `explicit_zero` route remains.
+- **Subscription inclusion is not free service**: an `included` route means the request is covered by the
+  subscription plan and may carry plan limits; limits are reported textually and the route is never described as
+  free or unmetered.
+- **Unknowns**: missing/estimated prices, payg or catalog prices without rates, explicit zero rates, subscription
+  limits, plan contradictions and failed listings. Unknowns are retained on replays even when nothing changed.
+- **Review flags**: plan transitions, possible plan transitions, lost last routes, lost Auto eligibility with only
   forced routes remaining, and plan changes. These are review prompts, not automatic config edits.
 - **No changes**: replaying identical snapshots reports `No changes.` even when both contain a persistent
   `listing_failed` endpoint or an existing plan warning; those stay in Unknowns. A newly failed or recovered endpoint,
@@ -141,8 +148,9 @@ PATH=/usr/local/go/bin:$PATH go test ./internal/proxy -run 'TestCodeFastUnlimite
 - Price provenance comes from the explicit snapshot fields or catalog metadata; estimated prices remain unverified and
   missing rates remain unknown. The audit does not calculate spend or ranking cost.
 - Subscription limits are reported textually; the audit does not enforce or measure quota headroom.
-- Paid-transition flags compare free and metered routes in the two snapshots; they do not authorize paid fallback,
-  prove what a particular request will select, or prove that a metered route is billable to a given tenant.
+- Paid-transition flags compare no-incremental-price and explicit `payg` plan routes in the two snapshots; they do
+  not authorize paid fallback, prove what a particular request will select, or prove that a payg route is billable to
+  a given tenant.
 - Plans for non-CodeFast providers stay `unknown` in exported snapshots because the catalog carries no pool metadata
   for them; an operator-provided snapshot may set an explicit plan, and the tool trusts only that field.
 - Read-only by construction: it does not write `config/nuri-models.yaml`, measured skills or serving defaults.
@@ -150,5 +158,5 @@ PATH=/usr/local/go/bin:$PATH go test ./internal/proxy -run 'TestCodeFastUnlimite
 ## Operator action
 
 Export a snapshot before and after a provider change, run the diff, and review every flag. For a listing outage,
-retry the listing before treating routes as removed. For a paid transition or lost last route, decide explicitly
+retry the listing before treating routes as removed. For a plan transition or lost last route, decide explicitly
 whether the change is intended before deploying; this tool makes no config change.

@@ -25,7 +25,7 @@ func sortReport(report *auditReport) {
 	for _, list := range []*[]string{
 		&report.Models.GainedAccess, &report.Models.LostLastRoute,
 		&report.Models.UnknownDueToOutage, &report.Models.NewlyMeteredOnly,
-		&report.Models.NewlyExplicitZero, &report.Models.NewlyUnknownPrice,
+		&report.Models.NewlyExplicitZero, &report.Models.NewlyUnknownPlan,
 		&report.Models.GainedAuto, &report.Models.LostAutoStillForced,
 		&report.Unknowns, &report.Review,
 	} {
@@ -58,7 +58,7 @@ func reportHasChanges(r auditReport) bool {
 		len(r.Endpoints.Recovered)+len(r.Endpoints.Changed)+len(r.Routes.Added)+
 		len(r.Routes.Removed)+len(r.Routes.Changed)+len(r.Routes.UnverifiedOutage)+
 		len(r.Models.GainedAccess)+len(r.Models.LostLastRoute)+len(r.Models.UnknownDueToOutage)+
-		len(r.Models.NewlyMeteredOnly)+len(r.Models.NewlyExplicitZero)+len(r.Models.NewlyUnknownPrice)+
+		len(r.Models.NewlyMeteredOnly)+len(r.Models.NewlyExplicitZero)+len(r.Models.NewlyUnknownPlan)+
 		len(r.Models.GainedAuto)+len(r.Models.LostAutoStillForced) > 0
 }
 
@@ -67,7 +67,7 @@ func formatRate(r routeSummary) string {
 		return r.Provenance
 	}
 	if r.InputUSD == nil || r.OutputUSD == nil {
-		return r.Provenance
+		return r.Provenance + " rate-unknown"
 	}
 	return fmt.Sprintf("%s %.4g/%.4g", r.Provenance, *r.InputUSD, *r.OutputUSD)
 }
@@ -177,9 +177,9 @@ func (r auditReport) writeModelSections(b *strings.Builder) {
 		{"Models gaining available access", "+", r.Models.GainedAccess},
 		{"Models losing last available route", "-", r.Models.LostLastRoute},
 		{"Models with access unknown (outage)", "?", r.Models.UnknownDueToOutage},
-		{"Models now reachable only through metered plan", "!", r.Models.NewlyMeteredOnly},
+		{"Models now reachable only through explicit payg plan routes", "!", r.Models.NewlyMeteredOnly},
 		{"Models now reachable only through explicit zero price", "~", r.Models.NewlyExplicitZero},
-		{"Models now reachable only through unknown-price routes", "?", r.Models.NewlyUnknownPrice},
+		{"Models now reachable only through routes without an explicit payg plan", "?", r.Models.NewlyUnknownPlan},
 		{"Models gaining Auto eligibility", "+", r.Models.GainedAuto},
 		{"Models losing Auto eligibility (forced-only routes remain)", "-", r.Models.LostAutoStillForced},
 	}

@@ -78,32 +78,34 @@ func classifyPriceTransition(model string, st *modelState, afterEP map[string]en
 		return
 	}
 	beforeIncluded := countRoutes(st.before, isIncluded)
-	afterIncluded := countRoutes(st.after, isIncluded)
-	if beforeIncluded > 0 && afterIncluded == 0 && countRoutes(st.after, isExplicitZero) == len(st.after) {
-		report.Models.NewlyExplicitZero = append(report.Models.NewlyExplicitZero, model)
+	if countRoutes(st.before, isNoIncrementalPrice) == 0 {
 		return
 	}
-	if countRoutes(st.before, isFree) == 0 || countRoutes(st.after, isFree) > 0 {
-		return
-	}
-	if outageHidesFreeRoute(st.before, afterEP) {
+	allExplicitZero := countRoutes(st.after, isExplicitZero) == len(st.after)
+	if (allExplicitZero || countRoutes(st.after, isNoIncrementalPrice) == 0) && outageHidesIncludedRoute(st.before, afterEP) {
 		report.Models.UnknownDueToOutage = append(report.Models.UnknownDueToOutage, model)
 		return
 	}
-	if countRoutes(st.after, isExplicitMetered) == len(st.after) {
-		report.Models.NewlyMeteredOnly = append(report.Models.NewlyMeteredOnly, model)
-		report.Review = append(report.Review,
-			"paid transition: model was free before and is now available only through explicit metered rates: "+model)
+	if beforeIncluded > 0 && allExplicitZero {
+		report.Models.NewlyExplicitZero = append(report.Models.NewlyExplicitZero, model)
 		return
 	}
-	report.Models.NewlyUnknownPrice = append(report.Models.NewlyUnknownPrice, model)
+	if countRoutes(st.after, isNoIncrementalPrice) > 0 {
+		return
+	}
+	if countRoutes(st.after, isPaygPlan) == len(st.after) {
+		report.Models.NewlyMeteredOnly = append(report.Models.NewlyMeteredOnly, model)
+		report.Review = append(report.Review, "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: "+model)
+		return
+	}
+	report.Models.NewlyUnknownPlan = append(report.Models.NewlyUnknownPlan, model)
 	report.Review = append(report.Review,
-		"possible paid transition: model was free before and remaining routes include unknown or estimated prices: "+model)
+		"possible plan transition: model had an included or explicit-zero route before and remaining routes are not all explicit payg plan routes: "+model)
 }
 
-func outageHidesFreeRoute(before []routeSummary, afterEP map[string]endpoint) bool {
+func outageHidesIncludedRoute(before []routeSummary, afterEP map[string]endpoint) bool {
 	for _, r := range before {
-		if isFree(r) && afterEP[r.Endpoint].Status == statusListingFailed {
+		if isNoIncrementalPrice(r) && afterEP[r.Endpoint].Status == statusListingFailed {
 			return true
 		}
 	}

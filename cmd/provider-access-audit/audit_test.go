@@ -59,8 +59,8 @@ func TestAuditAddedRemovedAndChanged(t *testing.T) {
 	if len(report.Routes.UnverifiedOutage) != 0 || len(report.Endpoints.ListingFailed) != 0 {
 		t.Fatalf("removal misreported as outage: %+v", report)
 	}
-	// Metered-only transition is flagged for review.
-	if !contains(report.Models.NewlyMeteredOnly, "shared/model-alpha") || !contains(report.Review, "paid transition: model was free before and is now available only through explicit metered rates: shared/model-alpha") {
+	// Plan transition to explicit payg routes is flagged for review.
+	if !contains(report.Models.NewlyMeteredOnly, "shared/model-alpha") || !contains(report.Review, "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: shared/model-alpha") {
 		t.Fatalf("missing paid transition: models=%v review=%v", report.Models.NewlyMeteredOnly, report.Review)
 	}
 	// Different builds stay distinct: no folding by substring or suffix.
@@ -220,7 +220,7 @@ func TestNoSubstringInferenceFromProviderNames(t *testing.T) {
 			{ID: "a", Provider: "totally_metered_decoy", Protocol: "anthropic", Plan: planSubscription, Status: statusAvailable},
 		},
 		Bindings: []binding{
-			{Model: "m-decoy", Endpoint: "z", UpstreamID: "m", Price: price{Provenance: provenancePayg}},
+			{Model: "m-decoy", Endpoint: "z", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}},
 			{Model: "m-included", Endpoint: "a", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}},
 		},
 	}
@@ -428,19 +428,24 @@ func TestMeteredOnlyRequiresEveryRemainingRouteExplicitlyMetered(t *testing.T) {
 		reviewLack string
 	}{
 		{name: "metered plus explicit zero keeps a free route", before: snap(included), after: snap(metered, zero)},
-		{name: "metered plus missing price is an unverified possible paid transition",
-			before: snap(included), after: snap(metered, gap), unknown: true,
-			reviewHas: "possible paid transition: model was free before and remaining routes include unknown or estimated prices: m"},
-		{name: "zero to metered is a paid transition", before: snap(zero), after: snap(metered), metered: true,
-			reviewHas: "paid transition: model was free before and is now available only through explicit metered rates: m"},
+		{name: "metered plus missing price is a payg plan transition with an unknown rate",
+			before: snap(included), after: snap(metered, gap), metered: true,
+			reviewHas: "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: m"},
+		{name: "zero to metered is a payg plan transition", before: snap(zero), after: snap(metered), metered: true,
+			reviewHas: "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: m"},
 	}
 	for _, tc := range cases {
 		report := audit(tc.before, tc.after)
+		// A missing rate on a payg plan route stays a separate unknown, not a plan downgrade.
+		if tc.name == "metered plus missing price is a payg plan transition with an unknown rate" &&
+			!contains(report.Unknowns, "m via gap: price missing, not treated as free") {
+			t.Errorf("missing rate on payg plan not reported: %v", report.Unknowns)
+		}
 		if contains(report.Models.NewlyMeteredOnly, "m") != tc.metered {
 			t.Errorf("%s: newly metered only = %v, want %v", tc.name, report.Models.NewlyMeteredOnly, tc.metered)
 		}
-		if contains(report.Models.NewlyUnknownPrice, "m") != tc.unknown {
-			t.Errorf("%s: newly unknown price = %v, want %v", tc.name, report.Models.NewlyUnknownPrice, tc.unknown)
+		if contains(report.Models.NewlyUnknownPlan, "m") != tc.unknown {
+			t.Errorf("%s: newly unknown price = %v, want %v", tc.name, report.Models.NewlyUnknownPlan, tc.unknown)
 		}
 		review := strings.Join(report.Review, "\n")
 		if tc.reviewHas != "" && !strings.Contains(review, tc.reviewHas) {
@@ -459,7 +464,7 @@ func TestMeteredOnlyRequiresEveryRemainingRouteExplicitlyMetered(t *testing.T) {
 	before := snapshot{SchemaVersion: snapshotSchema, Endpoints: endpoints[:2], Bindings: []binding{included}}
 	after := snapshot{SchemaVersion: snapshotSchema, Endpoints: outageEndpoints, Bindings: []binding{included, metered}}
 	report := audit(before, after)
-	if contains(report.Models.NewlyMeteredOnly, "m") || contains(report.Models.NewlyUnknownPrice, "m") {
+	if contains(report.Models.NewlyMeteredOnly, "m") || contains(report.Models.NewlyUnknownPlan, "m") {
 		t.Fatalf("outage reported as paid transition: %+v", report.Models)
 	}
 	if !contains(report.Models.UnknownDueToOutage, "m") {
@@ -519,5 +524,91 @@ func TestEndpointPlanUsesOnlyExplicitPoolMetadata(t *testing.T) {
 	}
 	if endpointPlan("unregistered-vendor") != planUnknown {
 		t.Fatal("unregistered vendor plan not unknown")
+	}
+}
+
+// Plan access and numeric rates are separate facts: an explicit payg plan proves the
+// plan transition, a missing rate is reported as unknown and never upgrades or
+// downgrades the plan claim.
+func TestPlanTransitionSeparatesPlanFromRate(t *testing.T) {
+	sub := endpoint{ID: "sub", Provider: "p-sub", Protocol: "openai", Plan: planSubscription, Status: statusAvailable}
+	payg := endpoint{ID: "payg", Provider: "p-payg", Protocol: "openai", Plan: planPayg, Status: statusAvailable}
+	unknownPlan := endpoint{ID: "other", Provider: "p-other", Protocol: "openai", Plan: planUnknown, Status: statusAvailable}
+	included := binding{Model: "m", Endpoint: "sub", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}}
+	zero := binding{Model: "m", Endpoint: "zeroEP", UpstreamID: "m", Price: price{Provenance: provenanceExplicitZero, InputUSDPer1M: floatPtr(0), OutputUSDPer1M: floatPtr(0)}}
+	zeroEP := endpoint{ID: "zeroEP", Provider: "p-zero", Protocol: "openai", Plan: planPayg, Status: statusAvailable}
+	snap := func(eps []endpoint, bindings ...binding) snapshot {
+		return snapshot{SchemaVersion: snapshotSchema, Endpoints: eps, Bindings: bindings}
+	}
+	cases := []struct {
+		name        string
+		before      snapshot
+		after       snapshot
+		metered     bool
+		unknownFlag bool
+		rateUnknown string
+	}{
+		{name: "included subscription plus payg, then only payg without numbers",
+			before: snap([]endpoint{sub, payg}, included,
+				binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}),
+			after:       snap([]endpoint{sub, payg}, binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg}}),
+			metered:     true,
+			rateUnknown: "m via payg: payg price without rates, rate unknown"},
+		{name: "explicit zero plus payg, then only payg without numbers",
+			before: snap([]endpoint{sub, payg, zeroEP}, zero,
+				binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}),
+			after:       snap([]endpoint{sub, payg, zeroEP}, binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg}}),
+			metered:     true,
+			rateUnknown: "m via payg: payg price without rates, rate unknown"},
+		{name: "positive catalog numbers on an unknown plan are not a payg plan",
+			before:      snap([]endpoint{sub, unknownPlan}, included),
+			after:       snap([]endpoint{sub, unknownPlan}, binding{Model: "m", Endpoint: "other", UpstreamID: "m", Price: price{Provenance: provenanceCatalog, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}),
+			unknownFlag: true,
+		},
+		{name: "payg plan with a zero input rate is still a payg plan",
+			before:  snap([]endpoint{sub, payg}, included),
+			after:   snap([]endpoint{sub, payg}, binding{Model: "m", Endpoint: "payg", UpstreamID: "m", Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(0), OutputUSDPer1M: floatPtr(2)}}),
+			metered: true,
+		},
+	}
+	for _, tc := range cases {
+		report := audit(tc.before, tc.after)
+		if got := contains(report.Models.NewlyMeteredOnly, "m"); got != tc.metered {
+			t.Errorf("%s: newly metered only = %v, want %v", tc.name, report.Models.NewlyMeteredOnly, tc.metered)
+		}
+		if got := contains(report.Models.NewlyUnknownPlan, "m"); got != tc.unknownFlag {
+			t.Errorf("%s: newly unknown price = %v, want %v", tc.name, report.Models.NewlyUnknownPlan, tc.unknownFlag)
+		}
+		if tc.metered && !contains(report.Review, "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: m") {
+			t.Errorf("%s: plan transition review missing: %v", tc.name, report.Review)
+		}
+		unknowns := strings.Join(report.Unknowns, "\n")
+		if tc.rateUnknown != "" && !strings.Contains(unknowns, tc.rateUnknown) {
+			t.Errorf("%s: unknown rate %q missing:\n%s", tc.name, tc.rateUnknown, unknowns)
+		}
+		if tc.rateUnknown == "" && strings.Contains(unknowns, "rate unknown") {
+			t.Errorf("%s: unexpected rate unknown:\n%s", tc.name, unknowns)
+		}
+		if strings.Contains(strings.Join(report.Review, "\n"), "explicit metered rates") {
+			t.Errorf("%s: review conflates plan and rate: %v", tc.name, report.Review)
+		}
+	}
+}
+
+func TestOutageOnFormerIncludedRouteIsNotExplicitZeroTransition(t *testing.T) {
+	sub := endpoint{ID: "sub", Provider: "p-sub", Protocol: "openai", Plan: planSubscription, Status: statusAvailable}
+	zero := endpoint{ID: "zero", Provider: "p-zero", Protocol: "openai", Plan: planPayg, Status: statusAvailable}
+	included := binding{Model: "m", Endpoint: "sub", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}}
+	explicitZero := binding{Model: "m", Endpoint: "zero", UpstreamID: "m", Price: price{Provenance: provenanceExplicitZero, InputUSDPer1M: floatPtr(0), OutputUSDPer1M: floatPtr(0)}}
+	before := snapshot{SchemaVersion: snapshotSchema, Endpoints: []endpoint{sub, zero}, Bindings: []binding{included, explicitZero}}
+	failed := sub
+	failed.Status = statusListingFailed
+	after := snapshot{SchemaVersion: snapshotSchema, Endpoints: []endpoint{failed, zero}, Bindings: []binding{included, explicitZero}}
+	report := audit(before, after)
+	if contains(report.Models.NewlyExplicitZero, "m") || contains(report.Models.NewlyMeteredOnly, "m") {
+		t.Fatalf("outage reported as plan transition: %+v", report.Models)
+	}
+	if !contains(report.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("outage uncertainty missing: %+v", report.Models)
 	}
 }
