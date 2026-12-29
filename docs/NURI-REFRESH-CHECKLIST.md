@@ -20,7 +20,7 @@ python3 scripts/nuri_refresh_checklist.py \
 python3 -m unittest scripts.test_nuri_refresh_checklist
 ```
 
-Every step file is optional. An omitted or absent file is `missing`, never `pass`. Omit `--as-of` to use the current time; pass it to replay a report byte for byte. `--max-age-hours` (default 24) decides staleness: older, in the future or undated evidence is `stale`.
+Every step file is optional. An omitted or absent file is `missing`, never `pass`; an explicitly supplied path that does not exist is also `missing` with reason `file not found`, and the report is still written. Omit `--as-of` to use the current time; pass it to replay a report byte for byte. `--max-age-hours` (default 24) must be a finite positive number and decides staleness: older, in the future or undated evidence is `stale`. All timestamps are compared in UTC, so an offset such as `+02:00` is converted, not ignored.
 
 Exit code `0` only when every step passed, `3` when any step is review, failed, missing or stale, `2` on a usage or input error.
 
@@ -28,25 +28,27 @@ Exit code `0` only when every step passed, `3` when any step is review, failed, 
 
 | Step | Producer | Pass means |
 | --- | --- | --- |
-| discover | `go run ./cmd/model-discovery --json findings.json` | Every provider listed; the snapshot is fresh. |
-| normalize | `python3 scripts/nuri_model_coverage.py --json-out coverage.json` (#403) | The coverage report is complete with no `needs_review`, `unpriced` or `unknown_listing` offers. |
+| discover | `go run ./cmd/model-discovery --json findings.json` | Every listed provider has a provider id and status `listed`; the snapshot is fresh. |
+| normalize | `python3 scripts/nuri_model_coverage.py --json-out coverage.json` (#403) | Complete, linked to the supplied discovery snapshot (`inputs.findings_sha256`), no `needs_review`, `unpriced` or `unknown_listing` offers, no unexpected or non-listed endpoints. |
 | reconcile | `python3 scripts/nuri_model_lifecycle.py` JSON summary | Nothing was left for a person. |
-| probe | Per-binding probe results (#382). **No producer yet**: the step stays `missing` until it lands. | Every binding has a fresh, attributed terminal result. |
-| benchmark | `python3 bench/nuri/eval_model.py --output evaluation.json` | A live evaluation with no errors whose promotion proof held. |
-| simulate | `python3 bench/nuri/baseline.py` or `pref_ab.py --write-evidence` | Requests ran and none errored. |
-| compare | JSON with `current`, `baseline` and `candidate` metrics | `bench/nuri/gates.promotion_gate` keeps the candidate. |
-| publish | Release record | A released `version` with `dry_run: false`. |
+| probe | Per-binding probe results (#382). **No producer yet**: the step stays `missing` until it lands. | Every binding has a fresh `served` row whose `verified_served` is exactly the requested binding. |
+| benchmark | `python3 bench/nuri/eval_model.py --output evaluation.json` | A live run with rows, no errors, `promotion_proof.promotion_passed` and `anti_collapse_passed`, fresh. |
+| simulate | `python3 bench/nuri/baseline.py` (`nuri-baseline-v1`) | Requests ran and none errored, not a dry run, fresh. |
+| compare | JSON with `current`, `baseline` and `candidate` metrics | `bench/nuri/gates.promotion_gate` keeps the candidate (fails closed on missing, NaN or infinite values). |
+| publish | Release record | `dry_run: false`, a released `version`/`tag`, a status other than failed, and a fresh date. |
 
 The checklist reads these files; it does not own a catalog, a scorer or a scheduler. Where a producer is missing, the report says `missing` and the next action names the command to run.
+
+A step never passes on a dry run, a skipped row, an unknown schema, a stale or undated report, or on inventory alone: `counts.measured` and `counts.awaiting_measurement` are reported as `inventory` in the step detail and are not health.
 
 ## States
 
 | State | Meaning | Next action |
 | --- | --- | --- |
 | `pass` | Fresh evidence meets the step's contract. | None. |
-| `review` | A person decides: an unconfirmed drop, an unpriced offer, a lost comparison, an unattributed answer. | Read the linked evidence; the checklist never binds, enables or promotes. |
-| `failed` | The evidence exists and contradicts the step, or a dry run stands in for a live result. | Fix the input, rerun the producer, rerun the checklist. |
-| `missing` | No file was supplied. | Run the producer in the table above. |
+| `review` | A person decides: an unconfirmed drop, an unpriced offer, a lost comparison, an unattributed answer, an unlinked or undated report. | Read the linked evidence; the checklist never binds, enables or promotes. |
+| `failed` | The evidence exists and contradicts the step, is dry-run, malformed or has no rows. | Fix the input, rerun the producer, rerun the checklist. |
+| `missing` | No file was supplied, or the supplied path does not exist. | Run the producer in the table above. |
 | `stale` | Older than `--max-age-hours`, undated, or dated in the future. | Regenerate the evidence; an old report never proves readiness. |
 
 The report's `verified_served` is always `null` and `release_ready` is always `false`: this offline report cannot establish which binding answered a live request and cannot certify a release. `overall` is `pass` only when all eight steps passed, `review` when the rest are review, otherwise `failed` (or `missing` with no inputs at all).
@@ -64,10 +66,12 @@ The checklist is read-only: it writes only `--json-out` and `--markdown-out` and
 
 ## Tests
 
-`scripts/test_nuri_refresh_checklist.py` is offline and stdlib only. It covers the clean pass, a missing step, missing inputs, stale and future-dated evidence, dry-run benchmark and publish, failed listings, incomplete coverage, repeated and reversed probe rows, a changed winner in compare, an unattributed probe, malformed files and the exit codes.
+`scripts/test_nuri_refresh_checklist.py` is offline and stdlib only. It covers the clean pass, a missing step, an explicitly supplied nonexistent path, missing inputs, stale and future-dated evidence, UTC offset handling, rejected NaN/Inf age limits, dry-run benchmark, simulate and publish, failed listings, discovery rows without a provider id, coverage schema without `complete`/`counts`, coverage not linked to discovery, coverage linked to a stale snapshot, incomplete and attention coverage outcomes, unexpected and non-listed endpoints, inventory counts, unattributed and all-unavailable probe rows, empty benchmark results and the real promotion proof fields, an old reconciliation, preference-only and stale simulation, a failed release record, a changed winner and non-finite compare metrics, malformed JSON, determinism and the exit codes.
 
 ## Limits and remaining work
 
 - The probe producer (#382) does not exist yet. The step accepts a bare list of `{binding, generated_at, verified_served, result}` rows and is `missing` until a real producer lands; tighten the contract then.
-- The normalize step reads the `nuri-model-coverage-v1` schema from #403. Until it merges, the step is `missing`.
+- Coverage (#403) writes no timestamp. The normalize step takes its freshness from the discovery snapshot only while `inputs.findings_sha256` matches the supplied `--discover` file; without that link it is `review`, never green on its own.
+- The lifecycle summary and the compare file carry no timestamp at all: reconcile passes only with `age_hours: null` and `detail.note` saying freshness is not verified, and compare says the same. Adding a timestamp to those producers is the remaining work.
+- No producer writes the dated release record the publish step expects (`deploy/nuri/release.py` writes `current.json` with `tag`/`sha`/`image`/`stack` and no date or `dry_run`), so publish stays `failed` or `review` until one does.
 - No step writes to the catalog, pool, serving defaults or credentials. No deployment, paid probe or merge is triggered.
