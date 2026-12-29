@@ -13,7 +13,7 @@ python3 scripts/nuri_model_coverage.py \
 ```
 
 - Omit `--markdown-out` to print the Markdown summary on stdout, or pass `--markdown-out FILE`.
-- `--confirmation FILE` takes a second findings snapshot so a drop counts as `unavailable` only when both listings dropped it.
+- `--confirmation FILE` requires a second findings snapshot with a later `generated_at` so a drop counts as `unavailable` only when both listings dropped it.
 - `--endpoint-names` adds the provider key beside the opaque `endpoint-NN` label for local operator use. Default output uses labels only.
 - Exit code `0` complete, `2` completeness check failed (reports still written), `1` input error.
 - On the real checkout, drop `--root`: it defaults to the repository root and reads `config/nuri-models.yaml`, `internal/router/catalog/catalog_discovered.go`, `internal/providers/*.go` and `config/nuri-lifecycle.json`.
@@ -28,23 +28,27 @@ Each distinct `(endpoint, upstream_id)` offer appears once with one primary `out
 
 | Outcome | Meaning |
 | --- | --- |
-| `measured` | Bound and the pool row carries measured `skills` |
+| `measured` | Canonical model has a numeric domain score in the pool, including for a planned binding |
 | `awaiting_measurement` | Bound or planned by the lifecycle plan, not measured yet |
 | `verified_fold` | Same-model advertised id folded into an existing binding |
 | `unpriced` | No published price and no same-provider price to inherit |
 | `needs_review` | Ambiguous id, unconfirmed drop, conflicting rows or no decision |
-| `disabled` | Endpoint listed under `skip_providers` in `config/nuri-lifecycle.json` |
+| `disabled` | Model disabled in the scorer pool or endpoint listed under `skip_providers` in `config/nuri-lifecycle.json` |
 | `policy_skipped` | Curated endpoint or no Go provider constant |
 | `unavailable` | Endpoint dropped the id and a second listing confirmed it |
 | `unknown_listing` | Listing failed or endpoint absent from the snapshot: unknown, never deletion |
 
-Every offer also carries `canonical_id`, `binding`, `price_source` (`published`, `estimated` or `none`), the separate facts `listed`, `eligible` (pool row exists) and `verified_served` (skills measured), and a `reason`.
+Each offer includes its `canonical_id`, `binding`, `reason` and `price_source` (`published`, `estimated`, `catalog` or `none`). Use `planned` to distinguish a proposed binding from a current one. A measured canonical model can still have a new, untested binding.
 
-Completeness fails when a distinct offer has no outcome, when rows for one `(endpoint, upstream_id)` conflict, or when an endpoint present in the catalog or pool is absent from the snapshot. An unavailable listing leaves last good catalog data untouched (#162): it is reported as `unknown_listing`, never as deletion.
+- `listed` means discovery actually saw this ID on this endpoint. Check the endpoint status before interpreting a false value.
+- `eligible` is false for a disabled model or confirmed removal. Otherwise it is null because eligibility depends on the request, credentials and live router. Skipping an endpoint during discovery does not disable serving.
+- `verified_served` is null throughout this offline report. Only a separate routing probe can establish which binding actually answered.
 
-## Before evidence
+Completeness fails for missing decisions, conflicting rows, inconsistent confirmation, a configured endpoint missing from the snapshot or a listed endpoint that omits a catalog binding from both known and dropped IDs. A failed listing leaves the last good catalog untouched (#162). A pass means every offer was accounted for. It does not certify availability.
 
-Running the lifecycle actor's `plan` directly on the synthetic fixture yields one skipped row for the unpriced aliases `mumble-x` and `syn:mumble-x` (only `mumble-x` is named; `syn:mumble-x` is not accounted), and the failed `delta_relay` listing contributes no offer rows. `scripts/test_nuri_model_coverage.py::test_actor_gap_before_fix_unaccounted_offers` pins that gap; the coverage report accounts for both aliases as `unpriced` and reports the catalog binding on the failed endpoint as `unknown_listing`.
+## Fixture example
+
+The lifecycle plan can summarize a group of unpriced aliases in one skipped row. The coverage report lists both `mumble-x` and `syn:mumble-x` as `unpriced`. It also retains the catalog binding on the failed endpoint as `unknown_listing`.
 
 ## Upstream reuse
 
@@ -61,8 +65,8 @@ Offline only. Covers deterministic reruns, reordered providers/rows and repeated
 ## Limits and operator action
 
 - The report reads the snapshot it is given; it cannot tell a provider-side removal from a partial listing. Treat `unknown_listing` as unknown and re-run discovery.
-- Modality and capabilities are not in the findings schema yet (#352); the report does not compare them.
+- The report preserves distinct advertised IDs and follows the lifecycle rules for folding. The findings schema lacks capability evidence. Verify image and tool support with separate probes.
 - `plan` mirrors the lifecycle actor: providers without a Go constant are `policy_skipped`, so a new provider needs its constant before offers can be planned.
-- Canonical ids for new models may embed the provider key (`provider/model`), as the actor generates them; endpoint labels stay opaque.
+- By default, provider prefixes in canonical IDs use opaque labels. Upstream IDs and binding strings remain literal for reconciliation. Treat reports as local operator data.
 - Prices marked `estimated` are inherited from the same provider only; re-check when the provider publishes a price.
 - Operator action on `FAIL`: fix the conflicting or missing rows in the snapshot or catalog, then rerun before any lifecycle edit. Operator action on `needs_review` or `unpriced`: decide by hand; the report neither binds nor enables anything.

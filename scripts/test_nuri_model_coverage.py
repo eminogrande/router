@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import shutil
 import subprocess
@@ -62,7 +61,7 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual(0, code)
         by = {(row["provider"], row["upstream_id"]): row for row in report["offers"]}
         self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
-        self.assertTrue(by[("alpha_gateway", "talios-2")]["verified_served"])
+        self.assertIsNone(by[("alpha_gateway", "talios-2")]["verified_served"])
         self.assertEqual("verified_fold", by[("alpha_gateway", "payg:talios-2")]["outcome"])
         self.assertEqual("talios-2", by[("alpha_gateway", "payg:talios-2")]["canonical_id"])
         self.assertEqual("measured", by[("beta_forge", "beta-talios-2")]["outcome"])
@@ -181,26 +180,83 @@ class CoverageReportTest(unittest.TestCase):
         after = {p: p.read_bytes() for p in ROOT.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
-    def test_actor_gap_before_fix_unaccounted_offers(self):
-        """Before evidence: the lifecycle plan summary does not account per offer."""
-        findings = actor.load_findings(FIXTURE / "findings.json")
-        catalog = actor.load_catalog(FIXTURE / "catalog.json")
-        state = actor.parse_generated((ROOT / actor.GENERATED_PATH).read_text(encoding="utf-8"))
-        pool_text = (ROOT / actor.POOL_PATH).read_text(encoding="utf-8")
-        constants = actor.provider_constants(ROOT)
-        saved = (actor.SKIP_PROVIDERS, actor.CURATED_PROVIDERS)
-        policy = actor.load_policy(ROOT)
-        actor.SKIP_PROVIDERS = tuple(policy["skip_providers"])
-        actor.CURATED_PROVIDERS = tuple(policy["curated_providers"])
-        try:
-            plan = actor.plan(findings, None, copy.deepcopy(state), actor.Pool(pool_text), constants, (), catalog)
-        finally:
-            actor.SKIP_PROVIDERS, actor.CURATED_PROVIDERS = saved
-        unpriced = [s for s in plan["skipped"] if s.get("reason", "").startswith("no published price")]
-        self.assertEqual(1, len(unpriced))
-        self.assertEqual("mumble-x", unpriced[0]["model"])
-        # syn:mumble-x is absent from the plan's skipped rows: the per-offer gap this report closes.
-        self.assertNotIn("syn:mumble-x", json.dumps(plan))
+    def test_planned_binding_is_not_proof_of_service(self):
+        _, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        planned = next(r for r in report["offers"] if r["upstream_id"] == "beta-talios-2")
+        self.assertIsNone(planned["verified_served"])
+        self.assertIsNone(planned["eligible"])
+        self.assertTrue(planned["planned"])
+        self.assertNotIn("alpha_gateway", json.dumps(report))
+
+    def test_disabled_and_empty_skills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = shutil.copytree(ROOT, Path(tmp) / "root")
+            path = root / actor.POOL_PATH
+            empty = path.read_text().replace("      coding: 0.8\n      reasoning: 0.7\n", "")
+            for enabled, expected in (("false", "disabled"), ("true", "awaiting_measurement")):
+                path.write_text(empty.replace("enabled: true", "enabled: " + enabled))
+                _, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", root=root)
+                row = next(r for r in report["offers"] if r["upstream_id"] == "talios-2")
+                self.assertEqual(expected, row["outcome"])
+                self.assertIs(row["eligible"], False if enabled == "false" else None)
+
+    def test_contradictory_listing_and_missing_binding_fail(self):
+        for case in ("partial", "conflict", "dropped_and_unbound"):
+            with self.subTest(case=case):
+                data = load(FIXTURE / "findings.json")
+                provider = data["providers"][0]
+                if case == "partial":
+                    provider["known"] = []
+                elif case == "conflict":
+                    data["providers"].append({"provider": provider["provider"], "status": "failed"})
+                else:
+                    provider["dropped"] = [{"model_id": "other", "upstream_id": "zorblatt-9"}]
+                catalog = load(FIXTURE / "catalog.json")
+                report = coverage.coverage(data, None, catalog, ROOT, {})
+                self.assertFalse(report["complete"])
+                data["providers"].reverse()
+                self.assertEqual(report, coverage.coverage(data, None, catalog, ROOT, {}))
+
+    def test_contradictory_confirmation_cannot_retire(self):
+        data = load(FIXTURE / "findings.json")
+        confirmation = load(FIXTURE / "confirmation.json")
+        confirmation["providers"][1]["known"] = confirmation["providers"][1]["dropped"]
+        report = coverage.coverage(data, confirmation, load(FIXTURE / "catalog.json"), ROOT, {})
+        self.assertFalse(report["complete"])
+        self.assertEqual(0, report["counts"]["unavailable"])
+
+    def test_modality_offers_are_accounted_separately(self):
+        data = load(FIXTURE / "findings.json")
+        ids = ["vendor/new-text", "vendor/new-vision"]
+        data["providers"][0]["unbound"].extend(
+            {"id": name, "priced": True, "input_usd_per_1m": 1, "output_usd_per_1m": 2} for name in ids
+        )
+        report = coverage.coverage(data, None, load(FIXTURE / "catalog.json"), ROOT, {})
+        variants = [row for row in report["offers"] if row["upstream_id"] in ids]
+        self.assertEqual(2, len(variants))
+        self.assertEqual(2, len({r["canonical_id"] for r in variants}))
+
+    def test_one_snapshot_cannot_confirm_itself(self):
+        code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                   FIXTURE / "findings.json")
+        self.assertEqual(2, code)
+        self.assertEqual(0, report["counts"]["unavailable"])
+
+    def test_output_must_not_overwrite_an_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            shutil.copyfile(FIXTURE / "findings.json", path)
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                coverage.run(coverage.build_parser().parse_args([
+                    "--findings", str(path), "--root", str(ROOT), "--json-out", str(path),
+                ]))
+            self.assertEqual(before, path.read_bytes())
+
+    def test_duplicate_outcome_is_detected(self):
+        row = {"endpoint": "endpoint-01", "upstream_id": "a", "outcome": "measured"}
+        expected = [("endpoint-01", "a")]
+        self.assertEqual(expected, coverage.missing_outcomes([row, row], expected))
 
 
 if __name__ == "__main__":

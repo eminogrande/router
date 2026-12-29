@@ -1,5 +1,6 @@
 {
   "schema_version": "nuri-lifecycle-policy-v1",
   "skip_providers": ["openrouter"],
-  "curated_providers": ["gamma_curated"]
+  "curated_providers": ["gamma_curated"],
+  "capability_variants": ["text", "vision", "image", "images", "audio", "video", "multimodal", "omni", "embedding", "embeddings"]
 }

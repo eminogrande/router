@@ -14,17 +14,17 @@ Identity, folding and price rules stay in their owner: this script imports
 checkout state, so the outcomes here are the lifecycle actor's own decisions.
 
 Outcomes (one per offer):
-  measured              bound and the pool row carries verified skills
+  measured              the canonical model has at least one domain score
   awaiting_measurement  bound (or planned by the actor) but not measured yet
   verified_fold         a same-model id the actor folds into an existing binding
   unpriced              no published price and no same-provider price to inherit
   needs_review          ambiguous ids, unconfirmed drops, conflicts, a person decides
-  disabled              endpoint listed under skip_providers in the lifecycle policy
+  disabled              disabled model or endpoint listed under skip_providers
   policy_skipped        curated endpoint or no Go provider constant
   unavailable           the endpoint dropped the id (confirmed by a second listing)
   unknown_listing       the endpoint's listing failed or is absent: unknown, never deletion
 
-Listed, eligible (a pool row exists) and verified served (skills measured) are
+Listing, eligibility and verified service are
 separate facts on every offer. An unavailable listing is unknown, never evidence
 of deletion; last good catalog data is preserved untouched (#162). Endpoints get
 safe opaque labels (``endpoint-01`` ... assigned in sorted provider order);
@@ -41,6 +41,8 @@ import copy
 import hashlib
 import json
 import sys
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -67,9 +69,27 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def normalize(findings: Dict[str, Any]) -> Dict[str, Any]:
+    """Combine repeated pages before planning and give the actor a stable order."""
+    pages: Dict[str, List[Dict[str, Any]]] = {}
+    for page in findings["providers"]:
+        pages.setdefault(page["provider"], []).append(page)
+    providers = []
+    for name, group in sorted(pages.items()):
+        statuses = {(p.get("status"), p.get("error_class"), p.get("status_code")) for p in group}
+        entry = {"provider": name, "status": "conflict"}
+        if len(statuses) == 1 and group[0].get("status"):
+            entry = dict(group[0])
+        for kind in ("known", "unbound", "dropped"):
+            rows = {json.dumps(r, sort_keys=True): r for page in group for r in page.get(kind) or []}
+            entry[kind] = [rows[key] for key in sorted(rows)]
+        providers.append(entry)
+    return {**findings, "providers": providers}
+
+
 def collect_offers(
     findings: Dict[str, Any], catalog: Optional[Dict[str, Any]], pool: actor.Pool
-) -> Tuple[Dict[str, Dict[str, Any]], List[str], List[Dict[str, Any]]]:
+) -> Tuple[Dict[Tuple[str, str], Dict[str, Any]], List[str], List[Dict[str, Any]]]:
     """Every distinct (endpoint, upstream id) with its raw rows, plus conflicts.
 
     Repeated identical rows (repeated pages) collapse; rows that disagree about
@@ -86,6 +106,9 @@ def collect_offers(
 
     for provider in findings["providers"]:
         name = provider["provider"]
+        if provider.get("status") == "conflict":
+            problems.append({"kind": "conflicting_listing", "endpoint": name,
+                             "reason": "missing or contradictory listing status"})
         for entry in provider.get("known") or []:
             add(name, entry["upstream_id"], {"kind": "known", "model_id": entry["model_id"], "tier": entry.get("tier") or ""})
         for entry in provider.get("unbound") or []:
@@ -108,12 +131,14 @@ def collect_offers(
         conflict = ""
         if "known" in kinds and "unbound" in kinds:
             conflict = "the same id is both a bound model and an unbound offer"
-        elif "known" in kinds and "dropped" in kinds:
+        elif "dropped" in kinds and kinds & {"known", "unbound"}:
             conflict = "the same id is both listed and dropped"
         elif len({json.dumps(row["entry"], sort_keys=True) for row in offer["rows"] if row["kind"] == "unbound"}) > 1:
             conflict = "repeated rows disagree about price or nearest model"
-        elif len({row["model_id"] for row in offer["rows"] if row["kind"] in ("known", "catalog")}) > 1:
+        elif len({row["model_id"] for row in offer["rows"] if "model_id" in row}) > 1:
             conflict = "rows bind the id to different catalog models"
+        elif "catalog" in kinds and endpoint in listed_endpoints and not kinds & {"known", "dropped"}:
+            conflict = "listed endpoint omitted a catalog binding from both known and dropped"
         offer["conflict"] = conflict
         offer["listed"] = endpoint in listed_endpoints and bool(kinds & {"known", "unbound"})
         if conflict:
@@ -134,7 +159,28 @@ def coverage(
     pool_text = (root / actor.POOL_PATH).read_text(encoding="utf-8")
     policy = actor.load_policy(root)
 
-    offers, names, problems = collect_offers(findings, catalog, actor.Pool(pool_text))
+    pool = actor.Pool(pool_text)
+    findings = normalize(findings)
+    offers, names, problems = collect_offers(findings, catalog, pool)
+    if confirmation:
+        try:
+            first = datetime.fromisoformat(findings["generated_at"].replace("Z", "+00:00"))
+            second = datetime.fromisoformat(confirmation["generated_at"].replace("Z", "+00:00"))
+            later = second > first
+        except (KeyError, ValueError, TypeError, AttributeError):
+            later = False
+        if not later:
+            problems.append({"kind": "invalid_confirmation", "endpoint": "snapshot",
+                             "reason": "confirmation must come from a later discovery run"})
+            confirmation = None
+    if confirmation:
+        confirmation = normalize(confirmation)
+        _, _, errors = collect_offers(confirmation, None, pool)
+        if errors:
+            # Contradictory evidence must never confirm a removal.
+            problems.extend({**err, "reason": "confirmation: " + err["reason"]} for err in errors)
+            names = sorted(set(names) | {err["endpoint"] for err in errors})
+            confirmation = None
     labels = {name: "endpoint-%02d" % (i + 1) for i, name in enumerate(names)}
 
     # The lifecycle actor's own decisions, on an in-memory copy: nothing is written.
@@ -148,7 +194,6 @@ def coverage(
     finally:
         actor.SKIP_PROVIDERS, actor.CURATED_PROVIDERS = saved
 
-    pool = actor.Pool(pool_text)
     knowledge = actor.catalog_knowledge(catalog, state, findings, actor.Pool(pool_text), constants)
     advertised = [o["id"] for p in findings["providers"] for o in p.get("unbound") or []] + [
         b["upstream_id"] for p in findings["providers"] for b in p.get("known") or []
@@ -162,11 +207,32 @@ def coverage(
 
     def measured(model_id: str) -> bool:
         block = pool.block(model_id) if model_id else None
-        return bool(block) and any(line.strip().startswith("skills:") for line in block)
+        in_skills = False
+        for line in block or []:
+            field = line.partition("#")[0].rstrip()
+            if not field:
+                continue
+            if not field.startswith("      "):
+                in_skills = field == "    skills:"
+            elif in_skills:
+                domain, _, value = field.strip().partition(":")
+                if domain in actor.SKILL_ORDER:
+                    try:
+                        if 0 <= float(value) <= 1:
+                            return True
+                    except ValueError:
+                        continue
+        return False
 
     def assign(endpoint: str, upstream: str, **fields: Any) -> None:
         offer = offers.get((endpoint, upstream))
-        if offer is None or offer.get("outcome") or offer.get("conflict"):
+        if offer is None or offer.get("conflict"):
+            return
+        if offer.get("outcome"):
+            offer["conflict"] = "multiple lifecycle decisions for one offer"
+            problems.append({"kind": "conflicting_rows", "endpoint": endpoint,
+                             "upstream_id": upstream, "reason": offer["conflict"]})
+            offer.pop("outcome")
             return
         offer.update(fields)
 
@@ -178,8 +244,8 @@ def coverage(
         outcome = "measured" if measured(entry["model_id"]) else "awaiting_measurement"
         for upstream in sorted(set(entry.get("folded_ids") or []) | {entry["upstream_id"]}):
             assign(entry["provider"], upstream, outcome=outcome, canonical_id=entry["model_id"],
-                   binding=entry["upstream_id"], price_source=entry.get("price_source", "published"),
-                   reason="bound by the lifecycle plan" + ("; price inherited from %s" % entry["estimated_from"] if entry.get("estimated_from") else ""))
+                   binding=entry["upstream_id"], planned=True, price_source=entry.get("price_source", "published"),
+                   reason="proposed binding in the lifecycle plan")
     for entry in result["retire"]:
         assign(entry["provider"], entry["upstream_id"], outcome="unavailable", canonical_id=entry["model_id"],
                binding="", price_source="none", reason="dropped by the endpoint and confirmed by a second listing")
@@ -187,10 +253,10 @@ def coverage(
     for (endpoint, upstream), offer in sorted(offers.items()):
         if offer.get("outcome"):
             continue
-        known = next((row for row in offer["rows"] if row["kind"] in ("known", "catalog")), None)
+        known = next((row for row in offer["rows"] if "model_id" in row), None)
         canonical = known["model_id"] if known else ""
         if offer["conflict"]:
-            offer.update(outcome="needs_review", canonical_id=canonical, binding="", price_source="none", reason=offer["conflict"])
+            offer.update(outcome="needs_review", canonical_id="", binding="", planned=False, price_source="none", reason=offer["conflict"])
             continue
         status = provider_status.get(endpoint, {}).get("status")
         if endpoint in policy["skip_providers"]:
@@ -218,10 +284,9 @@ def coverage(
             continue
         if known and any(row["kind"] == "known" for row in offer["rows"]):
             offer.update(outcome="measured" if measured(canonical) else "awaiting_measurement",
-                         canonical_id=canonical, binding=upstream, price_source="published", reason="already bound in the catalog")
+                         canonical_id=canonical, binding=upstream, price_source="catalog", reason="already bound in the catalog")
             continue
-        offer.update(outcome="needs_review", canonical_id=canonical, binding="", price_source="none",
-                     reason="no lifecycle decision covers this offer")
+        # Leave uncovered offers for the completeness check below.
 
     for name in names:
         if name not in provider_status:
@@ -234,6 +299,13 @@ def coverage(
                              "reason": "no primary outcome was assigned"})
             offer.update(outcome="needs_review", canonical_id="", binding="", price_source="none", reason="missing outcome")
         canonical = offer.get("canonical_id", "")
+        enabled = pool.field(canonical, "enabled") if canonical else None
+        disabled = enabled is not None and enabled.partition("#")[0].strip().lower() == "false"
+        if disabled and offer["outcome"] in ("measured", "awaiting_measurement", "verified_fold"):
+            offer.update(outcome="disabled", reason="canonical model disabled in the scorer pool")
+        namespace, sep, suffix = canonical.partition("/")
+        if not endpoint_names and sep and namespace in labels:
+            canonical = labels[namespace] + "/" + suffix
         row = {
             "endpoint": labels[endpoint],
             "upstream_id": upstream,
@@ -242,8 +314,9 @@ def coverage(
             "binding": offer.get("binding", ""),
             "price_source": offer.get("price_source", "none"),
             "listed": offer["listed"],
-            "eligible": pool.block(canonical) is not None if canonical else False,
-            "verified_served": measured(canonical),
+            "planned": offer.get("planned", False),
+            "eligible": False if disabled or offer["outcome"] == "unavailable" else None,
+            "verified_served": None,
             "reason": offer.get("reason", ""),
         }
         if endpoint_names:
@@ -267,8 +340,8 @@ def coverage(
         endpoints.append(row)
 
     for endpoint, upstream in missing_outcomes(rows, [(labels[e], u) for e, u in offers]):
-        problems.append({"kind": "missing_outcome", "endpoint": labels[endpoint], "upstream_id": upstream,
-                         "reason": "no primary outcome was assigned"})
+        problems.append({"kind": "missing_outcome", "endpoint": endpoint, "upstream_id": upstream,
+                         "reason": "expected exactly one primary outcome"})
     counts = {outcome: sum(1 for row in rows if row["outcome"] == outcome) for outcome in OUTCOMES}
     return {
         "schema_version": SCHEMA,
@@ -283,17 +356,15 @@ def coverage(
 
 def missing_outcomes(rows: Sequence[Dict[str, Any]], expected: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
     """Every distinct (endpoint, upstream id) must carry exactly one known primary outcome."""
-    seen = {(row["endpoint"], row["upstream_id"]) for row in rows if row.get("outcome") in OUTCOMES}
-    return sorted(set(expected) - seen)
+    seen = Counter((row["endpoint"], row["upstream_id"]) for row in rows if row.get("outcome") in OUTCOMES)
+    return sorted(key for key in set(expected) if seen[key] != 1)
 
 
 def render_markdown(report: Dict[str, Any]) -> str:
     lines = [
         "# Model discovery coverage",
         "",
-        "Completeness: %s. Every configured endpoint has a listing result; every distinct"
-        " (endpoint, upstream id) offer carries exactly one outcome. Read-only: nothing was"
-        " bound, enabled, retired or written to the catalog or pool."
+        "Completeness: %s. This offline check makes no changes and does not verify live service."
         % ("PASS" if report["complete"] else "FAIL"),
         "",
         "| Endpoint | Listing | Offers |",
@@ -329,11 +400,16 @@ def render_markdown(report: Dict[str, Any]) -> str:
 def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     findings_path = Path(args.findings)
+    outputs = [Path(path).resolve() for path in (args.json_out, args.markdown_out) if path]
+    protected = {Path(path).resolve() for path in (args.findings, args.catalog, args.confirmation) if path}
+    protected.update((root / path).resolve() for path in (actor.POOL_PATH, actor.POLICY_PATH, actor.GENERATED_PATH))
+    protected.update(path.resolve() for path in (root / "internal/providers").glob("*.go"))
+    if len(set(outputs)) != len(outputs) or protected.intersection(outputs):
+        raise ValueError("use distinct report paths separate from all inputs")
     findings = actor.load_findings(findings_path)
     catalog = actor.load_catalog(Path(args.catalog)) if args.catalog else None
     confirmation = actor.load_findings(Path(args.confirmation)) if args.confirmation else None
     inputs = {
-        "findings_generated_at": findings.get("generated_at", ""),
         "findings_sha256": sha256(findings_path),
         "catalog_sha256": sha256(Path(args.catalog)) if args.catalog else None,
         "confirmation_sha256": sha256(Path(args.confirmation)) if args.confirmation else None,
