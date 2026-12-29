@@ -32,6 +32,7 @@ Index of Markdown documentation in the `router/` repo.
 | [POLICY_INFERENCE.md](POLICY_INFERENCE.md) | Generated static registry of inference purposes, selection policy, constraints, fallback, and migration status. |
 | [ANALYTICS_EXPORT.md](ANALYTICS_EXPORT.md) | Deprecated `/v1/analytics/*` raw routing-decision export: read-only keys, cursor paging, row grain, field reference. |
 | [ROUTING_OBSERVATION_SMOKE.md](ROUTING_OBSERVATION_SMOKE.md) | Staging smoke test and historical routing observation report. |
+| [NURI-BINDING-PROBE.md](NURI-BINDING-PROBE.md) | Plan offline probes for each provider and model. Check which route answered so fallback cannot mask a failed probe. |
 | [SUBSCRIPTION_ROUTING.md](SUBSCRIPTION_ROUTING.md) | Personal and shared subscription candidate admission, alternatives, native OAuth dispatch with quota checks, and API fallback. |
 | [DELEGATED_SESSION_TOKENS.md](DELEGATED_SESSION_TOKENS.md) | Experimental `rs_` session JWTs signed by a registered Ed25519 issuer: token claims, issuer registration and revocation. |
 | [UPSTREAM_GATEWAY_SERVICE.md](UPSTREAM_GATEWAY_SERVICE.md) | Server-to-server mode for an upstream AI gateway: OIDC/JWKS inbound auth, decision-only `/v1/route` (model and effort), credential isolation and correlation headers. |
@@ -52,6 +53,7 @@ Index of Markdown documentation in the `router/` repo.
 | [CI.md](CI.md) | CI timing baseline, completed improvements, and the remaining optimization backlog. |
 | [PROXY_TURN_LOOP.md](PROXY_TURN_LOOP.md) | Turn-loop precedence, session-key derivation, force-model resolution and the handover credential boundary. |
 | [NURI-IMPLEMENTATION-CHECKLIST.md](NURI-IMPLEMENTATION-CHECKLIST.md) | Step-by-step plan for replacing the HMM sidecar with the Nuri stack: session pinning, Stage 1 rules, EmbeddingGemma 2 embedder, XGBoost scorer, offline training, fail-safe and eval gates. |
+| [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
@@ -59,6 +61,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
 | [NURI-UPSTREAM-SYNC.md](NURI-UPSTREAM-SYNC.md) | Daily merge procedure from upstream `main`, fork-owned paths, shared files, conflict rules and fork releases. |
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
+| [NURI-MODEL-COVERAGE.md](NURI-MODEL-COVERAGE.md) | Offline read-only discovery coverage report: command, report contract, outcomes, limits and upstream reuse (#375). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup and proposed Auto routing for separate billing plans. |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |

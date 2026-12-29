@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Offline regression tests for the read-only discovery coverage report (#375)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import nuri_model_coverage as coverage  # noqa: E402
+import nuri_model_lifecycle as actor  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+FIXTURE = HERE / "fixtures" / "nuri_model_coverage"
+ROOT = FIXTURE / "testdata" / "root"
+
+
+def load(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+SCOPE_ENDPOINTS = ["alpha_gateway", "beta_forge", "delta_relay", "gamma_curated", "openrouter"]
+
+
+def run_tool(findings, catalog=None, confirmation=None, root=ROOT, names=False, expected=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "report.json"
+        args = [sys.executable, str(HERE / "nuri_model_coverage.py"),
+                "--root", str(root), "--findings", str(findings), "--json-out", str(out)]
+        if catalog:
+            args += ["--catalog", str(catalog)]
+        if confirmation:
+            args += ["--confirmation", str(confirmation)]
+        if names:
+            args.append("--endpoint-names")
+        if expected:
+            args += ["--expected-endpoints", str(expected)]
+        proc = subprocess.run(args, capture_output=True, text=True)
+        return proc.returncode, load(out), proc.stdout
+
+
+def add_global_only(catalog):
+    catalog["models"].extend([
+        {
+            "id": "orbit-7",
+            "tier": "unknown",
+            "bindings": [{
+                "provider": "global_vault", "upstream_id": "orbit-7",
+                "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0,
+            }],
+        },
+        {
+            "id": "global-a",
+            "tier": "unknown",
+            "bindings": [{
+                "provider": "global_vault2", "upstream_id": "dup-1",
+                "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0,
+            }],
+        },
+        {
+            "id": "global-b",
+            "tier": "unknown",
+            "bindings": [{
+                "provider": "global_vault2", "upstream_id": "dup-1",
+                "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0,
+            }],
+        },
+    ])
+
+
+def write_scope(tmp, lines):
+    path = Path(tmp) / "expected-endpoints.txt"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+class CoverageReportTest(unittest.TestCase):
+    def test_every_offer_has_exactly_one_outcome_and_report_is_deterministic(self):
+        code, report, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        self.assertEqual(0, code)
+        self.assertTrue(report["complete"])
+        self.assertEqual([], report["problems"])
+        first = json.dumps(report, sort_keys=True)
+        code2, report2, markdown2 = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        self.assertEqual(code, code2)
+        self.assertEqual(first, json.dumps(report2, sort_keys=True))
+        self.assertEqual(markdown, markdown2)
+        keys = [(row["endpoint"], row["upstream_id"]) for row in report["offers"]]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(len(report["offers"]), sum(report["counts"].values()))
+        self.assertIn("Completeness: PASS", markdown)
+
+    def test_markdown_separates_advertised_ids_from_unconfirmed_catalog_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            code, _, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", expected=scope)
+        self.assertEqual(0, code)
+        self.assertIn("| endpoint-02 | listed | 2 | 1 |", markdown)
+        self.assertIn("| endpoint-03 | unauthorized | 0 | 1 |", markdown)
+        self.assertIn("| unknown_listing | 0 | 1 |", markdown)
+        self.assertIn("| **Total** | | **14** | **2** |", markdown)
+
+    def test_usage_matches_fixture_expectations(self):
+        code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", names=True)
+        self.assertEqual(0, code)
+        by = {(row["provider"], row["upstream_id"]): row for row in report["offers"]}
+        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+        self.assertIsNone(by[("alpha_gateway", "talios-2")]["verified_served"])
+        self.assertEqual("verified_fold", by[("alpha_gateway", "payg:talios-2")]["outcome"])
+        self.assertEqual("talios-2", by[("alpha_gateway", "payg:talios-2")]["canonical_id"])
+        self.assertEqual("measured", by[("beta_forge", "beta-talios-2")]["outcome"])
+        self.assertEqual("talios-2", by[("beta_forge", "beta-talios-2")]["canonical_id"])
+        self.assertEqual("awaiting_measurement", by[("alpha_gateway", "zorblatt-9")]["outcome"])
+        self.assertEqual("awaiting_measurement", by[("alpha_gateway", "hf:zorblatt-9")]["outcome"])
+        self.assertEqual(by[("alpha_gateway", "zorblatt-9")]["canonical_id"],
+                         by[("alpha_gateway", "hf:zorblatt-9")]["canonical_id"])
+        # distinct builds stay separate models
+        self.assertNotEqual(by[("alpha_gateway", "vendorx/quix-1017")]["canonical_id"],
+                            by[("alpha_gateway", "vendorx/quix-1214")]["canonical_id"])
+        # two unpriced aliases in one group: both accounted, both explicit
+        self.assertEqual("unpriced", by[("alpha_gateway", "mumble-x")]["outcome"])
+        self.assertEqual("unpriced", by[("alpha_gateway", "syn:mumble-x")]["outcome"])
+        self.assertEqual("disabled", by[("openrouter", "whatever-1")]["outcome"])
+        self.assertEqual("policy_skipped", by[("gamma_curated", "curio-1")]["outcome"])
+        # failed listing: unknown, never deletion
+        delta = by[("delta_relay", "sunder-1")]
+        self.assertEqual("unknown_listing", delta["outcome"])
+        self.assertEqual("sunder-1", delta["canonical_id"])
+        self.assertFalse(delta["listed"])
+
+    def test_opaque_endpoint_labels_hide_provider_keys(self):
+        code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        self.assertEqual(0, code)
+        for name in ("alpha_gateway", "beta_forge", "delta_relay", "gamma_curated", "openrouter"):
+            self.assertEqual([], [e for e in report["endpoints"] if name in e["endpoint"]])
+            self.assertEqual([], [r for r in report["offers"] if name in r["endpoint"]])
+        self.assertTrue(all(row["endpoint"].startswith("endpoint-") for row in report["offers"]))
+        self.assertTrue(all("provider" not in row for row in report["offers"]))
+
+    def test_reordered_rows_and_repeated_pages_produce_same_report(self):
+        base_code, base, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        self.assertEqual(0, base_code)
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        findings["providers"].reverse()
+        for provider in findings["providers"]:
+            for field in ("known", "unbound", "dropped"):
+                rows = provider.get(field)
+                if rows:
+                    rows.reverse()
+            # repeated pages: duplicate every row
+            for field in ("known", "unbound", "dropped"):
+                rows = provider.get(field)
+                if rows:
+                    provider[field] = rows + rows
+        catalog["models"].reverse()
+        for model in catalog["models"]:
+            model["bindings"].reverse()
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            code, reordered, _ = run_tool(fpath, cpath)
+        self.assertEqual(0, code)
+        for report in (base, reordered):
+            report.pop("inputs")
+        self.assertEqual(json.dumps(base, sort_keys=True), json.dumps(reordered, sort_keys=True))
+
+    def test_confirmed_drop_is_unavailable_but_unconfirmed_is_review(self):
+        _, pending, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", names=True)
+        row = next(r for r in pending["offers"] if r.get("provider") == "beta_forge" and r["upstream_id"] == "sunder-1")
+        self.assertEqual("needs_review", row["outcome"])
+        code, confirmed, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                      FIXTURE / "confirmation.json", names=True)
+        self.assertEqual(0, code)
+        row = next(r for r in confirmed["offers"] if r.get("provider") == "beta_forge" and r["upstream_id"] == "sunder-1")
+        self.assertEqual("unavailable", row["outcome"])
+        self.assertEqual("sunder-1", row["canonical_id"])
+
+    def test_conflicting_rows_fail_completeness(self):
+        findings = load(FIXTURE / "findings.json")
+        alpha = findings["providers"][0]
+        alpha["known"].append({"model_id": "talios-2", "upstream_id": "zorblatt-9", "tier": "high"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "findings.json"
+            path.write_text(json.dumps(findings), encoding="utf-8")
+            code, report, markdown = run_tool(path, FIXTURE / "catalog.json", names=True)
+        self.assertEqual(2, code)
+        self.assertFalse(report["complete"])
+        self.assertTrue(any(p["kind"] == "conflicting_rows" for p in report["problems"]))
+        row = next(r for r in report["offers"] if r.get("provider") == "alpha_gateway"
+                   and r["upstream_id"] == "zorblatt-9")
+        self.assertEqual("needs_review", row["outcome"])
+        self.assertIn("Completeness: FAIL", markdown)
+
+    def test_endpoint_absent_from_snapshot_fails_completeness(self):
+        catalog = load(FIXTURE / "catalog.json")
+        catalog["models"][0]["bindings"].append({
+            "provider": "epsilon_shard", "upstream_id": "orphan-7",
+            "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0,
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "catalog.json"
+            path.write_text(json.dumps(catalog), encoding="utf-8")
+            code, report, _ = run_tool(FIXTURE / "findings.json", path, names=True)
+        self.assertEqual(2, code)
+        self.assertFalse(report["complete"])
+        kinds = {p["kind"] for p in report["problems"]}
+        self.assertIn("endpoint_absent", kinds)
+        orphan = next(r for r in report["offers"] if r["upstream_id"] == "orphan-7")
+        self.assertEqual("unknown_listing", orphan["outcome"])
+        self.assertIn("endpoint-06", {e["endpoint"] for e in report["endpoints"]})
+
+    def test_missing_outcome_is_detected(self):
+        rows = [{"endpoint": "endpoint-01", "upstream_id": "a", "outcome": "measured"}]
+        expected = [("endpoint-01", "a"), ("endpoint-01", "b")]
+        self.assertEqual([("endpoint-01", "b")], coverage.missing_outcomes(rows, expected))
+
+    def test_report_is_read_only(self):
+        before = {p: p.read_bytes() for p in ROOT.rglob("*") if p.is_file()}
+        code, _, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        self.assertEqual(0, code)
+        after = {p: p.read_bytes() for p in ROOT.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_planned_binding_is_not_proof_of_service(self):
+        _, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
+        planned = next(r for r in report["offers"] if r["upstream_id"] == "beta-talios-2")
+        self.assertIsNone(planned["verified_served"])
+        self.assertIsNone(planned["eligible"])
+        self.assertTrue(planned["planned"])
+        self.assertNotIn("alpha_gateway", json.dumps(report))
+
+    def test_disabled_and_empty_skills(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = shutil.copytree(ROOT, Path(tmp) / "root")
+            path = root / actor.POOL_PATH
+            empty = path.read_text().replace("      coding: 0.8\n      reasoning: 0.7\n", "")
+            for enabled, expected in (("false", "disabled"), ("true", "awaiting_measurement")):
+                path.write_text(empty.replace("enabled: true", "enabled: " + enabled))
+                _, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", root=root)
+                row = next(r for r in report["offers"] if r["upstream_id"] == "talios-2")
+                self.assertEqual(expected, row["outcome"])
+                self.assertIs(row["eligible"], False if enabled == "false" else None)
+
+    def test_contradictory_listing_and_missing_binding_fail(self):
+        for case in ("partial", "conflict", "dropped_and_unbound"):
+            with self.subTest(case=case):
+                data = load(FIXTURE / "findings.json")
+                provider = data["providers"][0]
+                if case == "partial":
+                    provider["known"] = []
+                elif case == "conflict":
+                    data["providers"].append({"provider": provider["provider"], "status": "failed"})
+                else:
+                    provider["dropped"] = [{"model_id": "other", "upstream_id": "zorblatt-9"}]
+                catalog = load(FIXTURE / "catalog.json")
+                report = coverage.coverage(data, None, catalog, ROOT, {})
+                self.assertFalse(report["complete"])
+                data["providers"].reverse()
+                self.assertEqual(report, coverage.coverage(data, None, catalog, ROOT, {}))
+
+    def test_contradictory_confirmation_cannot_retire(self):
+        data = load(FIXTURE / "findings.json")
+        confirmation = load(FIXTURE / "confirmation.json")
+        confirmation["providers"][1]["known"] = confirmation["providers"][1]["dropped"]
+        report = coverage.coverage(data, confirmation, load(FIXTURE / "catalog.json"), ROOT, {})
+        self.assertFalse(report["complete"])
+        self.assertEqual(0, report["counts"]["unavailable"])
+
+    def test_modality_offers_are_accounted_separately(self):
+        data = load(FIXTURE / "findings.json")
+        ids = ["vendor/new-text", "vendor/new-vision"]
+        data["providers"][0]["unbound"].extend(
+            {"id": name, "priced": True, "input_usd_per_1m": 1, "output_usd_per_1m": 2} for name in ids
+        )
+        report = coverage.coverage(data, None, load(FIXTURE / "catalog.json"), ROOT, {})
+        variants = [row for row in report["offers"] if row["upstream_id"] in ids]
+        self.assertEqual(2, len(variants))
+        self.assertEqual(2, len({r["canonical_id"] for r in variants}))
+
+    def test_one_snapshot_cannot_confirm_itself(self):
+        code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                   FIXTURE / "findings.json")
+        self.assertEqual(2, code)
+        self.assertEqual(0, report["counts"]["unavailable"])
+
+    def test_hardlinked_reports_are_rejected_before_any_write(self):
+        for source, target in (("input", "json"), ("input", "markdown"), ("json", "markdown")):
+            with self.subTest(source=source, target=target), tempfile.TemporaryDirectory() as tmp:
+                paths = {key: Path(tmp) / key for key in ("input", "json", "markdown")}
+                shutil.copyfile(FIXTURE / "findings.json", paths["input"])
+                if source == "json":
+                    paths[source].write_text("existing report", encoding="utf-8")
+                paths[target].hardlink_to(paths[source])
+                before = {p: p.read_bytes() for p in paths.values() if p.exists()}
+                args = ["--findings", str(paths["input"]), "--root", str(ROOT),
+                        "--json-out", str(paths["json"]), "--markdown-out", str(paths["markdown"])]
+                with self.assertRaises(ValueError):
+                    coverage.run(coverage.build_parser().parse_args(args))
+                self.assertEqual(before, {p: p.read_bytes() for p in paths.values() if p.exists()})
+
+    def test_output_must_not_overwrite_an_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            shutil.copyfile(FIXTURE / "findings.json", path)
+            before = path.read_bytes()
+            with self.assertRaises(ValueError):
+                coverage.run(coverage.build_parser().parse_args([
+                    "--findings", str(path), "--root", str(ROOT), "--json-out", str(path),
+                ]))
+            self.assertEqual(before, path.read_bytes())
+
+    def test_duplicate_outcome_is_detected(self):
+        row = {"endpoint": "endpoint-01", "upstream_id": "a", "outcome": "measured"}
+        expected = [("endpoint-01", "a")]
+        self.assertEqual(expected, coverage.missing_outcomes([row, row], expected))
+
+    def test_explicit_scope_separates_global_only_diagnostics(self):
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        add_global_only(catalog)
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            strict_code, strict, _ = run_tool(fpath, cpath, names=True)
+            code, scoped, markdown = run_tool(fpath, cpath, names=True, expected=scope)
+        self.assertEqual(2, strict_code)
+        self.assertFalse(strict["complete"])
+        self.assertNotIn("global_only", strict)
+        self.assertNotIn("scope", strict)
+        strict_kinds = {p["kind"] for p in strict["problems"]}
+        self.assertIn("endpoint_absent", strict_kinds)
+        self.assertIn("conflicting_rows", strict_kinds)
+
+        self.assertEqual(0, code)
+        self.assertTrue(scoped["complete"])
+        self.assertEqual([], scoped["problems"])
+        self.assertEqual("expected_endpoints", scoped["scope"]["mode"])
+        self.assertEqual(sorted(SCOPE_ENDPOINTS), sorted(scoped["scope"]["expected_providers"]))
+        self.assertEqual([], scoped["scope"]["unexpected_providers"])
+        self.assertEqual(["global_vault", "global_vault2"], sorted(scoped["scope"]["global_only_providers"]))
+        global_only = scoped["global_only"]
+        self.assertEqual({"global_vault", "global_vault2"},
+                         {e["provider"] for e in global_only["endpoints"]})
+        self.assertIn("conflicting_rows", {p["kind"] for p in global_only["problems"]})
+        self.assertEqual(1, scoped["global_only"]["counts"]["needs_review"])
+        by_key = {(r["provider"], r["upstream_id"]): r for r in scoped["offers"]}
+        self.assertEqual({"alpha_gateway", "beta_forge", "delta_relay", "gamma_curated", "openrouter"},
+                         {r["provider"] for r in scoped["offers"]})
+        global_by_key = {(r["provider"], r["upstream_id"]): r for r in global_only["offers"]}
+        self.assertEqual("unknown_listing", global_by_key[("global_vault", "orbit-7")]["outcome"])
+        self.assertEqual("orbit-7", global_by_key[("global_vault", "orbit-7")]["canonical_id"])
+        dup = global_by_key[("global_vault2", "dup-1")]
+        self.assertEqual("needs_review", dup["outcome"])
+        self.assertIn("different catalog models", dup["reason"])
+        self.assertTrue(all(r["verified_served"] is None for r in scoped["offers"]))
+        self.assertTrue(all(r["verified_served"] is None for r in global_only["offers"]))
+        strict_scope_rows = {(r["provider"], r["upstream_id"]): r for r in strict["offers"]
+                             if r["provider"] in SCOPE_ENDPOINTS}
+        for key, strict_row in strict_scope_rows.items():
+            self.assertEqual(strict_row["outcome"], by_key[key]["outcome"])
+            self.assertEqual(strict_row["canonical_id"], by_key[key]["canonical_id"])
+            self.assertEqual(strict_row["listed"], by_key[key]["listed"])
+            self.assertIsNone(by_key[key]["verified_served"])
+        self.assertIn("Completeness: PASS", markdown)
+        self.assertIn("Global-only", markdown)
+
+    def test_scoped_default_labels_stay_opaque(self):
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        add_global_only(catalog)
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            code, report, markdown = run_tool(fpath, cpath, expected=scope)
+        self.assertEqual(0, code)
+        rendered = json.dumps(report) + markdown
+        for name in list(SCOPE_ENDPOINTS) + ["global_vault", "global_vault2"]:
+            self.assertNotIn(name, rendered)
+        self.assertTrue(all(label.startswith("endpoint-") for label in report["scope"]["expected_endpoints"]))
+        self.assertTrue(all(label.startswith("endpoint-") for label in report["scope"]["global_only_endpoints"]))
+        self.assertTrue(all(e["endpoint"].startswith("endpoint-")
+                            for e in report["global_only"]["endpoints"]))
+
+    def test_global_identity_evidence_reaches_lifecycle_matching(self):
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        add_global_only(catalog)
+        findings["providers"][0]["unbound"].append({
+            "id": "orbit-7", "priced": True, "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0,
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            code, report, _ = run_tool(fpath, cpath, names=True, expected=scope)
+        self.assertEqual(0, code)
+        row = next(r for r in report["offers"]
+                   if r.get("provider") == "alpha_gateway" and r["upstream_id"] == "orbit-7")
+        self.assertEqual("orbit-7", row["canonical_id"])
+        self.assertEqual("awaiting_measurement", row["outcome"])
+        self.assertIsNone(row["verified_served"])
+        global_row = next(r for r in report["global_only"]["offers"]
+                          if r.get("provider") == "global_vault" and r["upstream_id"] == "orbit-7")
+        self.assertEqual("unknown_listing", global_row["outcome"])
+
+    def test_scope_active_conflict_fails_but_outside_conflict_is_isolated(self):
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        add_global_only(catalog)
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            outside_code, outside, _ = run_tool(fpath, cpath, names=True, expected=scope)
+            self.assertEqual(0, outside_code)
+            self.assertTrue(outside["complete"])
+            self.assertTrue(any(p["kind"] == "conflicting_rows"
+                                for p in outside["global_only"]["problems"]))
+
+            findings["providers"][0]["known"].append({
+                "model_id": "talios-2", "upstream_id": "zorblatt-9", "tier": "high",
+            })
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            active_code, active, _ = run_tool(fpath, cpath, names=True, expected=scope)
+        self.assertEqual(2, active_code)
+        self.assertFalse(active["complete"])
+        problems = [p for p in active["problems"] if p["kind"] == "conflicting_rows"]
+        self.assertEqual(1, len(problems))
+        row = next(r for r in active["offers"]
+                   if r.get("provider") == "alpha_gateway" and r["upstream_id"] == "zorblatt-9")
+        self.assertEqual("needs_review", row["outcome"])
+        self.assertEqual(row["endpoint"], problems[0]["endpoint"])
+        self.assertTrue(any(p["kind"] == "conflicting_rows"
+                            for p in active["global_only"]["problems"]))
+
+    def test_missing_expected_endpoint_fails_and_unexpected_is_flagged(self):
+        findings = load(FIXTURE / "findings.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            scope = write_scope(tmp, SCOPE_ENDPOINTS + ["missing_shard"])
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            code, report, _ = run_tool(fpath, FIXTURE / "catalog.json", names=True, expected=scope)
+        self.assertEqual(2, code)
+        self.assertFalse(report["complete"])
+        self.assertIn("endpoint_absent", {p["kind"] for p in report["problems"]})
+
+        findings["providers"].append({
+            "provider": "rogue_relay", "status": "listed",
+            "unbound": [{"id": "rogue-1", "priced": True,
+                         "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            code, report, markdown = run_tool(fpath, FIXTURE / "catalog.json", names=True, expected=scope)
+        self.assertEqual(0, code)
+        self.assertTrue(report["complete"])
+        self.assertEqual(["rogue_relay"], report["scope"]["unexpected_providers"])
+        endpoint = next(e for e in report["endpoints"] if e.get("provider") == "rogue_relay")
+        self.assertFalse(endpoint["expected"])
+        rogue = next(r for r in report["offers"] if r.get("provider") == "rogue_relay")
+        self.assertEqual("policy_skipped", rogue["outcome"])
+        self.assertIn("Unexpected endpoint", markdown)
+
+    def test_scope_rejects_empty_or_malformed_lists(self):
+        cases = {
+            "empty": "",
+            "comments": "\n# no endpoints\n",
+            "json_empty": "[]",
+            "duplicate": "alpha_gateway\nalpha_gateway\n",
+            "space": "alpha_gateway\nbad name\n",
+            "comma": "alpha_gateway,beta_forge\n",
+            "json_object": '{"a": 1}',
+            "json_number": "[1]",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = Path(tmp) / "scope.txt"
+            out = Path(tmp) / "report.json"
+            for name, content in cases.items():
+                with self.subTest(case=name):
+                    scope.write_text(content, encoding="utf-8")
+                    proc = subprocess.run([
+                        sys.executable, str(HERE / "nuri_model_coverage.py"),
+                        "--root", str(ROOT), "--findings", str(FIXTURE / "findings.json"),
+                        "--catalog", str(FIXTURE / "catalog.json"),
+                        "--expected-endpoints", str(scope), "--json-out", str(out),
+                    ], capture_output=True, text=True)
+                    self.assertEqual(1, proc.returncode, proc.stderr)
+                    self.assertFalse(out.exists())
+
+    def test_scoped_failed_and_partial_listings_are_visible_not_healthy_or_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                       FIXTURE / "confirmation.json", names=True, expected=scope)
+        self.assertEqual(0, code)
+        delta = next(e for e in report["endpoints"] if e.get("provider") == "delta_relay")
+        self.assertEqual("unauthorized", delta["listing"])
+        self.assertEqual("auth", delta["error_class"])
+        delta_offer = next(r for r in report["offers"]
+                           if r.get("provider") == "delta_relay" and r["upstream_id"] == "sunder-1")
+        self.assertEqual("unknown_listing", delta_offer["outcome"])
+        self.assertFalse(delta_offer["listed"])
+        self.assertNotEqual("unavailable", delta_offer["outcome"])
+        self.assertIsNone(delta_offer["eligible"])
+        self.assertIsNone(delta_offer["verified_served"])
+
+        findings = load(FIXTURE / "findings.json")
+        findings["providers"][0]["known"] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            code, report, _ = run_tool(fpath, FIXTURE / "catalog.json", names=True, expected=scope)
+        self.assertEqual(2, code)
+        self.assertFalse(report["complete"])
+        partial = next(r for r in report["offers"]
+                       if r.get("provider") == "alpha_gateway" and r["upstream_id"] == "talios-2")
+        self.assertEqual("needs_review", partial["outcome"])
+        self.assertFalse(partial["listed"])
+        self.assertIsNone(partial["verified_served"])
+
+    def test_scoped_reordered_rows_and_expected_lines_are_deterministic(self):
+        findings = load(FIXTURE / "findings.json")
+        catalog = load(FIXTURE / "catalog.json")
+        add_global_only(catalog)
+        base_findings = json.loads(json.dumps(findings))
+        base_catalog = json.loads(json.dumps(catalog))
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            cpath = Path(tmp) / "catalog.json"
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            fpath.write_text(json.dumps(base_findings), encoding="utf-8")
+            cpath.write_text(json.dumps(base_catalog), encoding="utf-8")
+            base_code, base, _ = run_tool(fpath, cpath, names=True, expected=scope)
+
+            reordered_findings = json.loads(json.dumps(base_findings))
+            reordered_findings["providers"].reverse()
+            for provider in reordered_findings["providers"]:
+                for field in ("known", "unbound", "dropped"):
+                    rows = provider.get(field)
+                    if rows:
+                        provider[field] = list(reversed(rows)) + list(rows)
+            reordered_catalog = json.loads(json.dumps(base_catalog))
+            reordered_catalog["models"].reverse()
+            for model in reordered_catalog["models"]:
+                model["bindings"].reverse()
+            fpath.write_text(json.dumps(reordered_findings), encoding="utf-8")
+            cpath.write_text(json.dumps(reordered_catalog), encoding="utf-8")
+            scope = write_scope(tmp, list(reversed(SCOPE_ENDPOINTS)))
+            code, reordered, _ = run_tool(fpath, cpath, names=True, expected=scope)
+        self.assertEqual(0, base_code)
+        self.assertEqual(0, code)
+        for report in (base, reordered):
+            report.pop("inputs")
+        self.assertEqual(json.dumps(base, sort_keys=True), json.dumps(reordered, sort_keys=True))
+
+    def test_scope_provider_free_json_list_and_rejects_duplicates(self):
+        findings = load(FIXTURE / "findings.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            fpath = Path(tmp) / "findings.json"
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            scope = Path(tmp) / "scope.json"
+            scope.write_text(json.dumps(SCOPE_ENDPOINTS), encoding="utf-8")
+            code, report, _ = run_tool(fpath, FIXTURE / "catalog.json", names=True, expected=scope)
+        self.assertEqual(0, code)
+        self.assertTrue(report["complete"])
+
+
+if __name__ == "__main__":
+    unittest.main()

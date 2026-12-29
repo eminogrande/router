@@ -27,6 +27,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file(), "Missing release workflow")
         self.build, self.publish = WORKFLOW.read_text().split("\n  publish:\n")
 
+    def test_post_release_discovery_cannot_start_paid_measurement(self):
+        workflow = WORKFLOW.with_name("nuri-model-lifecycle.yml").read_text()
+        self.assertIn("workflows: [Nuri release]", workflow)
+        discovery, actor = workflow.split("      - name: Run the actor\n")
+        self.assertIn("go run ./cmd/model-discovery --router-url", discovery)
+        self.assertNotIn("--measure", discovery)
+        self.assertNotIn("NURI_OPERATOR_TOKEN", discovery)
+        step = actor.split("\n      - ", 1)[0]
+        self.assertIn("        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n", step)
+        self.assertIn("--measure", step)
+        self.assertEqual(workflow.count("--measure"), 1)
+
     def test_release_identity(self):
         guard = self.build.split("run: |\n", 1)[1].split("\n      - ", 1)[0]
         self.assertNotIn("${{", guard)

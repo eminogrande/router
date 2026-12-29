@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import copy
+import itertools
 import json
 import subprocess
 import sys
@@ -45,8 +47,8 @@ def listed(provider, unbound=(), dropped=(), known=()):
     }
 
 
-def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
-    return {
+def unbound(identifier, price=(1.0, 2.0), nearest="", bound="", **metadata):
+    entry = {
         "id": identifier,
         "priced": price is not None,
         "input_usd_per_1m": price[0] if price else 0.0,
@@ -54,6 +56,8 @@ def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
         "nearest_model_id": nearest,
         "bound_upstream_id": bound,
     }
+    entry.update(metadata)
+    return entry
 
 
 def dropped(model, upstream, others=()):
@@ -444,6 +448,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual("nuri-lifecycle-policy-v1", actor.POLICY_SCHEMA)
         self.assertIsInstance(policy["skip_providers"], list)
         self.assertIsInstance(policy["curated_providers"], list)
+        self.assertIn("vision", policy["capability_variants"])
+
+    def test_policy_refuses_a_capability_list_that_is_not_names(self):
+        with tempfile.TemporaryDirectory() as work:
+            policy_path = Path(work) / actor.POLICY_PATH
+            policy_path.parent.mkdir(parents=True)
+            policy_path.write_text(
+                json.dumps({"schema_version": actor.POLICY_SCHEMA, "skip_providers": [], "curated_providers": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(actor.ActorError):
+                actor.load_policy(Path(work))
 
     def test_a_skipped_provider_is_never_followed(self):
         result = self.plan([listed(actor.SKIP_PROVIDERS[0], unbound=[unbound("Vendor-New", (1.0, 2.0))])])
@@ -477,6 +493,7 @@ class FoldingTests(unittest.TestCase):
             "minimax": "ProviderMiniMax",
             "openrouter": "ProviderOpenRouter",
             "codefast_x": "ProviderCodeFastX",
+            "synthetic": "ProviderSynthetic",
         }
         self.pool = actor.Pool("models:\n")
 
@@ -503,6 +520,247 @@ class FoldingTests(unittest.TestCase):
         self.assertEqual("new_model", result["bind"][0]["kind"])
         self.assertEqual(
             ["vendor/model", "vendor/model:floor", "vendor/model:nitro"], result["bind"][0]["folded_ids"]
+        )
+
+    def test_unwrapped_capabilities_keep_the_model_name(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("large:vision"), unbound("small:vision")])],
+            ["synthetic"],
+        )
+        self.assertEqual(
+            ["synthetic/large:vision", "synthetic/small:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_route_tags_do_not_duplicate_a_capability(self):
+        ids = ["syn:large:vision", "syn:large:vision:floor", "syn:large:nitro:vision"]
+        result = self.plan([listed("synthetic", unbound=[unbound(i) for i in ids])], ["synthetic"])
+        self.assertEqual(["synthetic/large:vision"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(sorted(ids), result["bind"][0]["folded_ids"])
+
+    def test_capability_pool_rows_survive_updates_and_reload(self):
+        model = "synthetic/large:vision"
+        self.pool.upsert(model, ["enabled: true"])
+        pool = actor.Pool(self.pool.render())
+        self.assertEqual([model], pool.model_ids())
+        pool.upsert(model, ["enabled: false"])
+        self.assertEqual("false", pool.field(model, "enabled"))
+        self.assertEqual(1, pool.render().count(model))
+
+    def test_modality_variants_stay_separate_candidates(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[
+                unbound("syn:large", (1.0, 2.0)),
+                unbound("syn:large:text", (1.0, 2.0)),
+                unbound("syn:large:vision", (3.0, 6.0)),
+            ])],
+            allowlist=["synthetic"],
+        )
+
+        self.assertEqual(
+            ["syn:large", "syn:large:text", "syn:large:vision"],
+            sorted(entry["upstream_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(
+            ["synthetic/large", "synthetic/large:text", "synthetic/large:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        by_upstream = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(
+            (3.0, 6.0), (by_upstream["syn:large:vision"]["input"], by_upstream["syn:large:vision"]["output"])
+        )
+        self.assertEqual([], result["skipped"])
+
+    def test_modality_variant_does_not_fold_into_a_bound_base(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "synthetic/large": [
+                    {"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("syn:large:vision", (3.0, 6.0))])],
+            allowlist=["synthetic"],
+            state=state,
+        )
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("synthetic/large:vision", result["bind"][0]["model_id"])
+        self.assertEqual([], result["folded"])
+        self.assertEqual(
+            [{"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}],
+            state["bindings"]["synthetic/large"],
+        )
+        self.assertEqual(
+            "syn:large:vision", state["models"]["synthetic/large:vision"]["bindings"][0]["upstream_id"]
+        )
+
+    def test_real_alias_folds_across_providers_and_keeps_both_bindings_and_prices(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "deepseek/deepseek-v4.1-flash-1017": [
+                    {
+                        "const": "ProviderDeepInfra",
+                        "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                        "input": 0.3,
+                        "output": 1.2,
+                    }
+                ]
+            },
+            "retired": {},
+        }
+        constants = {"synthetic": "ProviderSynthetic", "deepinfra": "ProviderDeepInfra"}
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[
+                unbound("hf:deepseek-ai/DeepSeek-V4.1-Flash-1017", (0.6, 1.2)),
+            ])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("deepseek/deepseek-v4.1-flash-1017", result["bind"][0]["model_id"])
+        self.assertEqual((0.6, 1.2), (result["bind"][0]["input"], result["bind"][0]["output"]))
+        bindings = {binding["const"]: binding for binding in state["bindings"]["deepseek/deepseek-v4.1-flash-1017"]}
+        self.assertEqual({"ProviderDeepInfra", "ProviderSynthetic"}, set(bindings))
+        self.assertEqual(
+            (0.3, 1.2),
+            (bindings["ProviderDeepInfra"]["input"], bindings["ProviderDeepInfra"]["output"]),
+        )
+        self.assertEqual(
+            (0.6, 1.2),
+            (bindings["ProviderSynthetic"]["input"], bindings["ProviderSynthetic"]["output"]),
+        )
+
+    def test_distinct_builds_and_spellings_stay_separate_models(self):
+        state = {
+            "models": {
+                "deepseek/deepseek-v4-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderWafer", "upstream_id": "DeepSeek-V4-Flash-0731-Fast", "input": 0.2, "output": 0.8}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1017": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderDeepInfra", "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "input": 0.3, "output": 1.2}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderFireworks", "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash-1214", "input": 0.5, "output": 1.0}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "deepseek/deepseek-v4.1-flash-abliterated", "input": 0.4, "output": 1.1}
+                    ],
+                },
+                "amazon/ergo-1.0": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderOpenRouter", "upstream_id": "amazon/ergo-1.0", "input": 0.5, "output": 1.5}
+                    ],
+                },
+                "amazon/ergo-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        constants = {
+            "synthetic": "ProviderSynthetic",
+            "openrouter": "ProviderOpenRouter",
+            "wafer": "ProviderWafer",
+            "deepinfra": "ProviderDeepInfra",
+            "fireworks": "ProviderFireworks",
+            "allmodels": "ProviderAllModels",
+        }
+        advertised = [
+            "hf:Amazon-FMR/Ergo",
+            "hf:deepseek-ai/DeepSeek-V4-Flash",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated",
+        ]
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[unbound(identifier, (0.7, 1.4)) for identifier in advertised])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        bound = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(set(advertised), set(bound))
+        self.assertEqual("amazon/ergo-1.0", bound["hf:Amazon-FMR/Ergo"]["model_id"])
+        self.assertEqual("binding", bound["hf:Amazon-FMR/Ergo"]["kind"])
+        self.assertEqual("deepseek/deepseek-v4-flash", bound["hf:deepseek-ai/DeepSeek-V4-Flash"]["model_id"])
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1017", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1017"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1214", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-abliterated",
+            bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated"]["model_id"],
+        )
+        ergo = {
+            binding["const"]: binding for binding in state["models"]["amazon/ergo-1.0"]["bindings"]
+        }
+        self.assertEqual({"ProviderOpenRouter", "ProviderSynthetic"}, set(ergo))
+        self.assertEqual(
+            (0.5, 1.5), (ergo["ProviderOpenRouter"]["input"], ergo["ProviderOpenRouter"]["output"])
+        )
+        self.assertEqual(
+            (0.7, 1.4), (ergo["ProviderSynthetic"]["input"], ergo["ProviderSynthetic"]["output"])
+        )
+        self.assertEqual("hf:Amazon-FMR/Ergo", ergo["ProviderSynthetic"]["upstream_id"])
+        self.assertNotIn("synthetic/ergo", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}],
+            state["models"]["amazon/ergo-abliterated"]["bindings"],
+        )
+        self.assertEqual(
+            {"ProviderWafer", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4-flash"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderDeepInfra", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1017"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderFireworks", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1214"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderAllModels", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-abliterated"]["bindings"]},
         )
 
     def test_route_wrappers_and_vendor_paths_strip_for_identity(self):
@@ -738,8 +996,716 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(actor.difficulty_center({"results": []}, "m", {"easy": 0.1}))
 
 
+class DeterministicIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.constants = {
+            "acme": "ProviderAcme",
+            "beta": "ProviderBeta",
+            "gamma": "ProviderGamma",
+        }
+
+    def plan(self, providers, state=None, pool=None, catalog=None, allowlist=None, confirmation=None):
+        return actor.plan(
+            findings(providers),
+            findings(confirmation) if confirmation is not None else None,
+            state if state is not None else empty_state(),
+            pool if pool is not None else actor.Pool("models:\n"),
+            self.constants,
+            allowlist if allowlist is not None else ["acme", "beta", "gamma"],
+            catalog,
+        )
+
+    def test_provider_reorder_shuffled_rows_and_repeated_pages_are_identical(self):
+        providers = [
+            listed("acme", unbound=[
+                unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                unbound("Zephyrine-3", (0.4, 0.8)),
+            ]),
+            listed("beta", unbound=[
+                unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                unbound("Quasar-7:vision", (2.0, 4.0)),
+            ]),
+            listed("gamma", unbound=[
+                unbound("north/Quasar-7-2.0", (1.2, 2.4)),
+            ]),
+        ]
+        first_state = empty_state()
+        first = self.plan(providers, state=first_state)
+        first_evidence = actor.evidence_document(providers, None, empty_state(), actor.Pool("models:\n"), self.constants, first)
+
+        for order in itertools.permutations(providers):
+            shuffled = []
+            for provider in order:
+                row = copy.deepcopy(provider)
+                row["unbound"] = list(reversed(row["unbound"]))
+                shuffled.append(row)
+            # A repeated listing page is the same evidence, not a second model.
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other_state = empty_state()
+            other = self.plan(shuffled, state=other_state)
+            other_evidence = actor.evidence_document(
+                shuffled, None, empty_state(), actor.Pool("models:\n"), self.constants, other
+            )
+
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(first_state, other_state)
+            self.assertEqual(actor.render_generated(first_state), actor.render_generated(other_state))
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+        self.assertEqual(5, len(first["bind"]))
+        bound = {entry["upstream_id"]: entry for entry in first["bind"]}
+        self.assertEqual("north/quasar-7", bound["hf:north/Quasar-7"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["syn:north/Quasar-7:floor"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["north/Quasar-7-2.0"]["model_id"])
+        self.assertEqual("beta/quasar-7:vision", bound["Quasar-7:vision"]["model_id"])
+        self.assertEqual("acme/zephyrine-3", bound["Zephyrine-3"]["model_id"])
+        self.assertIn("evidence", first)
+        for entry in first["evidence"]:
+            self.assertTrue(entry.get("source"))
+
+    def test_a_catalog_row_from_an_unrelated_publisher_is_not_folded(self):
+        state = {
+            "models": {
+                "south/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))])], state=state)
+
+        self.assertEqual("north/quasar-7", result["bind"][0]["model_id"])
+        self.assertIn("publisher", actor.canonical_json(result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}],
+            state["models"]["south/quasar-7"]["bindings"],
+        )
+
+    def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("south/Quasar-7", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+
+        self.assertEqual(
+            ["north/quasar-7", "south/quasar-7"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertTrue(result["unresolved"])
+        text = actor.canonical_json(result["unresolved"])
+        self.assertIn("north/Quasar-7", text)
+        self.assertIn("south/Quasar-7", text)
+        self.assertEqual(2, len(state["models"]))
+
+    def test_same_name_with_changed_weights_modalities_or_constraints_stays_separate(self):
+        variants = [
+            ("weights", "sha-a", "sha-b"),
+            ("modalities", ["text"], ["text", "vision"]),
+            ("context_window", 8192, 16384),
+            ("funding_plan", "payg", "subscription"),
+        ]
+        for field, left, right in variants:
+            with self.subTest(field=field):
+                state = empty_state()
+                result = self.plan(
+                    [
+                        listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: left})]),
+                        listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: right})]),
+                    ],
+                    state=state,
+                )
+                self.assertEqual(2, len(result["bind"]), result)
+                self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                self.assertTrue(any(field in actor.canonical_json(item) for item in result["unresolved"]))
+
+    def test_unknown_metadata_is_not_treated_as_matching_declared_constraints(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), weights="sha-a")]),
+                listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+            ]
+        )
+
+        self.assertEqual(2, len(result["bind"]))
+        self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+        self.assertTrue(result["unresolved"])
+
+    def test_equivalent_names_across_protocols_keep_both_bindings_and_protocols(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), protocol="openai")]),
+                listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0), protocol="anthropic")]),
+            ]
+        )
+
+        self.assertEqual(["north/quasar-7", "north/quasar-7"], sorted(entry["model_id"] for entry in result["bind"]))
+        self.assertEqual([], result["unresolved"])
+        evidence = {entry["provider"]: entry for entry in result["evidence"]}
+        self.assertEqual("openai", evidence["acme"]["binding_metadata"]["protocol"])
+        self.assertEqual("anthropic", evidence["beta"]["binding_metadata"]["protocol"])
+
+    def test_distinct_invented_builds_stay_separate(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7-1017", (1.0, 2.0)),
+                    unbound("north/Quasar-7-1214", (1.1, 2.2)),
+                ])
+            ]
+        )
+
+        self.assertEqual(
+            ["north/quasar-7-1017", "north/quasar-7-1214"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_duplicate_conflicting_rows_are_unresolved_not_guessed(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7", (1.0, 2.0)),
+                    unbound("north/Quasar-7", (9.0, 9.0)),
+                ])
+            ]
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_evidence_snapshot_is_stable_and_diff_lists_changed_evidence(self):
+        providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-7:floor", (1.5, 3.0))]),
+        ]
+        state = empty_state()
+        result = self.plan(providers, state=state)
+        before = actor.evidence_document(
+            providers, None, empty_state(), actor.Pool("models:\n"), self.constants, result
+        )
+        reordered = [providers[1], providers[0]]
+        reordered_result = self.plan(reordered, state=empty_state())
+        same = actor.evidence_document(
+            reordered, None, empty_state(), actor.Pool("models:\n"), self.constants, reordered_result
+        )
+        self.assertEqual(actor.canonical_json(before), actor.canonical_json(same))
+        self.assertEqual([], actor.diff_evidence(before, same))
+
+        changed_providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-8:floor", (1.5, 3.0))]),
+        ]
+        changed_result = self.plan(changed_providers, state=empty_state())
+        after = actor.evidence_document(
+            changed_providers, None, empty_state(), actor.Pool("models:\n"), self.constants, changed_result
+        )
+        diff = actor.diff_evidence(before, after)
+        self.assertTrue(diff)
+        self.assertEqual(diff, actor.diff_evidence(before, after))
+        self.assertTrue(any("Quasar-8" in line or "quasar-8" in line for line in diff), diff)
+
+    def test_second_run_is_a_noop_and_keeps_pins_and_scores(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.91", "input_usd: 1", "output_usd: 2"],
+        )
+        state = {
+            "models": {},
+            "bindings": {
+                "north/quasar-7": [
+                    {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        providers = [
+            listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0))]),
+        ]
+        first = self.plan(providers, state=state, pool=pool)
+        self.assertEqual("binding", first["bind"][0]["kind"])
+        self.assertEqual("north/quasar-7", first["bind"][0]["model_id"])
+        generated = actor.render_generated(state)
+        pool_text = pool.render()
+
+        second = self.plan(providers, state=state, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual(generated, actor.render_generated(state))
+        self.assertEqual(pool_text, pool.render())
+        self.assertIn("      coding: 0.91", pool.render())
+
+    def test_new_provider_joining_and_leaving_keeps_model_id_pin_and_pool_row(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.87"],
+        )
+        state = {
+            "models": {
+                "north/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        joined = self.plan(
+            [listed("beta", unbound=[unbound("syn:north/Quasar-7", (1.5, 3.0))])],
+            state=state,
+            pool=pool,
+        )
+        self.assertEqual("north/quasar-7", joined["bind"][0]["model_id"])
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+        self.assertIn("      coding: 0.87", pool.render())
+
+        dropped_rows = [listed("beta", dropped=[dropped("north/quasar-7", "syn:north/Quasar-7", others=["acme"])])]
+        left = actor.plan(
+            findings(dropped_rows),
+            findings(dropped_rows),
+            state,
+            pool,
+            self.constants,
+            ["acme", "beta"],
+            None,
+        )
+        self.assertEqual("north/quasar-7", left["retire"][0]["model_id"])
+        self.assertIn("north/quasar-7", state["models"])
+        self.assertIn("      coding: 0.87", pool.render())
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+
+    def test_sibling_publisher_paths_do_not_fold_on_a_shared_first_token(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("open-east/drift-8", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("open-west/drift-8", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual(
+            ["open-east/drift-8", "open-west/drift-8"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(2, len(state["models"]))
+        self.assertTrue(result["unresolved"])
+
+    def test_explicit_publisher_or_vendor_metadata_splits_bare_ids(self):
+        for field in ("publisher", "vendor"):
+            for nested in (False, True):
+                with self.subTest(field=field, nested=nested):
+                    def meta(value):
+                        return {"metadata": {field: value}} if nested else {field: value}
+                    state = empty_state()
+                    result = self.plan(
+                        [
+                            listed("acme", unbound=[unbound("drift-8", (1.0, 2.0), **meta("red"))]),
+                            listed("beta", unbound=[unbound("drift-8", (1.0, 2.0), **meta("blue"))]),
+                        ],
+                        state=state,
+                    )
+                    self.assertEqual(2, len(result["bind"]), result)
+                    self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                    self.assertEqual(2, len(state["models"]))
+                    self.assertTrue(result["unresolved"])
+
+    def test_conflicting_prices_across_pages_bind_nothing_and_stay_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))]),
+                listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_conflicting_prices_between_findings_and_confirmation_bind_nothing(self):
+        state = empty_state()
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))])],
+            state=state,
+            confirmation=[listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))])],
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(result["unresolved"])
+
+    def test_rerun_after_render_parse_keeps_a_weighted_binding_without_rebinding(self):
+        providers = [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")])]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual("new_model", first["bind"][0]["kind"])
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_rerun_after_render_parse_keeps_two_weighted_providers_without_rebinding(self):
+        providers = [
+            listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")]),
+            listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="B")]),
+        ]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual(2, len(first["bind"]))
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_a_rejected_constraint_match_never_reuses_an_existing_catalog_id(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="changed")])],
+            state=state,
+        )
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertNotEqual("yura/drift-8", result["bind"][0]["model_id"])
+        self.assertNotIn("yura/drift-8", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertTrue(result["unresolved"])
+
+    def test_known_and_dropped_same_upstream_is_a_conflict_not_a_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+        pool.upsert("yura/drift-8", ["enabled: true", "provider: acme", "tier: high"])
+        pool_text = pool.render()
+        rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(rows, state=state, pool=pool, confirmation=rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertEqual(pool_text, pool.render())
+
+    def test_cross_kind_conflict_in_confirmation_alone_blocks_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        findings_rows = [listed("acme", dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])])]
+        confirmation_rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(findings_rows, state=state, confirmation=confirmation_rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(1, len(state["bindings"]["yura/drift-8"]))
+
+    def test_exact_binding_that_contradicts_the_findings_target_is_a_conflict(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), nearest="other/model")])],
+            state=state,
+        )
+        self.assertTrue(any("conflicting identity evidence" in item["reason"] for item in result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+
+    def test_pool_hash_keeps_field_associations_when_scores_swap_between_models(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        left = "models:\n  m1:\n    skills:\n      coding: 0.1\n  m2:\n    skills:\n      coding: 0.9\n"
+        right = "models:\n  m1:\n    skills:\n      coding: 0.9\n  m2:\n    skills:\n      coding: 0.1\n"
+        hashes = [
+            actor.evidence_document([listed("acme")], None, empty_state(), text, self.constants, empty_result)["inputs"]["pool_sha256"]
+            for text in (left, right)
+        ]
+        self.assertNotEqual(hashes[0], hashes[1])
+
+    def test_catalog_hash_is_independent_of_conflicting_row_order(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        low = {"id": "yura/drift-8", "tier": "low", "bindings": []}
+        high = {"id": "yura/drift-8", "tier": "high", "bindings": []}
+        hashes = []
+        for models in ([low, high], [high, low]):
+            catalog = {"schema_version": actor.CATALOG_SCHEMA, "models": models}
+            hashes.append(
+                actor.evidence_document([listed("acme")], None, empty_state(), actor.Pool("models:\n"), self.constants, empty_result, catalog)["inputs"]["catalog_sha256"]
+            )
+        self.assertEqual(hashes[0], hashes[1])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompetingIdentityTests(unittest.TestCase):
+    """Two existing catalog identities for one build: a bare alias belongs to neither without proof.
+
+    The fixtures are invented: four endpoints, one build advertised as a bare alias, one
+    older build already priced on two endpoints and one measured pool row.
+    """
+
+    CONSTANTS = {
+        "endpointa": "ProviderEndpointA",
+        "endpointb": "ProviderEndpointB",
+        "endpointc": "ProviderEndpointC",
+        "endpointd": "ProviderEndpointD",
+    }
+
+    def setUp(self):
+        self.state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                },
+                "endpointb/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointB",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.1,
+                            "output": 2.2,
+                        }
+                    ],
+                },
+                "maker/drift-v3.1-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointC",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                        {
+                            "const": "ProviderEndpointD",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        self.pool = actor.Pool("models:\n")
+        self.pool.upsert(
+            "endpointb/drift-v3.1-flash-1214",
+            [
+                "enabled: true",
+                "provider: endpointb",
+                "tier: high",
+                "skills:",
+                "  coding: 0.93",
+                "input_usd: 1.1",
+                "output_usd: 2.2",
+            ],
+        )
+
+    def bare_aliases(self):
+        # The bare alias carries no price of its own.
+        return [
+            listed(name, unbound=[unbound("drift-v3.1-flash-1214", None)])
+            for name in ("endpointa", "endpointb", "endpointc", "endpointd")
+        ]
+
+    def plan(self, providers, state=None, pool=None):
+        return actor.plan(
+            findings(providers),
+            None,
+            state if state is not None else copy.deepcopy(self.state),
+            pool if pool is not None else actor.Pool(self.pool.render()),
+            self.CONSTANTS,
+            list(self.CONSTANTS),
+            None,
+        )
+
+    def test_competing_existing_identities_never_create_a_third_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(self.bare_aliases(), state=state, pool=pool)
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertEqual(sorted(self.state["models"]), sorted(state["models"]))
+        self.assertEqual(self.state, state)
+        self.assertEqual(self.pool.render(), pool.render())
+        # The review names the competing identities instead of guessing one.
+        reviews = [item for item in result["unresolved"] if "conflicting identity evidence" in item["reason"]]
+        self.assertEqual(4, len(reviews))
+        for item in reviews:
+            self.assertEqual(
+                ["endpointb/drift-v3.1-flash-1214", "maker/drift-v3.1-flash-1214"], item["candidates"]
+            )
+        self.assertNotIn("drift-v3.1-flash-1214", actor.canonical_json(state["models"]["maker/drift-v3.1-flash"]))
+
+    def test_a_bare_alias_with_one_existing_identity_binds_that_identity(self):
+        state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash-1214", (0.9, 1.8))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["bind"][0]["model_id"])
+        self.assertEqual(
+            ["maker/drift-v3.1-flash-1214"], sorted(state["models"])
+        )
+        self.assertEqual([], result["unresolved"])
+
+    def test_the_providers_own_exact_binding_wins_over_a_competing_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointa", unbound=[unbound("hf:maker-ai/Drift-V3.1-Flash-1214", (1.0, 2.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual(1, len(result["folded"]))
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
+
+    def test_the_review_is_stable_under_shuffled_order_and_a_repeated_run(self):
+        first = self.plan(self.bare_aliases())
+        first_evidence = actor.evidence_document(
+            self.bare_aliases(), None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, first
+        )
+
+        for order in itertools.permutations(self.bare_aliases()):
+            shuffled = [copy.deepcopy(row) for row in order]
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other = self.plan(shuffled)
+            other_evidence = actor.evidence_document(
+                shuffled, None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, other
+            )
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer", "unresolved"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+
+        repeat = self.plan(self.bare_aliases())
+        self.assertEqual(first["unresolved"], repeat["unresolved"])
+        self.assertEqual([], repeat["bind"])
+
+    def test_the_older_build_keeps_its_price_and_its_own_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash", (0.5, 1.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        # The older build stays its own model; it never folds into the newer build.
+        self.assertEqual([], result["bind"])
+        self.assertEqual("maker/drift-v3.1-flash", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
 
 
 class RunTests(unittest.TestCase):
@@ -750,10 +1716,12 @@ class RunTests(unittest.TestCase):
         (root / actor.POOL_PATH).parent.mkdir(parents=True)
         (root / actor.EVAL_PATH).parent.mkdir(parents=True)
         (root / actor.HOLDOUT_PATH).parent.mkdir(parents=True)
+        (root / actor.POLICY_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (root / actor.POLICY_PATH).write_text((REPO / actor.POLICY_PATH).read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.GENERATED_PATH).write_text(EMPTY_GENERATED, encoding="utf-8")
         (root / actor.POOL_PATH).write_text(POOL.read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.PROVIDERS_DIR / "provider.go").write_text(
-            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n)\n', encoding="utf-8"
+            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n\tProviderSynthetic = "synthetic"\n)\n', encoding="utf-8"
         )
         (root / actor.HOLDOUT_PATH).write_text(
             '{"id": "nuri-001", "target_difficulty": 0.1}\n{"id": "nuri-002", "target_difficulty": 0.9}\n',
@@ -828,6 +1796,138 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+
+    def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("syn:large:text", (1.0, 2.0)),
+                                    unbound("syn:large:vision", (3.0, 6.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--report",
+                str(report_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            generated_first = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            pool_first = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            state = actor.parse_generated(generated_first)
+            self.assertEqual(generated_first, actor.render_generated(state))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("| new_model | `synthetic/large:text` | `synthetic` | `syn:large:text` |", body)
+            self.assertIn("| new_model | `synthetic/large:vision` | `synthetic` | `syn:large:vision` |", body)
+            self.assertEqual({"synthetic/large:text", "synthetic/large:vision"}, set(state["models"]))
+            self.assertEqual(
+                "syn:large:text", state["models"]["synthetic/large:text"]["bindings"][0]["upstream_id"]
+            )
+            self.assertEqual(
+                (3.0, 6.0),
+                (
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["input"],
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["output"],
+                ),
+            )
+
+            self.assertEqual(0, actor.main(args))
+
+            self.assertEqual(generated_first, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            self.assertEqual(pool_first, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_writes_frozen_evidence_and_a_stable_rerun_diff(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                                    unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            first_path = Path(work) / "evidence-first.json"
+            diff_path = Path(work) / "evidence.diff"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--evidence-out",
+                str(first_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            first = json.loads(first_path.read_text(encoding="utf-8"))
+            self.assertEqual(actor.EVIDENCE_SCHEMA, first["schema_version"])
+            self.assertEqual(64, len(first["policy_revision"]))
+            self.assertEqual(64, len(first["inputs"]["listings_sha256"]))
+            self.assertTrue(first["decisions"]["evidence"])
+
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            second_path = Path(work) / "evidence-second.json"
+            self.assertEqual(
+                0,
+                actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--providers",
+                        "synthetic",
+                        "--gofmt",
+                        "",
+                        "--evidence-out",
+                        str(second_path),
+                        "--evidence-baseline",
+                        str(first_path),
+                        "--evidence-diff",
+                        str(diff_path),
+                    ]
+                ),
+            )
+            self.assertEqual(generated, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            second = json.loads(second_path.read_text(encoding="utf-8"))
+            self.assertEqual([], second["decisions"]["bind"])
+            self.assertEqual(
+                actor.diff_evidence(first, second),
+                diff_path.read_text(encoding="utf-8").rstrip("\n").splitlines(),
+            )
 
     def test_a_failed_measurement_keeps_an_existing_pool_row(self):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"
