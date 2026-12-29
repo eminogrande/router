@@ -30,6 +30,14 @@ of deletion; last good catalog data is preserved untouched (#162). Endpoints get
 safe opaque labels (``endpoint-01`` ... assigned in sorted provider order);
 ``--endpoint-names`` adds the provider key for local operator use.
 
+``--expected-endpoints`` lets the offline operator supply an independent list of
+configured endpoints. Deployment completeness then covers those expected
+endpoints plus any discovered endpoint (unexpected ones are flagged for review);
+global-only catalog or pool endpoints and their conflicts stay visible in a
+separate ``global_only`` section without failing deployment completeness. A
+missing expected endpoint fails; empty or malformed scope lists are rejected.
+Without ``--expected-endpoints`` the strict full-inventory default is unchanged.
+
 Exit codes: 0 complete, 2 completeness check failed (reports still written),
 1 input or usage error.
 """
@@ -40,6 +48,7 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from datetime import datetime
@@ -51,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nuri_model_lifecycle as actor  # noqa: E402
 
 SCHEMA = "nuri-model-coverage-v1"
+ENDPOINT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 OUTCOMES = (
     "measured",
@@ -67,6 +77,37 @@ OUTCOMES = (
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def validate_expected_endpoints(names: Sequence[Any], source: Any) -> List[str]:
+    if not isinstance(names, list) or not names:
+        raise ValueError("%s must list at least one expected endpoint" % source)
+    ordered: List[str] = []
+    for name in names:
+        if not isinstance(name, str) or not ENDPOINT_RE.fullmatch(name):
+            raise ValueError("%s contains an invalid endpoint: %r" % (source, name))
+        if name in ordered:
+            raise ValueError("%s lists duplicate endpoint: %s" % (source, name))
+        ordered.append(name)
+    return sorted(ordered)
+
+
+def load_expected_endpoints(path: Path) -> List[str]:
+    """Read an independent operator list of expected configured endpoints."""
+    text = path.read_text(encoding="utf-8")
+    stripped = text.strip()
+    if stripped.startswith("["):
+        try:
+            document = json.loads(stripped)
+        except ValueError as error:
+            raise ValueError("invalid expected endpoints JSON in %s: %s" % (path, error))
+        return validate_expected_endpoints(document, path)
+    names = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    return validate_expected_endpoints(names, path)
 
 
 def normalize(findings: Dict[str, Any]) -> Dict[str, Any]:
@@ -153,7 +194,15 @@ def coverage(
     root: Path,
     input_hashes: Dict[str, Any],
     endpoint_names: bool = False,
+    expected_endpoints: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
+    expected = (
+        validate_expected_endpoints(list(expected_endpoints), "expected endpoints")
+        if expected_endpoints is not None
+        else None
+    )
+    discovered = {entry["provider"] for entry in findings["providers"]}
+    deployment_scope = (set(expected) | discovered) if expected is not None else None
     constants = actor.provider_constants(root)
     state = actor.parse_generated((root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
     pool_text = (root / actor.POOL_PATH).read_text(encoding="utf-8")
@@ -162,6 +211,8 @@ def coverage(
     pool = actor.Pool(pool_text)
     findings = normalize(findings)
     offers, names, problems = collect_offers(findings, catalog, pool)
+    if expected is not None:
+        names = sorted(set(names) | set(expected))
     if confirmation:
         try:
             first = datetime.fromisoformat(findings["generated_at"].replace("Z", "+00:00"))
@@ -288,11 +339,17 @@ def coverage(
             continue
         # Leave uncovered offers for the completeness check below.
 
-    for name in names:
-        if name not in provider_status:
-            problems.append({"kind": "endpoint_absent", "endpoint": name,
-                             "reason": "configured in the catalog or pool but absent from the discovery snapshot"})
-    rows = []
+    if expected is not None:
+        for name in expected:
+            if name not in provider_status:
+                problems.append({"kind": "endpoint_absent", "endpoint": name,
+                                 "reason": "expected configured endpoint is absent from the discovery snapshot"})
+    else:
+        for name in names:
+            if name not in provider_status:
+                problems.append({"kind": "endpoint_absent", "endpoint": name,
+                                 "reason": "configured in the catalog or pool but absent from the discovery snapshot"})
+    row_entries: List[Tuple[str, Dict[str, Any]]] = []
     for (endpoint, upstream), offer in sorted(offers.items()):
         if not offer.get("outcome"):
             problems.append({"kind": "missing_outcome", "endpoint": endpoint, "upstream_id": upstream,
@@ -321,9 +378,10 @@ def coverage(
         }
         if endpoint_names:
             row["provider"] = endpoint
-        rows.append(row)
+        row_entries.append((endpoint, row))
+    rows = [row for _endpoint, row in row_entries]
 
-    endpoints = []
+    endpoint_entries: List[Tuple[str, Dict[str, Any]]] = []
     for name in names:
         entry = provider_status.get(name)
         row = {
@@ -331,26 +389,84 @@ def coverage(
             "listing": entry.get("status") if entry else "absent_from_snapshot",
             "offers": sum(1 for (e, _u) in offers if e == name),
         }
+        if expected is not None and name in deployment_scope:
+            row["expected"] = name in expected
+            if name not in expected:
+                row["review"] = "discovered endpoint is not in the expected configured endpoints"
         if entry and entry.get("error_class"):
             row["error_class"] = entry["error_class"]
         if entry and entry.get("status_code"):
             row["status_code"] = entry["status_code"]
         if endpoint_names:
             row["provider"] = name
-        endpoints.append(row)
+        endpoint_entries.append((name, row))
+    endpoints = [row for _name, row in endpoint_entries]
 
     for endpoint, upstream in missing_outcomes(rows, [(labels[e], u) for e, u in offers]):
         problems.append({"kind": "missing_outcome", "endpoint": endpoint, "upstream_id": upstream,
                          "reason": "expected exactly one primary outcome"})
-    counts = {outcome: sum(1 for row in rows if row["outcome"] == outcome) for outcome in OUTCOMES}
+
+    if expected is None:
+        counts = {outcome: sum(1 for row in rows if row["outcome"] == outcome) for outcome in OUTCOMES}
+        return {
+            "schema_version": SCHEMA,
+            "inputs": input_hashes,
+            "complete": not problems,
+            "problems": [{**p, "endpoint": labels.get(p["endpoint"], p["endpoint"])} for p in problems],
+            "endpoints": endpoints,
+            "counts": counts,
+            "offers": rows,
+        }
+
+    label_to_name = {label: name for name, label in labels.items()}
+
+    def in_deployment(problem: Dict[str, Any]) -> bool:
+        endpoint = problem.get("endpoint")
+        if endpoint == "snapshot" or endpoint in deployment_scope:
+            return True
+        return label_to_name.get(endpoint) in deployment_scope
+
+    def render_problems(items: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [{**p, "endpoint": labels.get(p["endpoint"], p["endpoint"])} for p in items]
+
+    deployment_problems = [p for p in problems if in_deployment(p)]
+    global_problems = [p for p in problems if not in_deployment(p)]
+    deployment_rows = [row for endpoint, row in row_entries if endpoint in deployment_scope]
+    global_rows = [row for endpoint, row in row_entries if endpoint not in deployment_scope]
+    deployment_endpoints = [row for name, row in endpoint_entries if name in deployment_scope]
+    global_endpoints = [row for name, row in endpoint_entries if name not in deployment_scope]
+    deployment_counts = {outcome: sum(1 for row in deployment_rows if row["outcome"] == outcome)
+                         for outcome in OUTCOMES}
+    global_counts = {outcome: sum(1 for row in global_rows if row["outcome"] == outcome)
+                     for outcome in OUTCOMES}
+    expected_names = sorted(expected)
+    unexpected_names = sorted(discovered - set(expected))
+    global_names = sorted(set(names) - deployment_scope)
+    scope = {
+        "mode": "expected_endpoints",
+        "expected_endpoints": [labels[name] for name in expected_names],
+        "unexpected_endpoints": [labels[name] for name in unexpected_names],
+        "global_only_endpoints": [labels[name] for name in global_names],
+    }
+    if endpoint_names:
+        scope["expected_providers"] = expected_names
+        scope["unexpected_providers"] = unexpected_names
+        scope["global_only_providers"] = global_names
     return {
         "schema_version": SCHEMA,
         "inputs": input_hashes,
-        "complete": not problems,
-        "problems": [{**p, "endpoint": labels.get(p["endpoint"], p["endpoint"])} for p in problems],
-        "endpoints": endpoints,
-        "counts": counts,
-        "offers": rows,
+        "scope": scope,
+        "complete": not deployment_problems,
+        "problems": render_problems(deployment_problems),
+        "endpoints": deployment_endpoints,
+        "counts": deployment_counts,
+        "offers": deployment_rows,
+        "global_only": {
+            "endpoints": global_endpoints,
+            "problems": render_problems(global_problems),
+            "counts": global_counts,
+            "offers": global_rows,
+        },
     }
 
 
@@ -383,11 +499,30 @@ def render_markdown(report: Dict[str, Any]) -> str:
                 problem["kind"], problem["endpoint"],
                 " `%s`" % problem["upstream_id"] if problem.get("upstream_id") else "",
                 problem["reason"]))
+    unexpected = [entry for entry in report["endpoints"] if entry.get("expected") is False]
+    if unexpected:
+        lines += ["", "## Unexpected endpoint review", ""]
+        for entry in unexpected:
+            lines.append("- %s: discovered endpoint is not in the expected configured endpoints; its offers are still accounted for."
+                         % entry["endpoint"])
     review = [row for row in report["offers"] if row["outcome"] in ("needs_review", "unpriced", "unknown_listing")]
     if review:
         lines += ["", "## Needs attention", ""]
         for row in review:
             lines.append("- %s `%s`: %s — %s" % (row["endpoint"], row["upstream_id"], row["outcome"], row["reason"]))
+    global_only = report.get("global_only")
+    if global_only:
+        lines += ["", "## Global-only diagnostics", ""]
+        for entry in global_only["endpoints"]:
+            lines.append("- %s: listing %s, %d offers (outside deployment scope, not a completeness failure)"
+                         % (entry["endpoint"], entry["listing"], entry["offers"]))
+        if global_only["problems"]:
+            lines += ["", "### Global-only problems", ""]
+            for problem in global_only["problems"]:
+                lines.append("- %s on %s%s: %s" % (
+                    problem["kind"], problem["endpoint"],
+                    " `%s`" % problem["upstream_id"] if problem.get("upstream_id") else "",
+                    problem["reason"]))
     lines += [
         "",
         "Listed, eligible and verified served are separate facts per offer in the JSON."
@@ -400,8 +535,11 @@ def render_markdown(report: Dict[str, Any]) -> str:
 def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     findings_path = Path(args.findings)
+    scope_path = Path(args.expected_endpoints).resolve() if args.expected_endpoints else None
     outputs = [Path(path).resolve() for path in (args.json_out, args.markdown_out) if path]
     protected = {Path(path).resolve() for path in (args.findings, args.catalog, args.confirmation) if path}
+    if scope_path is not None:
+        protected.add(scope_path)
     protected.update((root / path).resolve() for path in (actor.POOL_PATH, actor.POLICY_PATH, actor.GENERATED_PATH))
     protected.update(path.resolve() for path in (root / "internal/providers").glob("*.go"))
     if len(set(outputs)) != len(outputs) or protected.intersection(outputs):
@@ -409,12 +547,16 @@ def run(args: argparse.Namespace) -> int:
     findings = actor.load_findings(findings_path)
     catalog = actor.load_catalog(Path(args.catalog)) if args.catalog else None
     confirmation = actor.load_findings(Path(args.confirmation)) if args.confirmation else None
+    expected = load_expected_endpoints(scope_path) if scope_path is not None else None
     inputs = {
         "findings_sha256": sha256(findings_path),
         "catalog_sha256": sha256(Path(args.catalog)) if args.catalog else None,
         "confirmation_sha256": sha256(Path(args.confirmation)) if args.confirmation else None,
     }
-    report = coverage(findings, confirmation, catalog, root, inputs, args.endpoint_names)
+    if scope_path is not None:
+        inputs["expected_endpoints_sha256"] = sha256(scope_path)
+    report = coverage(findings, confirmation, catalog, root, inputs, args.endpoint_names,
+                      expected_endpoints=expected)
     text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     markdown = render_markdown(report)
     Path(args.json_out).write_text(text, encoding="utf-8")
@@ -431,6 +573,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--findings", required=True, help="findings JSON written by cmd/model-discovery --json")
     parser.add_argument("--catalog", help="catalog JSON written by cmd/model-discovery --catalog-json")
     parser.add_argument("--confirmation", help="second findings JSON; a drop must appear in both to count as unavailable")
+    parser.add_argument("--expected-endpoints",
+                        help="operator list of expected configured endpoints (JSON array or one key per line); scopes deployment completeness, rejects empty/bad lists")
     parser.add_argument("--json-out", required=True, help="write the deterministic JSON report here")
     parser.add_argument("--markdown-out", help="write the Markdown summary here (default: stdout)")
     parser.add_argument("--endpoint-names", action="store_true", help="include provider keys beside the opaque endpoint labels")
