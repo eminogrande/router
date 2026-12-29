@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"time"
 	cloudcodeapi "weave-os/router/internal/api/cloudcode"
 
@@ -44,7 +45,7 @@ func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, 
 	)
 	passthroughGroup.Use(servingAdmissionMiddleware...)
 	passthroughGroup.POST("/v1/messages/count_tokens", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
-	passthroughGroup.GET("/v1/models", withCodexCatalogExperimentState, withRouterModelListForRoutingKeys(), openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog))
+	passthroughGroup.GET("/v1/models", withCodexCatalogExperimentState, withRouterModelListForRoutingKeys(services.SelectableModels), openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog))
 	passthroughGroup.GET("/v1/models/:model", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
 	passthroughGroup.GET("/v1/codex/models", withCodexCatalogExperimentState, openaiapi.CodexCatalogHandler(services.CodexSelectionCatalog))
 	passthroughGroup.GET("/v1/display-settings", admin.DisplaySettingsHandler(authSvc, resolveCaller, authSvc, features.SeatUsage))
@@ -54,7 +55,7 @@ func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, 
 	}
 }
 
-func withRouterModelListForRoutingKeys() gin.HandlerFunc {
+func withRouterModelListForRoutingKeys(models func(context.Context, http.Header) []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := middleware.APIKeyFrom(c)
 		if key == nil || key.Scope.Normalized() != auth.ScopeRouting {
@@ -65,7 +66,7 @@ func withRouterModelListForRoutingKeys() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		openaiapi.RouterModelsHandler()(c)
+		openaiapi.RouterModelsHandler(models)(c)
 		c.Abort()
 	}
 }

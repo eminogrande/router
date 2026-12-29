@@ -30,6 +30,7 @@ type Services struct {
 	CodexImages               openaiapi.CodexImageForwarder
 	CodexModelCatalog         func(context.Context, http.Header, string) ([]byte, error)
 	CodexSelectionCatalog     func(context.Context, http.Header, string) ([]byte, error)
+	SelectableModels          func(context.Context, http.Header) []string
 	ModelPreparer             classifierapi.RouterModelPreparer
 	ClassifierThreads         classifierapi.ClassifierThreads
 	ClassifierThreadAdmission middleware.ClassifierThreadAdmission
