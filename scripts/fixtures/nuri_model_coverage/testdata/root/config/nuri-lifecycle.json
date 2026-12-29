@@ -1,0 +1,5 @@
+{
+  "schema_version": "nuri-lifecycle-policy-v1",
+  "skip_providers": ["openrouter"],
+  "curated_providers": ["gamma_curated"]
+}
