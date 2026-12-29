@@ -34,8 +34,11 @@ that proves the exact identity. Any other row, any problem, an empty scope or
 an incomplete coverage report means not complete. The listing is context only:
 without a record a binding is ``no_sample`` whatever the listing says.
 
+Only fixed vocabulary, sanitized timestamps and validated identity strings reach
+a report; free text, nested values and malformed timestamps in a record never do.
+
 Exit codes: 0 plan written, or every binding verified served; 2 evidence is
-not complete (report still written); 1 input or usage error.
+not complete (report still written); 1 input or usage error (``--help`` is 0).
 """
 
 from __future__ import annotations
@@ -87,6 +90,10 @@ REASONS = {
     "invalid_record": "record is malformed, flagged dry run or skipped, or names an unknown error class",
     "no_sample": "no observation for this binding",
 }
+PROBLEM_REASONS = {
+    "unusable_record": "record names no usable binding",
+    "unplanned_sample": "record names a binding the coverage report does not plan",
+}
 
 
 class InputError(Exception):
@@ -101,6 +108,34 @@ def parse_time(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def clean_time(value: Any) -> Optional[str]:
+    """A timestamp only when it is a string that parses; nested or free text never reaches a report."""
+    return value if isinstance(value, str) and parse_time(value) else None
+
+
+def text(value: Any) -> Optional[str]:
+    """A nonempty string or None; objects, arrays and blanks are never copied."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def observed_identity(sample: Any) -> Dict[str, Optional[str]]:
+    served = sample.get("served") if isinstance(sample, dict) and isinstance(sample.get("served"), dict) else None
+    return {"provider": text(served.get("provider")) if served else None, "model": text(served.get("model")) if served else None}
+
+
+def iso_utc(moment: datetime) -> str:
+    """UTC with a Z suffix, keeping fractional seconds."""
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def same_file(a: Path, b: Path) -> bool:
+    """Same resolved path, or the same inode (a hard link); a missing file aliases nothing."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def sha256(path: Path) -> str:
@@ -208,12 +243,10 @@ def status_result(sample: Dict[str, Any]) -> str:
 
 
 def finish_invalid(sample: Any, binding: Dict[str, Any]) -> Dict[str, Any]:
-    served = sample.get("served") if isinstance(sample, dict) and isinstance(sample.get("served"), dict) else None
-    observed = {"provider": served.get("provider"), "model": served.get("model")} if served else None
     return {"binding": binding["binding"], "requested": binding["requested"], "endpoint": binding["endpoint"],
             "offers": binding["offers"], "listing": binding["listing"],
-            "generated_at": sample.get("generated_at") if isinstance(sample, dict) else None,
-            "result": "invalid_record", "verified_served": None, "observed": observed, "latency_ms": None,
+            "generated_at": clean_time(sample.get("generated_at")) if isinstance(sample, dict) else None,
+            "result": "invalid_record", "verified_served": None, "observed": observed_identity(sample), "latency_ms": None,
             "reason": REASONS["invalid_record"]}
 
 
@@ -223,17 +256,14 @@ def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, A
     if invalid_record(sample):
         return finish_invalid(sample, binding)
     requested = binding["requested"]
-    served = sample.get("served") if isinstance(sample.get("served"), dict) else None
-    observed = None
-    if served:
-        observed = {"provider": served.get("provider"), "model": served.get("model")}
+    observed = observed_identity(sample)
     row: Dict[str, Any] = {
         "binding": binding["binding"],
         "requested": requested,
         "endpoint": binding["endpoint"],
         "offers": binding["offers"],
         "listing": binding["listing"],
-        "generated_at": sample.get("generated_at"),
+        "generated_at": clean_time(sample.get("generated_at")),
         "result": "planned",
         "verified_served": None,
         "observed": observed,
@@ -273,11 +303,12 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
     by_binding: Dict[str, List[Dict[str, Any]]] = {}
     problems: List[Dict[str, Any]] = []
     for sample in samples:
-        if not isinstance(sample, dict) or not sample.get("binding"):
-            problems.append({"kind": "unusable_record", "binding": sample.get("binding") if isinstance(sample, dict) else None,
-                             "reason": "record names no binding"})
+        binding_id = sample.get("binding") if isinstance(sample, dict) else None
+        if not text(binding_id):
+            # Never echoed: a non-string or blank binding is not an identity.
+            problems.append({"kind": "unusable_record", "binding": None, "reason": PROBLEM_REASONS["unusable_record"]})
             continue
-        by_binding.setdefault(sample["binding"], []).append(sample)
+        by_binding.setdefault(binding_id, []).append(sample)
     rows: List[Dict[str, Any]] = []
     for binding in planned["bindings"]:
         records = sorted(
@@ -288,21 +319,20 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
             # The listing is context only; without a record nothing is known.
             rows.append({**binding, "result": "no_sample", "reason": REASONS["no_sample"], "source": None})
             continue
-        latest = records[-1]
-        row = judge(latest, binding, snapshot, as_of, max_age)
+        judged = [judge(s, binding, snapshot, as_of, max_age) for s in records]
+        row = judged[-1]
         row["source"] = "sample"
         row["samples"] = {"total": len(records), "history": [
-            {"generated_at": s.get("generated_at"), "result": judge(s, binding, snapshot, as_of, max_age)["result"]}
-            for s in records[:-1]
+            {"generated_at": j["generated_at"], "result": j["result"]} for j in judged[:-1]
         ][-5:]}
-        same_time = [s for s in records if parse_time(s.get("generated_at")) == parse_time(latest.get("generated_at"))]
-        if len(same_time) > 1:
-            outcomes = {judge(s, binding, snapshot, as_of, max_age)["result"] for s in same_time}
-            if len(outcomes) > 1:
-                row.update(result="conflicting", verified_served=None, reason=REASONS["conflicting"])
+        latest_time = parse_time(records[-1].get("generated_at"))
+        same_time = [j for s, j in zip(records, judged) if parse_time(s.get("generated_at")) == latest_time]
+        if len({(j["result"], json.dumps(j["observed"], sort_keys=True)) for j in same_time}) > 1:
+            # No winner among same-time records that disagree on outcome or observed identity.
+            row.update(result="conflicting", verified_served=None, observed=None, latency_ms=None, reason=REASONS["conflicting"])
         rows.append(row)
     for key in sorted(set(by_binding) - {b["binding"] for b in planned["bindings"]}):
-        problems.append({"kind": "unplanned_sample", "binding": key, "reason": "record names a binding the coverage report does not plan"})
+        problems.append({"kind": "unplanned_sample", "binding": key, "reason": PROBLEM_REASONS["unplanned_sample"]})
     counts = Counter(row["result"] for row in rows)
     complete = (not coverage["problems"] and not problems and bool(rows)
                 and all(r["verified_served"] == r["binding"] for r in rows))
@@ -312,7 +342,7 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
         "generated_at": generated_at,
         "snapshot": snapshot,
         "max_age_hours": max_age,
-        "as_of": as_of.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "as_of": iso_utc(as_of),
         "coverage_problems": coverage["problems"],
         "problems": problems,
         "not_planned": planned["not_planned"],
@@ -324,11 +354,21 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
 
 # --- output ----------------------------------------------------------------
 
+def md(value: Any) -> str:
+    """Keep one dynamic value inside one Markdown cell or list item.
+
+    Line breaks become spaces and every pipe is escaped together with any
+    backslashes already in front of it, so no value can open a cell or a row.
+    """
+    flattened = re.sub(r"[\r\n]+", " ", "null" if value is None else str(value))
+    return re.sub(r"(\\*)\|", lambda m: "\\" * (2 * len(m.group(1)) + 1) + "|", flattened)
+
+
 def render_markdown(report: Dict[str, Any]) -> str:
     lines = [
         "# Per-binding probe %s" % ("plan (dry run)" if report["dry_run"] else "evidence"),
         "",
-        "Snapshot findings sha256: %s. Generated %s." % (report["snapshot"].get("findings_sha256"), report["generated_at"]),
+        "Snapshot findings sha256: %s. Generated %s." % (md(report["snapshot"].get("findings_sha256")), md(report["generated_at"])),
     ]
     if report["dry_run"]:
         lines += ["", "**Dry run.** Nothing was called. No binding below is served, available or verified; "
@@ -339,17 +379,18 @@ def render_markdown(report: Dict[str, Any]) -> str:
                   % ("PASS" if report["complete"] else "FAIL", sum(1 for r in report["bindings"] if r["verified_served"]), len(report["bindings"]))]
     lines += ["", "| Binding | Result | Verified served | Observed | Latency (ms) | Reason |", "| --- | --- | --- | --- | ---: | --- |"]
     for row in report["bindings"]:
-        observed = row.get("observed")
-        observed_text = "%s/%s" % (observed["provider"], observed["model"]) if observed else ""
+        observed = row.get("observed") or {}
+        observed_text = "%s/%s" % (observed.get("provider"), observed.get("model")) if observed else ""
         latency = "" if row.get("latency_ms") is None else "%.0f" % row["latency_ms"]
-        lines.append("| `%s` | %s | %s | %s | %s | %s |" % (
-            row["binding"], row["result"], row["verified_served"] or "null", observed_text, latency, row["reason"]))
+        lines.append("| `%s` | %s | %s | %s | %s | %s |" % tuple(md(v) for v in (
+            row["binding"], row["result"], row["verified_served"], observed_text, latency, row["reason"])))
     if report["not_planned"]:
         lines += ["", "## Not planned (no binding to probe)", ""]
         for entry in report["not_planned"]:
-            lines.append("- %s `%s`: %s — %s" % (entry["endpoint"], entry["upstream_id"], entry["outcome"], entry["reason"]))
+            lines.append("- %s `%s`: %s — %s" % tuple(md(entry[k]) for k in ("endpoint", "upstream_id", "outcome", "reason")))
     for problem in report.get("problems") or []:
-        lines.append("- %s on %s: %s" % (problem["kind"], problem.get("binding") or problem.get("endpoint"), problem["reason"]))
+        lines.append("- %s on %s: %s" % tuple(md(v) for v in (
+            problem["kind"], problem.get("binding") or problem.get("endpoint"), problem["reason"])))
     lines.append("")
     return "\n".join(lines)
 
@@ -358,15 +399,21 @@ def run(args: argparse.Namespace) -> int:
     coverage_path = Path(args.coverage).resolve()
     outputs = [Path(p).resolve() for p in (args.json_out, args.markdown_out) if p]
     samples_path = Path(args.samples).resolve() if args.samples else None
-    if len(set(outputs)) != len(outputs) or coverage_path in outputs or samples_path in outputs:
-        raise InputError("use distinct output paths separate from the inputs")
-    as_of = parse_time(args.as_of) if args.as_of else datetime.now(timezone.utc)
+    inputs = [coverage_path] + ([samples_path] if samples_path else [])
+    if len(set(outputs)) != len(outputs) or any(same_file(a, b) for i, a in enumerate(outputs) for b in inputs + outputs[i + 1:]):
+        raise InputError("use distinct output paths that are not the inputs (also as hard links)")
+    as_of = parse_time(args.as_of) if args.as_of is not None else datetime.now(timezone.utc)
     if as_of is None:
         raise InputError("--as-of must be an ISO-8601 timestamp")
+    if args.generated_at is None:
+        generated_at = now_iso()
+    elif parse_time(args.generated_at):
+        generated_at = args.generated_at
+    else:
+        raise InputError("--generated-at must be an ISO-8601 timestamp")
     if not (math.isfinite(args.max_age_hours) and args.max_age_hours > 0):
         raise InputError("--max-age-hours must be a positive finite number")
     coverage = load_coverage(coverage_path)
-    generated_at = args.generated_at or now_iso()
     if samples_path is None:
         report = plan(coverage, generated_at)
         code = 0
@@ -390,8 +437,16 @@ def run(args: argparse.Namespace) -> int:
     return code
 
 
+class Parser(argparse.ArgumentParser):
+    """A usage failure is an input error (exit 1), never argparse's exit 2."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        self.print_usage(sys.stderr)
+        raise InputError(message)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--coverage", required=True, help="coverage JSON from scripts/nuri_model_coverage.py --endpoint-names")
     parser.add_argument("--samples", help="observation records JSON; omit for a dry-run plan")
     parser.add_argument("--as-of", help="ISO-8601 time to judge staleness against (default: now)")
@@ -403,9 +458,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
     try:
-        return run(args)
+        return run(build_parser().parse_args(argv))
     except (InputError, OSError, ValueError, KeyError, TypeError) as error:
         print("nuri-binding-probe:", error, file=sys.stderr)
         return 1

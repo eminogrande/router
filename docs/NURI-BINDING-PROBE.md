@@ -62,7 +62,12 @@ credential isolation and call/time/cost limits). Offline record shape:
 `binding` and `served.{provider,model}` are the exact endpoint and wire model
 id; `snapshot_sha256` is `inputs.findings_sha256` from the coverage report.
 The file must be an object with a `samples` list and no `dry_run`/`skipped`
-flag; a flagged envelope is refused (exit `1`).
+flag; a flagged envelope is refused (exit `1`). Only fixed vocabulary
+reaches a report: `served.{provider,model}` count only as nonempty strings,
+timestamps are kept only when they parse (otherwise `null`) and no other
+record field is ever copied. A record whose `binding` is missing, blank or not
+a string is reported under `problems` as `unusable_record` with
+`binding: null`, never echoed, and the rest of the report still verifies.
 
 Output JSON is `nuri-binding-evidence-v1` and matches the #414 `probe` step
 contract: `bindings` rows carry `binding`, `generated_at`, `result`,
@@ -91,7 +96,7 @@ provider served the same wire model id. Everything else stays `null`:
 | `empty_answer` | http 200 without an explicit `empty: false`, or with a recorded error |
 | `fallback` | Another endpoint, another wire id or a folded id answered; unverified |
 | `missing_attribution` | http 200 without a recorded serving identity: unknown |
-| `conflicting` | Latest records share a timestamp and disagree |
+| `conflicting` | Latest records share a timestamp and disagree on outcome or observed identity; no winner is reported |
 | `stale` | No readable timestamp, in the future, or older than `--max-age-hours` (default 24) |
 | `wrong_snapshot` | Record names a different discovery snapshot |
 | `invalid_record` | Malformed record, `dry_run`/`skipped` flag, or unknown `error_class` |
@@ -108,8 +113,13 @@ Records naming a binding the coverage report does not plan are reported under
 has `verified_served` equal to its binding string. An `unavailable`,
 `no_sample`, `invalid_record` or any other row means not complete. Exit codes:
 `0` plan written or every binding verified served, `2` evidence is not
-complete (report still written), `1` input or usage error (including a
-non-positive, NaN or infinite `--max-age-hours`).
+complete (report still written), `1` input or usage error: a non-positive, NaN
+or infinite `--max-age-hours`, an unparseable `--as-of` or `--generated-at`,
+or any invalid argument (`--help` exits `0`). Output paths must be distinct
+from each other and from both inputs, including through hard links; nothing
+is written when that check fails. Every dynamic value in the Markdown summary
+is kept inside its cell or list item (line breaks flattened, pipes escaped);
+the JSON keeps the valid raw strings.
 
 ## Limitations and operator action
 

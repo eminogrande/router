@@ -8,7 +8,11 @@ here calls a provider.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
+import re
 import sys
 import tempfile
 import unittest
@@ -52,6 +56,24 @@ def verify(samples, **kwargs):
     kwargs.setdefault("max_age", 24.0)
     kwargs.setdefault("generated_at", AS_OF)
     return probe.verify(probe.load_coverage(FIXTURE), samples, **kwargs)
+
+
+def unescaped_pipes(line):
+    """Count pipes not preceded by an odd number of backslashes (GFM table rules)."""
+    backslashes, count = 0, 0
+    for char in line:
+        if char == "\\":
+            backslashes += 1
+        else:
+            count += char == "|" and backslashes % 2 == 0
+            backslashes = 0
+    return count
+
+
+def md_escape(value):
+    """Independent reference for the renderer's escaping."""
+    text = re.sub(r"[\r\n]+", " ", str(value))
+    return re.sub(r"(\\*)\|", lambda m: "\\" * (2 * len(m.group(1)) + 1) + "|", text)
 
 
 def row(report, binding):
@@ -395,6 +417,162 @@ class SafetyTests(unittest.TestCase):
             (tmp / "s.json").write_text(json.dumps({"samples": [served("beta_forge/glorp-3")]}))
             self.assertEqual(probe.main(args), 2)  # other bindings have no sample
             self.assertEqual(probe.main(args[:-4] + ["--json-out", str(FIXTURE)]), 1)  # output over an input
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """Regressions for the seven review findings on #415."""
+
+    def run_cli(self, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            return probe.main(["--coverage", str(FIXTURE), "--json-out", str(tmp / "o.json"), *extra]), tmp
+
+    # 1. usage errors are input errors, not argparse exit 2
+    def test_usage_errors_exit_1_and_help_exits_0(self):
+        self.assertEqual(probe.main(["--coverage", str(FIXTURE)]), 1)  # missing --json-out
+        self.assertEqual(probe.main(["--coverage", str(FIXTURE), "--json-out", "/dev/null", "--no-such-flag"]), 1)
+        self.assertEqual(probe.main(["--coverage", str(FIXTURE), "--json-out", "/dev/null", "--max-age-hours=abc"]), 1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+            probe.main(["--help"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertIn("--samples", out.getvalue())
+
+    # 2. nested or malformed sample metadata never reaches a report
+    def test_nested_and_malformed_metadata_is_dropped(self):
+        binding = "beta_forge/glorp-3"
+        nested = {"provider": {"token": "sk-synthetic-secret"}, "model": [{"id": "glorp-3"}]}
+        for stamp in ({"ts": "2026-06-02T11:00:00Z"}, ["2026-06-02T11:00:00Z"], "not-a-time", "", 1751358000):
+            with self.subTest(stamp=stamp):
+                # a malformed timestamp is judged stale before any status is read
+                for fields, expected in (({"served": nested, "generated_at": stamp, "http": 404}, "stale"),
+                                         ({"served": nested, "generated_at": stamp, "http": "200"}, "invalid_record"),
+                                         ({"served": nested, "generated_at": stamp, "latency_ms": -1}, "invalid_record")):
+                    report = verify([sample(binding, **fields)])
+                    r = row(report, binding)
+                    self.assertEqual(r["result"], expected)
+                    self.assertIsNone(r["generated_at"])
+                    self.assertEqual(r["observed"], {"provider": None, "model": None})
+                    self.assertEqual(r["samples"]["history"], [])
+                    text = json.dumps(report, allow_nan=False)
+                    for leak in ("sk-synthetic-secret", "token", '"ts"', "not-a-time"):
+                        self.assertNotIn(leak, text)
+        # malformed history timestamps are dropped too
+        report = verify([served(binding, generated_at="garbage"), sample(binding, generated_at="2026-06-02T10:00:00Z", http=404),
+                         served(binding)])
+        self.assertEqual(row(report, binding)["samples"]["history"],
+                         [{"generated_at": None, "result": "stale"}, {"generated_at": "2026-06-02T10:00:00Z", "result": "unavailable"}])
+
+    def test_served_identity_must_be_nonempty_strings(self):
+        for served_id in ({"provider": "", "model": "glorp-3"}, {"provider": "beta_forge", "model": "  "},
+                          {"provider": 7, "model": "glorp-3"}, {"provider": "beta_forge", "model": None},
+                          {"provider": ["beta_forge"], "model": ("glorp-3",)}, "beta_forge/glorp-3"):
+            with self.subTest(served_id=served_id):
+                r = row(verify([sample("beta_forge/glorp-3", served=served_id)]), "beta_forge/glorp-3")
+                self.assertEqual(r["result"], "missing_attribution")
+                self.assertIsNone(r["verified_served"])
+                self.assertTrue(all(v is None or (isinstance(v, str) and v.strip()) for v in r["observed"].values()))
+                self.assertTrue(all(isinstance(v, str) and v.strip() for v in r["observed"].values() if v is not None))
+
+    def test_unparseable_generated_at_flag_is_rejected(self):
+        for value in ("not-a-time", "", "2026-13-45T99:00:00Z"):
+            with self.subTest(value=value):
+                code, tmp = self.run_cli("--generated-at", value)
+                self.assertEqual(code, 1)
+                self.assertFalse((tmp / "o.json").exists())
+
+    # 3. records without a usable binding string are a problem, never echoed
+    def test_unusable_binding_is_a_problem_with_null_binding(self):
+        for record in ({"binding": "  ", "http": 200}, {"binding": 123, "http": 200}, {"http": 200}, {"binding": None},
+                       {"binding": {"provider": "x"}}, {"binding": ["beta_forge/glorp-3"]}, "garbage", None):
+            with self.subTest(record=record):
+                report = verify([record, served("beta_forge/glorp-3")])
+                self.assertEqual(report["problems"], [{"kind": "unusable_record", "binding": None, "reason": "record names no usable binding"}])
+                self.assertEqual(row(report, "beta_forge/glorp-3")["result"], "served")
+                self.assertFalse(report["complete"])
+
+    # 4. same-time records with different observed identities conflict
+    def test_same_time_fallbacks_with_different_identities_conflict(self):
+        binding = "beta_forge/glorp-3"
+        a = sample(binding, served={"provider": "alpha_gateway", "model": "glorp-3"})
+        b = sample(binding, served={"provider": "delta_relay", "model": "glorp-3"})
+        c = sample(binding, served={"provider": "beta_forge", "model": "beta-talios-2"})
+        for records in ([a, b], [b, a], [a, b, c], [c, b, a]):
+            with self.subTest(records=records):
+                r = row(verify(records), binding)
+                self.assertEqual((r["result"], r["verified_served"], r["observed"]), ("conflicting", None, None))
+                self.assertEqual(r["reason"], probe.REASONS["conflicting"])
+        # duplicates and reversed order are deterministic
+        for records in ([a, dict(a)], [dict(a), a], [a, dict(a), a]):
+            r = row(verify(records), binding)
+            self.assertEqual((r["result"], r["observed"]), ("fallback", {"provider": "alpha_gateway", "model": "glorp-3"}))
+        self.assertEqual(row(verify([a, a]), binding), row(verify([dict(a), a]), binding))
+        up = served(binding)
+        for records in ([up, b], [b, up]):
+            r = row(verify(records), binding)
+            self.assertEqual((r["result"], r["verified_served"]), ("conflicting", None))
+
+    # 5. as_of keeps fractional seconds and is UTC
+    def test_as_of_is_utc_with_fractional_seconds(self):
+        report = verify([], as_of=probe.parse_time("2026-06-02T14:00:00.123456+02:00"))
+        self.assertEqual(report["as_of"], "2026-06-02T12:00:00.123456Z")
+        self.assertEqual(verify([], as_of=probe.parse_time("2026-06-02T12:00:00Z"))["as_of"], "2026-06-02T12:00:00Z")
+
+    # 6. markdown escapes dynamic values
+    def test_markdown_escapes_every_dynamic_value(self):
+        binding = "beta_forge/glorp-3"
+        hostile = "a|b\\\\|c\nd\r\ne"  # two backslashes before a pipe, LF, CRLF, LF
+        report = verify([sample(binding, served={"provider": hostile, "model": hostile}),
+                         {"binding": hostile + "|x", "http": 200},
+                         {**sample(binding), "binding": "  ", "note": "sk-synthetic-secret"}])
+        report["not_planned"] = [{"endpoint": hostile + "|e", "upstream_id": hostile, "outcome": hostile, "reason": hostile}]
+        md = probe.render_markdown(report)
+        lines = md.splitlines()
+        table = [line for line in lines if line.startswith("|")]
+        self.assertEqual(len(table), 2 + len(report["bindings"]))
+        for line in table:
+            self.assertEqual(unescaped_pipes(line), 7, line)  # six cells per row
+        bullets = [line for line in lines if line.startswith("- ")]
+        self.assertEqual(len(bullets), 1 + len(report["problems"]))  # no injected list items
+        self.assertEqual(bullets[0], "- %s `%s`: %s — %s" % tuple(
+            md_escape(hostile + suffix) for suffix in ("|e", "", "", "")))
+        self.assertIn("| `beta_forge/glorp-3` | fallback | null | %s/%s | 321 |" % ((md_escape(hostile),) * 2), md)
+        self.assertIn("- unplanned_sample on %s: " % md_escape(hostile + "|x"), md)
+        # first pipe bare (1 backslash), second preceded by two literal ones (5 backslashes)
+        self.assertIn("a" + chr(92) + "|b" + chr(92) * 5 + "|c d e", md)
+        for value in re.findall(r"\\\\+\|", md):
+            self.assertIn(len(value) - 1, (1, 5))
+        self.assertNotIn("sk-synthetic-secret", md)
+        self.assertNotIn("\r", md)
+        self.assertEqual(row(report, binding)["observed"]["provider"], hostile)  # JSON keeps the valid raw strings
+        self.assertEqual(report["not_planned"][0]["reason"], hostile)
+
+
+    # 7. hardlinked outputs are refused before any write
+    def test_hardlinked_outputs_are_refused_and_nothing_changes(self):
+        binding = "beta_forge/glorp-3"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cov = tmp / "cov.json"
+            cov.write_bytes(FIXTURE.read_bytes())
+            samples = tmp / "s.json"
+            samples.write_text(json.dumps({"samples": [served(binding)]}))
+            existing = tmp / "existing.md"
+            existing.write_text("keep me")
+            cases = [("cov-link", lambda out: os.link(cov, out)), ("sample-link", lambda out: os.link(samples, out)),
+                     ("pair-link", lambda out: os.link(existing, out))]
+            for name, link in cases:
+                with self.subTest(name=name):
+                    out = tmp / (name + ".json")
+                    link(out)
+                    md = out if name == "pair-link" else tmp / (name + ".md")
+                    before = (cov.read_bytes(), samples.read_bytes(), existing.read_bytes())
+                    code = probe.main(["--coverage", str(cov), "--samples", str(samples), "--as-of", AS_OF,
+                                       "--json-out", str(out), "--markdown-out", str(md)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(before, (cov.read_bytes(), samples.read_bytes(), existing.read_bytes()))
+                    self.assertEqual(out.read_bytes(), before[0] if name == "cov-link" else before[1] if name == "sample-link" else before[2])
+                    os.unlink(out)
 
 
 if __name__ == "__main__":
