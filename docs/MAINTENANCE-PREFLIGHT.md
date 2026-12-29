@@ -1,0 +1,98 @@
+# Maintenance preflight and operator recovery
+
+Offline, read-only check for the host maintenance prerequisites and report
+freshness around the router: the daily health test, daily pool measurement and
+weekly retraining. A healthy serving router can keep answering while these
+jobs stop producing fresh reports, so this check looks at their reports and
+inputs, not at serving health.
+
+It reads local files only: no network calls, no Docker, no database, no
+writes. It never prints credential values, log contents or report bodies, only
+paths, dates and a fixed status vocabulary.
+
+## Run it
+
+From the serving checkout on the host:
+
+```sh
+python3 scripts/nuri_chore_preflight.py
+```
+
+Defaults match the host layout: `--root /opt/nuri-router`,
+`--chores-root /opt/nuri-chores`, `--cron-dir /etc/cron.d`, `--now` today UTC.
+Pass `--root`, `--chores-root`, `--cron-dir` and `--now YYYY-MM-DD` to check a
+copy or a fixture tree. Exit code is 0 when health, pool and retrain are `ok`
+or `no_new_data`, and 1 otherwise. One line per check:
+
+```text
+mode: ok (schedule split)
+health: ok (report 2026-02-23 pass)
+pool: ok (chores/pool-measure-2026-02-23.md: fresh report)
+retrain: no_new_data (chores/retrain-2026-02-22.md: legitimate no-new-data result)
+```
+
+## What it distinguishes
+
+- `missing_prerequisite` — an input the job needs before it can run is absent:
+  `NURI_OPERATOR_TOKEN` with a non-empty value in `.env.prod`, or the chore
+  agent credentials (`/opt/nuri-chores/agent/models.json` and an executable
+  `router-key.sh`, see [CHORES.md](CHORES.md#pi-configuration-for-chores)),
+  or no installed schedule. This is not a stale report.
+- `missed` — the schedule is installed and inputs exist, but the expected
+  report is absent or older than its window.
+- `failed` — a report exists and records a failure (health status `fail`,
+  failed gate names, or a failure result in the chore report).
+- `no_new_data` — retraining ran and legitimately changed nothing because
+  there were no new labelled or Pi rows. Healthy, not a failure.
+- `ok` — fresh report with no reported failure. A rejected promotion gate
+  that keeps the served version is also `ok`.
+
+## Split chores vs legacy combined job
+
+`mode` comes from the installed cron file:
+
+- `split` — `/etc/cron.d/nuri-chores` installs the separate agent chores from
+  [CHORES.md](CHORES.md). Expected reports: daily health test
+  `reports/<date>.json` (or `.md`), daily `reports/chores/pool-measure-<date>.md`,
+  and a `reports/chores/retrain-<date>.md` within the last 7 days.
+- `legacy` — `/etc/cron.d/nuri-auto-improve` still installs the combined
+  `auto-improve.sh` job. Pool and retrain are read from today's
+  `reports/auto-<date>.md` (`Measure:` and `Retrain:` lines, header `ok`);
+  split chore reports are not required. `Retrain: skipped, no new labelled or
+  Pi rows` is `no_new_data`.
+- `none` — neither schedule is installed. Pool and retrain report
+  `missing_prerequisite`; health still runs as plain cron.
+
+Do not schedule both layouts at once. Migration to the split chores disables
+`nuri-auto-improve` into `/etc/cron.d.disabled/`; see "What was replaced" in
+[CHORES.md](CHORES.md).
+
+## Operator recovery
+
+The check is diagnostic only: it never runs a job, edits config or changes a
+service, and a green check is not production recovery.
+
+1. `missing_prerequisite` on `NURI_OPERATOR_TOKEN`: restore the variable in
+   `/opt/nuri-router/.env.prod` from the secret store, keep the file private,
+   and rerun the check. Never echo the value or paste logs containing it.
+2. `missing_prerequisite` on agent credentials: reinstall
+   `/opt/nuri-chores/agent/models.json` and `router-key.sh` (mode 0700) from
+   [CHORES.md](CHORES.md#pi-configuration-for-chores), then rerun. No router
+   restart or deploy is needed.
+3. `missed` health report: confirm `/etc/cron.d/nuri-daily-test` is installed
+   and run the server daily test by hand with the operator token sourced from
+   `.env.prod`. Read its status and failed gate names, not raw logs.
+4. `missed` pool report (`split`): run the pool-measure chore by hand with the
+   command in [CHORES.md](CHORES.md#pool-measurement). `missed` in `legacy`
+   mode: check why `auto-improve.sh` did not run today before re-enabling its
+   cron entry.
+5. `missed` retrain report (`split`, weekly Sunday): run the retrain chore by
+   hand with the command in [CHORES.md](CHORES.md#retraining). Report the
+   unchanged served version and why; only promote on a passing gate.
+6. `failed`: use the failed gate names or the report's result line to pick the
+   owning job from [CHORES.md](CHORES.md), follow its prompt, and check
+   `state/auto-improve.json` (`last_promote`, `last_rollback`) before any
+   scorer change. Fix serving code through a pull request plus deploy chore,
+   never as part of the check.
+
+Synthetic regression tests: `python3 -m unittest scripts.test_nuri_chore_preflight`.
