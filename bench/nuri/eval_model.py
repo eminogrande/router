@@ -2,8 +2,11 @@
 """Evaluate open models, calibrate domain skills, and prove router promotion.
 
 The live path sends candidate answers through three open-model judges and uses
-its median score. ``--dry-run`` is deterministic and performs no network I/O.
-Router credentials come only from WEAVE_ROUTER_KEY and are never reported.
+the median of the valid scores. Judge failures are collected independently: an
+answer that arrived stays a success, and fewer valid scores than the configured
+minimum leave it ungraded instead of scoring it zero. ``--dry-run`` is
+deterministic and performs no network I/O. Router credentials come only from
+WEAVE_ROUTER_KEY and are never reported.
 """
 
 from __future__ import annotations
@@ -55,6 +58,13 @@ DEFAULT_JUDGE_MODELS = (
     "minimax/minimax-m4",  # MiniMax: MiniMax-M4
     "deepseek/deepseek-v4.1-flash",  # CodeFast: deepseek-v4.1-flash-1017
 )
+DEFAULT_MIN_VALID_JUDGES = 3
+
+
+class JudgeIdentityError(RequestError):
+    """A judge answered from a model other than the one requested."""
+
+
 DOMAINS = ("coding", "reasoning", "tools", "general")
 CATEGORY_DOMAINS = {
     "quick_edit": "coding",
@@ -360,8 +370,10 @@ async def evaluate_one(
         "domain": domain,
         "selected_model": None,
         "status": None,
-        "quality": 0.0,
+        "graded": False,
+        "quality": None,
         "judge_scores": [],
+        "judge_failures": [],
         "input_tokens": _input_tokens(prompt),
         "output_tokens": 0,
         "cost_usd": 0.0,
@@ -380,6 +392,7 @@ async def evaluate_one(
             {
                 "selected_model": selected,
                 "status": 200,
+                "graded": True,
                 "quality": quality,
                 "judge_scores": [
                     max(0.0, quality - 0.02),
@@ -446,12 +459,31 @@ async def evaluate_one(
                     args.url, judge_payload, api_key, args.timeout, _pin(model)
                 )
             if _served_model(judged, headers) != model:
-                raise RequestError("unverified served identity for judge %s" % model)
+                raise JudgeIdentityError("unverified served identity for judge %s" % model)
             return _judge_score(_message_content(judged))
 
-        scores = list(await asyncio.gather(*(judge(model) for model in args.judge_models)))
+        outcomes = await asyncio.gather(
+            *(judge(model) for model in args.judge_models), return_exceptions=True
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, JudgeIdentityError):
+                raise outcome
+            if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                raise outcome
+        scores = []
+        failures = []
+        for model, outcome in zip(args.judge_models, outcomes):
+            if isinstance(outcome, BaseException):
+                failures.append({"model": model, "error": str(outcome)[:160]})
+            else:
+                scores.append(float(outcome))
         base["judge_scores"] = scores
-        base["quality"] = float(statistics.median(scores))
+        base["judge_failures"] = failures
+        # An answer is judged only when enough judges score it; a judge outage
+        # is neither the model's fault nor evidence of poor quality.
+        if len(scores) >= getattr(args, "min_valid_judges", DEFAULT_MIN_VALID_JUDGES):
+            base["graded"] = True
+            base["quality"] = float(statistics.median(scores))
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
     base["status"] = status
@@ -474,13 +506,14 @@ async def run_evaluation(
         results.extend(model_results)
         if not args.dry_run:
             summary = summarize_results(model_results, [model])[model]
+            quality = summary["mean_quality"]
             print(
-                "[eval] %s: ok=%d/%d qual=%.2f cost=$%.4f"
+                "[eval] %s: ok=%d/%d qual=%s cost=$%.4f"
                 % (
                     model,
                     summary["succeeded"],
                     summary["requests"],
-                    summary["mean_quality"],
+                    "%.2f" % quality if quality is not None else "n/a",
                     summary["total_cost_usd"],
                 ),
                 file=sys.stderr,
@@ -489,9 +522,13 @@ async def run_evaluation(
     return results
 
 
-def quality_cost_score(mean_quality: float, total_cost_usd: float, requests: int) -> float:
+def quality_cost_score(
+    mean_quality: Optional[float], total_cost_usd: float, requests: int
+) -> Optional[float]:
     if requests <= 0:
         return 0.0
+    if mean_quality is None:
+        return None
     return mean_quality / (1 + 1000 * total_cost_usd / requests)
 
 
@@ -508,8 +545,13 @@ def summarize_results(
         successful = [row for row in rows if not row.get("error")]
         total_cost = sum(float(row.get("cost_usd") or 0.0) for row in rows)
         graded = [row for row in successful if _has_grade(row)]
+        ungraded = [row for row in successful if not _has_grade(row)]
         total_quality = math.fsum(float(row["quality"]) for row in graded)
-        mean_quality = total_quality / len(rows) if rows else 0.0
+        # Answer failures lower the mean; judge outages (ungraded answers) are
+        # excluded from both numerator and denominator so they neither look
+        # weak nor earn credit.
+        judged = len(graded) + len(rows) - len(successful)
+        mean_quality = total_quality / judged if judged else None
         domain_scores = {}
         for domain in DOMAINS:
             values = [float(row["quality"]) for row in graded if row["domain"] == domain]
@@ -519,6 +561,8 @@ def summarize_results(
             "requests": len(rows),
             "succeeded": len(successful),
             "errors": len(rows) - len(successful),
+            "graded": len(graded),
+            "ungraded": len(ungraded),
             "mean_quality": mean_quality,
             "skill_win_rates": domain_scores,
             "overall_win_rate": mean_quality if rows else None,
@@ -588,6 +632,14 @@ def anti_collapse_check(
     }
 
 
+def _finite_score(summary: Mapping[str, Any]) -> Optional[float]:
+    value = summary.get("quality_cost_score")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def promotion_proof(
     summaries: Mapping[str, Mapping[str, Any]],
     all_enabled: Sequence[str],
@@ -597,19 +649,30 @@ def promotion_proof(
     complete = bool(singles) and set(all_enabled).issubset(singles)
     routing = summaries.get(AUTO_MODEL)
     error_free = all(not summary.get("errors") for summary in summaries.values())
-    beats_evaluated = error_free and bool(routing) and bool(singles) and all(
-        float(routing["quality_cost_score"]) > float(summaries[model]["quality_cost_score"])
-        for model in singles
+    evidence_complete = error_free and all(
+        not summary.get("ungraded") for summary in summaries.values()
+    )
+    routing_score = _finite_score(routing) if routing else None
+    beats_evaluated = (
+        evidence_complete
+        and routing_score is not None
+        and bool(singles)
+        and all(
+            (score := _finite_score(summaries[model])) is not None
+            and routing_score > score
+            for model in singles
+        )
     )
     beats_every = complete and beats_evaluated
     return {
         "formula": QUALITY_COST_FORMULA,
         "all_enabled_evaluated": complete,
         "error_free": error_free,
+        "evidence_complete": evidence_complete,
         "compared_models": singles,
-        "routing_quality_cost_score": routing["quality_cost_score"] if routing else None,
+        "routing_quality_cost_score": routing_score,
         "single_model_quality_cost_scores": {
-            model: summaries[model]["quality_cost_score"] for model in singles
+            model: _finite_score(summaries[model]) for model in singles
         },
         "beats_every_evaluated_model": beats_evaluated,
         "beats_every_single_model": beats_every,
@@ -688,6 +751,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MODEL",
         help="three judges; defaults to CodeFast Kimi, MiniMax M4, CodeFast DeepSeek",
     )
+    parser.add_argument(
+        "--min-valid-judges",
+        type=int,
+        default=None,
+        metavar="N",
+        help="valid judge scores required to grade an answer; defaults to 3 (config: judge_min_valid)",
+    )
     return parser
 
 
@@ -705,6 +775,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
+        configured_minimum = config.get("judge_min_valid", DEFAULT_MIN_VALID_JUDGES)
+        minimum = (
+            args.min_valid_judges if args.min_valid_judges is not None else configured_minimum
+        )
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or not (
+            1 <= minimum <= len(args.judge_models)
+        ):
+            raise ValueError(
+                "min valid judges must be an integer between 1 and %d" % len(args.judge_models)
+            )
+        args.min_valid_judges = minimum
         population = load_prompts(args.prompts)
         # Reports and paired_quality key results by the string form of each ID.
         ids = [str(p["id"]) for p in population if p.get("id") is not None]
@@ -740,6 +821,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "dry_run": args.dry_run,
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
+            "min_valid_judges": args.min_valid_judges,
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
             "models": summaries,
             "anti_collapse": anti_collapse,
