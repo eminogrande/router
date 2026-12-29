@@ -96,6 +96,16 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual(len(report["offers"]), sum(report["counts"].values()))
         self.assertIn("Completeness: PASS", markdown)
 
+    def test_markdown_separates_advertised_ids_from_unconfirmed_catalog_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scope = write_scope(tmp, SCOPE_ENDPOINTS)
+            code, _, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", expected=scope)
+        self.assertEqual(0, code)
+        self.assertIn("| endpoint-02 | listed | 2 | 1 |", markdown)
+        self.assertIn("| endpoint-03 | unauthorized | 0 | 1 |", markdown)
+        self.assertIn("| unknown_listing | 0 | 1 |", markdown)
+        self.assertIn("| **Total** | | **14** | **2** |", markdown)
+
     def test_usage_matches_fixture_expectations(self):
         code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", names=True)
         self.assertEqual(0, code)

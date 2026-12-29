@@ -34,6 +34,8 @@ python3 scripts/nuri_model_coverage.py \
 
 JSON schema `nuri-model-coverage-v1`, deterministic: sorted offers, sorted endpoints, no timestamps, and input SHA-256 hashes under `inputs`. Same inputs produce the same bytes.
 
+The Markdown tables separate IDs advertised in a successful listing from unconfirmed rows, including missing IDs and failed listings. JSON `counts` includes both columns. Filter `offers` by `listed: true` to count current advertisements. An inventory can account for a failed listing while availability remains unknown.
+
 Each distinct `(endpoint, upstream_id)` offer appears once with one primary `outcome`:
 
 | Outcome | Meaning |

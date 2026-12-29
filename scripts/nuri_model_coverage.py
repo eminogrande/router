@@ -477,21 +477,28 @@ def missing_outcomes(rows: Sequence[Dict[str, Any]], expected: Sequence[Tuple[st
 
 
 def render_markdown(report: Dict[str, Any]) -> str:
+    listed = [row for row in report["offers"] if row["listed"]]
+    by_endpoint = Counter(row["endpoint"] for row in listed)
+    by_outcome = Counter(row["outcome"] for row in listed)
     lines = [
         "# Model discovery coverage",
         "",
         "Completeness: %s. This offline check makes no changes and does not verify live service."
         % ("PASS" if report["complete"] else "FAIL"),
         "",
-        "| Endpoint | Listing | Offers |",
-        "| --- | --- | ---: |",
+        "Unconfirmed rows include missing IDs and failed listings. Keep the last known bindings until reviewed.",
+        "",
+        "| Endpoint | Listing | Advertised | Unconfirmed |",
+        "| --- | --- | ---: | ---: |",
     ]
     for entry in report["endpoints"]:
-        lines.append("| %s | %s | %d |" % (entry["endpoint"], entry["listing"], entry["offers"]))
-    lines += ["", "| Outcome | Offers |", "| --- | ---: |"]
+        count = by_endpoint[entry["endpoint"]]
+        lines.append("| %s | %s | %d | %d |" % (entry["endpoint"], entry["listing"], count, entry["offers"] - count))
+    lines.append("| **Total** | | **%d** | **%d** |" % (len(listed), len(report["offers"]) - len(listed)))
+    lines += ["", "| Outcome | Advertised | Unconfirmed |", "| --- | ---: | ---: |"]
     for outcome, count in report["counts"].items():
         if count:
-            lines.append("| %s | %d |" % (outcome, count))
+            lines.append("| %s | %d | %d |" % (outcome, by_outcome[outcome], count - by_outcome[outcome]))
     if report["problems"]:
         lines += ["", "## Completeness problems", ""]
         for problem in report["problems"]:
@@ -514,7 +521,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
     if global_only:
         lines += ["", "## Global-only diagnostics", ""]
         for entry in global_only["endpoints"]:
-            lines.append("- %s: listing %s, %d offers (outside deployment scope, not a completeness failure)"
+            lines.append("- %s: listing %s, %d catalog rows outside deployment scope"
                          % (entry["endpoint"], entry["listing"], entry["offers"]))
         if global_only["problems"]:
             lines += ["", "### Global-only problems", ""]
