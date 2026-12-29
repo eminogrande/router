@@ -21,13 +21,21 @@ record proves the same provider served the same wire model id. A wire name that
 merely looks equivalent (``hf:x`` for ``x``, a folded id, another endpoint's
 id) is never inferred equal: the row says ``fallback`` and stays unverified.
 
+The deployment scope is the coverage report's top-level ``offers`` only;
+``global_only.offers`` never become probe targets or ``not_planned`` entries.
+
 Results (one per binding):
   planned, served, unavailable, timeout, capacity, credential, entitlement,
   incompatible_request, empty_answer, fallback, missing_attribution,
-  conflicting, stale, wrong_snapshot, no_sample
+  conflicting, stale, wrong_snapshot, invalid_record, no_sample
 
-Exit codes: 0 plan written, or evidence needs no attention; 2 evidence needs
-attention (report still written); 1 input or usage error.
+A report is ``complete`` only when every planned binding has a fresh record
+that proves the exact identity. Any other row, any problem, an empty scope or
+an incomplete coverage report means not complete. The listing is context only:
+without a record a binding is ``no_sample`` whatever the listing says.
+
+Exit codes: 0 plan written, or every binding verified served; 2 evidence is
+not complete (report still written); 1 input or usage error.
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -47,9 +56,8 @@ DEFAULT_MAX_AGE_HOURS = 24.0
 RESULTS = (
     "planned", "served", "unavailable", "timeout", "capacity", "credential", "entitlement",
     "incompatible_request", "empty_answer", "fallback", "missing_attribution",
-    "conflicting", "stale", "wrong_snapshot", "no_sample",
+    "conflicting", "stale", "wrong_snapshot", "invalid_record", "no_sample",
 )
-ATTENTION = set(RESULTS) - {"served", "unavailable"}
 # Results a single record can name; the rest are decided across records.
 RECORD_RESULTS = {"unavailable", "timeout", "capacity", "credential", "entitlement", "incompatible_request", "empty_answer"}
 STATUS_RESULTS: Tuple[Tuple[Tuple[int, ...], str], ...] = (
@@ -69,14 +77,14 @@ REASONS = {
     "credential": "endpoint rejected the credential",
     "entitlement": "endpoint requires payment or an entitlement",
     "incompatible_request": "endpoint rejected the request shape",
-    "empty_answer": "http 200 with no answer content",
+    "empty_answer": "http 200 without an explicit empty:false, or with a recorded error",
     "fallback": "another route answered; not evidence for this binding",
     "missing_attribution": "http 200 without a recorded serving identity",
     "conflicting": "latest records disagree",
     "stale": "record is missing a time, in the future or older than the limit",
     "wrong_snapshot": "record names a different discovery snapshot",
+    "invalid_record": "record is malformed, flagged dry run or skipped, or names an unknown error class",
     "no_sample": "no observation for this binding",
-    "unauthorized_listing": "listing unauthorized: unknown, not evidence of deletion",
 }
 
 
@@ -108,16 +116,20 @@ def load_coverage(path: Path) -> Dict[str, Any]:
     doc = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(doc, dict) or doc.get("schema_version") != COVERAGE_SCHEMA:
         raise InputError("expected %s JSON from scripts/nuri_model_coverage.py" % COVERAGE_SCHEMA)
-    rows = [row for row in doc.get("offers") or [] if isinstance(row, dict)]
-    for section in (doc.get("global_only") or {}).get("offers") or []:
-        if isinstance(section, dict):
-            rows.append(section)
-    if rows and all("provider" not in row for row in rows):
-        raise InputError("coverage report has no provider names; regenerate it with --endpoint-names")
+    rows = doc.get("offers")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise InputError("coverage report has no offers list")
+    if doc.get("complete") is not True or doc.get("problems") != []:
+        raise InputError("coverage report is incomplete or has problems; fix the #403 run first")
+    # Only top-level offers are the deployment scope; global_only.offers are never targets.
+    if any(row.get("binding") and not row.get("provider") for row in rows):
+        raise InputError("a bound offer has no provider name; regenerate the coverage with --endpoint-names")
+    if not any(row.get("binding") and row.get("provider") for row in rows):
+        raise InputError("coverage report has no probe targets")
     inputs = doc.get("inputs") or {}
     if not inputs.get("findings_sha256"):
         raise InputError("coverage report has no findings hash; records cannot be pinned to a snapshot")
-    return {"rows": rows, "findings_sha256": inputs["findings_sha256"], "problems": doc.get("problems") or []}
+    return {"rows": rows, "findings_sha256": inputs["findings_sha256"], "problems": []}
 
 
 def plan(coverage: Dict[str, Any], generated_at: str) -> Dict[str, Any]:
@@ -164,6 +176,15 @@ def plan(coverage: Dict[str, Any], generated_at: str) -> Dict[str, Any]:
 
 # --- evidence --------------------------------------------------------------
 
+def invalid_record(sample: Any) -> bool:
+    """Flags, unknown error classes and wrong shapes never earn credit."""
+    if not isinstance(sample, dict) or not sample.get("binding") or not isinstance(sample.get("http"), int) \
+            or isinstance(sample.get("http"), bool):
+        return True
+    error_class = sample.get("error_class")
+    return bool(sample.get("dry_run") or sample.get("skipped")) or (error_class not in (None, "") and error_class not in RECORD_RESULTS)
+
+
 def status_result(sample: Dict[str, Any]) -> str:
     if sample.get("error_class") in RECORD_RESULTS:
         return sample["error_class"]
@@ -176,9 +197,21 @@ def status_result(sample: Dict[str, Any]) -> str:
     return "capacity" if isinstance(http, int) and http >= 500 else "incompatible_request"
 
 
+def finish_invalid(sample: Any, binding: Dict[str, Any]) -> Dict[str, Any]:
+    served = sample.get("served") if isinstance(sample, dict) and isinstance(sample.get("served"), dict) else None
+    observed = {"provider": served.get("provider"), "model": served.get("model")} if served else None
+    return {"binding": binding["binding"], "requested": binding["requested"], "endpoint": binding["endpoint"],
+            "offers": binding["offers"], "listing": binding["listing"],
+            "generated_at": sample.get("generated_at") if isinstance(sample, dict) else None,
+            "result": "invalid_record", "verified_served": None, "observed": observed, "latency_ms": None,
+            "reason": REASONS["invalid_record"]}
+
+
 def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, Any],
           as_of: datetime, max_age: float) -> Dict[str, Any]:
     """Turn one observation record into a result without ever inferring identity."""
+    if invalid_record(sample):
+        return finish_invalid(sample, binding)
     requested = binding["requested"]
     served = sample.get("served") if isinstance(sample.get("served"), dict) else None
     observed = None
@@ -212,7 +245,7 @@ def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, A
 
     result = status_result(sample)
     if result == "served":
-        if sample.get("empty"):
+        if sample.get("empty") is not False or sample.get("error"):
             return finish("empty_answer")
         if not observed or not observed["provider"] or not observed["model"]:
             return finish("missing_attribution")
@@ -228,34 +261,22 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
     planned = plan(coverage, generated_at)
     snapshot = dict(planned["snapshot"])
     by_binding: Dict[str, List[Dict[str, Any]]] = {}
-    unusable: List[Dict[str, Any]] = []
+    problems: List[Dict[str, Any]] = []
     for sample in samples:
         if not isinstance(sample, dict) or not sample.get("binding"):
-            unusable.append({"kind": "unusable_record", "binding": sample.get("binding") if isinstance(sample, dict) else None,
+            problems.append({"kind": "unusable_record", "binding": sample.get("binding") if isinstance(sample, dict) else None,
                              "reason": "record names no binding"})
-            continue
-        if not isinstance(sample.get("http"), int):
-            unusable.append({"kind": "unusable_record", "binding": sample["binding"],
-                             "reason": "record has no http status"})
             continue
         by_binding.setdefault(sample["binding"], []).append(sample)
     rows: List[Dict[str, Any]] = []
-    problems: List[Dict[str, Any]] = list(unusable)
     for binding in planned["bindings"]:
         records = sorted(
             by_binding.get(binding["binding"], []),
             key=lambda s: (parse_time(s.get("generated_at")) or datetime.min.replace(tzinfo=timezone.utc), json.dumps(s, sort_keys=True)),
         )
         if not records:
-            listing = binding["listing"]
-            if "unavailable" in listing:
-                result, reason = "unavailable", REASONS["unavailable"]
-            elif "unknown_listing" in listing:
-                result, reason = "no_sample", REASONS["unauthorized_listing"]
-            else:
-                result, reason = "no_sample", REASONS["no_sample"]
-            rows.append({**binding, "result": result, "reason": reason,
-                         "source": "listing" if result != "no_sample" or "unknown_listing" in listing else None})
+            # The listing is context only; without a record nothing is known.
+            rows.append({**binding, "result": "no_sample", "reason": REASONS["no_sample"], "source": None})
             continue
         latest = records[-1]
         row = judge(latest, binding, snapshot, as_of, max_age)
@@ -273,6 +294,7 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
     for key in sorted(set(by_binding) - {b["binding"] for b in planned["bindings"]}):
         problems.append({"kind": "unplanned_sample", "binding": key, "reason": "record names a binding the coverage report does not plan"})
     counts = Counter(row["result"] for row in rows)
+    complete = not problems and bool(rows) and all(r["verified_served"] == r["binding"] for r in rows)
     return {
         "schema_version": SCHEMA,
         "dry_run": False,
@@ -283,7 +305,7 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
         "coverage_problems": coverage["problems"],
         "problems": problems,
         "not_planned": planned["not_planned"],
-        "complete": not problems and not any(row["result"] in ATTENTION for row in rows),
+        "complete": complete,
         "counts": {result: counts.get(result, 0) for result in RESULTS},
         "bindings": rows,
     }
@@ -330,6 +352,8 @@ def run(args: argparse.Namespace) -> int:
     as_of = parse_time(args.as_of) if args.as_of else datetime.now(timezone.utc)
     if as_of is None:
         raise InputError("--as-of must be an ISO-8601 timestamp")
+    if not (math.isfinite(args.max_age_hours) and args.max_age_hours > 0):
+        raise InputError("--max-age-hours must be a positive finite number")
     coverage = load_coverage(coverage_path)
     generated_at = args.generated_at or now_iso()
     if samples_path is None:
@@ -337,9 +361,11 @@ def run(args: argparse.Namespace) -> int:
         code = 0
     else:
         doc = json.loads(samples_path.read_text(encoding="utf-8"))
-        samples = doc.get("samples") if isinstance(doc, dict) else doc
+        samples = doc.get("samples") if isinstance(doc, dict) else None
         if not isinstance(samples, list):
             raise InputError("expected a JSON object with a samples list")
+        if doc.get("dry_run") or doc.get("skipped"):
+            raise InputError("samples envelope is flagged dry_run or skipped: it is not evidence")
         report = verify(coverage, samples, as_of, args.max_age_hours, generated_at)
         code = 0 if report["complete"] else 2
     report["inputs"] = {"coverage_sha256": sha256(coverage_path),

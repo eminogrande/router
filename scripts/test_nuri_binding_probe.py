@@ -30,9 +30,16 @@ def coverage():
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
+def write_coverage(doc):
+    tmp = tempfile.TemporaryDirectory()
+    path = Path(tmp.name) / "cov.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return tmp, path
+
+
 def sample(binding, **fields):
     return {"binding": binding, "snapshot_sha256": SNAPSHOT, "generated_at": FRESH, "http": 200,
-            "latency_ms": 321, "served": None, **fields}
+            "latency_ms": 321, "served": None, "empty": False, **fields}
 
 
 def served(binding, **fields):
@@ -41,7 +48,6 @@ def served(binding, **fields):
 
 
 def verify(samples, **kwargs):
-    doc = coverage()
     kwargs.setdefault("as_of", probe.parse_time(AS_OF))
     kwargs.setdefault("max_age", 24.0)
     kwargs.setdefault("generated_at", AS_OF)
@@ -52,14 +58,8 @@ def row(report, binding):
     return next(r for r in report["bindings"] if r["binding"] == binding)
 
 
-def checklist_state(doc):
-    """The #414 check_probe predicate: dry plans and unattributed rows can never pass."""
-    rows = doc["bindings"]
-    if any(r["result"] not in ("served", "unavailable") for r in rows):
-        return "review"
-    if any(r["verified_served"] is None and r["result"] == "served" for r in rows):
-        return "review"
-    return "pass"
+def planned_bindings():
+    return [b["binding"] for b in probe.plan(probe.load_coverage(FIXTURE), AS_OF)["bindings"]]
 
 
 class PlanTests(unittest.TestCase):
@@ -79,41 +79,74 @@ class PlanTests(unittest.TestCase):
         report = probe.plan(probe.load_coverage(FIXTURE), AS_OF)
         self.assertTrue(report["dry_run"])
         self.assertIsNone(report["verified_served"])
+        self.assertNotIn("complete", report)
         for r in report["bindings"]:
             self.assertEqual(r["result"], "planned")
             self.assertIsNone(r["verified_served"])
             self.assertIsNone(r["observed"])
-        self.assertEqual(checklist_state(report), "review")
         self.assertNotIn("served", json.dumps(report["counts"]))
+        md = probe.render_markdown(report)
+        self.assertIn("Dry run", md)
+        self.assertNotIn("PASS", md)
 
-    def test_coverage_without_provider_names_fails_closed(self):
+    def test_global_only_offers_are_never_probe_targets(self):
+        doc = coverage()
+        doc["global_only"] = {"offers": [
+            {"provider": "shared_pool", "binding": "g-%d" % i, "upstream_id": "g-%d" % i,
+             "endpoint": "endpoint-%d" % (i % 3), "outcome": "awaiting_measurement", "listed": True}
+            for i in range(50)]}
+        tmp, path = write_coverage(doc)
+        with tmp:
+            report = probe.plan(probe.load_coverage(path), AS_OF)
+        self.assertEqual(len(report["bindings"]), 9)
+        self.assertFalse({b["binding"] for b in report["bindings"]} & {"shared_pool/g-%d" % i for i in range(50)})
+        self.assertEqual(sorted(o for b in report["bindings"] for o in b["offers"]),
+                         sorted(o["upstream_id"] for o in doc["offers"] if o["binding"] and o["provider"]))
+        self.assertIn("sunder-1", [o for b in report["bindings"] for o in b["offers"]])  # delta_relay bound offer
+        self.assertEqual(sorted(e["upstream_id"] for e in report["not_planned"]),
+                         ["curio-1", "mumble-x", "sunder-1", "syn:mumble-x", "whatever-1"])
+
+    def test_incomplete_or_problem_coverage_fails_closed(self):
+        for mutate in (lambda d: d.update(complete=False), lambda d: d.update(complete=None),
+                       lambda d: d.update(problems=[{"kind": "x"}]), lambda d: d.pop("offers"),
+                       lambda d: d["offers"].append("not-a-row")):
+            with self.subTest(mutate=mutate):
+                doc = coverage()
+                mutate(doc)
+                tmp, path = write_coverage(doc)
+                with tmp, self.assertRaises(probe.InputError):
+                    probe.load_coverage(path)
+
+    def test_bound_row_without_provider_fails_closed(self):
         doc = coverage()
         for offer in doc["offers"]:
-            for entry in (doc.get("global_only") or {}).get("offers") or []:
-                entry.pop("provider", None)
-            offer.pop("provider", None)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cov.json"
-            path.write_text(json.dumps(doc))
-            with self.assertRaisesRegex(probe.InputError, "--endpoint-names"):
-                probe.load_coverage(path)
+            if offer["binding"]:
+                offer.pop("provider")
+        tmp, path = write_coverage(doc)
+        with tmp, self.assertRaisesRegex(probe.InputError, "--endpoint-names"):
+            probe.load_coverage(path)
+
+    def test_no_probe_targets_fails_closed(self):
+        doc = coverage()
+        doc["offers"] = [o for o in doc["offers"] if not o["binding"]]
+        tmp, path = write_coverage(doc)
+        with tmp, self.assertRaisesRegex(probe.InputError, "no probe targets"):
+            probe.load_coverage(path)
 
     def test_coverage_without_a_snapshot_hash_fails_closed(self):
         doc = coverage()
         doc["inputs"]["findings_sha256"] = None
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cov.json"
-            path.write_text(json.dumps(doc))
-            with self.assertRaisesRegex(probe.InputError, "findings hash"):
-                probe.load_coverage(path)
+        tmp, path = write_coverage(doc)
+        with tmp, self.assertRaisesRegex(probe.InputError, "findings hash"):
+            probe.load_coverage(path)
 
     def test_cli_writes_plan_without_samples(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "plan.json"
             md = Path(tmp) / "plan.md"
             code = probe.main(["--coverage", str(FIXTURE), "--json-out", str(out), "--markdown-out", str(md), "--generated-at", AS_OF])
-            self.assertIn("Dry run", md.read_text())
             self.assertEqual(code, 0)
+            self.assertIn("Dry run", md.read_text())
             self.assertTrue(json.loads(out.read_text())["dry_run"])
 
 
@@ -170,18 +203,39 @@ class OutcomeTests(unittest.TestCase):
                 self.assertIsNone(r["verified_served"])
         self.assertEqual(probe.status_result({"http": 403, "error_class": "entitlement"}), "entitlement")
 
-    def test_empty_answer(self):
-        r = row(verify([served("beta_forge/glorp-3", empty=True)]), "beta_forge/glorp-3")
-        self.assertEqual(r["result"], "empty_answer")
-        self.assertIsNone(r["verified_served"])
+    def test_http_200_needs_explicit_empty_false_and_no_error(self):
+        binding = "beta_forge/glorp-3"
+        cases = [
+            served(binding, empty=True),
+            {k: v for k, v in served(binding).items() if k != "empty"},
+            served(binding, empty=None),
+            served(binding, error="upstream said no"),
+        ]
+        for record in cases:
+            with self.subTest(record=record):
+                r = row(verify([record]), binding)
+                self.assertEqual(r["result"], "empty_answer")
+                self.assertIsNone(r["verified_served"])
+        self.assertEqual(row(verify([served(binding)]), binding)["result"], "served")
 
-    def test_listing_results_without_samples(self):
+    def test_no_samples_is_no_sample_even_when_the_listing_says_unavailable(self):
         report = verify([])
-        self.assertEqual(row(report, "delta_relay/sunder-1")["result"], "no_sample")
-        self.assertIn("unknown, not evidence of deletion", row(report, "delta_relay/sunder-1")["reason"])
+        sunder = row(report, "delta_relay/sunder-1")
+        self.assertEqual((sunder["result"], sunder["reason"], sunder["listing"]), ("no_sample", probe.REASONS["no_sample"], ["unknown_listing"]))
+        self.assertTrue(all(r["result"] == "no_sample" for r in report["bindings"]))
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["counts"]["no_sample"], 9)
         unplanned = {e["upstream_id"] for e in report["not_planned"]}
         self.assertIn("sunder-1", unplanned)  # beta_forge's confirmed drop has no binding to probe
-        self.assertFalse(report["complete"])
+
+    def test_unavailable_rows_never_pass(self):
+        binding = "beta_forge/glorp-3"
+        all_down = verify([sample(b, http=404) for b in planned_bindings()])
+        self.assertFalse(all_down["complete"])
+        self.assertEqual(all_down["counts"]["unavailable"], 9)
+        one_down = verify([served(b) if b != binding else sample(b, http=404) for b in planned_bindings()])
+        self.assertFalse(one_down["complete"])
+        self.assertEqual(one_down["counts"]["served"], 8)
 
 
 class HistoryTests(unittest.TestCase):
@@ -223,11 +277,11 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((r["result"], r["verified_served"]), ("served", "beta_forge/glorp-3"))
         self.assertEqual(r["samples"]["history"][0]["result"], "wrong_snapshot")
 
-    def test_unusable_record_is_a_problem_not_evidence(self):
+    def test_record_without_http_status_is_invalid_not_evidence(self):
         report = verify([{"binding": "beta_forge/glorp-3", "generated_at": FRESH}])
-        self.assertEqual(report["problems"], [{"kind": "unusable_record", "binding": "beta_forge/glorp-3",
-                                              "reason": "record has no http status"}])
-        self.assertEqual(row(report, "beta_forge/glorp-3")["result"], "no_sample")
+        self.assertEqual(report["problems"], [])
+        r = row(report, "beta_forge/glorp-3")
+        self.assertEqual((r["result"], r["verified_served"]), ("invalid_record", None))
         self.assertFalse(report["complete"])
 
     def test_unplanned_record_is_a_problem_not_evidence(self):
@@ -238,14 +292,55 @@ class HistoryTests(unittest.TestCase):
 
 
 class SafetyTests(unittest.TestCase):
-    def test_evidence_rows_match_the_checklist_contract(self):
-        samples = [served(b["binding"]) for b in probe.plan(probe.load_coverage(FIXTURE), AS_OF)["bindings"]]
-        report = verify(samples)
+    def test_only_a_fully_verified_report_is_complete(self):
+        report = verify([served(b) for b in planned_bindings()])
         self.assertTrue(report["complete"])
+        self.assertEqual(report["problems"], [])
         for r in report["bindings"]:
-            for key in ("binding", "generated_at", "result", "verified_served"):
+            self.assertEqual(r["verified_served"], r["binding"])
+            for key in ("binding", "generated_at", "result", "verified_served", "requested", "observed", "reason"):
                 self.assertIn(key, r)
-        self.assertEqual(checklist_state(report), "pass")  # only a fully attributed report may pass
+        self.assertIn("PASS", probe.render_markdown(report))
+        report = verify([served(b) for b in planned_bindings() if b != "delta_relay/sunder-1"])
+        self.assertFalse(report["complete"])
+        self.assertNotIn("PASS", probe.render_markdown(report))
+
+    def test_flagged_or_unknown_records_never_verify(self):
+        binding = "beta_forge/glorp-3"
+        for record in (served(binding, dry_run=True), served(binding, skipped=True), served(binding, skipped=False, dry_run=1),
+                       served(binding, error_class="mystery"), served(binding, http="200"), {**served(binding), "binding": ""}, "garbage"):
+            with self.subTest(record=record):
+                report = verify([record])
+                r = row(report, binding)
+                self.assertNotEqual(r["result"], "served")
+                self.assertIsNone(r["verified_served"])
+                self.assertFalse(report["complete"])
+        self.assertEqual(row(verify([served(binding, skipped=False)]), binding)["result"], "served")
+        self.assertEqual(row(verify([served(binding, error_class=None)]), binding)["result"], "served")
+        self.assertEqual(row(verify([served(binding, error_class="")]), binding)["result"], "served")
+
+    def test_flagged_sample_envelope_never_verifies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for envelope in ({"dry_run": True, "samples": []}, {"skipped": True, "samples": []},
+                             {"samples": {"binding": "beta_forge/glorp-3"}}, ["not", "an", "envelope"]):
+                with self.subTest(envelope=envelope):
+                    (tmp / "s.json").write_text(json.dumps(envelope))
+                    code = probe.main(["--coverage", str(FIXTURE), "--samples", str(tmp / "s.json"), "--as-of", AS_OF,
+                                       "--json-out", str(tmp / "e.json"), "--markdown-out", str(tmp / "e.md")])
+                    self.assertEqual(code, 1)
+                    self.assertFalse((tmp / "e.json").exists())
+
+    def test_invalid_max_age_is_a_usage_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "s.json").write_text(json.dumps({"samples": [served(b) for b in planned_bindings()]}))
+            for value in ("0", "-1", "nan", "inf", "-inf"):
+                with self.subTest(value=value):
+                    code = probe.main(["--coverage", str(FIXTURE), "--samples", str(tmp / "s.json"), "--as-of", AS_OF,
+                                       "--max-age-hours=%s" % value, "--json-out", str(tmp / "e.json")])
+                    self.assertEqual(code, 1)
+                    self.assertFalse((tmp / "e.json").exists())
 
     def test_sample_free_text_never_reaches_the_report(self):
         records = [sample("beta_forge/glorp-3", http=401, error="Authorization: Bearer sk-synthetic-secret",
@@ -261,14 +356,16 @@ class SafetyTests(unittest.TestCase):
     def test_verify_cli_exit_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / "s.json").write_text(json.dumps({"samples": [served("beta_forge/glorp-3")]}))
+            (tmp / "s.json").write_text(json.dumps({"samples": [served(b) for b in planned_bindings()]}))
             args = ["--coverage", str(FIXTURE), "--samples", str(tmp / "s.json"), "--as-of", AS_OF,
                     "--json-out", str(tmp / "e.json"), "--markdown-out", str(tmp / "e.md")]
-            self.assertEqual(probe.main(args), 2)  # other bindings have no sample: attention
+            self.assertEqual(probe.main(args), 0)
             report = json.loads((tmp / "e.json").read_text())
             self.assertFalse(report["dry_run"])
+            self.assertTrue(report["complete"])
             self.assertEqual(report["inputs"]["coverage_sha256"], probe.sha256(FIXTURE))
-            self.assertEqual(row(report, "beta_forge/glorp-3")["result"], "served")
+            (tmp / "s.json").write_text(json.dumps({"samples": [served("beta_forge/glorp-3")]}))
+            self.assertEqual(probe.main(args), 2)  # other bindings have no sample
             self.assertEqual(probe.main(args[:-4] + ["--json-out", str(FIXTURE)]), 1)  # output over an input
 
 

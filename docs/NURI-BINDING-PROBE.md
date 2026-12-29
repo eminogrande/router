@@ -18,11 +18,16 @@ python3 scripts/nuri_binding_probe.py \
   --json-out /tmp/probe-plan.json --markdown-out /tmp/probe-plan.md
 ```
 
-`--coverage` must come from `nuri_model_coverage.py --endpoint-names` (#403);
-without provider names the binding identity is not a routable endpoint and the
-tool refuses it (exit `1`), and a report without the findings hash cannot pin
-a record to a snapshot, so it is refused too. One row per wire identity
+`--coverage` must come from `nuri_model_coverage.py --endpoint-names` (#403).
+The tool refuses (exit `1`) a report that is not `complete: true` with
+`problems: []`, one whose `offers` is not a list of rows, a bound offer without
+a provider name (regenerate with `--endpoint-names`), one without the findings
+hash, or one that leaves no probe target. One row per wire identity
 `provider/upstream-id`.
+
+**Scope is the top-level `offers` list.** `global_only.offers` are shared pool
+entries outside the deployment scope: they never become probe targets and
+never appear in `not_planned`.
 
 ```sh
 # real discovery snapshot; the coverage script is #403 and is not merged yet
@@ -56,6 +61,8 @@ credential isolation and call/time/cost limits). Offline record shape:
 
 `binding` and `served.{provider,model}` are the exact endpoint and wire model
 id; `snapshot_sha256` is `inputs.findings_sha256` from the coverage report.
+The file must be an object with a `samples` list and no `dry_run`/`skipped`
+flag; a flagged envelope is refused (exit `1`).
 
 Output JSON is `nuri-binding-evidence-v1` and matches the #414 `probe` step
 contract: `bindings` rows carry `binding`, `generated_at`, `result`,
@@ -64,9 +71,10 @@ contract: `bindings` rows carry `binding`, `generated_at`, `result`,
 `samples`. Unknown free-text fields in a record are dropped; reasons are a
 fixed vocabulary and no request or response content is kept.
 
-A record without an http status, without a binding or naming a binding the
-coverage report does not plan is listed under `problems` and never counts as
-evidence.
+A record without a binding, or naming a binding the coverage report does not
+plan, is listed under `problems` and never counts as evidence. A record with a
+binding but no integer http status, a `dry_run` or `skipped` flag, or a
+non-empty `error_class` outside the vocabulary is `invalid_record`.
 
 `verified_served` equals the requested binding string only when the same
 provider served the same wire model id. Everything else stays `null`:
@@ -80,21 +88,28 @@ provider served the same wire model id. Everything else stays `null`:
 | `credential` | 401/403 and not entitlement: rejected credential |
 | `entitlement` | 402, or 403 with `error_class: entitlement`: payment or entitlement |
 | `incompatible_request` | 400/422 or another 4xx: request shape rejected |
-| `empty_answer` | http 200 with no answer content |
+| `empty_answer` | http 200 without an explicit `empty: false`, or with a recorded error |
 | `fallback` | Another endpoint, another wire id or a folded id answered; unverified |
 | `missing_attribution` | http 200 without a recorded serving identity: unknown |
 | `conflicting` | Latest records share a timestamp and disagree |
 | `stale` | No readable timestamp, in the future, or older than `--max-age-hours` (default 24) |
 | `wrong_snapshot` | Record names a different discovery snapshot |
-| `no_sample` | No record for this binding; `unknown_listing` keeps the listing reason |
+| `invalid_record` | Malformed record, `dry_run`/`skipped` flag, or unknown `error_class` |
+| `no_sample` | No record for this binding; the listing is context only |
 | `planned` | Dry run only |
 
 Per binding, the latest record decides and earlier records stay in
 `samples.history` (last five), so an outage that recovered reads `served` and
-a binding without a sample reads `no_sample`. Records naming a binding the coverage report
-does not plan are reported under `problems`, never verified. Exit codes: `0`
-plan written or evidence needs no attention, `2` evidence needs attention
-(report still written), `1` input error.
+a binding without a sample reads `no_sample` whatever its listing says.
+Records naming a binding the coverage report does not plan are reported under
+`problems`, never verified.
+
+`complete` is true only when there are no problems and every planned binding
+has `verified_served` equal to its binding string. An `unavailable`,
+`no_sample`, `invalid_record` or any other row means not complete. Exit codes:
+`0` plan written or every binding verified served, `2` evidence is not
+complete (report still written), `1` input or usage error (including a
+non-positive, NaN or infinite `--max-age-hours`).
 
 ## Limitations and operator action
 
