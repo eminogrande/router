@@ -62,6 +62,10 @@ POLICY_PATH = Path("config/nuri-lifecycle.json")
 POLICY_SCHEMA = "nuri-lifecycle-policy-v1"
 
 
+class ActorError(RuntimeError):
+    """A step the actor refuses to guess its way through."""
+
+
 def load_policy(root: Optional[Path] = None) -> Dict[str, List[str]]:
     """Which providers the actor never follows and which it only reports.
 
@@ -102,7 +106,7 @@ DEFAULT_SPEED_SCORE = 0.5
 SPEED_FLOOR = 0.05
 SKILL_ORDER = ("coding", "reasoning", "tools", "general")
 
-KEY_RE = re.compile(r"^  (?P<id>[^\s#][^:]*):\s*$")
+KEY_RE = re.compile(r"^  (?P<id>[^\s#]\S*):\s*$")
 FIELD_RE = re.compile(r"^ {4,}\S")
 PROVIDER_CONST_RE = re.compile(r'^\s*(?:const\s+)?(Provider\w+)\s*=\s*"([^"]+)"')
 MODEL_ROW_RE = re.compile(
@@ -119,10 +123,6 @@ RETIRED_RE = re.compile(r'^\t"(?P<id>[^"]+)":[ \t]+\{(?P<providers>[^}]*)\},$')
 WRAPPER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*:")
 BUILD_RE = re.compile(r"-\d{4,}$")
 VERSION_RE = re.compile(r"-(?:v\d+|\d+\.\d+)$")
-
-
-class ActorError(RuntimeError):
-    """A step the actor refuses to guess its way through."""
 
 
 def load_findings(path: Path) -> Dict[str, Any]:
@@ -158,35 +158,34 @@ CAPABILITY_TOKENS = capability_tokens(POLICY)
 ACCOUNTS_RE = re.compile(r"^accounts/[^/]+/models/")
 
 
-def capability_variant(suffix: str, capabilities: Optional[set] = None) -> bool:
-    """A colon-separated variant suffix names a capability difference, so its route is its own model."""
+def model_parts(raw: str, capabilities: Optional[set]) -> Tuple[str, str]:
+    """Strip a route wrapper and retain only capability tags, including on bare ids."""
     tokens = CAPABILITY_TOKENS if capabilities is None else capabilities
-    return any(compact(part) in tokens for part in suffix.split(":") if part.strip())
+    text = ACCOUNTS_RE.sub("", raw.strip())
+    # In "large:vision", "large" is the model, not a wrapper like "syn:large".
+    if WRAPPER_RE.match(text) and compact(text.split(":", 2)[1]) not in tokens:
+        text = text.split(":", 1)[1]
+    base, *tags = text.lower().split(":")
+    return base, "".join(":" + tag for tag in tags if compact(tag) in tokens)
 
 
 def normalized_identity(raw: str, provider: Optional[str] = None, capabilities: Optional[set] = None) -> str:
-    text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", raw.strip()), count=1)
-    if "/" in text:
-        text = text.rsplit("/", 1)[1]
-    base, _, suffix = text.partition(":")
-    kept = ":" + suffix.lower() if capability_variant(suffix, capabilities) else ""
+    base, kept = model_parts(raw, capabilities)
+    base = base.rsplit("/", 1)[-1]
     if provider:
         alias = provider.split("_", 1)[0].lower()
-        if base.lower().startswith(alias):
+        if base.startswith(alias):
             rest = base[len(alias):].lstrip("-_.")
             if len(rest) >= 4:
                 base = rest
-    return base.lower() + kept
+    return base + kept
 
 
 def new_model_id(upstream: str, provider: str, capabilities: Optional[set] = None) -> str:
     """The catalog id for a model no catalog row knows: no route wrapper, no foldable variant suffix,
     and the provider name when the advertised id carries no vendor path."""
-    text = WRAPPER_RE.sub("", ACCOUNTS_RE.sub("", upstream.strip()), count=1)
-    base, _, suffix = text.partition(":")
-    if capability_variant(suffix, capabilities):
-        base = base + ":" + suffix
-    text = base.lower()
+    base, kept = model_parts(upstream, capabilities)
+    text = base + kept
     return text if "/" in text else "%s/%s" % (provider, text)
 
 

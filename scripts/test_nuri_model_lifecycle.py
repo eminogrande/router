@@ -518,6 +518,31 @@ class FoldingTests(unittest.TestCase):
             ["vendor/model", "vendor/model:floor", "vendor/model:nitro"], result["bind"][0]["folded_ids"]
         )
 
+    def test_unwrapped_capabilities_keep_the_model_name(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("large:vision"), unbound("small:vision")])],
+            ["synthetic"],
+        )
+        self.assertEqual(
+            ["synthetic/large:vision", "synthetic/small:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_route_tags_do_not_duplicate_a_capability(self):
+        ids = ["syn:large:vision", "syn:large:vision:floor", "syn:large:nitro:vision"]
+        result = self.plan([listed("synthetic", unbound=[unbound(i) for i in ids])], ["synthetic"])
+        self.assertEqual(["synthetic/large:vision"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(sorted(ids), result["bind"][0]["folded_ids"])
+
+    def test_capability_pool_rows_survive_updates_and_reload(self):
+        model = "synthetic/large:vision"
+        self.pool.upsert(model, ["enabled: true"])
+        pool = actor.Pool(self.pool.render())
+        self.assertEqual([model], pool.model_ids())
+        pool.upsert(model, ["enabled: false"])
+        self.assertEqual("false", pool.field(model, "enabled"))
+        self.assertEqual(1, pool.render().count(model))
+
     def test_modality_variants_stay_separate_candidates(self):
         result = self.plan(
             [listed("synthetic", unbound=[
