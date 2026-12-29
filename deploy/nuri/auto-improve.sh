@@ -256,12 +256,15 @@ def running_config_mount(container):
     result = subprocess.run(
         ["docker", "inspect", container, "--format",
          '{{if not .State.Running}}not-running{{"\\n"}}{{end}}'
-         '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Type}} {{.Source}}{{"\\n"}}{{end}}{{end}}'],
+         '{{range .Mounts}}{{if eq .Destination "/config/nuri-models.yaml"}}shadowed{{"\\n"}}'
+         '{{else if eq .Destination "/config"}}{{.Type}} {{.Source}}{{"\\n"}}{{end}}{{end}}'],
         capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
         raise ValueError("could not inspect the scorer container %s" % container)
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if "shadowed" in lines:
+        raise ValueError("the running pool is shadowed by a separate /config/nuri-models.yaml mount")
     running = "not-running" not in lines
     mounts = []
     for line in lines:

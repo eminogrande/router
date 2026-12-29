@@ -20,6 +20,9 @@ COMPOSE = REPO / "deploy/nuri/docker-compose.prod.yml"
 DOCKER_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STUB_DOCKER_LOG"
 if [ "$1" = inspect ]; then
+    if [[ "${STUB_SHADOW_POOL:-}" = 1 && "$*" == *"/config/nuri-models.yaml"* ]]; then
+        echo shadowed
+    fi
     cat "$STUB_INSPECT"
     exit $?
 fi
@@ -246,6 +249,14 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         log = (self.work / "docker.log").read_text()
         self.assertIn("inspect\nnuri-router-nuri-scorer-1\n--format", log)
+
+    def test_guard_refuses_a_file_mount_shadowing_the_running_pool(self) -> None:
+        result = self.run_bash(str(self.artifacts), self.GUARD + 'echo "continued"\n',
+                               extra_env={"STUB_SHADOW_POOL": "1"}, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("continued", result.stdout)
+        self.assertIn("shadowed", result.stderr)
+        self.assertIn("report:aborted", self.calls()[0])
 
     def test_guard_refuses_a_stale_running_mount(self) -> None:
         # Compose resolves the host pool but the running scorer still mounts the
