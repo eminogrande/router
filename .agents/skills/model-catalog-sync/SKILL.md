@@ -31,6 +31,21 @@ Check timestamps and actual job results against [scheduled chores](../../../docs
 A scheduled job can fail. The [lifecycle workflow](../../../.github/workflows/nuri-model-lifecycle.yml)
 runs daily at 05:30 UTC and after successful releases. It can spend quota and open a PR.
 
+## Before changing shared code
+
+Check which remote points to the upstream repository. From the `paymentrequired` checkout
+with the fork as `origin` and the original project as `upstream`, preview the merge with
+`bash scripts/nuri-sync-upstream.sh --dry-run --upstream-remote upstream --fork-remote origin`.
+Record both revisions and conflict paths. A conflict stops the preview. Keep the dry-run
+flag in place during review.
+
+Check the fetched upstream version of `internal/providers/model_lister.go`,
+`internal/providers/model_list_parse.go`, `internal/credentials/gateway_model_alias.go`,
+`internal/router/catalog/model_choices.go` and `internal/dispatch/executor.go` before
+adding another parser, alias map or retry loop. Gateway aliases are scoped to their owner.
+Cross-provider identity still needs evidence. Keep reconciliation and measurement separate
+from dispatch. Record the upstream test reused and why any remaining fork patch is needed.
+
 ## 1. Inventory and folding
 
 1. Record the serving revision, checkout revision, active pool and scorer artifact. Check discovery
@@ -58,6 +73,8 @@ runs daily at 05:30 UTC and after successful releases. It can spend quota and op
 4. Verify aliases from public metadata before combining them. Check that route tags such as
    `:nitro` preserve the model, while 1017 and 1214 builds, changed weights and distinct text
    and vision capabilities remain separate. Test both input orders and a second run.
+   Include unfamiliar model names. Replay shuffled or repeated rows with the same versioned
+   inputs and check for identical decisions. Compare changes against last week's snapshot.
    Leave uncertain pairs separate for review. Keep names and exceptions in data.
 5. Check the pending `model-lifecycle` PR against the latest findings. An unmerged branch can
    block publication of later changes. Preserve reviewed edits and record any newer offers.
@@ -75,7 +92,7 @@ go test -count=1 ./cmd/model-discovery ./internal/modeldiscovery ./internal/rout
 python3 -m unittest scripts.test_nuri_model_lifecycle scripts.test_nuri_auto_improve
 python3 -m unittest discover -s bench/nuri/tests
 python3 bench/nuri/eval_model.py --all-enabled --dry-run > /dev/null
-go test -count=1 ./internal/dispatch ./internal/proxy -run 'TestRun(FailsOver|Tries|DoesNotFailOver|SkipsUnconfigured)|TestProxyMessages_(FireworksFailureFallbackToOpenRouter|BothBindingsFail|NoFailoverOnTrailingOpenRouterUsage|TwoConsecutiveOverloadExhaustionsDisableProvider|ResponsesFailureBeforeOutputFallsBackToBaseline)'
+go test -count=1 ./internal/dispatch ./internal/proxy -run 'TestRun(FailsOver|Tries|DoesNotFailOver|SkipsUnconfigured)|TestDispatchWithFallback_BillingBlocked|TestProxyMessages_(FireworksFailureFallbackToOpenRouter|BothBindingsFail|NoFailoverOnTrailingOpenRouterUsage|TwoConsecutiveOverloadExhaustionsDisableProvider|ResponsesFailureBeforeOutputFallsBackToBaseline)'
 ```
 
 Expect passing suites and a successful dry run. These checks cover discovery, lifecycle,
@@ -99,11 +116,18 @@ with their prerequisites available. Record blocked checks explicitly.
   The [executor](../../../internal/dispatch/executor.go) prefers another provider before more
   bindings on the failed provider. Cooldowns and credential rules affect the available choices.
   [Failover](../../../docs/FAILOVER.md) stops once answer bytes reach the client.
-  Verify one charge to the serving binding and no credential crossover. Check repeated
+  Simulate depleted credit, expired credentials and exhausted quotas. Check recovery after
+  refill or reset. Distinguish an included plan, PAYG, explicit zero and unknown prices.
+  Verify usage is recorded once for the serving binding and no credential crosses boundaries. Check repeated
   entitlement failures separately in [#358](https://github.com/eminogrande/router/issues/358).
   A listing failure alone cannot establish that inference is down.
 
 ## 4. Review quality and hand off
+
+Check host and CI credentials independently. The operator token authenticates a job and
+`auto` requests model selection. Compare the mounted pool with the checkout before trusting
+coverage. Report the number of tool tasks sampled, executed and graded separately. Missing
+tool skills mean unknown performance.
 
 Use the [frozen holdout](../../../bench/nuri/holdout/README.md) only for evaluation.
 For the proposed three-judge panel, verify two independent open models and an authorized
