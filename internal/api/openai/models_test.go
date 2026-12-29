@@ -2,6 +2,7 @@ package openai_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestModelsHandler_CodexShapeByClientApp(t *testing.T) {
@@ -108,4 +110,26 @@ func TestCodexCatalogHandler_ServesCatalogForClientVersion(t *testing.T) {
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/codex/models", nil))
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestRouterModelsHandlerListsTheRouterCatalog(t *testing.T) {
+	engine := gin.New()
+	engine.GET("/v1/models", openai.RouterModelsHandler())
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listing struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID     string `json:"id"`
+			Object string `json:"object"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listing))
+	assert.Equal(t, "list", listing.Object)
+	require.NotEmpty(t, listing.Data)
+	assert.Equal(t, "auto", listing.Data[0].ID)
+	assert.Equal(t, "model", listing.Data[0].Object)
 }
