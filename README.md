@@ -100,6 +100,9 @@ router operator; the selected upstream model still needs its own credential.
 
 **Open-model pool.** See [the current configuration](config/nuri-models.yaml) for enabled models, provider
 mappings, skills and prices. A model also needs a compatible, authorized route in the Go proxy.
+After provider changes or upstream merges, use the [model review checklist](.agents/skills/model-catalog-sync/SKILL.md)
+to check coverage, test failover and verify which model answered. The [review tracker](https://github.com/eminogrande/router/issues/390)
+lists the remaining automation and benchmark work.
 
 **Routing limits.** Image requests need an image-capable model. The scorer currently excludes models with a
 measured win rate of zero. Refusal-only models require an explicit signal such as

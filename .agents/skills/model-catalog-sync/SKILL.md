@@ -1,63 +1,136 @@
 ---
 name: model-catalog-sync
-description: Add or change providers and models, scan what providers offer, fold the same model across providers, update the auto-router pool, verify and ship. Use when adding a provider, when provider model lists change, or before any deploy that touches the catalog.
+description: Check provider coverage, model identity, Auto routing and measurement evidence after catalog, provider or upstream changes.
 context: fork
 ---
 
 # Model and provider sync
 
-Goal: every model any connected provider offers is a candidate, the same model is one
-candidate, and the auto router chooses among them by score. No provider or model name is
-special-cased in code. Names live in data: `config/nuri-models.yaml`, the generated
-`internal/router/catalog/catalog_discovered.go`, and provider registration.
+Use this checklist on a provider change, after an upstream merge and before a catalog release.
+[Issue #390](https://github.com/eminogrande/router/issues/390) tracks the decisions, missing automation
+and review order. Treat its open tasks as planned work. The checks below work from the checkout.
 
-## What exists today (2026-12-28)
+## Decision
 
-- Catalog: static Go rows (`internal/router/catalog`), one logical model id per model, one
-  binding per provider with that provider's upstream id and price.
-- Discovery: `go run ./cmd/model-discovery --router-url <url> --out report.md --json findings.json`
-  lists every connected provider from the running router and compares with the catalog. Needs
-  `ROUTER_INTERNAL_SERVICE_TOKEN`. `--catalog-json <path>` dumps the checkout catalog.
-- Lifecycle actor: `scripts/nuri_model_lifecycle.py` turns findings into catalog edits, measures
-  models, and opens one pull request. It follows every listed provider except OpenRouter, binds
-  every advertised id, folds same-model ids, retires dropped ids, and never invents a price from
-  another provider. The daily workflow runs it at 05:30 UTC.
-- Auto routing: the scorer ranks the candidates Go sends it. A model missing from
-  `config/nuri-models.yaml` is scored on a tier default until measured; `enabled: false` removes it.
+Account for every advertised ID. Count a verified model build once for quality, and keep each
+provider binding's upstream ID, context, price, authorization and health separate. This keeps
+an alias from getting extra votes and an outage from becoming a bad quality label.
+A new model needs a path to win a suitable task. It does not need a guaranteed traffic share.
 
-## Steps
+## When to act
 
-1. Scan: run discovery against the running router, or read issues labelled `model-discovery`
-   (#304 unbound, #305 dropped) from the last scheduled run.
-2. Fold: let the actor decide identity. Check its report for `Folded into an existing binding`
-   and `left_for_a_person`. Variant suffixes (`:floor`, `:nitro`) and route wrappers (`hf:`)
-   fold; 4-digit build tokens (`-1017`, `-1214`) stay separate models.
-3. Provider change: today a new provider needs a Go constant, family, key env var and base URL in
-   `internal/providers` and `cmd/router`. Never branch on a provider or model name string in
-   logic; add a typed catalog field instead (see `add-model-or-quirk`).
-4. Pool: add or edit the entry in `config/nuri-models.yaml`. `provider:` is a preference hint only;
-   the router may serve the model from any bound provider.
-5. Regenerate: `go run ./cmd/genprices` (prices, statusline, install scripts, exports).
-   Proxy goldens: `go test ./internal/proxy -run TestGolden -update` only after the code compiles.
-6. Verify: `go build ./...`, `go test ./...`, `go run ./scripts/arch_ratchet -base upstream/main`,
-   `python3 -m unittest scripts.test_nuri_model_lifecycle`, `python3 bench/nuri/eval_model.py --all-enabled --dry-run`.
-7. Ship: merge, then deploy (see below). Pushing a workflow file needs a token with `workflow` scope.
+| Trigger | Check | Decision |
+| --- | --- | --- |
+| Daily and on provider changes | Compare listing status, new offers, dropped bindings and the open lifecycle PR. | Investigate unexplained omissions before publishing. |
+| During an outage | Check actual attempts, final serving binding, cooldown and recovery. | Preserve last good discovery data and profiles. |
+| New build or changed capabilities | Check eligibility, then screen the exact served ID on relevant tasks. | Keep unmeasured entries visible. Review uncertainty before replacing scores. |
+| Weekly | Review coverage, panel availability, domain scores, latency and selection share. | Plan full calibration when funded. Consider retraining only with fresh labels and a valid comparison. |
+| Upstream merge or routing release | Repeat the checks below on the baseline and proposed revision. | Explain changed winners, missing offers and failures before accepting the change. |
 
-## Deploy checklist
+Check timestamps and actual job results against [scheduled chores](../../../docs/CHORES.md).
+A scheduled job can fail. The [lifecycle workflow](../../../.github/workflows/nuri-model-lifecycle.yml)
+runs daily at 05:30 UTC and after successful releases. It can spend quota and open a PR.
 
-1. Server env first: provider keys and base URLs (never in the repo). Empty key = provider off.
-2. Build and restart the router; confirm `/readyz` and `/v1/version`.
-3. Run discovery once after the deploy and review the report.
-4. Keep a second inference route that does not depend on the router (a direct provider endpoint in
-   the coding agent) so a broken router can still be fixed.
+## 1. Inventory and folding
 
-## Pitfalls seen
+1. Record the serving revision, checkout revision, active pool and scorer artifact. Check discovery
+   [additions](https://github.com/eminogrande/router/issues/304) and
+   [drops](https://github.com/eminogrande/router/issues/305) against the latest successful listings.
+   The deployment inventory may omit installation-specific endpoints. Record gaps explicitly.
+2. For an authorized refresh, use an existing internal credential in the environment. Store results
+   privately. The empty repository argument disables issue filing. Use a fresh directory per run.
 
-- Discovery matches advertised ids to catalog rows by exact string only. Same weights under two
-  provider names (Synthetic `hf:Amazon-FMR/Ergo` vs OpenRouter `amazon/ergo-1.0`) were two models
-  until unified. Prove identity from the model card before unifying.
-- A provider that lists a model is not proof of credit. Listing works with an empty balance.
-- CodeFast offers the same build under an alias (`codefast…`) and several route variants; folding
-  handles it, but check the report before merging a large catalog change.
-- `/tmp` on the dev box is cleaned while agents work. Keep artifacts under `/root/`.
-- The dev box may lack Go, `make` and pytest; install them before running the checks.
+   ```sh
+   work=$(mktemp -d)
+   go run ./cmd/model-discovery --catalog-json "$work/catalog.json"
+   go run ./cmd/model-discovery --router-url "${ROUTER_URL:?set the authorized router URL}" \
+     --github-repo '' --out "$work/report.md" --json "$work/findings.json"
+   ```
+
+   The second command contacts the router and needs `ROUTER_INTERNAL_SERVICE_TOKEN`.
+   Inspect failed providers even if other providers succeeded. Only consider retirement after
+   two successful listings for the same endpoint confirm the drop.
+3. Reconcile each endpoint and upstream ID against the catalog and [pool](../../../config/nuri-models.yaml).
+   Give each offer one outcome — active and measured, awaiting measurement, verified alias,
+   unavailable, or review required. Record a reason for skipped, disabled, ambiguous and unpriced IDs.
+   Check the [lifecycle policy](../../../config/nuri-lifecycle.json) and any provider allowlist.
+   An absent price is unknown. Never borrow another provider's price.
+4. Verify aliases from public metadata before combining them. Check that route tags such as
+   `:nitro` preserve the model, while 1017 and 1214 builds, changed weights and distinct text
+   and vision capabilities remain separate. Test both input orders and a second run.
+   Leave uncertain pairs separate for review. Keep names and exceptions in data.
+5. Check the pending `model-lifecycle` PR against the latest findings. An unmerged branch can
+   block publication of later changes. Preserve reviewed edits and record any newer offers.
+   The lifecycle actor in `scripts/nuri_model_lifecycle.py` edits the checkout. Run it only
+   in an isolated worktree. A new provider may need a Go constant, family, base URL and
+   credential configuration in `internal/providers` and wiring in `cmd/router`. Follow [add-model-or-quirk](../add-model-or-quirk/SKILL.md).
+
+## 2. Run offline checks
+
+From the repository root with Go, Python and PyYAML available, run the focused checks
+on a clean baseline and the proposed revision. They use local fixtures and a benchmark dry run.
+
+```sh
+go test -count=1 ./cmd/model-discovery ./internal/modeldiscovery ./internal/router/catalog
+python3 -m unittest scripts.test_nuri_model_lifecycle scripts.test_nuri_auto_improve
+python3 -m unittest discover -s bench/nuri/tests
+python3 bench/nuri/eval_model.py --all-enabled --dry-run > /dev/null
+go test -count=1 ./internal/dispatch ./internal/proxy -run 'TestRun(FailsOver|Tries|DoesNotFailOver|SkipsUnconfigured)|TestProxyMessages_(FireworksFailureFallbackToOpenRouter|BothBindingsFail|NoFailoverOnTrailingOpenRouterUsage|TwoConsecutiveOverloadExhaustionsDisableProvider|ResponsesFailureBeforeOutputFallsBackToBaseline)'
+```
+
+Expect passing suites and a successful dry run. These checks cover discovery, lifecycle,
+maintenance and selected failover paths. They cannot establish live entitlement or quality.
+For catalog edits, regenerate prices with `go run ./cmd/genprices` in the issue worktree
+and inspect the diff. Follow the [architecture checks](../../../AGENTS.md) and
+[upstream sync guide](../../../docs/NURI-UPSTREAM-SYNC.md). Review changed golden results
+against the baseline before accepting any updates. For release validation also run
+`go build ./...`, `go test ./...` and `go run ./scripts/arch_ratchet -base upstream/main`
+with their prerequisites available. Record blocked checks explicitly.
+
+## 3. Verify what actually served
+
+- The pool's `provider` field is a preference. For an authorized probe, compare the requested, selected and served model and provider.
+  A fallback answer proves the surviving route worked. Mark the original route unverified
+  unless there is independent evidence. Missing attribution stays unknown.
+- For Auto, replay one suitable task for the new model and one incumbent control. Inspect Go
+  eligibility, the scorer candidate list, ranking, session pin, binding and actual wire ID.
+  Forcing a model bypasses the selection being tested. Record any missing evidence.
+- For an outage, use fake providers to exercise healthy, failed, rescued and recovered turns.
+  The [executor](../../../internal/dispatch/executor.go) prefers another provider before more
+  bindings on the failed provider. Cooldowns and credential rules affect the available choices.
+  [Failover](../../../docs/FAILOVER.md) stops once answer bytes reach the client.
+  Verify one charge to the serving binding and no credential crossover. Check repeated
+  entitlement failures separately in [#358](https://github.com/eminogrande/router/issues/358).
+  A listing failure alone cannot establish that inference is down.
+
+## 4. Review quality and hand off
+
+Use the [frozen holdout](../../../bench/nuri/holdout/README.md) only for evaluation.
+For the proposed three-judge panel, verify two independent open models and an authorized
+external judge, freeze versions and rubric, and flag missing or substituted grades.
+Keep answer time separate from grading time. Preserve candidate answers privately for regrading.
+Prefer executable task results where possible.
+
+Changing providers alone needs no encoder or XGBoost update. If the embedding representation
+changes, regenerate compatible features. Compare any trained candidate against the current
+artifact on held-out tasks and its own routing latency. Vary the speed bonus and anti-collapse
+penalty separately. A faster answer or a flatter traffic distribution alone cannot justify
+a drop in task success. Compare with upstream only after the fork baseline is reproducible.
+
+Record the following in the issue or PR using synthetic examples and aggregate counts.
+
+- Revisions, fixture versions, commands, failed checks before the fix and results afterward.
+- Offers by outcome, changed bindings and winners, verified serving evidence and unknowns.
+- First-pass result, reviewer findings, correction rounds, elapsed time and cost when available.
+- Decision, remaining risk, linked follow-up issue and last good pool and artifact.
+
+File uncovered gaps immediately or link an existing issue in the tracker. Use one issue,
+worktree and signed-off PR per worker. Hold publication on unexplained regressions.
+
+## 5. Release verification
+
+For a separately authorized release, keep an independent inference route available and verify
+provider configuration before rollout. After rollout check `/readyz`, `/v1/version`, the scorer's
+actual configuration mount and active artifact. Refresh discovery and compare served identities
+with the reviewed plan. If a released change regresses, follow the authorized rollback process
+and verify the mounted pool and artifact again. This checklist does not authorize deployment.
