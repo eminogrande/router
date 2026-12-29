@@ -706,8 +706,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         config = load_config(config_path)
         population = load_prompts(args.prompts)
-        if not population or len({p.get("id") for p in population}) != len(population):
-            parser.error("prompts must contain unique IDs")
+        # Reports and paired_quality key results by the string form of each ID.
+        ids = [str(p["id"]) for p in population if p.get("id") is not None]
+        if not population or any(not value.strip() for value in ids) or len(set(ids)) != len(population):
+            parser.error("prompts must contain nonempty IDs unique after string conversion")
         prompts = evaluation_sample(population, args.limit)
         if len(prompts) != min(args.limit, len(population)):
             parser.error("cannot sample requested prompts from the available difficulty tiers")

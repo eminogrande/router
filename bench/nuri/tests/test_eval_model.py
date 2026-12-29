@@ -209,6 +209,17 @@ class EvalModelTests(unittest.TestCase):
             ), self.assertRaises(SystemExit):
                 eval_model.main(["--all-enabled", "--dry-run", "--judge-models", *panel])
 
+    def test_prompt_ids_are_unique_as_recorded_before_evaluation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prompts = Path(directory) / "prompts.jsonl"
+            for ids in ((1, "1"), ("a", None), ("a", " ")):
+                rows = [dict(self.prompt(), expected_tier="low", id=value) for value in ids]
+                prompts.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with self.subTest(ids=ids), redirect_stderr(io.StringIO()), patch.object(
+                    eval_model, "run_evaluation", side_effect=AssertionError("accepted invalid IDs")
+                ), self.assertRaises(SystemExit):
+                    eval_model.main(["--all-enabled", "--dry-run", "--prompts", str(prompts)])
+
     def test_paired_results_match_prompt_ids_and_separate_incomplete_grades(self):
         def row(prompt, model, selected, score, error=None):
             return dict(id=prompt, model=model, selected_model=selected, quality=score, error=error)

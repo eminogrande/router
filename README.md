@@ -108,12 +108,11 @@ the scorer can use request features alone. When deadline fallback is enabled, a 
 session choice or the configured default. [Other eligible routes can still be missed](https://github.com/eminogrande/router/issues/200).
 A malformed configuration update leaves the last valid pool in place.
 
-**Self-improvement loop.** When installed on the host, `deploy/nuri/auto-improve.sh` runs daily to probe every enabled model (disable after three
-failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
-version when new labelled rows appear, promote only when the 300-prompt holdout gate and the 50 ms p95 route budget
-pass, and roll back when the daily health test fails or a collapse warning persists for two days.
-An HTTP 402 during probing stops the run before updating failure streaks or scores. The candidate
-latency measurement still needs [independent verification](https://github.com/eminogrande/router/issues/38).
+**Self-improvement loop.** The [host chores](docs/CHORES.md#the-list) separate daily pool probes and
+speed measurements from weekly difficulty retraining. The older combined `deploy/nuri/auto-improve.sh`
+is an alternative installation. Check the latest reports and the scorer's mounted config before assuming
+an update reached serving. The candidate latency measurement still needs
+[independent verification](https://github.com/eminogrande/router/issues/38).
 
 **Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
 sticky sessions, dispatches context-isolated subagents, shares language servers and compacts long tool loops.
@@ -140,7 +139,7 @@ Find the same report under **Actions → Nuri measurement checklist** on Mondays
 | Weekly or after a pool change | Judge identities, missing skills and paired Auto versus pinned answers |
 | Monthly and before routing releases | Held-out agent task completion against upstream, difficulty errors and routing tradeoffs |
 
-The daily host sample defaults to four prompts per model. The [maintenance runbook](docs/NURI-MAINTENANCE.md)
+The daily host sample defaults to four prompts per model. The full calibration uses 300 prompts and three judges. The [maintenance runbook](docs/NURI-MAINTENANCE.md)
 explains which checks run unattended, how to run a funded comparison and when to recalibrate or retrain.
 
 ## Measured results

@@ -21,22 +21,48 @@ Open **Actions → Nuri measurement checklist → Summary** for the [weekly repo
 It also runs on relevant pull requests and on demand. A green check means the measurement code passed
 its offline tests. Read the coverage gaps and panel overlap even on a green run.
 
+## What changes when a provider adds a model?
+
+Follow the dependencies in order. Only the first two steps normally need work for a new model.
+
+| Step | Trigger | What to update |
+| --- | --- | --- |
+| 0. Provider inventory | Daily and after a release | [Discovery and lifecycle](CHORES.md#model-lifecycle-actor) compare two listings from followed providers. Fold aliases into one catalog model, retain each provider route and price, and keep dated builds separate. Review the proposed catalog diff, release new bindings and verify the actual served IDs. |
+| 1. Nuri model bench | On a new binding or changed build, then weekly review | Screen reachable additions. Compare each pinned model with Auto on the same prompts. Use the 300 prompts and three verified judges for full calibration before adopting new skill scores. Keep a separate set of unseen tasks for comparison with upstream. |
+| 2. EmbeddingGemma 2 | Check after releases or a change in session mix | Check availability, latency and whether short follow-ups lose context. Keep the encoder fixed when the pool changes. Re-embed the training data if its representation changes. |
+| 3. XGBoost | Weekly when fresh labelled data exists | Use embeddings plus request signals to predict difficulty. Train a candidate and compare its held-out error and route latency with the current artifact and baseline. A new provider alone needs no retraining. |
+| 4. Speed bonus | Refresh timings daily, review weight after pool changes | Benchmark answer latency for each route. Test the ranking bonus separately on easy turns and check task completion before adopting a weight. |
+| 5. Anti-collapse | Monitor share daily, review after pool changes | Compare rolling selection share and task success with and without the penalty. Keep the cap only if real tasks support it. An even split is not a quality metric. |
+
+The catalog lists model identities and provider bindings. The [pool](../config/nuri-models.yaml) stores
+ranking profiles. Actual availability also requires a working provider route and the caller's entitlement.
+Record which provider answered each probe separately. A model-level grade cannot verify every route.
+
 ## Who does what and when
 
-Times are UTC. Check run history and host reports to confirm each job ran. The host loop requires a
-separate installation. Scheduled live jobs consume provider quota.
+Times are UTC. These are intended schedules. Check workflow conclusions and report dates before
+assuming a job completed. Scheduled live jobs consume provider quota.
 
 | When | Existing or scheduled work | Operator decision |
 | --- | --- | --- |
-| Daily 04:00, if installed | [Host loop](../deploy/nuri/auto-improve.sh) probes routes, calibrates the pool, collects labels, attempts retraining with new data and gates promotion or rollback. | Read the latest `reports/auto-YYYY-MM-DD.md` and measurement errors on the host. Investigate auth failures and repeated disables before trusting score changes. |
+| Daily 02:15 | [Pool measurement](CHORES.md#pool-measurement) probes routes and refreshes speed and measurement metadata. | Check today's pool report, sample counts and disabled routes. The split job leaves domain skills unchanged. |
+| Sunday 03:20 | [Retraining](CHORES.md#retraining) evaluates a candidate when fresh labels are available. | Check the gate report, active artifact and any rollback. |
 | Daily 05:00 and every manual upstream merge | [Sync](NURI-UPSTREAM-SYNC.md) checks the merged source, including the offline measurement suite. | Resolve conflicts deliberately. Preserve the fork README, pool, scorer, benchmark and runbook. Recheck live comparisons if selection, session handling, prices or providers changed. |
 | Daily 05:30 and after successful releases | [Lifecycle](../.github/workflows/nuri-model-lifecycle.yml) compares provider listings, proposes bindings and retirements, and measures reachable additions. | Review the PR for model identity, open-weight status, authorized bindings, context, price and measured skills. A listing alone cannot establish availability. |
 | Daily 06:00 | [Router test](../.github/workflows/daily-router-test.yml) probes the public service. | Triage failures as availability incidents. Passing probes give no evidence of coding correctness. |
 | Monday 07:17 | Offline checklist reports the current sample mix, missing skills, judge overlap and call budget. | Review the panel, then run a paired live comparison when funded. Recheck new or changed models before relying on them. |
 | First Monday and before routing releases | The first weekly report of the month adds review reminders. | Run separate held-out agent tasks, compare with upstream, and decide whether to retain or revert each change. |
 
-The host loop defaults to **four prompts per model** and can update the live table with three successes.
-That is a small operational sample. It cannot cover the full range of tool use or establish a quality win.
+The split [host chores](CHORES.md#the-list) and the older combined [04:00 script](../deploy/nuri/auto-improve.sh)
+are alternative setups. Check which is installed. Both default to **four prompts per model** for the
+daily sample. That sample cannot establish a quality win. The full 300-prompt calibration is a separate
+operator run.
+
+If reports are stale, check the job credential source, the operator token available to the daily test,
+and whether the scorer mounts the same config directory that measurement updates. If lifecycle stops
+at publication because the previous PR is still open, review that PR before rerunning discovery.
+Do not infer a live update from a successful discovery step.
+
 The weekly workflow adds no paid calls, subscriptions, config writes or deployments.
 
 ## Weekly comparison checklist
