@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import copy
+import itertools
 import json
 import subprocess
 import sys
@@ -45,8 +47,8 @@ def listed(provider, unbound=(), dropped=(), known=()):
     }
 
 
-def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
-    return {
+def unbound(identifier, price=(1.0, 2.0), nearest="", bound="", **metadata):
+    entry = {
         "id": identifier,
         "priced": price is not None,
         "input_usd_per_1m": price[0] if price else 0.0,
@@ -54,6 +56,8 @@ def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
         "nearest_model_id": nearest,
         "bound_upstream_id": bound,
     }
+    entry.update(metadata)
+    return entry
 
 
 def dropped(model, upstream, others=()):
@@ -992,6 +996,297 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(actor.difficulty_center({"results": []}, "m", {"easy": 0.1}))
 
 
+class DeterministicIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.constants = {
+            "acme": "ProviderAcme",
+            "beta": "ProviderBeta",
+            "gamma": "ProviderGamma",
+        }
+
+    def plan(self, providers, state=None, pool=None, catalog=None, allowlist=None):
+        return actor.plan(
+            findings(providers),
+            None,
+            state if state is not None else empty_state(),
+            pool if pool is not None else actor.Pool("models:\n"),
+            self.constants,
+            allowlist if allowlist is not None else ["acme", "beta", "gamma"],
+            catalog,
+        )
+
+    def test_provider_reorder_shuffled_rows_and_repeated_pages_are_identical(self):
+        providers = [
+            listed("acme", unbound=[
+                unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                unbound("Zephyrine-3", (0.4, 0.8)),
+            ]),
+            listed("beta", unbound=[
+                unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                unbound("Quasar-7:vision", (2.0, 4.0)),
+            ]),
+            listed("gamma", unbound=[
+                unbound("north/Quasar-7-2.0", (1.2, 2.4)),
+            ]),
+        ]
+        first_state = empty_state()
+        first = self.plan(providers, state=first_state)
+        first_evidence = actor.evidence_document(providers, None, empty_state(), actor.Pool("models:\n"), self.constants, first)
+
+        for order in itertools.permutations(providers):
+            shuffled = []
+            for provider in order:
+                row = copy.deepcopy(provider)
+                row["unbound"] = list(reversed(row["unbound"]))
+                shuffled.append(row)
+            # A repeated listing page is the same evidence, not a second model.
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other_state = empty_state()
+            other = self.plan(shuffled, state=other_state)
+            other_evidence = actor.evidence_document(
+                shuffled, None, empty_state(), actor.Pool("models:\n"), self.constants, other
+            )
+
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(first_state, other_state)
+            self.assertEqual(actor.render_generated(first_state), actor.render_generated(other_state))
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+        self.assertEqual(5, len(first["bind"]))
+        bound = {entry["upstream_id"]: entry for entry in first["bind"]}
+        self.assertEqual("north/quasar-7", bound["hf:north/Quasar-7"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["syn:north/Quasar-7:floor"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["north/Quasar-7-2.0"]["model_id"])
+        self.assertEqual("beta/quasar-7:vision", bound["Quasar-7:vision"]["model_id"])
+        self.assertEqual("acme/zephyrine-3", bound["Zephyrine-3"]["model_id"])
+        self.assertIn("evidence", first)
+        for entry in first["evidence"]:
+            self.assertTrue(entry.get("source"))
+
+    def test_a_catalog_row_from_an_unrelated_publisher_is_not_folded(self):
+        state = {
+            "models": {
+                "south/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))])], state=state)
+
+        self.assertEqual("north/quasar-7", result["bind"][0]["model_id"])
+        self.assertIn("publisher", actor.canonical_json(result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}],
+            state["models"]["south/quasar-7"]["bindings"],
+        )
+
+    def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("south/Quasar-7", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+
+        self.assertEqual(
+            ["north/quasar-7", "south/quasar-7"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertTrue(result["unresolved"])
+        text = actor.canonical_json(result["unresolved"])
+        self.assertIn("north/Quasar-7", text)
+        self.assertIn("south/Quasar-7", text)
+        self.assertEqual(2, len(state["models"]))
+
+    def test_same_name_with_changed_weights_modalities_or_constraints_stays_separate(self):
+        variants = [
+            ("weights", "sha-a", "sha-b"),
+            ("modalities", ["text"], ["text", "vision"]),
+            ("context_window", 8192, 16384),
+            ("funding_plan", "payg", "subscription"),
+        ]
+        for field, left, right in variants:
+            with self.subTest(field=field):
+                state = empty_state()
+                result = self.plan(
+                    [
+                        listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: left})]),
+                        listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: right})]),
+                    ],
+                    state=state,
+                )
+                self.assertEqual(2, len(result["bind"]), result)
+                self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                self.assertTrue(any(field in actor.canonical_json(item) for item in result["unresolved"]))
+
+    def test_unknown_metadata_is_not_treated_as_matching_declared_constraints(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), weights="sha-a")]),
+                listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+            ]
+        )
+
+        self.assertEqual(2, len(result["bind"]))
+        self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+        self.assertTrue(result["unresolved"])
+
+    def test_equivalent_names_across_protocols_keep_both_bindings_and_protocols(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), protocol="openai")]),
+                listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0), protocol="anthropic")]),
+            ]
+        )
+
+        self.assertEqual(["north/quasar-7", "north/quasar-7"], sorted(entry["model_id"] for entry in result["bind"]))
+        self.assertEqual([], result["unresolved"])
+        evidence = {entry["provider"]: entry for entry in result["evidence"]}
+        self.assertEqual("openai", evidence["acme"]["binding_metadata"]["protocol"])
+        self.assertEqual("anthropic", evidence["beta"]["binding_metadata"]["protocol"])
+
+    def test_distinct_invented_builds_stay_separate(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7-1017", (1.0, 2.0)),
+                    unbound("north/Quasar-7-1214", (1.1, 2.2)),
+                ])
+            ]
+        )
+
+        self.assertEqual(
+            ["north/quasar-7-1017", "north/quasar-7-1214"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_duplicate_conflicting_rows_are_unresolved_not_guessed(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7", (1.0, 2.0)),
+                    unbound("north/Quasar-7", (9.0, 9.0)),
+                ])
+            ]
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_evidence_snapshot_is_stable_and_diff_lists_changed_evidence(self):
+        providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-7:floor", (1.5, 3.0))]),
+        ]
+        state = empty_state()
+        result = self.plan(providers, state=state)
+        before = actor.evidence_document(
+            providers, None, empty_state(), actor.Pool("models:\n"), self.constants, result
+        )
+        reordered = [providers[1], providers[0]]
+        reordered_result = self.plan(reordered, state=empty_state())
+        same = actor.evidence_document(
+            reordered, None, empty_state(), actor.Pool("models:\n"), self.constants, reordered_result
+        )
+        self.assertEqual(actor.canonical_json(before), actor.canonical_json(same))
+        self.assertEqual([], actor.diff_evidence(before, same))
+
+        changed_providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-8:floor", (1.5, 3.0))]),
+        ]
+        changed_result = self.plan(changed_providers, state=empty_state())
+        after = actor.evidence_document(
+            changed_providers, None, empty_state(), actor.Pool("models:\n"), self.constants, changed_result
+        )
+        diff = actor.diff_evidence(before, after)
+        self.assertTrue(diff)
+        self.assertEqual(diff, actor.diff_evidence(before, after))
+        self.assertTrue(any("Quasar-8" in line or "quasar-8" in line for line in diff), diff)
+
+    def test_second_run_is_a_noop_and_keeps_pins_and_scores(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.91", "input_usd: 1", "output_usd: 2"],
+        )
+        state = {
+            "models": {},
+            "bindings": {
+                "north/quasar-7": [
+                    {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        providers = [
+            listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0))]),
+        ]
+        first = self.plan(providers, state=state, pool=pool)
+        self.assertEqual("binding", first["bind"][0]["kind"])
+        self.assertEqual("north/quasar-7", first["bind"][0]["model_id"])
+        generated = actor.render_generated(state)
+        pool_text = pool.render()
+
+        second = self.plan(providers, state=state, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual(generated, actor.render_generated(state))
+        self.assertEqual(pool_text, pool.render())
+        self.assertIn("      coding: 0.91", pool.render())
+
+    def test_new_provider_joining_and_leaving_keeps_model_id_pin_and_pool_row(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.87"],
+        )
+        state = {
+            "models": {
+                "north/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        joined = self.plan(
+            [listed("beta", unbound=[unbound("syn:north/Quasar-7", (1.5, 3.0))])],
+            state=state,
+            pool=pool,
+        )
+        self.assertEqual("north/quasar-7", joined["bind"][0]["model_id"])
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+        self.assertIn("      coding: 0.87", pool.render())
+
+        dropped_rows = [listed("beta", dropped=[dropped("north/quasar-7", "syn:north/Quasar-7", others=["acme"])])]
+        left = actor.plan(
+            findings(dropped_rows),
+            findings(dropped_rows),
+            state,
+            pool,
+            self.constants,
+            ["acme", "beta"],
+            None,
+        )
+        self.assertEqual("north/quasar-7", left["retire"][0]["model_id"])
+        self.assertIn("north/quasar-7", state["models"])
+        self.assertIn("      coding: 0.87", pool.render())
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1143,6 +1438,79 @@ class RunTests(unittest.TestCase):
 
             self.assertEqual(generated_first, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
             self.assertEqual(pool_first, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_writes_frozen_evidence_and_a_stable_rerun_diff(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                                    unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            first_path = Path(work) / "evidence-first.json"
+            diff_path = Path(work) / "evidence.diff"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--evidence-out",
+                str(first_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            first = json.loads(first_path.read_text(encoding="utf-8"))
+            self.assertEqual(actor.EVIDENCE_SCHEMA, first["schema_version"])
+            self.assertEqual(64, len(first["policy_revision"]))
+            self.assertEqual(64, len(first["inputs"]["listings_sha256"]))
+            self.assertTrue(first["decisions"]["evidence"])
+
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            second_path = Path(work) / "evidence-second.json"
+            self.assertEqual(
+                0,
+                actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--providers",
+                        "synthetic",
+                        "--gofmt",
+                        "",
+                        "--evidence-out",
+                        str(second_path),
+                        "--evidence-baseline",
+                        str(first_path),
+                        "--evidence-diff",
+                        str(diff_path),
+                    ]
+                ),
+            )
+            self.assertEqual(generated, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            second = json.loads(second_path.read_text(encoding="utf-8"))
+            self.assertEqual([], second["decisions"]["bind"])
+            self.assertEqual(
+                actor.diff_evidence(first, second),
+                diff_path.read_text(encoding="utf-8").rstrip("\n").splitlines(),
+            )
 
     def test_a_failed_measurement_keeps_an_existing_pool_row(self):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"

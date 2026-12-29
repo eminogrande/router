@@ -577,6 +577,41 @@ Weave's subscription routing prefers observed included headroom, then load and q
 capacity as overflow under its funding policy. It does not let one customer's subscription or BYOK credential fund
 another installation's turn. See [Subscription routing](SUBSCRIPTION_ROUTING.md) for the complete inherited rules.
 
+## Deterministic lifecycle identity
+
+`scripts/nuri_model_lifecycle.py` reconciles advertised model ids without a provider- or model-name table. It freezes
+and sorts provider listings, exact repeated rows, catalog/state bindings and the lifecycle policy before deciding.
+The result is therefore stable across provider order, row order, repeated listing pages and a rerun. A second run
+recognizes the binding it already wrote and leaves the generated catalog, pool rows, `HMMTarget` and measured skills
+untouched.
+
+A fold needs evidence. Exact findings bindings, an existing catalog binding, the findings' catalog match, a normalized
+catalog id, a version fold whose base exists, or a publisher-compatible catalog path can prove identity. Publisher
+roots, declared weights/revisions, modalities, capabilities, context, funding and billing constraints must agree;
+unknown metadata is not filled in and a mismatch stays separate in `unresolved` and `skipped`. Similar spelling alone
+never merges two rows. Provider-specific upstream ids and prices stay on their own bindings. Capability suffixes stay
+separate, and four-digit build tokens stay separate.
+
+Each bind/fold records its evidence sources. `--evidence-out` writes a sorted snapshot with SHA-256 digests of the
+frozen listings, catalog, prior state, pool and policy revision. `--evidence-baseline` plus `--evidence-diff` writes a
+stable unified diff when that evidence changes. The snapshot is diagnostic: reviewed identity storage remains owned by
+its issue, and the actor never changes scoring, dispatch or serving defaults. The generated Go binding keeps its upstream
+id and price; declared constraints and binding metadata stay in the result, report and evidence snapshot, so a reviewed
+identity store is still required before those facts can be compared with a later listing.
+
+Repeat the offline checks with one command:
+
+```sh
+PATH=/usr/local/go/bin:$PATH python3 -m unittest discover -s scripts -p 'test_nuri_model_lifecycle.py'
+```
+
+The fixtures use invented publishers, families, build ids, protocols and constraints. The upstream interfaces reused
+are `providers.ModelLister.ListModels` and `providers.ParseModelEntries` for advertised ids, plus
+`catalog.UpstreamIDFor` for the provider spelling of a catalog binding. `requestcontext.ApplyModelAlias` and credential
+`ModelAliases` remain request-scoped serving aliases; they are not identity evidence and are not read by the actor.
+`cmd/model-discovery` and `internal/modeldiscovery.Compare` supply the existing findings/catalog JSON boundary; this
+change adds no second catalog or provider-specific matching path.
+
 ## Deployment topology
 
 The production Compose bundle runs:
