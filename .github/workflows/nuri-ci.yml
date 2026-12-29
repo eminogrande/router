@@ -30,6 +30,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/scan_secrets.py --head
+          python3 -m unittest scripts.test_nuri_refresh_checklist
           python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow \
             scripts.test_nuri_auto_release scripts.test_nuri_auto_improve \
             scripts.test_nuri_model_lifecycle scripts.test_nuri_model_coverage \
