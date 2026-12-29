@@ -1,6 +1,12 @@
 # New-model Auto evidence
 
-Issue #377 (PR #408) adds an offline cross-layer regression for a model that is new to the Nuri pool. It does not change the production catalog, pool, routing defaults or serving configuration.
+Issue #377 (PR #408) tests Auto selection for a new model and changes how Chat and Messages handle a missing provider client. The catalog, pool and funding settings are unchanged.
+
+## Funding decision before merge
+
+Previously a missing client ended the request before dispatch. With this change, an eligible Auto turn can reach another provider through the existing rescue path. If that route uses metered capacity, a request that previously failed without charge can now incur a charge. Review and explicitly accept this behavior before merging.
+
+The fixture verifies that the alternate serves with its own credentials when allowed. In the same setup, `TestNewModelAutoMissingClientRespectsCreditDenial` denies deployment credits. Both Chat and Messages return an error with no upstream attempt or debit. This check covers the deployment credit guard. A separately authorized metered provider key has its own billing terms.
 
 The discovery half — a reproducible report of every advertised model — is tracked separately in #375. This guide proves only that a discovered model *can* be selected and served; the catalog inventory itself lives on the #375 branch and is not edited here. Cross-PR linking: #375 produces the advertised-ID report, this PR consumes its identity functions (`modeldiscovery.Compare`, alias folding) and shows the serving path.
 
@@ -18,7 +24,7 @@ The test needs only Go, stock Python 3 and the checkout. It opens loopback HTTP 
 | --- | --- |
 | Discovery | `modeldiscovery.Compare` reports the advertised IDs as unbound. The lifecycle actor's real identity functions fold a route/variant alias into one catalog ID and keep a different build separate. The test compares these constants; it does not yet feed the discovered IDs into the harness alias maps or roster (see #375). |
 | Go eligibility | `policy.Resolver` builds the canonical candidate and its independent custom bindings. Caller exclusions remove a model before the scorer. |
-| Scorer input | The loopback bridge records the exact candidates sent by `policyclient`. The test pins canonical roster/catalog/upstream IDs, provider, tier, prices and the absence of preferred models. |
+| Scorer input | The loopback bridge records the exact candidates sent by `policyclient`. The test checks the candidate IDs, provider, tier and absence of preferred models. The test projection omits prices, so a price change can pass if the asserted results stay the same. |
 | Selection | The bridge calls the production `score_candidates`, `classify_task_domain`, capability-table and routing-preference code. Only classifier difficulty is a deterministic task fixture. |
 | Wire identity | The fake provider applies the production `requestcontext.ApplyModelAlias`; attempts record canonical model, provider, wire model and external-key ID. |
 | Serving identity | Response headers, the last successful attempt, `DecisionProvider`/`DecisionModel` telemetry and the single debit's `RouterModel` all name the binding that actually served, and the caller's body carries answer text on both surfaces. |
@@ -28,11 +34,11 @@ The test needs only Go, stock Python 3 and the checkout. It opens loopback HTTP 
 
 `internal/proxy/testdata/new_model_auto/baseline.json` pins selected, served and attempted identities for three tasks before and after measurement.
 
-| Task | Unmeasured | Measured | Why |
+| Task | Unmeasured | Measured | Observation |
 | --- | --- | --- | --- |
-| Easy general | New model | New model | The newcomer default fits the easy turn and its custom binding is cheaper. |
-| Coding | Incumbent | New model | The measured coding skill changes the winner. This is the only changed winner. |
-| Hard reasoning control | Incumbent | Incumbent | The incumbent's measured reasoning profile and high difficulty center still win. |
+| Easy general | New model | New model | The newcomer wins with both profiles. |
+| Coding | Incumbent | New model | Only the coding winner changes when the full profile changes. |
+| Hard reasoning control | Incumbent | Incumbent | The incumbent wins with both profiles. |
 
 The test fails if any other winner changes. It also fails if a healthy wire alias changes candidate scores, or if an unmeasured build receives a measured build's score.
 
@@ -49,7 +55,7 @@ The test fails if any other winner changes. It also fails if a healthy wire alia
 
 The unavailable-client regression first failed because both entrypoints returned `provider not configured` before the Auto rescue chain was armed. The repair keeps the early refusal for explicit, pinned, shadow and non-rescuable turns, while allowing an automatic turn to reach the existing rescue walk. A route without a client is still never called.
 
-The OpenAI Chat precheck now passes the same `isResponsesWriter || routeRes.UserForced` blocked flag that `chat_turn_dispatch.go` passes to `armAutoRecovery`, so the precheck and the rescue chain cannot disagree about which turns may take the clientless path. Removing the Responses-writer term makes `responses_writer_is_blocked_from_the_clientless_rescue` fail (the turn is served by the incumbent instead of refused). The user-forced term is a mirror of the dispatch guard; in this harness a forced turn is already refused by the hard-pin rules, so `TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue` pins the behaviour rather than reproducing a precheck failure.
+The shared `checkProviderOrAutoRescue` precheck combines each entrypoint’s restriction with `route.UserForced`. For OpenAI Chat this matches the `isResponsesWriter || routeRes.UserForced` flag passed to `armAutoRecovery` in `chat_turn_dispatch.go`. Removing the Responses-writer term makes `responses_writer_is_blocked_from_the_clientless_rescue` fail (the turn is served by the incumbent instead of refused). The user-forced term is a mirror of the dispatch guard; in this harness a forced turn is already refused by the hard-pin rules, so `TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue` pins the behaviour rather than reproducing a precheck failure.
 
 ## Limits
 

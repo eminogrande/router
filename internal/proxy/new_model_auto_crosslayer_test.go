@@ -11,6 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/auth"
+	"weave-os/router/internal/billing"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/modeldiscovery"
 	"weave-os/router/internal/providers"
@@ -303,6 +304,26 @@ func newModelAutoCandidateByID(t *testing.T, exchange newModelAutoExchange, id s
 	}
 	t.Fatalf("candidate %q absent from scorer input", id)
 	return newModelAutoBridgeCandidate{}
+}
+
+func TestNewModelAutoMissingClientRespectsCreditDenial(t *testing.T) {
+	keys := newModelAutoKeys(newModelAutoCandidate, "route:vendor/new-model-1017:nitro", nil)
+	for _, surface := range []string{"chat", "messages"} {
+		t.Run(surface, func(t *testing.T) {
+			h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
+			serve := h.serve
+			if surface == "messages" {
+				serve = h.serveMessages
+			}
+			result := serve(t, "Summarize this short note.", keys, billing.WithWeaveCreditsDenied)
+			require.NotEmpty(t, result.Routes)
+			require.Equal(t, newModelAutoCandidate, result.Routes[0].Model)
+			require.Error(t, result.Err)
+			require.Empty(t, result.Attempts, "the only callable alternate requires denied deployment credits")
+			require.Empty(t, result.Debits)
+			h.requireNoSecrets(t, result)
+		})
+	}
 }
 
 func TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue(t *testing.T) {
