@@ -317,7 +317,8 @@ func TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue(t *testing.T) {
 	} {
 		t.Run(surface.name, func(t *testing.T) {
 			h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json", dropIncumbentClient: true})
-			result := surface.serve(h, t, easy, keys, newModelAutoForced(newModelAutoIncumbent))
+			h.forceModel = newModelAutoIncumbent
+			result := surface.serve(h, t, easy, keys)
 			require.ErrorIs(t, result.Err, dispatch.ErrProviderNotConfigured, "a user-forced turn never takes the Auto rescue path")
 			require.Empty(t, result.Attempts, "a blocked turn never reaches an upstream")
 			require.Empty(t, result.Debits, "a refused turn is not a served turn")

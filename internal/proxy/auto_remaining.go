@@ -15,11 +15,20 @@ import (
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
 	"weave-os/router/internal/router/turntype"
+	"weave-os/router/internal/routingpolicy"
 )
 
 type autoRoutes struct {
 	*dispatch.RescueChain
 	s *Service
+}
+
+func checkProviderOrAutoRescue(ctx context.Context, s *Service, req router.Request, route routingpolicy.TurnRoute, decision router.Decision, blocked bool) error {
+	_, err := s.provider(decision.Provider)
+	if err != nil && automaticTurnCanRescue(ctx, req, rescueTurnOf(route), decision, blocked || route.UserForced) {
+		return nil
+	}
+	return err
 }
 
 func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked bool) {

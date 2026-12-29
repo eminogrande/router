@@ -217,6 +217,7 @@ type newModelAutoHarness struct {
 	router     *newModelAutoRouter
 	serverURL  string
 	exchangeAt int
+	forceModel string
 }
 
 type newModelAutoOptions struct {
@@ -355,15 +356,6 @@ func (h *newModelAutoHarness) serveResponses(t *testing.T, prompt string, keys [
 	return h.serveSurface(t, "auto", prompt, keys, false, true, nil)
 }
 
-// newModelAutoForced pins the turn to model through the force-model header.
-func newModelAutoForced(model string) func(context.Context) context.Context {
-	return func(ctx context.Context) context.Context {
-		return context.WithValue(ctx, newModelAutoForceHeader{}, model)
-	}
-}
-
-type newModelAutoForceHeader struct{}
-
 // serveModel requests an explicit model instead of Auto.
 func (h *newModelAutoHarness) serveModel(t *testing.T, model, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
 	t.Helper()
@@ -394,8 +386,8 @@ func (h *newModelAutoHarness) serveSurface(t *testing.T, model, prompt string, k
 	}
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
-	if forced, ok := ctx.Value(newModelAutoForceHeader{}).(string); ok {
-		request.Header.Set(requestcontext.ForceModelHeader, forced)
+	if h.forceModel != "" {
+		request.Header.Set(requestcontext.ForceModelHeader, h.forceModel)
 	}
 	response := httptest.NewRecorder()
 	writer := http.ResponseWriter(response)
