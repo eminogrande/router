@@ -139,6 +139,46 @@ class SplitChoreTests(PreflightCase):
         self.assertTrue(self.line(result.stdout, "retrain").startswith("retrain: failed"))
         self.assertNotIn("Probe failed for 3 models", result.stdout + result.stderr)
 
+    def test_unrecognised_or_failed_pool_report_never_passes(self) -> None:
+        self.split_chores()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        self.health(NOW, "pass")
+        write(self.reports / "chores" / "retrain-2026-02-22.md", "Result: no_new_data")
+        for text in ("", "Started", "**Status:** FAILED", "Result: no new data",
+                     "Result: ok\n" + "x" * 4200 + "\nResult: failed"):
+            with self.subTest(text=text[:20]):
+                write(self.reports / "chores" / f"pool-measure-{NOW}.md", text)
+                result = self.run_check()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("pool: failed", result.stdout)
+                self.assertIn("retrain: no_new_data", result.stdout)
+
+    def test_health_never_echoes_unknown_gate_names_or_crashes_on_bad_data(self) -> None:
+        self.split_chores()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        for gates in ({"private-sentinel": False}, ["private-sentinel"]):
+            with self.subTest(gates=type(gates).__name__):
+                write(self.reports / f"{NOW}.json", json.dumps({"status": "fail", "gates": gates}))
+                result = self.run_check()
+                self.assertNotIn("private-sentinel", result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("health: failed", result.stdout)
+
+    def test_invalid_health_json_cannot_be_masked_by_markdown(self) -> None:
+        self.split_chores()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        write(self.reports / f"{NOW}.md", f"# Nuri daily test {NOW} — PASS")
+        for payload in ("{", '{"date":"2025-01-01","status":"pass"}',
+                        '{"status":"pass","gates":{"models_callable":false}}'):
+            write(self.reports / f"{NOW}.json", payload)
+            self.assertIn("health: failed", self.run_check().stdout)
+
+    def test_token_check_matches_first_assignment_read_by_agent_helper(self) -> None:
+        self.split_chores()
+        self.health(NOW, "pass")
+        self.env("NURI_OPERATOR_TOKEN=\nNURI_OPERATOR_TOKEN=synthetic-value")
+        self.assertIn("pool: missing_prerequisite", self.run_check().stdout)
+
     def test_gate_rejection_keeps_the_served_version_and_is_healthy(self) -> None:
         self.split_chores()
         self.env("NURI_OPERATOR_TOKEN=synthetic-value\n")
@@ -169,6 +209,23 @@ class LegacyCombinedJobTests(PreflightCase):
         self.assertIn("schedule legacy", self.line(result.stdout, "mode"))
         self.assertTrue(self.line(result.stdout, "pool").startswith("pool: ok"))
         self.assertTrue(self.line(result.stdout, "retrain").startswith("retrain: no_new_data"))
+
+    def test_legacy_measurement_requires_an_actual_update_in_latest_run(self) -> None:
+        self.legacy_job()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        self.health(NOW, "pass")
+        path = self.reports / f"auto-{NOW}.md"
+        header = f"# Nuri auto-improve {NOW} — ok\n"
+        success = header + "Measure: updated 3 model(s)\nRetrain: trained v1 on 100 rows\n"
+        write(path, success)
+        self.assertEqual(self.run_check().returncode, 0)
+        for text in ("no model reached 3 samples; pool config unchanged",
+                     "measurement unusable (incomplete); pool config unchanged",
+                     "measured pool has no enabled model; unchanged"):
+            write(path, success + header + "Measure: " + text + "\nRetrain: trained v1 on 100 rows\n")
+            self.assertIn("pool: failed", self.run_check().stdout)
+        write(path, success * 30 + header)
+        self.assertIn("pool: missed", self.run_check().stdout)
 
     def test_legacy_aborted_report_and_stale_report_are_classified(self) -> None:
         self.legacy_job()

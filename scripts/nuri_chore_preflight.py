@@ -31,17 +31,15 @@ NO_NEW_RE = re.compile(
     r"(?i)\bno[- ]new[- ](?:data|rows)\b|\bno new (?:labelled|labeled|rows?|data)\b"
     r"|\bnothing to train\b|\bno new labelled or pi rows\b"
 )
-FAIL_RE = re.compile(
-    r"(?im)^\s*(?:[-*]\s*)?(?:status|result|verdict|outcome)\s*[:=]\s*"
-    r"(?:fail|failed|failure|error|blocked)\b"
-    r"|\b(?:retrain|measurement|pool measurement|chore)\s+failed\b"
-    r"|\bgate\s+(?:failed|error)\b|\bgate could not run\b"
-    r"|^\s*#.*\b(?:failed|failure|aborted|error)\b"
-)
+RESULT_RE = re.compile(r"(?im)^[ \t]*(?:[-*] )?(?:status|result|verdict|outcome)[ \t]*[:=](.*)$")
+HEALTH_GATES = {
+    "models_callable", "collapse_warning_clear", "route_p95_within_limit",
+    "routes_resolved", "answers_non_empty",
+}
 LEGACY_FIELD_RE = re.compile(r"^(Probes|Pool changes|Measure|Label|Pi corpus|Retrain|Promote|Health|Rollback): (.*)$")
 LEGACY_HEADER_RE = re.compile(r"^# Nuri auto-improve \S+ — (.+)$")
 HEALTH_MD_RE = re.compile(r"^# Nuri daily test \d{4}-\d{2}-\d{2} — (PASS|FAIL)\b")
-REPORT_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\.md$")
+REPORT_DATE_RE = re.compile(r"^retrain-(\d{4}-\d{2}-\d{2})\.md$")
 
 
 class Result:
@@ -53,21 +51,17 @@ class Result:
         return f"{job}: {self.status} ({self.detail})"
 
 
-def present_env_keys(path: Path) -> set[str]:
-    """Key names with a non-empty value; values are discarded immediately."""
-    keys: set[str] = set()
+def has_operator_token(path: Path) -> bool:
+    """Match the first exact assignment used by the split agent's key helper."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if line.startswith("NURI_OPERATOR_TOKEN="):
+                    value = line.partition("=")[2].strip().strip("'\"").strip()
+                    return bool(value) and not value.startswith("#")
     except OSError:
-        return keys
-    for line in text.splitlines():
-        match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
-        if not match:
-            continue
-        value = match.group(2).strip().strip("'\"")
-        if value:
-            keys.add(match.group(1))
-    return keys
+        pass
+    return False
 
 
 def missing_agent_credentials(chores_root: Path) -> list[str]:
@@ -90,14 +84,21 @@ def detect_mode(cron_dir: Path) -> str:
     return "none"
 
 
-def classify_markdown(path: Path) -> tuple[str, str]:
+def classify_markdown(path: Path, *, retrain: bool = False) -> tuple[str, str]:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")[:4096]
+        text = path.read_text(encoding="utf-8", errors="replace").replace("**", "")
     except OSError:
         return FAILED, "unreadable report"
-    if FAIL_RE.search(text):
-        return FAILED, "reported failure in result line"
-    if NO_NEW_RE.search(text):
+    outcomes = [value.strip().lower() for value in RESULT_RE.findall(text)]
+    if not outcomes:
+        return FAILED, "missing result line"
+    for outcome in outcomes:
+        if outcome in {"ok", "pass", "passed", "success"}:
+            continue
+        if retrain and outcome in {"no_new_data", "no new data"}:
+            continue
+        return FAILED, "failed or unrecognised result line"
+    if retrain and ("no_new_data" in outcomes or NO_NEW_RE.search(text)):
         return NO_NEW_DATA, "legitimate no-new-data result"
     return OK, "fresh report"
 
@@ -110,14 +111,16 @@ def health_result(reports: Path, day: str) -> Result:
             payload = json.loads(payload_path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             payload = None
-        if isinstance(payload, dict) and payload.get("status"):
-            if payload.get("status") == "pass":
-                return Result(OK, f"report {day} pass")
-            failed = sorted(
-                name for name, ok in (payload.get("gates") or {}).items() if ok is False
-            )
-            suffix = f"; failed gates: {', '.join(failed)}" if failed else ""
-            return Result(FAILED, f"report {day} reported fail{suffix}")
+        if not isinstance(payload, dict) or payload.get("date", day) != day:
+            return Result(FAILED, f"report {day} unreadable or wrong date")
+        gates = payload.get("gates", {})
+        if not isinstance(gates, dict) or any(type(value) is not bool for value in gates.values()):
+            return Result(FAILED, f"report {day} invalid gates")
+        if payload.get("status") == "pass" and all(gates.values()):
+            return Result(OK, f"report {day} pass")
+        failed = sorted(name for name in HEALTH_GATES if gates.get(name) is False)
+        suffix = f" with failed gates {', '.join(failed)}" if failed else ""
+        return Result(FAILED, f"report {day} failed{suffix}")
     if markdown_path.is_file():
         try:
             first = markdown_path.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
@@ -136,17 +139,17 @@ def health_result(reports: Path, day: str) -> Result:
 
 def legacy_fields(path: Path) -> tuple[str | None, dict[str, str]]:
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[:80]
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None, {}
     header = None
     fields: dict[str, str] = {}
     for line in lines:
-        if header is None:
-            match = LEGACY_HEADER_RE.match(line)
-            if match:
-                header = match.group(1).strip()
-                continue
+        match = LEGACY_HEADER_RE.match(line)
+        if match:
+            fields.clear()
+            header = match.group(1).strip()
+            continue
         match = LEGACY_FIELD_RE.match(line)
         if match:
             fields[match.group(1)] = match.group(2).strip()
@@ -165,7 +168,7 @@ def legacy_pool_result(reports: Path, day: str) -> Result:
     measure = fields.get("Measure", "")
     if not measure or measure.lower().startswith("skipped"):
         return Result(MISSED, f"report auto-{day}.md measurement skipped")
-    if re.search(r"(?i)\b(failed|failure|error|unreachable)\b", measure):
+    if not re.match(r"^(?:updated|measured) [1-9]\d*\b", measure, re.IGNORECASE):
         return Result(FAILED, f"report auto-{day}.md measurement failed")
     return Result(OK, f"report auto-{day}.md")
 
@@ -180,12 +183,10 @@ def legacy_retrain_result(reports: Path, day: str) -> Result:
     if header.lower() != "ok":
         return Result(FAILED, f"report auto-{day}.md status not ok")
     retrain = fields.get("Retrain", "")
-    if NO_NEW_RE.search(retrain):
+    if retrain.lower().startswith("skipped") and NO_NEW_RE.search(retrain):
         return Result(NO_NEW_DATA, f"report auto-{day}.md: no new labelled or Pi rows")
-    if not retrain or re.search(r"(?i)\b(failed|failure|error|could not)\b", retrain):
+    if not retrain.lower().startswith("trained "):
         return Result(FAILED, f"report auto-{day}.md retraining failed")
-    if retrain.lower().startswith("skipped"):
-        return Result(FAILED, f"report auto-{day}.md retraining skipped")
     return Result(OK, f"report auto-{day}.md retrained")
 
 
@@ -218,14 +219,13 @@ def split_retrain_result(reports: Path, now: date) -> Result:
     age = (now - best[0]).days
     if age > RETRAIN_WINDOW_DAYS:
         return Result(MISSED, f"newest retrain report {best[0].isoformat()} older than {RETRAIN_WINDOW_DAYS} days")
-    status, detail = classify_markdown(best[1])
+    status, detail = classify_markdown(best[1], retrain=True)
     return Result(status, f"chores/{best[1].name}: {detail}")
 
 
 def evaluate(root: Path, chores_root: Path, cron_dir: Path, now: date) -> list[tuple[str, Result]]:
     reports = root / "reports"
-    keys = present_env_keys(root / ".env.prod")
-    token_ok = "NURI_OPERATOR_TOKEN" in keys
+    token_ok = has_operator_token(root / ".env.prod")
     mode = detect_mode(cron_dir)
     mode_result = Result(OK if mode != "none" else MISSING_PREREQUISITE, f"schedule {mode}")
 

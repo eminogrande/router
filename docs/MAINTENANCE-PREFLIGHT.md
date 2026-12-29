@@ -31,6 +31,15 @@ pool: ok (chores/pool-measure-2026-02-23.md: fresh report)
 retrain: no_new_data (chores/retrain-2026-02-22.md: legitimate no-new-data result)
 ```
 
+Run the check after the daily reports are due. Earlier checks can report the current day as missed.
+The check verifies file presence and the first exact operator token assignment used by the agent helper.
+It cannot verify authentication, command execution or cron daemon health.
+
+Refresh installed chore prompts from [CHORES.md](CHORES.md#the-cron-file) when adopting this check.
+Split reports need an explicit `Result: ok` or `Result: failed` line. Only retraining may use
+`Result: no_new_data`. Empty or unrecognised reports fail the check. Daily health JSON takes
+precedence over Markdown. Only recognised gate names can appear in diagnostics.
+
 ## What it distinguishes
 
 - `missing_prerequisite` — an input the job needs before it can run is absent:
@@ -56,7 +65,7 @@ retrain: no_new_data (chores/retrain-2026-02-22.md: legitimate no-new-data resul
   `reports/<date>.json` (or `.md`), daily `reports/chores/pool-measure-<date>.md`,
   and a `reports/chores/retrain-<date>.md` within the last 7 days.
 - `legacy` — `/etc/cron.d/nuri-auto-improve` still installs the combined
-  `auto-improve.sh` job. Pool and retrain are read from today's
+  `auto-improve.sh` job. Pool and retrain are read from the last run in today's
   `reports/auto-<date>.md` (`Measure:` and `Retrain:` lines, header `ok`);
   split chore reports are not required. `Retrain: skipped, no new labelled or
   Pi rows` is `no_new_data`.
