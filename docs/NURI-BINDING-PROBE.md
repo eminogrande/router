@@ -1,0 +1,119 @@
+# Nuri per-binding probe evidence
+
+Offline step 4 of the model refresh (#382): turn the #375 coverage report into a
+per-binding probe plan, and verify observation records per binding. A listing
+proves a model is advertised. This proves or disproves that a specific endpoint
+served a specific wire model id, so a rescue fallback cannot make a broken
+binding look healthy or contaminate benchmark labels.
+
+It makes no network call, writes nothing but its two reports, and never edits
+the pool, keys, serving defaults or rescue.
+
+## Plan (dry run, default)
+
+```sh
+# plan over the committed fixture (works on a clean checkout)
+python3 scripts/nuri_binding_probe.py \
+  --coverage scripts/fixtures/nuri_binding_probe/coverage.json \
+  --json-out /tmp/probe-plan.json --markdown-out /tmp/probe-plan.md
+```
+
+`--coverage` must come from `nuri_model_coverage.py --endpoint-names` (#403);
+without provider names the binding identity is not a routable endpoint and the
+tool refuses it (exit `1`), and a report without the findings hash cannot pin
+a record to a snapshot, so it is refused too. One row per wire identity
+`provider/upstream-id`.
+
+```sh
+# real discovery snapshot; the coverage script is #403 and is not merged yet
+python3 scripts/nuri_model_coverage.py \
+  --findings /tmp/findings.json --catalog /tmp/catalog.json \
+  --endpoint-names --json-out /tmp/coverage.json
+python3 scripts/nuri_binding_probe.py \
+  --coverage /tmp/coverage.json --json-out /tmp/probe-plan.json
+```
+Every row is `result: "planned"`, `verified_served: null`, `dry_run: true`.
+Offers without a binding (`unpriced`, `disabled`, `policy_skipped`,
+`needs_review`) and confirmed drops are listed under `not_planned`. Folded ids
+share one row: `payg:talios-2` and `talios-2` both plan `alpha_gateway/talios-2`.
+
+A plan is never evidence: no row reports `served`, `unavailable` or success,
+and the #414 checklist's `probe` step cannot pass on it.
+
+## Evidence verification
+
+Pass `--samples FILE` with records written by an authorized collector (none
+exists yet; live probing is future work requiring explicit authorization,
+credential isolation and call/time/cost limits). Offline record shape:
+
+```json
+{"samples": [{"binding": "alpha_gateway/talios-2",
+              "snapshot_sha256": "203bd80f1ad86a9f77ca729137fa87c35d2a2375306db44bcb513f0e7a4f91aa",
+              "generated_at": "2026-06-02T11:00:00Z", "http": 200, "latency_ms": 321,
+              "served": {"provider": "alpha_gateway", "model": "talios-2"},
+              "empty": false, "error_class": null}]}
+```
+
+`binding` and `served.{provider,model}` are the exact endpoint and wire model
+id; `snapshot_sha256` is `inputs.findings_sha256` from the coverage report.
+
+Output JSON is `nuri-binding-evidence-v1` and matches the #414 `probe` step
+contract: `bindings` rows carry `binding`, `generated_at`, `result`,
+`verified_served`, plus trustworthy `requested`, `observed`, `latency_ms`,
+`reason`, `offers`, `listing` (the snapshot outcomes for that binding) and
+`samples`. Unknown free-text fields in a record are dropped; reasons are a
+fixed vocabulary and no request or response content is kept.
+
+A record without an http status, without a binding or naming a binding the
+coverage report does not plan is listed under `problems` and never counts as
+evidence.
+
+`verified_served` equals the requested binding string only when the same
+provider served the same wire model id. Everything else stays `null`:
+
+| Result | Meaning |
+| --- | --- |
+| `served` | Same provider served the requested wire id; `verified_served` set |
+| `unavailable` | Endpoint does not know the model, or a listing-confirmed drop with no sample |
+| `timeout` | No response before the deadline (http 0 or `error_class: timeout`) |
+| `capacity` | 429 or 5xx: overloaded or capacity, not model quality |
+| `credential` | 401/403 and not entitlement: rejected credential |
+| `entitlement` | 402, or 403 with `error_class: entitlement`: payment or entitlement |
+| `incompatible_request` | 400/422 or another 4xx: request shape rejected |
+| `empty_answer` | http 200 with no answer content |
+| `fallback` | Another endpoint, another wire id or a folded id answered; unverified |
+| `missing_attribution` | http 200 without a recorded serving identity: unknown |
+| `conflicting` | Latest records share a timestamp and disagree |
+| `stale` | No readable timestamp, in the future, or older than `--max-age-hours` (default 24) |
+| `wrong_snapshot` | Record names a different discovery snapshot |
+| `no_sample` | No record for this binding; `unknown_listing` keeps the listing reason |
+| `planned` | Dry run only |
+
+Per binding, the latest record decides and earlier records stay in
+`samples.history` (last five), so an outage that recovered reads `served` and
+a binding without a sample reads `no_sample`. Records naming a binding the coverage report
+does not plan are reported under `problems`, never verified. Exit codes: `0`
+plan written or evidence needs no attention, `2` evidence needs attention
+(report still written), `1` input error.
+
+## Limitations and operator action
+
+- Only fixtures and offline verification; there is no live probe mode here.
+- It verifies what an observation record says, not that the collector was honest
+  or the router did not silently rescue. A future collector must pin the exact
+  binding (not the pool model name) and record the upstream served identity.
+- A single `served` record is one sample, not a quality score or a stable
+  binding; repeated samples and `samples.history` show the trend.
+- Next operator action: run the plan on the current coverage, review
+  `not_planned`, and add synthetic records for each binding to see which outcome
+  each one maps to before authorizing any live probe.
+
+## Tests
+
+```sh
+python3 -m unittest scripts/test_nuri_binding_probe.py
+```
+
+The coverage fixture `scripts/fixtures/nuri_binding_probe/coverage.json` is the
+unmodified output of `scripts/nuri_model_coverage.py --endpoint-names` (#403,
+run at `647c0b57a`) over its synthetic fixtures.

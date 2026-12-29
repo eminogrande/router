@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Offline, read-only step 4 of the model refresh: per-binding probe plan and
+evidence verification (#382).
+
+Catalog presence, a successful listing and a usable inference route are three
+different claims. This tool takes the coverage report that
+``scripts/nuri_model_coverage.py --endpoint-names`` wrote (the #375 snapshot)
+and, for every offer that names a binding, emits one row keyed by the binding's
+wire identity ``<provider>/<upstream id>``. It never calls a provider, never
+edits the catalog or the pool and never reads request or response content.
+
+Without ``--samples`` the output is a dry-run plan: every row is ``planned`` with
+``verified_served: null``. A plan is never evidence; it can never report a
+binding as served, unavailable or successful.
+
+With ``--samples`` it verifies observation records written by some authorized
+collector (none exists yet; see docs/NURI-BINDING-PROBE.md for the record
+shape). Per binding, the latest record decides and earlier records are kept as
+history. ``verified_served`` equals the requested binding string only when the
+record proves the same provider served the same wire model id. A wire name that
+merely looks equivalent (``hf:x`` for ``x``, a folded id, another endpoint's
+id) is never inferred equal: the row says ``fallback`` and stays unverified.
+
+Results (one per binding):
+  planned, served, unavailable, timeout, capacity, credential, entitlement,
+  incompatible_request, empty_answer, fallback, missing_attribution,
+  conflicting, stale, wrong_snapshot, no_sample
+
+Exit codes: 0 plan written, or evidence needs no attention; 2 evidence needs
+attention (report still written); 1 input or usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+SCHEMA = "nuri-binding-evidence-v1"
+COVERAGE_SCHEMA = "nuri-model-coverage-v1"
+DEFAULT_MAX_AGE_HOURS = 24.0
+RESULTS = (
+    "planned", "served", "unavailable", "timeout", "capacity", "credential", "entitlement",
+    "incompatible_request", "empty_answer", "fallback", "missing_attribution",
+    "conflicting", "stale", "wrong_snapshot", "no_sample",
+)
+ATTENTION = set(RESULTS) - {"served", "unavailable"}
+# Results a single record can name; the rest are decided across records.
+RECORD_RESULTS = {"unavailable", "timeout", "capacity", "credential", "entitlement", "incompatible_request", "empty_answer"}
+STATUS_RESULTS: Tuple[Tuple[Tuple[int, ...], str], ...] = (
+    ((0,), "timeout"),
+    ((401, 403), "credential"),
+    ((402,), "entitlement"),
+    ((404, 410), "unavailable"),
+    ((429, 500, 502, 503, 504, 529), "capacity"),
+)
+# Reason strings are fixed vocabulary; sample free text never reaches a report.
+REASONS = {
+    "planned": "dry run: no observation, nothing was called",
+    "served": "same provider served the requested wire model id",
+    "unavailable": "endpoint does not know the model",
+    "timeout": "no response before the deadline",
+    "capacity": "endpoint refused for capacity or overloaded",
+    "credential": "endpoint rejected the credential",
+    "entitlement": "endpoint requires payment or an entitlement",
+    "incompatible_request": "endpoint rejected the request shape",
+    "empty_answer": "http 200 with no answer content",
+    "fallback": "another route answered; not evidence for this binding",
+    "missing_attribution": "http 200 without a recorded serving identity",
+    "conflicting": "latest records disagree",
+    "stale": "record is missing a time, in the future or older than the limit",
+    "wrong_snapshot": "record names a different discovery snapshot",
+    "no_sample": "no observation for this binding",
+    "unauthorized_listing": "listing unauthorized: unknown, not evidence of deletion",
+}
+
+
+class InputError(Exception):
+    """An input exists but is not the document this step needs."""
+
+
+def parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- plan ------------------------------------------------------------------
+
+def load_coverage(path: Path) -> Dict[str, Any]:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or doc.get("schema_version") != COVERAGE_SCHEMA:
+        raise InputError("expected %s JSON from scripts/nuri_model_coverage.py" % COVERAGE_SCHEMA)
+    rows = [row for row in doc.get("offers") or [] if isinstance(row, dict)]
+    for section in (doc.get("global_only") or {}).get("offers") or []:
+        if isinstance(section, dict):
+            rows.append(section)
+    if rows and all("provider" not in row for row in rows):
+        raise InputError("coverage report has no provider names; regenerate it with --endpoint-names")
+    inputs = doc.get("inputs") or {}
+    if not inputs.get("findings_sha256"):
+        raise InputError("coverage report has no findings hash; records cannot be pinned to a snapshot")
+    return {"rows": rows, "findings_sha256": inputs["findings_sha256"], "problems": doc.get("problems") or []}
+
+
+def plan(coverage: Dict[str, Any], generated_at: str) -> Dict[str, Any]:
+    """One row per wire identity; offers folded into a binding share that row."""
+    bindings: Dict[str, Dict[str, Any]] = {}
+    skipped: List[Dict[str, Any]] = []
+    for row in coverage["rows"]:
+        binding_id = "%s/%s" % (row.get("provider"), row["binding"]) if row.get("binding") and row.get("provider") else ""
+        if not binding_id:
+            skipped.append({"endpoint": row.get("endpoint"), "upstream_id": row.get("upstream_id"),
+                            "outcome": row.get("outcome"), "reason": row.get("reason", "")})
+            continue
+        entry = bindings.setdefault(binding_id, {
+            "binding": binding_id,
+            "requested": {"provider": row["provider"], "model": row["binding"],
+                          "canonical_id": row.get("canonical_id", "")},
+            "endpoint": row.get("endpoint"),
+            "offers": [],
+            "listing": [],
+            "generated_at": generated_at,
+            "result": "planned",
+            "verified_served": None,
+            "observed": None,
+            "reason": REASONS["planned"],
+            "latency_ms": None,
+        })
+        entry["offers"].append(row.get("upstream_id"))
+        if row.get("outcome") and row.get("outcome") not in entry["listing"]:
+            entry["listing"].append(row["outcome"])
+    for entry in bindings.values():
+        entry["listing"].sort()
+    return {
+        "schema_version": SCHEMA,
+        "dry_run": True,
+        "generated_at": generated_at,
+        "snapshot": {"findings_sha256": coverage["findings_sha256"]},
+        "coverage_problems": coverage["problems"],
+        "verified_served": None,
+        "counts": dict(Counter(row["result"] for row in bindings.values())),
+        "not_planned": skipped,
+        "bindings": [bindings[key] for key in sorted(bindings)],
+    }
+
+
+# --- evidence --------------------------------------------------------------
+
+def status_result(sample: Dict[str, Any]) -> str:
+    if sample.get("error_class") in RECORD_RESULTS:
+        return sample["error_class"]
+    http = sample.get("http")
+    for codes, result in STATUS_RESULTS:
+        if http in codes:
+            return result
+    if http == 200:
+        return "served"
+    return "capacity" if isinstance(http, int) and http >= 500 else "incompatible_request"
+
+
+def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, Any],
+          as_of: datetime, max_age: float) -> Dict[str, Any]:
+    """Turn one observation record into a result without ever inferring identity."""
+    requested = binding["requested"]
+    served = sample.get("served") if isinstance(sample.get("served"), dict) else None
+    observed = None
+    if served:
+        observed = {"provider": served.get("provider"), "model": served.get("model")}
+    row: Dict[str, Any] = {
+        "binding": binding["binding"],
+        "requested": requested,
+        "endpoint": binding["endpoint"],
+        "offers": binding["offers"],
+        "listing": binding["listing"],
+        "generated_at": sample.get("generated_at"),
+        "result": "planned",
+        "verified_served": None,
+        "observed": observed,
+        "latency_ms": sample.get("latency_ms") if isinstance(sample.get("latency_ms"), (int, float)) else None,
+    }
+
+    def finish(result: str, reason: Optional[str] = None) -> Dict[str, Any]:
+        row.update(result=result, reason=reason or REASONS[result])
+        return row
+
+    if snapshot.get("findings_sha256") and sample.get("snapshot_sha256") != snapshot["findings_sha256"]:
+        return finish("wrong_snapshot")
+    when = parse_time(sample.get("generated_at"))
+    if when is None:
+        return finish("stale", "record has no readable timestamp")
+    hours = (as_of - when).total_seconds() / 3600.0
+    if hours < 0 or hours > max_age:
+        return finish("stale", "record is in the future or older than %gh" % max_age)
+
+    result = status_result(sample)
+    if result == "served":
+        if sample.get("empty"):
+            return finish("empty_answer")
+        if not observed or not observed["provider"] or not observed["model"]:
+            return finish("missing_attribution")
+        if observed["provider"] == requested["provider"] and observed["model"] == requested["model"]:
+            row["verified_served"] = binding["binding"]
+            return finish("served")
+        return finish("fallback")
+    return finish(result)
+
+
+def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: datetime, max_age: float,
+           generated_at: str) -> Dict[str, Any]:
+    planned = plan(coverage, generated_at)
+    snapshot = dict(planned["snapshot"])
+    by_binding: Dict[str, List[Dict[str, Any]]] = {}
+    unusable: List[Dict[str, Any]] = []
+    for sample in samples:
+        if not isinstance(sample, dict) or not sample.get("binding"):
+            unusable.append({"kind": "unusable_record", "binding": sample.get("binding") if isinstance(sample, dict) else None,
+                             "reason": "record names no binding"})
+            continue
+        if not isinstance(sample.get("http"), int):
+            unusable.append({"kind": "unusable_record", "binding": sample["binding"],
+                             "reason": "record has no http status"})
+            continue
+        by_binding.setdefault(sample["binding"], []).append(sample)
+    rows: List[Dict[str, Any]] = []
+    problems: List[Dict[str, Any]] = list(unusable)
+    for binding in planned["bindings"]:
+        records = sorted(
+            by_binding.get(binding["binding"], []),
+            key=lambda s: (parse_time(s.get("generated_at")) or datetime.min.replace(tzinfo=timezone.utc), json.dumps(s, sort_keys=True)),
+        )
+        if not records:
+            listing = binding["listing"]
+            if "unavailable" in listing:
+                result, reason = "unavailable", REASONS["unavailable"]
+            elif "unknown_listing" in listing:
+                result, reason = "no_sample", REASONS["unauthorized_listing"]
+            else:
+                result, reason = "no_sample", REASONS["no_sample"]
+            rows.append({**binding, "result": result, "reason": reason,
+                         "source": "listing" if result != "no_sample" or "unknown_listing" in listing else None})
+            continue
+        latest = records[-1]
+        row = judge(latest, binding, snapshot, as_of, max_age)
+        row["source"] = "sample"
+        row["samples"] = {"total": len(records), "history": [
+            {"generated_at": s.get("generated_at"), "result": judge(s, binding, snapshot, as_of, max_age)["result"]}
+            for s in records[:-1]
+        ][-5:]}
+        same_time = [s for s in records if parse_time(s.get("generated_at")) == parse_time(latest.get("generated_at"))]
+        if len(same_time) > 1:
+            outcomes = {judge(s, binding, snapshot, as_of, max_age)["result"] for s in same_time}
+            if len(outcomes) > 1:
+                row.update(result="conflicting", verified_served=None, reason=REASONS["conflicting"])
+        rows.append(row)
+    for key in sorted(set(by_binding) - {b["binding"] for b in planned["bindings"]}):
+        problems.append({"kind": "unplanned_sample", "binding": key, "reason": "record names a binding the coverage report does not plan"})
+    counts = Counter(row["result"] for row in rows)
+    return {
+        "schema_version": SCHEMA,
+        "dry_run": False,
+        "generated_at": generated_at,
+        "snapshot": snapshot,
+        "max_age_hours": max_age,
+        "as_of": as_of.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "coverage_problems": coverage["problems"],
+        "problems": problems,
+        "not_planned": planned["not_planned"],
+        "complete": not problems and not any(row["result"] in ATTENTION for row in rows),
+        "counts": {result: counts.get(result, 0) for result in RESULTS},
+        "bindings": rows,
+    }
+
+
+# --- output ----------------------------------------------------------------
+
+def render_markdown(report: Dict[str, Any]) -> str:
+    lines = [
+        "# Per-binding probe %s" % ("plan (dry run)" if report["dry_run"] else "evidence"),
+        "",
+        "Snapshot findings sha256: %s. Generated %s." % (report["snapshot"].get("findings_sha256"), report["generated_at"]),
+    ]
+    if report["dry_run"]:
+        lines += ["", "**Dry run.** Nothing was called. No binding below is served, available or verified; "
+                  "each row only names the exact identity a future authorized probe must request."]
+    else:
+        lines += ["", "Complete: %s. Verified served: %d of %d. Offline and read-only: a row proves at most "
+                  "that one record showed the same provider serving the requested wire model id."
+                  % ("PASS" if report["complete"] else "FAIL", sum(1 for r in report["bindings"] if r["verified_served"]), len(report["bindings"]))]
+    lines += ["", "| Binding | Result | Verified served | Observed | Latency (ms) | Reason |", "| --- | --- | --- | --- | ---: | --- |"]
+    for row in report["bindings"]:
+        observed = row.get("observed")
+        observed_text = "%s/%s" % (observed["provider"], observed["model"]) if observed else ""
+        latency = "" if row.get("latency_ms") is None else "%.0f" % row["latency_ms"]
+        lines.append("| `%s` | %s | %s | %s | %s | %s |" % (
+            row["binding"], row["result"], row["verified_served"] or "null", observed_text, latency, row["reason"]))
+    if report["not_planned"]:
+        lines += ["", "## Not planned (no binding to probe)", ""]
+        for entry in report["not_planned"]:
+            lines.append("- %s `%s`: %s — %s" % (entry["endpoint"], entry["upstream_id"], entry["outcome"], entry["reason"]))
+    for problem in report.get("problems") or []:
+        lines.append("- %s on %s: %s" % (problem["kind"], problem.get("binding") or problem.get("endpoint"), problem["reason"]))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def run(args: argparse.Namespace) -> int:
+    coverage_path = Path(args.coverage).resolve()
+    outputs = [Path(p).resolve() for p in (args.json_out, args.markdown_out) if p]
+    samples_path = Path(args.samples).resolve() if args.samples else None
+    if len(set(outputs)) != len(outputs) or coverage_path in outputs or samples_path in outputs:
+        raise InputError("use distinct output paths separate from the inputs")
+    as_of = parse_time(args.as_of) if args.as_of else datetime.now(timezone.utc)
+    if as_of is None:
+        raise InputError("--as-of must be an ISO-8601 timestamp")
+    coverage = load_coverage(coverage_path)
+    generated_at = args.generated_at or now_iso()
+    if samples_path is None:
+        report = plan(coverage, generated_at)
+        code = 0
+    else:
+        doc = json.loads(samples_path.read_text(encoding="utf-8"))
+        samples = doc.get("samples") if isinstance(doc, dict) else doc
+        if not isinstance(samples, list):
+            raise InputError("expected a JSON object with a samples list")
+        report = verify(coverage, samples, as_of, args.max_age_hours, generated_at)
+        code = 0 if report["complete"] else 2
+    report["inputs"] = {"coverage_sha256": sha256(coverage_path),
+                        "samples_sha256": sha256(samples_path) if samples_path else None}
+    Path(args.json_out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    markdown = render_markdown(report)
+    if args.markdown_out:
+        Path(args.markdown_out).write_text(markdown, encoding="utf-8")
+    else:
+        sys.stdout.write(markdown)
+    return code
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--coverage", required=True, help="coverage JSON from scripts/nuri_model_coverage.py --endpoint-names")
+    parser.add_argument("--samples", help="observation records JSON; omit for a dry-run plan")
+    parser.add_argument("--as-of", help="ISO-8601 time to judge staleness against (default: now)")
+    parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
+    parser.add_argument("--generated-at", help="stamp for this report (default: now)")
+    parser.add_argument("--json-out", required=True)
+    parser.add_argument("--markdown-out", help="write the summary here (default: stdout)")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return run(args)
+    except (InputError, OSError, ValueError, KeyError, TypeError) as error:
+        print("nuri-binding-probe:", error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
