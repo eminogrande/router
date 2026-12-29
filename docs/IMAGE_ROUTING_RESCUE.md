@@ -22,6 +22,7 @@ The offline regressions in `internal/proxy` use distinguishable local providers 
 - a failed preferred vision route skips text-only and capped candidates and reaches the last capable route;
 - automatic recovery reaches a capable route outside a short initial ranking;
 - all-down never dispatches a known text-only route;
+- an unfamiliar model on a bound, callable custom endpoint stays eligible as a last resort, while an unbound route and a known text-only model stay excluded (`TestRescueTargetAllowed` in `image_rescue_target_internal_test.go`);
 - cancellation stops the walk, committed output is never replayed, a customer key stays on its provider, and the served turn debits once.
 
 `internal/dispatch/image_input_signal_classification_test.go` keeps unsupported image input, provider refusal, outage and an incomplete partial stream in separate signal classes. It uses benign synthetic upstream errors and changes no content policy or refusal redirection.
@@ -55,6 +56,7 @@ Upstream `main` at `e63206276` has the same model-level `ImageInput` flag, per-b
 - Issue #328 remains open: a media request can still receive a context-window diagnosis when the only window-excluded model cannot accept images.
 - Issue #347 remains open: refusal fallback is environment-controlled and general refusal re-dispatch is not implemented. This change does not redirect refusals.
 - Unknown catalog models default to image-capable, so a custom endpoint's actual capability is still decided by its upstream.
+  Eligibility is not proof of image support: the route is attempted, and only its upstream answer shows whether the image was read.
 - The catalog has no binary per-binding vision flag; per-binding differences are represented only by `MaxImagesPerRequest`.
 - Capability and refusal detection still depend on catalog facts and the existing upstream error phrases.
 - These checks establish synthetic behavior only. They do not identify a production-served model.
