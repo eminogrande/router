@@ -39,6 +39,7 @@ Index of Markdown documentation in the `router/` repo.
 | [LLM_CLASSIFIER_CONTEXT.md](LLM_CLASSIFIER_CONTEXT.md) | Staged atomic-response classifier input contract and unresolved admission/recovery requirements; not serving-enabled. |
 | [SELF_HOSTED.md](SELF_HOSTED.md) | Production self-hosted compose: exported prod/stable serving graph, standalone and Weave-linked modes, verification, upgrade and rollback. |
 | [SERVING_CONTROL.md](SERVING_CONTROL.md) | Immutable managed releases, gateway admission, activation, rollback, and deployment prerequisites. |
+| [JUDGE_PANEL.md](JUDGE_PANEL.md) | Offline selection, frozen manifest, blinding and abstention rules for the three-judge panel that grades Nuri benchmark runs. |
 | [HMM_GO_SELECTION.md](HMM_GO_SELECTION.md) | Architecture, classifier-facts (`policy_router_v5`) split, and rollback story for Go-owned HMM roster ownership and deterministic arm selection. |
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
