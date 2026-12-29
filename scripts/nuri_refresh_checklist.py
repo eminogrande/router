@@ -426,8 +426,12 @@ def run(args: argparse.Namespace) -> int:
         raise InputError("--max-age-hours must be a finite positive number")
     paths = {step: (Path(getattr(args, step)).resolve() if getattr(args, step) else None) for step in STEPS}
     outputs = [Path(p).resolve() for p in (args.json_out, args.markdown_out) if p]
-    if len(set(outputs)) != len(outputs) or set(outputs) & set(p for p in paths.values() if p):
-        raise InputError("use distinct output paths separate from every input")
+    protected = {p for p in paths.values() if p is not None}
+    # Resolve symlinks above and check existing files for hard links before either write.
+    for output in outputs:
+        if output in protected or (output.exists() and any(p.exists() and output.samefile(p) for p in protected)):
+            raise InputError("use distinct report paths separate from all inputs")
+        protected.add(output)
     report = evaluate(CHECKS, paths, parsed, args.max_age_hours)
     if args.markdown_out:
         Path(args.markdown_out).write_text(render_markdown(report) + "\n", encoding="utf-8")

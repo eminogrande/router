@@ -399,6 +399,21 @@ class ChecklistTest(unittest.TestCase):
 
     # --- CLI --
 
+    def test_hardlinked_reports_are_rejected_before_any_write(self):
+        for source, target in (("input", "json"), ("input", "markdown"), ("json", "markdown")):
+            with self.subTest(source=source, target=target), tempfile.TemporaryDirectory() as tmp:
+                paths = {key: Path(tmp) / key for key in ("input", "json", "markdown")}
+                paths["input"].write_text(json.dumps(findings()), encoding="utf-8")
+                if source == "json":
+                    paths[source].write_text("existing report", encoding="utf-8")
+                paths[target].hardlink_to(paths[source])
+                before = {p: p.read_bytes() for p in paths.values() if p.exists()}
+                args = ["--discover", str(paths["input"]),
+                        "--json-out", str(paths["json"]), "--markdown-out", str(paths["markdown"])]
+                with self.assertRaises(rc.InputError):
+                    rc.run(rc.build_parser().parse_args(args))
+                self.assertEqual(before, {p: p.read_bytes() for p in paths.values() if p.exists()})
+
     def test_cli_exit_codes_and_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             out, md = Path(tmp) / "report.json", Path(tmp) / "report.md"
