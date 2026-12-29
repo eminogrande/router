@@ -592,12 +592,29 @@ unknown metadata is not filled in and a mismatch stays separate in `unresolved` 
 never merges two rows. Provider-specific upstream ids and prices stay on their own bindings. Capability suffixes stay
 separate, and four-digit build tokens stay separate.
 
+Publisher evidence is complete: the id's path prefix plus any declared `publisher`/`vendor` metadata, including nested
+metadata. Two publishers agree only when they are equal or one is a full token-prefix of the other; sibling paths that
+share only a generic first token never fold. Contradictions never bind or retire: the same upstream advertised with
+different facts across listing pages or between the findings and the confirmation listing, and a binding listed as both
+known and dropped, stay visible in `unresolved` and `skipped` and change no catalog, pool or binding state. A new model
+id never reuses an id the catalog, generated file or pool already carries, so a rejected constraint match cannot merge
+through another path.
+
+The generated Go binding carries an upstream id and price but no constraint metadata, and the actor stays conservative:
+a rerun of an already-bound upstream keeps the binding and reports the unknown constraints for review instead of
+guessing a new identity. Inside one run the actor does not persist constraints either; the declared constraints and
+binding metadata stay in the result, report and evidence snapshot, so a reviewed identity store is still required
+before those facts can be compared with a later listing.
+
 Each bind/fold records its evidence sources. `--evidence-out` writes a sorted snapshot with SHA-256 digests of the
-frozen listings, catalog, prior state, pool and policy revision. `--evidence-baseline` plus `--evidence-diff` writes a
-stable unified diff when that evidence changes. The snapshot is diagnostic: reviewed identity storage remains owned by
-its issue, and the actor never changes scoring, dispatch or serving defaults. The generated Go binding keeps its upstream
-id and price; declared constraints and binding metadata stay in the result, report and evidence snapshot, so a reviewed
-identity store is still required before those facts can be compared with a later listing.
+frozen listings, catalog, prior state, pool and policy revision. The pool digest hashes complete pool blocks keyed by
+model id, so field associations survive a swap of scores between models; the catalog digest sorts rows (and duplicate
+bindings) by full-row tie breaker, so conflicting rows with equal ids hash the same in any order. `--evidence-baseline`
+plus `--evidence-diff` writes a stable unified diff when that evidence changes. The snapshot is diagnostic: reviewed
+identity storage remains owned by its issue, and the actor never changes scoring, dispatch or serving defaults. The
+generated Go binding keeps its upstream id and price; declared constraints and binding metadata stay in the result,
+report and evidence snapshot, so a reviewed identity store is still required before those facts can be compared with a
+later listing.
 
 Repeat the offline checks with one command:
 

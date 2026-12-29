@@ -28,7 +28,21 @@ names in the code:
   stay different models;
 * two ids are one model when their compact forms (lowercase, separators
   removed) are equal, or one is a suffix of the other and the extra leading
-  part is a vendor token some catalog model id uses as a path prefix.
+  part is a vendor token some catalog model id uses as a path prefix;
+* publisher evidence is complete: an id's path prefix plus any declared
+  ``publisher``/``vendor`` metadata (including nested metadata) must agree —
+  equal, or one a full token-prefix of the other. Sibling paths that share
+  only a generic first token never fold;
+* contradictions bind and retire nothing: the same id advertised with
+  different facts across listing pages or between findings and confirmation,
+  and a binding listed as both known and dropped, stay visible in
+  ``unresolved`` and ``skipped``;
+* a new model id never reuses an id the catalog, generated file or pool
+  already carries, so a rejected constraint match cannot merge through another
+  path;
+* the generated Go file carries no constraint metadata, so a rerun of an
+  already-bound upstream keeps the binding and reports the unknown constraints
+  for review instead of guessing.
 
 Price: the provider's published price wins; an unpriced id inherits the price
 of the same provider's nearest bound model for that identity and is marked
@@ -239,13 +253,39 @@ def publisher_tokens(publisher: str) -> List[str]:
 
 
 def publishers_compatible(left: str, right: str) -> bool:
-    """Publisher roots must agree; a shared generic suffix is not identity."""
+    """Publisher roots must agree; a shared generic suffix is not identity.
+
+    Two explicit publishers agree only when they are equal or one is a full
+    token-prefix of the other (a parent publisher and its sub-imprint). Sibling
+    paths that merely share a generic first token (``open-east``/``open-west``)
+    are not identity evidence.
+    """
     if not left or not right:
         return True
     if left.lower() == right.lower():
         return True
     left_tokens, right_tokens = publisher_tokens(left), publisher_tokens(right)
-    return bool(left_tokens and right_tokens and left_tokens[0] == right_tokens[0])
+    if not left_tokens or not right_tokens:
+        return False
+    shorter, longer = (left_tokens, right_tokens) if len(left_tokens) <= len(right_tokens) else (right_tokens, left_tokens)
+    return longer[: len(shorter)] == shorter
+
+
+def publisher_evidence(publisher: str, metadata: Dict[str, Any]) -> List[str]:
+    """Every explicit publisher signal: the id's path prefix plus declared
+    ``publisher``/``vendor`` metadata (already flattened from nested metadata)."""
+    found: List[str] = []
+    if publisher:
+        found.append(publisher)
+    for key in ("publisher", "vendor"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value and value not in found:
+            found.append(value)
+    return found
+
+
+def publisher_evidence_compatible(left: Sequence[str], right: Sequence[str]) -> bool:
+    return all(publishers_compatible(a, b) for a in left for b in right)
 
 
 def endpoint_identity(raw: str, capabilities: Optional[set] = None) -> str:
@@ -811,6 +851,102 @@ def retire_binding(state: Dict[str, Any], model_id: str, const: str, upstream: s
     return "catalog"
 
 
+def binding_row_key(field: str, row: Dict[str, Any]) -> Tuple[str, ...]:
+    if field == "unbound":
+        return (str(row.get("id", "")),)
+    return (str(row.get("model_id", "")), str(row.get("upstream_id", "")))
+
+
+def cross_page_conflicts(provider: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Contradictions between merged pages, and between known and dropped kinds.
+
+    Conflicting rows are dropped from the merged listing so nothing binds or
+    retires from them; the conflict stays visible for a person.
+    """
+    conflicts: List[Dict[str, Any]] = []
+    name = str(provider.get("provider", ""))
+    for field in ("known", "dropped", "unbound"):
+        groups: Dict[Tuple[str, ...], List[Dict[str, Any]]] = {}
+        for row in provider.get(field) or []:
+            groups.setdefault(binding_row_key(field, row), []).append(row)
+        kept: List[Dict[str, Any]] = []
+        for key, rows in groups.items():
+            if len({stable_json(row) for row in rows}) > 1:
+                conflicts.append(
+                    {
+                        "model": key[0],
+                        "provider": name,
+                        "reason": "Conflicting duplicate %s rows for %s on %s across pages; left for a person"
+                        % (field, key[0], name),
+                    }
+                )
+                continue
+            kept.append(rows[0])
+        provider[field] = kept
+    known_keys = {binding_row_key("known", row) for row in provider.get("known") or []}
+    dropped_keys = {binding_row_key("dropped", row) for row in provider.get("dropped") or []}
+    for model_id, upstream in sorted(known_keys & dropped_keys):
+        conflicts.append(
+            {
+                "model": model_id,
+                "provider": name,
+                "reason": "%s is both known and dropped on %s; left for a person" % (upstream, name),
+            }
+        )
+    return conflicts
+
+
+def cross_kind_drop_keys(document: Dict[str, Any]) -> set:
+    """(provider, model, upstream) listed as both known and dropped: never retire."""
+    keys = set()
+    for provider in document.get("providers") or []:
+        known = {binding_row_key("known", row) for row in provider.get("known") or []}
+        dropped = {binding_row_key("dropped", row) for row in provider.get("dropped") or []}
+        for model_id, upstream in known & dropped:
+            keys.add((str(provider.get("provider", "")), model_id, upstream))
+    return keys
+
+
+def cross_document_conflicts(
+    findings_doc: Dict[str, Any], confirmation_doc: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], set]:
+    """The same binding advertised with different facts in the two listings.
+
+    Conflicting rows are removed from the findings so nothing binds or retires
+    from a contradiction; the returned drop keys are blocked as well.
+    """
+    conflicts: List[Dict[str, Any]] = []
+    blocked: set = set()
+    confirmed_by_provider = {
+        str(provider.get("provider", "")): provider for provider in confirmation_doc.get("providers") or []
+    }
+    for provider in findings_doc.get("providers") or []:
+        name = str(provider.get("provider", ""))
+        other = confirmed_by_provider.get(name)
+        if not other or provider.get("status") != "listed" or other.get("status") != "listed":
+            continue
+        for field in ("known", "dropped", "unbound"):
+            other_rows = {binding_row_key(field, row): stable_json(row) for row in other.get(field) or []}
+            kept: List[Dict[str, Any]] = []
+            for row in provider.get(field) or []:
+                key = binding_row_key(field, row)
+                if key in other_rows and other_rows[key] != stable_json(row):
+                    conflicts.append(
+                        {
+                            "model": key[0],
+                            "provider": name,
+                            "reason": "Conflicting %s rows for %s on %s between listings; left for a person"
+                            % (field, key[0], name),
+                        }
+                    )
+                    if field == "dropped":
+                        blocked.add((name, key[0], key[1]))
+                    continue
+                kept.append(row)
+            provider[field] = kept
+    return conflicts, blocked
+
+
 def normalize_findings_document(document: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Sort, dedupe repeated pages and flag conflicting duplicate facts."""
     conflicts: List[Dict[str, Any]] = []
@@ -891,6 +1027,7 @@ def normalize_findings_document(document: Dict[str, Any]) -> Tuple[Dict[str, Any
     providers = []
     for name in sorted(merged, key=natural_key):
         provider = merged[name]
+        conflicts.extend(cross_page_conflicts(provider))
         provider["known"] = sorted(
             provider["known"],
             key=lambda item: (
@@ -968,6 +1105,82 @@ def identity_target(
     bound_up = str(entry.get("bound_upstream_id") or "")
     if bound_up:
         endpoints.add(endpoint_identity(bound_up, capabilities))
+    base = sorted(record.get("base_evidence") or [])
+    # The strongest evidence: this provider already binds this exact upstream.
+    exact = [
+        model_id
+        for model_id in sorted(knowledge, key=natural_key)
+        if endpoint_identity(
+            str((knowledge[model_id]["providers"].get(provider) or {}).get("upstream_id") or ""),
+            capabilities,
+        )
+        in endpoints
+    ]
+    if exact:
+        if len(exact) > 1:
+            return {
+                "target": "",
+                "evidence": base,
+                "rejected": rejected,
+                "conflict": [
+                    {
+                        "model": record["raw"],
+                        "provider": provider,
+                        "reason": "conflicting identity evidence: %s binds %s"
+                        % (provider, ", ".join(exact)),
+                    }
+                ],
+            }
+        target = exact[0]
+        elsewhere = sorted(
+            {
+                candidate
+                for candidate in (nearest, (known or ("", ""))[0])
+                if candidate and candidate != target
+            }
+        )
+        if elsewhere:
+            return {
+                "target": "",
+                "evidence": base,
+                "rejected": rejected,
+                "conflict": [
+                    {
+                        "model": record["raw"],
+                        "provider": provider,
+                        "reason": "conflicting identity evidence: %s binds %s but findings point to %s"
+                        % (provider, target, ", ".join(elsewhere)),
+                    }
+                ],
+            }
+        upstream = str(knowledge[target]["providers"][provider]["upstream_id"])
+        source = (
+            "findings-bound-upstream:%s" % bound_up
+            if bound_up and endpoint_identity(bound_up, capabilities) == endpoint_identity(upstream, capabilities)
+            else "catalog-binding-exact:%s:%s" % (provider, upstream)
+        )
+        declared = target_constraints(knowledge, target, provider)
+        if constraints_compatible(record["constraints"], declared):
+            return {"target": target, "evidence": sorted(set(base + [source])), "rejected": [], "conflict": []}
+        if not declared:
+            # The generated catalog carries no constraint metadata. Keep the
+            # existing binding, report the unknown for review, never guess.
+            return {
+                "target": target,
+                "evidence": sorted(set(base + [source])),
+                "rejected": [],
+                "conflict": [],
+                "unknown_constraints": True,
+            }
+        rejected.append(
+            {
+                "model": record["raw"],
+                "provider": provider,
+                "reason": "declared constraints do not match target %s; kept separate for review" % target,
+                "constraints": record["constraints"],
+            }
+        )
+        return {"target": "", "evidence": base, "rejected": rejected, "conflict": []}
     for model_id in sorted(knowledge, key=natural_key):
         for provider_name in sorted(knowledge[model_id]["providers"]):
             binding = knowledge[model_id]["providers"][provider_name]
@@ -992,7 +1205,8 @@ def identity_target(
         if not reasons:
             continue
         model_id_publisher = model_publisher(model_id, capabilities)
-        if not publishers_compatible(record["publisher"], model_id_publisher):
+        model_evidence = publisher_evidence(model_id_publisher, knowledge.get(model_id, {}).get("metadata", {}))
+        if not publisher_evidence_compatible(record["publisher_evidence"], model_evidence):
             rejected.append(
                 {
                     "model": record["raw"],
@@ -1018,7 +1232,6 @@ def identity_target(
             continue
         add(model_id, "%s:%s" % (":".join(reasons), model_id))
 
-    base = sorted(record.get("base_evidence") or [])
     result = {"target": "", "evidence": base, "rejected": rejected, "conflict": []}
     if len(candidates) > 1:
         result["conflict"].append(
@@ -1079,6 +1292,12 @@ def plan(
     else:
         confirmed_normalized, confirmation_conflicts = {"providers": []}, []
     for conflict in duplicate_conflicts + confirmation_conflicts:
+        if conflict not in result["unresolved"]:
+            result["unresolved"].append(conflict)
+            result["skipped"].append(conflict)
+    listing_conflicts, blocked_drops = cross_document_conflicts(normalized, confirmed_normalized)
+    blocked_drops |= cross_kind_drop_keys(normalized) | cross_kind_drop_keys(confirmed_normalized)
+    for conflict in listing_conflicts:
         if conflict not in result["unresolved"]:
             result["unresolved"].append(conflict)
             result["skipped"].append(conflict)
@@ -1211,6 +1430,7 @@ def plan(
                 "metadata": item_metadata(offered),
                 "base_evidence": [item for item in base_evidence if item],
             }
+            record["publisher_evidence"] = publisher_evidence(publisher, record["metadata"])
             decision = identity_target(
                 record, name, known_by_key, knowledge, index, vendors, caps
             )
@@ -1218,6 +1438,14 @@ def plan(
             record["evidence"] = sorted(set(decision["evidence"]))
             record["rejected"] = decision["rejected"]
             record["conflict"] = decision["conflict"]
+            if decision.get("unknown_constraints"):
+                note = {
+                    "model": raw,
+                    "provider": name,
+                    "reason": "binding kept; constraint metadata is unknown in the generated catalog, left for review",
+                }
+                if note not in result["unresolved"]:
+                    result["unresolved"].append(note)
             for item in decision["rejected"] + decision["conflict"]:
                 if item not in result["unresolved"]:
                     result["unresolved"].append(item)
@@ -1251,12 +1479,12 @@ def plan(
         for record in records:
             placed = False
             for subgroup in subgroups:
-                if not all(publishers_compatible(record["publisher"], existing) for existing in subgroup["publishers"]):
+                if not publisher_evidence_compatible(record["publisher_evidence"], subgroup["publishers"]):
                     continue
                 if not constraints_compatible(record["constraints"], subgroup["constraints"]):
                     continue
                 subgroup["records"].append(record)
-                subgroup["publishers"].append(record["publisher"])
+                subgroup["publishers"].extend(record["publisher_evidence"])
                 placed = True
                 break
             if not placed:
@@ -1264,7 +1492,7 @@ def plan(
                     {
                         "key": key,
                         "records": [record],
-                        "publishers": [record["publisher"]],
+                        "publishers": list(record["publisher_evidence"]),
                         "constraints": record["constraints"],
                         "target": "",
                     }
@@ -1323,12 +1551,14 @@ def plan(
         target = next(iter(targets), "")
         evidence = sorted(set(source for sources in targets.values() for source in sources))
         if target:
-            if not all(
-                constraints_compatible(
-                    record["constraints"], target_constraints(knowledge, target, record["provider"])
-                )
-                for record in cluster["records"]
-            ):
+            deadlocked = []
+            for record in cluster["records"]:
+                declared = target_constraints(knowledge, target, record["provider"])
+                # Unknown (empty) metadata cannot prove a conflict; the exact-binding
+                # path reports it for review and keeps the existing binding.
+                if declared and not constraints_compatible(record["constraints"], declared):
+                    deadlocked.append(record)
+            if deadlocked:
                 conflict = {
                     "model": cluster["key"],
                     "reason": "declared constraints differ from target %s; left separate for review" % target,
@@ -1358,10 +1588,12 @@ def plan(
         if existing is None:
             merged_by_target[target] = cluster
             continue
-        if not constraints_compatible(existing["constraints"], cluster["constraints"]):
+        if not constraints_compatible(existing["constraints"], cluster["constraints"]) or not publisher_evidence_compatible(
+            existing["publishers"], cluster["publishers"]
+        ):
             conflict = {
                 "model": target,
-                "reason": "target %s reached by clusters with different constraints; left for a person" % target,
+                "reason": "target %s reached by clusters with different constraints or publishers; left for a person" % target,
             }
             result["unresolved"].append(conflict)
             result["skipped"].append(conflict)
@@ -1375,7 +1607,7 @@ def plan(
     def cluster_signature(cluster: Dict[str, Any]) -> str:
         return stable_json(
             sorted(
-                [record["provider"], record["raw"], stable_json(record["constraints"])]
+                [record["provider"], record["raw"], stable_json(record["constraints"]), stable_json(record["metadata"])]
                 for record in cluster["records"]
             )
         )
@@ -1401,26 +1633,28 @@ def plan(
         if cluster["target"]:
             continue
         by_base.setdefault(cluster["base_id"], []).append(cluster)
-    used_ids = set(cluster["model_id"] for cluster in clusters if cluster["target"])
+    used_ids = set(knowledge) | set(cluster["model_id"] for cluster in clusters if cluster["target"])
     for base_id, group in sorted(by_base.items(), key=lambda item: natural_key(item[0])):
         if len(group) == 1 and base_id not in used_ids:
             used_ids.add(base_id)
             continue
+        assigned: set = set()
+        head, _, tail = base_id.partition("/")
+        suffix = tail if tail and head in wanted else base_id
         for cluster in sorted(group, key=cluster_signature):
             provider = min(
                 (record["provider"] for record in cluster["records"]), key=natural_key
             )
-            alternative = "%s/%s" % (provider, base_id)
-            if alternative in used_ids or alternative in {
-                other["model_id"] for other in group if other is not cluster
-            }:
+            alternative = "%s/%s" % (provider, suffix)
+            if alternative in used_ids or alternative in assigned:
                 alternative = "%s/%s-%s" % (
                     provider,
-                    base_id,
+                    suffix,
                     hashlib.sha256(cluster_signature(cluster).encode("utf-8")).hexdigest()[:8],
                 )
             cluster["model_id"] = alternative
             used_ids.add(alternative)
+            assigned.add(alternative)
 
     def record_evidence(record: Dict[str, Any], fallback: str) -> List[str]:
         evidence = list(record.get("evidence") or [])
@@ -1598,6 +1832,8 @@ def plan(
         const = constants[name]
         dropped = {(entry["model_id"], entry["upstream_id"]): entry for entry in provider.get("dropped") or []}
         for (model_id, upstream), entry in sorted(dropped.items(), key=lambda item: (natural_key(item[0][0]), natural_key(item[0][1]))):
+            if (name, model_id, upstream) in blocked_drops:
+                continue
             if (name, model_id, upstream) not in confirmed_drops:
                 result["skipped"].append(
                     {"model": model_id, "provider": name, "reason": "drop seen once; a second listing must confirm it"}
@@ -2002,7 +2238,10 @@ def evidence_document(
     catalog_models = []
     seen_catalog_rows: set = set()
     if catalog:
-        for model in sorted(catalog.get("models") or [], key=lambda item: natural_key(str(item.get("id", "")))):
+        for model in sorted(
+            catalog.get("models") or [],
+            key=lambda item: (natural_key(str(item.get("id", ""))), stable_json(item)),
+        ):
             if stable_json(model) in seen_catalog_rows:
                 continue
             seen_catalog_rows.add(stable_json(model))
@@ -2022,7 +2261,7 @@ def evidence_document(
                             }
                             for binding in model.get("bindings") or []
                         ),
-                        key=lambda item: (str(item["provider"]), str(item["upstream_id"])),
+                        key=lambda item: (str(item["provider"]), str(item["upstream_id"]), stable_json(item)),
                     ),
                 }
             )
@@ -2050,7 +2289,13 @@ def evidence_document(
             for key in sorted(state.get("retired") or {}, key=natural_key)
         },
     }
-    pool_text = pool.render() if hasattr(pool, "render") else str(pool)
+    pool_obj = pool if isinstance(pool, Pool) else Pool(str(pool))
+    pool_snapshot = {
+        "models": {model_id: pool_obj.block(model_id) for model_id in pool_obj.model_ids()},
+        "head": pool_obj.head,
+        "preamble": pool_obj.preamble,
+        "tail": pool_obj.tail,
+    }
     policy_document = policy if policy is not None else load_policy()
     decisions = {
         "bind": result.get("bind") or [],
@@ -2069,7 +2314,7 @@ def evidence_document(
             "listings_sha256": digest({"providers": listings["providers"], "confirmation": confirmed["providers"]}),
             "catalog_sha256": digest(catalog_models),
             "state_sha256": digest(state_snapshot),
-            "pool_sha256": digest(sorted((pool_text or "").splitlines())),
+            "pool_sha256": digest(pool_snapshot),
         },
         "decisions": decisions,
     }

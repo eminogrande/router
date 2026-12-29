@@ -1004,10 +1004,10 @@ class DeterministicIdentityTests(unittest.TestCase):
             "gamma": "ProviderGamma",
         }
 
-    def plan(self, providers, state=None, pool=None, catalog=None, allowlist=None):
+    def plan(self, providers, state=None, pool=None, catalog=None, allowlist=None, confirmation=None):
         return actor.plan(
             findings(providers),
-            None,
+            findings(confirmation) if confirmation is not None else None,
             state if state is not None else empty_state(),
             pool if pool is not None else actor.Pool("models:\n"),
             self.constants,
@@ -1285,6 +1285,218 @@ class DeterministicIdentityTests(unittest.TestCase):
         self.assertIn("north/quasar-7", state["models"])
         self.assertIn("      coding: 0.87", pool.render())
         self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+
+    def test_sibling_publisher_paths_do_not_fold_on_a_shared_first_token(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("open-east/drift-8", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("open-west/drift-8", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual(
+            ["open-east/drift-8", "open-west/drift-8"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(2, len(state["models"]))
+        self.assertTrue(result["unresolved"])
+
+    def test_explicit_publisher_or_vendor_metadata_splits_bare_ids(self):
+        for field in ("publisher", "vendor"):
+            for nested in (False, True):
+                with self.subTest(field=field, nested=nested):
+                    def meta(value):
+                        return {"metadata": {field: value}} if nested else {field: value}
+                    state = empty_state()
+                    result = self.plan(
+                        [
+                            listed("acme", unbound=[unbound("drift-8", (1.0, 2.0), **meta("red"))]),
+                            listed("beta", unbound=[unbound("drift-8", (1.0, 2.0), **meta("blue"))]),
+                        ],
+                        state=state,
+                    )
+                    self.assertEqual(2, len(result["bind"]), result)
+                    self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                    self.assertEqual(2, len(state["models"]))
+                    self.assertTrue(result["unresolved"])
+
+    def test_conflicting_prices_across_pages_bind_nothing_and_stay_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))]),
+                listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_conflicting_prices_between_findings_and_confirmation_bind_nothing(self):
+        state = empty_state()
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))])],
+            state=state,
+            confirmation=[listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))])],
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(result["unresolved"])
+
+    def test_rerun_after_render_parse_keeps_a_weighted_binding_without_rebinding(self):
+        providers = [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")])]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual("new_model", first["bind"][0]["kind"])
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_rerun_after_render_parse_keeps_two_weighted_providers_without_rebinding(self):
+        providers = [
+            listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")]),
+            listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="B")]),
+        ]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual(2, len(first["bind"]))
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_a_rejected_constraint_match_never_reuses_an_existing_catalog_id(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="changed")])],
+            state=state,
+        )
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertNotEqual("yura/drift-8", result["bind"][0]["model_id"])
+        self.assertNotIn("yura/drift-8", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertTrue(result["unresolved"])
+
+    def test_known_and_dropped_same_upstream_is_a_conflict_not_a_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+        pool.upsert("yura/drift-8", ["enabled: true", "provider: acme", "tier: high"])
+        pool_text = pool.render()
+        rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(rows, state=state, pool=pool, confirmation=rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertEqual(pool_text, pool.render())
+
+    def test_cross_kind_conflict_in_confirmation_alone_blocks_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        findings_rows = [listed("acme", dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])])]
+        confirmation_rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(findings_rows, state=state, confirmation=confirmation_rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(1, len(state["bindings"]["yura/drift-8"]))
+
+    def test_exact_binding_that_contradicts_the_findings_target_is_a_conflict(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), nearest="other/model")])],
+            state=state,
+        )
+        self.assertTrue(any("conflicting identity evidence" in item["reason"] for item in result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+
+    def test_pool_hash_keeps_field_associations_when_scores_swap_between_models(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        left = "models:\n  m1:\n    skills:\n      coding: 0.1\n  m2:\n    skills:\n      coding: 0.9\n"
+        right = "models:\n  m1:\n    skills:\n      coding: 0.9\n  m2:\n    skills:\n      coding: 0.1\n"
+        hashes = [
+            actor.evidence_document([listed("acme")], None, empty_state(), text, self.constants, empty_result)["inputs"]["pool_sha256"]
+            for text in (left, right)
+        ]
+        self.assertNotEqual(hashes[0], hashes[1])
+
+    def test_catalog_hash_is_independent_of_conflicting_row_order(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        low = {"id": "yura/drift-8", "tier": "low", "bindings": []}
+        high = {"id": "yura/drift-8", "tier": "high", "bindings": []}
+        hashes = []
+        for models in ([low, high], [high, low]):
+            catalog = {"schema_version": actor.CATALOG_SCHEMA, "models": models}
+            hashes.append(
+                actor.evidence_document([listed("acme")], None, empty_state(), actor.Pool("models:\n"), self.constants, empty_result, catalog)["inputs"]["catalog_sha256"]
+            )
+        self.assertEqual(hashes[0], hashes[1])
 
 
 if __name__ == "__main__":
