@@ -21,7 +21,7 @@ Steps and the file each expects (all optional; an absent file is ``missing``):
   publish     release record; must name a released version, say ``dry_run: false``
               and carry a release date
 
-Exit codes: 0 every present step passed, 3 at least one step needs attention,
+Exit codes: 0 all eight steps passed, 3 at least one step needs attention,
 2 input error. A dry run, skipped step or stale report can never be PASS.
 """
 
@@ -32,6 +32,7 @@ import hashlib
 import json
 import math
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -44,7 +45,7 @@ DEFAULT_MAX_AGE_HOURS = 24.0
 NEXT_ACTION = {
     "missing": "Run the producing command listed in the docs and pass its output file.",
     "failed": "Fix the failing rows, rerun the producer, then rerun this checklist.",
-    "review": "A person decides from the evidence; the checklist does not act.",
+    "review": "Review the flagged rows before proceeding.",
     "stale": "Regenerate the evidence and rerun; do not trust an old report for readiness.",
     "pass": "No action for this step.",
 }
@@ -68,7 +69,7 @@ def parse_time(value: Any) -> Optional[datetime]:
 
 def age_hours(stamp: Any, as_of: datetime) -> Optional[float]:
     parsed = parse_time(stamp)
-    return None if parsed is None else round((as_of - parsed).total_seconds() / 3600.0, 3)
+    return None if parsed is None else (as_of - parsed).total_seconds() / 3600.0
 
 
 def is_stale(hours: Optional[float], max_age: float) -> bool:
@@ -90,12 +91,16 @@ def name(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def skipped(doc: Mapping[str, Any]) -> bool:
+    return bool(doc.get("dry_run") or doc.get("skipped") or name(doc.get("status")).lower() in {"dry_run", "skipped"})
+
+
 # --- per-step checks -------------------------------------------------------
 # Every check returns {state, reason?, age_hours?, ...detail}. Only exact,
 # positively attributed, fresh, non-dry-run evidence reaches "pass".
 
 def check_discovery(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
-    if not isinstance(doc, Mapping) or not str(doc.get("schema_version", "")).startswith("nuri-model-discovery-findings"):
+    if not isinstance(doc, Mapping) or doc.get("schema_version") != "nuri-model-discovery-findings-v1":
         raise InputError("expected nuri-model-discovery-findings JSON")
     age = age_hours(doc.get("generated_at"), as_of)
     if is_stale(age, max_age):
@@ -105,7 +110,8 @@ def check_discovery(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
         return {"state": "failed", "reason": "no providers in the snapshot", "age_hours": age}
     rows = [p for p in providers if isinstance(p, Mapping)]
     unnamed = len(providers) - len(rows) + sum(1 for p in rows if not name(p.get("provider")))
-    not_listed = sorted(str(p.get("provider")) for p in rows if name(p.get("provider")) and p.get("status") != "listed")
+    not_listed = sorted(str(p.get("provider")) for p in rows
+                        if name(p.get("provider")) and (p.get("status") != "listed" or skipped(p)))
     if unnamed or not_listed:
         return {"state": "review", "age_hours": age, "providers": len(providers),
                 "reason": "listing not ok for: %s%s" % (
@@ -141,6 +147,18 @@ def check_normalize(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
     if doc["complete"] is False:
         kinds = sorted({str(p.get("kind")) for p in doc.get("problems") or [] if isinstance(p, Mapping)})
         return {"state": "failed", "age_hours": age, "reason": "completeness check failed: %s" % ", ".join(kinds[:5])}
+    offers, endpoints = doc.get("offers"), doc.get("endpoints")
+    if not isinstance(offers, list) or not offers or not isinstance(endpoints, list) or not endpoints:
+        raise InputError("coverage needs endpoint and offer rows")
+    identities = {(name(r.get("endpoint")), name(r.get("upstream_id"))) for r in offers}
+    if len(identities) != len(offers) or any(not e or not m for e, m in identities):
+        raise InputError("duplicate or unnamed endpoint/model pair")
+    totals = {r["endpoint"]: r["offers"] for r in endpoints}
+    if (len(totals) != len(endpoints) or not all(is_int(n) and n >= 0 for n in totals.values())
+            or Counter(r["endpoint"] for r in offers) != Counter(totals)
+            or not all(is_int(n) and n >= 0 for n in counts.values())
+            or Counter(r["outcome"] for r in offers) != Counter(counts)):
+        raise InputError("coverage counts disagree with individual offers")
     attention = {k: counts[k] for k in ATTENTION_OUTCOMES if counts.get(k)}
     scope = doc.get("scope") if isinstance(doc.get("scope"), Mapping) else {}
     unexpected = [str(e) for e in scope.get("unexpected_endpoints") or []]
@@ -148,7 +166,9 @@ def check_normalize(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
                         if isinstance(e, Mapping) and e.get("listing") != "listed")
     if attention or unexpected or not_listed:
         return {"state": "review", "age_hours": age, "attention": attention, "unexpected_endpoints": unexpected,
-                "not_listed": not_listed[:5], "reason": "offers or endpoints need a decision"}
+                "not_listed": not_listed[:5],
+                "reason": ", ".join(f"{n} {k}" for k, n in attention.items()).replace("needs_review", "need review")
+                or "endpoints need a decision"}
     return {"state": "pass", "age_hours": age, "inventory": {k: counts.get(k, 0) for k in INVENTORY_OUTCOMES}}
 
 
@@ -163,19 +183,22 @@ def check_reconcile(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
         return stale_block(doc["generated_at"], age, max_age)
     if counts["left_for_a_person"]:
         return {"state": "review", "age_hours": age, "reason": "%d decision(s) left for a person" % counts["left_for_a_person"]}
-    return {"state": "pass", "age_hours": age, "note": "undated: the lifecycle summary has no timestamp; freshness is not verified"}
+    if age is None:
+        return {"state": "review", "reason": "undated lifecycle summary, freshness unknown"}
+    return {"state": "pass", "age_hours": age}
 
 
 def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
-    # ponytail: no probe producer exists yet (#382); accept a bare list of
+    # Pending the probe producer (#382), accept a bare list of
     # {binding, generated_at, verified_served, result} rows. Tighten when it lands.
     rows = doc.get("bindings") if isinstance(doc, Mapping) and "bindings" in doc else doc
     if not isinstance(rows, list) or not rows:
         raise InputError("expected a list of per-binding probe results")
-    rows = [r for r in rows if isinstance(r, Mapping)]
+    if any(not isinstance(r, Mapping) or skipped(r) for r in rows):
+        raise InputError("malformed, dry-run or skipped probe row")
     ages = [age_hours(r.get("generated_at"), as_of) for r in rows]
     stale_rows = sum(1 for h in ages if is_stale(h, max_age))
-    if not rows or stale_rows == len(rows):
+    if stale_rows == len(rows):
         return {"state": "stale", "age_hours": None, "reason": "every probe row is undated, stale or in the future"}
     served = [r for r in rows if r.get("result") == "served"]
     unavailable = sum(1 for r in rows if r.get("result") == "unavailable")
@@ -210,6 +233,14 @@ def check_benchmark(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
     errors = sum(1 for r in results if r.get("error"))
     if errors:
         return {"state": "failed", "age_hours": age, "reason": "%d of %d evaluation rows errored" % (errors, len(results))}
+    judges = doc.get("judge_models")
+    if not isinstance(judges, list) or len(judges) != 3 or len({name(j) for j in judges if name(j)}) != 3:
+        raise InputError("expected three distinct judge IDs")
+    for row in results:
+        scores = row.get("judge_scores")
+        if (skipped(row) or not name(row.get("model")) or not isinstance(scores, list) or len(scores) != len(judges)
+                or not all(type(score) in (float, int) and 0 <= score <= 1 for score in scores)):
+            raise InputError("each measured model answer needs a score in [0, 1] from every judge")
     proof = doc.get("promotion_proof") if isinstance(doc.get("promotion_proof"), Mapping) else {}
     if proof.get("promotion_passed") is not True or proof.get("anti_collapse_passed") is not True:
         return {"state": "review", "age_hours": age, "reason": "promotion not proved", "promotion_proof": proof}
@@ -223,8 +254,8 @@ def check_simulate(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) ->
         return {"state": "review", "reason": "preference A/B evidence is not a request simulation and carries no timestamp"}
     if doc.get("schema_version") != "nuri-baseline-v1" or not isinstance(doc.get("summary"), Mapping):
         raise InputError("expected nuri-baseline-v1 JSON from bench/nuri/baseline.py")
-    if doc.get("dry_run") is True:
-        return {"state": "failed", "reason": "dry run: a simulated replay cannot show the live path"}
+    if doc.get("target") != "router":
+        return {"state": "review", "reason": "simulation did not target the router"}
     age = age_hours(doc.get("created_at"), as_of)
     if is_stale(age, max_age):
         return stale_block(doc.get("created_at"), age, max_age)
@@ -235,39 +266,50 @@ def check_simulate(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) ->
         return {"state": "failed", "age_hours": age, "reason": "simulation made no requests"}
     if errors:
         return {"state": "failed", "age_hours": age, "reason": "%d of %d simulated requests errored" % (errors, requests)}
+    results = doc.get("results")
+    if (not isinstance(results, list) or len(results) != requests or doc["summary"].get("succeeded") != requests
+            or any(not isinstance(r, Mapping) or skipped(r) or r.get("error") is not None
+                   or not name(r.get("model")) for r in results)):
+        raise InputError("router replay needs one successful model result per request")
     return {"state": "pass", "age_hours": age, "requests": requests}
 
 
 def check_compare(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
     if not isinstance(doc, Mapping) or not {"current", "baseline", "candidate"} <= set(doc):
         raise InputError("expected JSON with current, baseline and candidate metrics")
+    age = age_hours(doc.get("generated_at"), as_of)
+    if doc.get("generated_at") is not None and is_stale(age, max_age):
+        return stale_block(doc["generated_at"], age, max_age)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench" / "nuri"))
     try:
         import gates  # noqa: E402  the existing fail-closed gate, not a new scorer
     except ImportError as error:  # pragma: no cover - checkout layout problem
         raise InputError("cannot import bench/nuri/gates: %s" % error) from error
+    finally:
+        sys.path.pop(0)
     try:  # the gate fails closed on NaN, infinity and missing values
         passed = gates.promotion_gate(doc["candidate"], doc["current"], doc["baseline"], doc.get("max_p95_ms", 50.0))
     except (TypeError, ValueError) as error:
         raise InputError("metrics rejected by the gate: %s" % error) from error
-    result = {"state": "pass" if passed else "review", "age_hours": None,
-              "note": "undated: no producer writes this file; pair it with a fresh benchmark"}
     if not passed:
-        result["reason"] = "candidate does not beat current and baseline within the latency budget"
-    return result
+        return {"state": "review", "age_hours": age,
+                "reason": "candidate does not beat current and baseline within the latency budget"}
+    if age is None:
+        return {"state": "review", "reason": "undated comparison, freshness unknown"}
+    return {"state": "pass", "age_hours": age}
 
 
 def check_publish(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
     if not isinstance(doc, Mapping):
         raise InputError("expected a release record object")
-    if str(doc.get("status", "")).lower() in ("failed", "error", "rolled_back", "pending"):
-        return {"state": "failed", "reason": "release record says %s" % doc["status"]}
     version = name(doc.get("version")) or name(doc.get("tag"))
     if doc.get("dry_run") is not False or not version:
         return {"state": "failed", "reason": "no released version: dry runs and plans are not a release"}
     stamp = doc.get("released_at") or doc.get("date")
     if stamp is None:
         return {"state": "review", "age_hours": None, "reason": "undated release record: freshness unknown"}
+    if name(doc.get("status")).lower() != "released":
+        raise InputError("expected an explicit released status")
     age = age_hours(stamp, as_of)
     if is_stale(age, max_age):
         return stale_block(stamp, age, max_age)
@@ -309,6 +351,8 @@ def evaluate(steps: Mapping[str, Any], paths: Mapping[str, Path], as_of: datetim
             row["reason"] = "file not found"
         elif error:
             result = {"state": "failed", "reason": error}
+        elif isinstance(doc, Mapping) and skipped(doc):
+            result = {"state": "failed", "reason": "dry run or skipped step"}
         elif sha is not None:
             try:
                 result = steps[step](doc, as_of, max_age, inputs)
@@ -345,13 +389,16 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "As of %s. Overall: **%s**. Offline and read-only: nothing here proves live readiness, "
         "verified service or a release." % (report["as_of"], report["overall"].upper()),
         "",
-        "| Step | State | Age (h) | Reason | Next action |",
+        "| Step | State | Age (h) | Findings | Next action |",
         "| --- | --- | ---: | --- | --- |",
     ]
     for row in report["steps"]:
         age = "%.1f" % row["age_hours"] if row["age_hours"] is not None else ""
+        findings = row["reason"] or ""
+        if row["step"] == "discover" and row["state"] == "pass":
+            findings = "{providers} providers listed, {unbound} unbound, {dropped} dropped".format(**row["detail"])
         lines.append("| %s | %s | %s | %s | %s |" % (
-            row["step"], row["state"], age, row["reason"] or "", row["next_action"] if row["state"] != "pass" else ""))
+            row["step"], row["state"], age, findings, row["next_action"] if row["state"] != "pass" else ""))
     counts = report["counts"]
     lines += ["", "pass %d, review %d, failed %d, missing %d, stale %d."
               % tuple(counts[s] for s in STATES), ""]

@@ -29,22 +29,27 @@ def findings(generated_at=FRESH, status="listed", provider="alpha"):
 def coverage(complete=True, findings_sha256="auto", **counts):
     base = {k: 0 for k in ("measured", "awaiting_measurement", "verified_fold", "unpriced", "needs_review",
                             "disabled", "policy_skipped", "unavailable", "unknown_listing")}
-    base.update(counts)
+    base.update(counts or {"measured": 1})
+    offers = [{"endpoint": "alpha", "upstream_id": f"{kind}-{i}", "outcome": kind}
+              for kind, count in base.items() for i in range(count)]
     return {"schema_version": "nuri-model-coverage-v1", "inputs": {"findings_sha256": findings_sha256},
             "scope": {"expected_endpoints": ["alpha"], "unexpected_endpoints": [], "global_only_endpoints": []},
-            "complete": complete, "problems": [], "endpoints": [{"endpoint": "alpha", "listing": "listed", "offers": 1}],
-            "counts": base, "offers": []}
+            "complete": complete, "problems": [], "endpoints": [{"endpoint": "alpha", "listing": "listed", "offers": len(offers)}],
+            "counts": base, "offers": offers}
 
 
 def evaluation(dry_run=False, created_at=FRESH, errors=0, rows=1, passed=True):
     return {"schema_version": "nuri-model-evaluation-v1", "dry_run": dry_run, "created_at": created_at,
-            "results": [{"model": "m", "error": "x"} for _ in range(errors)] + [{"model": "m", "error": None}] * (rows - errors if rows > errors else 0),
+            "judge_models": ["j1", "j2", "j3"],
+            "results": [{"model": "m", "error": "x" if i < errors else None, "judge_scores": [0.8, 0.9, 0.7]}
+                        for i in range(rows)],
             "promotion_proof": {"promotion_passed": passed, "anti_collapse_passed": True}}
 
 
 def baseline(created_at=FRESH, requests=5, errors=0, dry_run=False):
     return {"schema_version": "nuri-baseline-v1", "created_at": created_at, "target": "router", "dry_run": dry_run,
-            "summary": {"requests": requests, "succeeded": requests - errors, "errors": errors}, "results": []}
+            "summary": {"requests": requests, "succeeded": requests - errors, "errors": errors},
+            "results": [{"model": "m", "error": "x" if i < errors else None} for i in range(requests)]}
 
 
 def probe_row(binding="alpha/m", verified_served="alpha/m", result="served", generated_at=FRESH):
@@ -61,11 +66,11 @@ RELEASE = {"version": "402-v0.3.41", "released_at": FRESH, "dry_run": False, "st
 GOOD = {
     "discover": findings(),
     "normalize": coverage(),
-    "reconcile": LIFECYCLE,
+    "reconcile": {**LIFECYCLE, "generated_at": FRESH},
     "probe": [probe_row()],
     "benchmark": evaluation(),
     "simulate": baseline(),
-    "compare": {"current": metrics(1.0), "baseline": metrics(0.9), "candidate": metrics(1.1)},
+    "compare": {"generated_at": FRESH, "current": metrics(1.0), "baseline": metrics(0.9), "candidate": metrics(1.1)},
     "publish": RELEASE,
 }
 
@@ -103,8 +108,45 @@ class ChecklistTest(unittest.TestCase):
         self.assertIsNone(report["verified_served"])
         self.assertFalse(report["release_ready"])
         self.assertAlmostEqual(self.row(report, "normalize")["age_hours"], 0.5)  # the discovery snapshot's time
-        self.assertIsNone(self.row(report, "reconcile")["age_hours"])  # the real summary is undated
-        self.assertIn("undated", self.row(report, "reconcile")["detail"]["note"])
+        for step in ("reconcile", "compare"):
+            self.assertEqual(self.row(report, step)["age_hours"], 0.5)
+
+    def test_undated_and_stale_summaries_cannot_pass(self):
+        for step in ("reconcile", "compare"):
+            doc = dict(GOOD[step])
+            del doc["generated_at"]
+            with self.subTest(step=step):
+                self.assertEqual(self.states({step: doc})[0][step], "review")
+                self.assertEqual(self.states({step: {**doc, "generated_at": OLD}})[0][step], "stale")
+
+    def test_time_boundaries_before_rounding(self):
+        for stamp in ("2026-12-30T06:00:01Z", "2026-12-29T05:59:59Z"):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(self.states({"discover": findings(stamp)})[0]["discover"], "stale")
+
+    def test_incomplete_or_skipped_evidence_cannot_pass(self):
+        cases = [
+            ("normalize", {**coverage(), "counts": {}}),
+            ("normalize", {**coverage(), "offers": []}),
+            ("normalize", {**coverage(measured=2), "offers": coverage()["offers"] * 2}),
+            ("probe", {"dry_run": True, "bindings": [probe_row()]}),
+            ("probe", [probe_row(), None]),
+            ("probe", [{**probe_row(), "skipped": True}]),
+            ("benchmark", {**evaluation(), "results": [{}]}),
+            ("benchmark", {**evaluation(), "judge_models": ["j1", "j2", "j1"]}),
+            ("benchmark", {**evaluation(), "results": [{"model": "m", "error": None, "judge_scores": []}]}),
+            ("simulate", {**baseline(), "results": []}),
+            ("simulate", {**baseline(), "results": baseline(errors=1)["results"]}),
+            ("simulate", {**baseline(), "target": "scorer"}),
+            ("compare", {**GOOD["compare"], "skipped": True}),
+            ("publish", {**RELEASE, "status": "cancelled"}),
+            ("publish", {**RELEASE, "status": None}),
+        ]
+        for step, evidence in cases:
+            with self.subTest(step=step, evidence=evidence):
+                states, report = self.states({**GOOD, step: evidence})
+                self.assertNotEqual(states[step], "pass")
+                self.assertNotEqual(report["overall"], "pass")
 
     def test_missing_step_is_missing_not_pass(self):
         docs = {k: v for k, v in GOOD.items() if k != "probe"}
