@@ -59,7 +59,7 @@ signing separately. If sponsorship is paused, the free route returns 503 without
 Other [admission paths](docs/NURI-ARCHITECTURE.md#request-path) include a valid token, an existing
 router key or a supported Lightning credential. Those requests skip x402 verification and settlement.
 
-See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
+See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation), the [model refresh checklist](docs/NURI-REFRESH-CHECKLIST.md) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
 
 ## What we changed and why
 
