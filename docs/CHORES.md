@@ -51,7 +51,7 @@ and the retraining rollback read the health test's reports.
 | --- | --- | --- | --- |
 | [Error digest](#error-digest) | daily 01:10 | 40 min | `chores/error-digest-<date>.md` |
 | [Model discovery](#model-discovery) (plain cron, not an agent) | daily 04:40 | — | `model-discovery-<date>.md` |
-| [Model lifecycle actor](#model-lifecycle-actor) (GitHub Actions, not a host chore) | daily 05:30 and after a release | — | one pull request on `model-lifecycle` |
+| [Model lifecycle actor](#model-lifecycle-actor) (GitHub Actions, not a host chore) | daily 05:30 and on demand | — | one pull request on `model-lifecycle` |
 | [Credit watch](#credit-watch) | every 6 h at :20 | 20 min | `chores/credit-watch-<date>-<HH>Z.md`, `alerts/credit-watch.md` |
 | [Pool measurement](#pool-measurement) | daily 02:15 | 60 min | `chores/pool-measure-<date>.md`, `measure-<date>.json` |
 | [Retraining](#retraining) | Sundays 03:20 | 90 min | `chores/retrain-<date>.md` |
@@ -226,8 +226,11 @@ tags or releases.
 
 `.github/workflows/nuri-model-lifecycle.yml` runs daily at 05:30 UTC, on demand and after a published release. It runs
 `cmd/model-discovery --json` twice, two minutes apart, against `https://auto.paymentrequired.com` with the repository
-secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well. Then
-`scripts/nuri_model_lifecycle.py` decides and edits:
+secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well.
+After a release the workflow ends at discovery. It does not receive the operator key, run inference or open a lifecycle PR.
+Only the scheduled and manually dispatched runs proceed to `scripts/nuri_model_lifecycle.py` with the operator key.
+Those runs can spend money. For a capped pilot, use the [offline checklist](NURI-REFRESH-CHECKLIST.md) and review
+the call and cost limits separately. The actor performs these steps:
 
 - **Bind.** Every model a followed provider advertises without a binding gets the advertised upstream id. A model the
   catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row

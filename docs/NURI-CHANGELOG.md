@@ -2,6 +2,14 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.42 — 2026-12-29: Model inventory and refresh checks
+
+- The refresh tools account for advertised provider IDs, group aliases deterministically and keep distinct builds and capability variants separate (#374, #403, #407).
+- Operators can verify individual provider and model observations against a frozen inventory and review eight refresh steps in the [checklist](NURI-REFRESH-CHECKLIST.md). Missing observations or a dry run block promotion (#414, #415).
+- The post-release workflow stops after discovery. Scheduled and manual runs can still start measurement and open a review PR (#419).
+
+Serving weights, model pool, credentials and fallback rules are unchanged. No migration or sidecar update is required.
+
 ## 402-v0.3.41 — 2026-12-29: A routing key can list the router's models
 
 - `GET /v1/models` was wired as an Anthropic passthrough, so it forwarded the

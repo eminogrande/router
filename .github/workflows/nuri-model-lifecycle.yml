@@ -56,12 +56,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ROUTER_INTERNAL_SERVICE_TOKEN: ${{ secrets.NURI_INTERNAL_SERVICE_TOKEN }}
-          NURI_OPERATOR_TOKEN: ${{ secrets.NURI_OPERATOR_TOKEN }}
           NURI_BASE_URL: https://auto.paymentrequired.com
         run: |
           set -uo pipefail
           test -n "$ROUTER_INTERNAL_SERVICE_TOKEN" || { echo "repository secret NURI_INTERNAL_SERVICE_TOKEN is not set" >&2; exit 2; }
-          test -n "$NURI_OPERATOR_TOKEN" || { echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2; exit 2; }
           work="$RUNNER_TEMP/nuri-lifecycle"
           mkdir -p "$work"
           gh label create model-discovery --description "A provider offers a model the catalog does not bind, or dropped one" --color 0E8A16 --force
@@ -81,7 +79,9 @@ jobs:
           test -s "$work/findings-b.json"
           cat "$work/report-a.md"
 
+      # Release verification ends at discovery. Only these triggers can spend.
       - name: Run the actor
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           WEAVE_ROUTER_KEY: ${{ secrets.NURI_OPERATOR_TOKEN }}
           NURI_BASE_URL: https://auto.paymentrequired.com
@@ -91,6 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/nuri-lifecycle"
+          test -n "$WEAVE_ROUTER_KEY" || { echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2; exit 2; }
           python3 scripts/nuri_model_lifecycle.py \
             --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
             --catalog "$work/catalog.json" \
