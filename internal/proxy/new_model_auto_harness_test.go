@@ -32,6 +32,7 @@ import (
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/hmm"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/translate"
 )
 
 const (
@@ -223,6 +224,8 @@ type newModelAutoOptions struct {
 	models       []string
 	customClient bool
 	failures     map[string]error
+	// dropIncumbentClient removes the only catalog client, so every route lacks one.
+	dropIncumbentClient bool
 }
 
 func startNewModelAutoHarness(t *testing.T, opts newModelAutoOptions) *newModelAutoHarness {
@@ -237,6 +240,9 @@ func startNewModelAutoHarness(t *testing.T, opts newModelAutoOptions) *newModelA
 	telemetry := &goldenTelemetry{rec: rec, rows: make(chan struct{}, 64)}
 	upstream := &newModelAutoClient{rec: rec, failures: opts.failures}
 	clients := map[string]providers.Client{providers.ProviderMiniMax: upstream}
+	if opts.dropIncumbentClient {
+		delete(clients, providers.ProviderMiniMax)
+	}
 	if opts.customClient {
 		clients[providers.CustomOpenAIAdapter] = upstream
 	}
@@ -271,8 +277,12 @@ func startNewModelAutoBridge(t *testing.T, table string) string {
 	require.NoError(t, err, "the cross-layer Auto test needs the repository's Python 3 runtime")
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	require.NoError(t, err)
-	cmd := exec.Command(python, filepath.Join(root, "internal", "proxy", "testdata", "new_model_auto", "scorer_bridge.py"), "--table", filepath.Join(root, "internal", "proxy", "testdata", "new_model_auto", table))
-	var stderr bytes.Buffer
+	// ponytail: stderr feeds only the failure message, so it is a mutex-guarded buffer
+	// (os/exec writes it from a goroutine) read after the process exits or fails to start.
+	var stderr syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, python, filepath.Join(root, "internal", "proxy", "testdata", "new_model_auto", "scorer_bridge.py"), "--table", filepath.Join(root, "internal", "proxy", "testdata", "new_model_auto", table))
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
@@ -281,12 +291,43 @@ func startNewModelAutoBridge(t *testing.T, table string) string {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
-	scanner := bufio.NewScanner(stdout)
-	require.True(t, scanner.Scan(), "scorer bridge did not start: %s", stderr.String())
-	fields := strings.Fields(scanner.Text())
-	require.Len(t, fields, 2)
-	require.Equal(t, "listening", fields[0])
-	return fields[1]
+	ready := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		if scanner.Scan() {
+			ready <- scanner.Text()
+			return
+		}
+		ready <- ""
+	}()
+	select {
+	case line := <-ready:
+		fields := strings.Fields(line)
+		require.Len(t, fields, 2, "scorer bridge did not start: %s", stderr.String())
+		require.Equal(t, "listening", fields[0])
+		return fields[1]
+	case <-time.After(10 * time.Second):
+		t.Fatal("scorer bridge did not start within 10s")
+		return ""
+	}
+}
+
+// syncBuffer is a mutex-guarded bytes.Buffer shared with os/exec's writer goroutine.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newModelAutoKeys(aliasA, aliasB string, credentialErrorA error) []*auth.ExternalAPIKey {
@@ -300,18 +341,39 @@ func newModelAutoKeys(aliasA, aliasB string, credentialErrorA error) []*auth.Ext
 
 func (h *newModelAutoHarness) serve(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
 	t.Helper()
-	return h.serveSurface(t, prompt, keys, false, decorators...)
+	return h.serveSurface(t, "auto", prompt, keys, false, false, decorators)
 }
 
 func (h *newModelAutoHarness) serveMessages(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
 	t.Helper()
-	return h.serveSurface(t, prompt, keys, true, decorators...)
+	return h.serveSurface(t, "auto", prompt, keys, true, false, decorators)
 }
 
-func (h *newModelAutoHarness) serveSurface(t *testing.T, prompt string, keys []*auth.ExternalAPIKey, anthropic bool, decorators ...func(context.Context) context.Context) newModelAutoResult {
+// serveResponses serves the Chat surface through a Responses writer, the Codex ingress shape.
+func (h *newModelAutoHarness) serveResponses(t *testing.T, prompt string, keys []*auth.ExternalAPIKey) newModelAutoResult {
+	t.Helper()
+	return h.serveSurface(t, "auto", prompt, keys, false, true, nil)
+}
+
+// newModelAutoForced pins the turn to model through the force-model header.
+func newModelAutoForced(model string) func(context.Context) context.Context {
+	return func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, newModelAutoForceHeader{}, model)
+	}
+}
+
+type newModelAutoForceHeader struct{}
+
+// serveModel requests an explicit model instead of Auto.
+func (h *newModelAutoHarness) serveModel(t *testing.T, model, prompt string, keys []*auth.ExternalAPIKey, decorators ...func(context.Context) context.Context) newModelAutoResult {
+	t.Helper()
+	return h.serveSurface(t, model, prompt, keys, false, false, decorators)
+}
+
+func (h *newModelAutoHarness) serveSurface(t *testing.T, model, prompt string, keys []*auth.ExternalAPIKey, anthropic, responsesWriter bool, decorators []func(context.Context) context.Context) newModelAutoResult {
 	t.Helper()
 	requestBody := map[string]any{
-		"model": "auto", "stream": false,
+		"model": model, "stream": false,
 		"messages": []map[string]string{{"role": "user", "content": prompt}},
 	}
 	path := "/v1/chat/completions"
@@ -332,7 +394,14 @@ func (h *newModelAutoHarness) serveSurface(t *testing.T, prompt string, keys []*
 	}
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
+	if forced, ok := ctx.Value(newModelAutoForceHeader{}).(string); ok {
+		request.Header.Set(requestcontext.ForceModelHeader, forced)
+	}
 	response := httptest.NewRecorder()
+	writer := http.ResponseWriter(response)
+	if responsesWriter {
+		writer = translate.NewResponsesWriter(response, "synthetic")
+	}
 
 	attemptAt, routeAt := h.client.count(), h.router.count()
 	h.rec.mu.Lock()
@@ -341,11 +410,13 @@ func (h *newModelAutoHarness) serveSurface(t *testing.T, prompt string, keys []*
 
 	var serveErr error
 	if anthropic {
-		serveErr = h.svc.ProxyMessages(ctx, body, response, request)
+		serveErr = h.svc.ProxyMessages(ctx, body, writer, request)
 	} else {
-		serveErr = h.svc.ProxyOpenAIChatCompletion(ctx, body, response, request)
+		serveErr = h.svc.ProxyOpenAIChatCompletion(ctx, body, writer, request)
 	}
-	h.awaitTelemetry(t, telemetryAt)
+	if serveErr == nil {
+		h.awaitTelemetry(t, telemetryAt)
+	}
 	h.rec.exposed.record(response, serveErr)
 	exchanges := h.exchanges(t)
 

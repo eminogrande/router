@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/dispatch"
@@ -74,8 +75,9 @@ func TestNewModelAutoBaselineReplay(t *testing.T) {
 					require.Contains(t, initial.Response.CandidateScores, newModelAutoCandidate)
 					require.Contains(t, initial.Response.CandidateScores, newModelAutoIncumbent)
 					require.GreaterOrEqual(t, initial.Response.Timings.RouteMS, initial.Response.Timings.SelectMS)
-					require.Zero(t, initial.Response.Timings.EmbedMS)
+					require.InDelta(t, 0.0, initial.Response.Timings.EmbedMS, 1e-9)
 					require.GreaterOrEqual(t, initial.Response.Debug.Quality, 0.0)
+					h.requireServedBy(t, result, want.ServedProvider, want.Served, "choices.0.message.content")
 
 					candidate := newModelAutoCandidateByID(t, initial, newModelAutoCandidate)
 					require.Equal(t, newModelAutoCandidate, candidate.RosterID)
@@ -135,8 +137,8 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model, "initial eligibility is binding-based")
 		require.Equal(t, []string{providers.ProviderMiniMax}, newModelAutoAttemptProviders(result.Attempts),
 			"a route without a client is skipped, then Auto rescues to a callable route")
-		require.Equal(t, newModelAutoIncumbent, result.Response.Header().Get(requestcontext.HeaderRouterModel))
-		require.Len(t, result.Debits, 1)
+		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model, "the clientless route stays selected; it is skipped, never called")
+		h.requireServedBy(t, result, providers.ProviderMiniMax, newModelAutoIncumbent, "choices.0.message.content")
 		h.requireNoSecrets(t, result)
 	})
 
@@ -146,8 +148,25 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 		require.NoError(t, result.Err)
 		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model)
 		require.Equal(t, []string{providers.ProviderMiniMax}, newModelAutoAttemptProviders(result.Attempts))
-		require.Equal(t, newModelAutoIncumbent, result.Response.Header().Get(requestcontext.HeaderRouterModel))
-		require.Len(t, result.Debits, 1)
+		h.requireServedBy(t, result, providers.ProviderMiniMax, newModelAutoIncumbent, "content.0.text")
+		h.requireNoSecrets(t, result)
+	})
+
+	t.Run("responses_writer_is_blocked_from_the_clientless_rescue", func(t *testing.T) {
+		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
+		result := h.serveResponses(t, easy, keys)
+		require.ErrorIs(t, result.Err, dispatch.ErrProviderNotConfigured, "the precheck must keep the armAutoRecovery guard: a Responses writer never takes the clientless rescue path")
+		require.Empty(t, result.Attempts, "a blocked turn never reaches an upstream")
+		require.Empty(t, result.Debits, "a refused turn is not a served turn")
+		h.requireNoSecrets(t, result)
+	})
+
+	t.Run("explicit_model_is_blocked_from_the_clientless_rescue", func(t *testing.T) {
+		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
+		result := h.serveModel(t, newModelAutoCandidate, easy, keys)
+		require.ErrorIs(t, result.Err, dispatch.ErrProviderNotConfigured, "a non-Auto turn never takes the Auto rescue path")
+		require.Empty(t, result.Attempts)
+		require.Empty(t, result.Debits)
 		h.requireNoSecrets(t, result)
 	})
 
@@ -177,9 +196,12 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 		require.Equal(t, "ok", result.Attempts[1].Outcome)
 		require.Equal(t, newModelAutoCandidate, result.Attempts[0].WireModel)
 		require.Equal(t, "route:vendor/new-model-1017:nitro", result.Attempts[1].WireModel)
-		require.Equal(t, newModelAutoProviderB, result.Response.Header().Get(requestcontext.HeaderRouterProvider))
-		require.Len(t, result.Debits, 1)
-		require.Len(t, result.Telemetry, 1)
+		require.Equal(t, "new-model-key-a", result.Attempts[0].ExternalKeyID)
+		require.Equal(t, "new_model_binding_a", result.Attempts[0].Credential)
+		require.Equal(t, "new-model-key-b", result.Attempts[1].ExternalKeyID)
+		require.Equal(t, "new_model_binding_b", result.Attempts[1].Credential)
+		require.Equal(t, newModelAutoProviderB, result.Attempts[1].Provider)
+		h.requireServedBy(t, result, newModelAutoProviderB, newModelAutoCandidate, "choices.0.message.content")
 		h.requireNoSecrets(t, result)
 	})
 }
@@ -217,6 +239,10 @@ func TestNewModelAutoBuildsNeverShareAScore(t *testing.T) {
 
 	measuredScores := measuredResult.Exchanges[0].Response.CandidateScores
 	unmeasuredScores := unmeasuredResult.Exchanges[0].Response.CandidateScores
+	for _, scores := range []map[string]float64{measuredScores, unmeasuredScores} {
+		require.Contains(t, scores, newModelAutoCandidate)
+		require.Contains(t, scores, newModelAutoOtherBuild)
+	}
 	require.NotEqual(t, measuredScores[newModelAutoCandidate], measuredScores[newModelAutoOtherBuild])
 	require.Equal(t, unmeasuredScores[newModelAutoOtherBuild], measuredScores[newModelAutoOtherBuild],
 		"the unmeasured build keeps the newcomer default instead of inheriting the measured build")
@@ -277,4 +303,52 @@ func newModelAutoCandidateByID(t *testing.T, exchange newModelAutoExchange, id s
 	}
 	t.Fatalf("candidate %q absent from scorer input", id)
 	return newModelAutoBridgeCandidate{}
+}
+
+func TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue(t *testing.T) {
+	const easy = "Summarize this short note."
+	keys := newModelAutoKeys(newModelAutoCandidate, "route:vendor/new-model-1017:nitro", nil)
+	for _, surface := range []struct {
+		name  string
+		serve func(*newModelAutoHarness, *testing.T, string, []*auth.ExternalAPIKey, ...func(context.Context) context.Context) newModelAutoResult
+	}{
+		{"openai_chat", (*newModelAutoHarness).serve},
+		{"anthropic_messages", (*newModelAutoHarness).serveMessages},
+	} {
+		t.Run(surface.name, func(t *testing.T) {
+			h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json", dropIncumbentClient: true})
+			result := surface.serve(h, t, easy, keys, newModelAutoForced(newModelAutoIncumbent))
+			require.ErrorIs(t, result.Err, dispatch.ErrProviderNotConfigured, "a user-forced turn never takes the Auto rescue path")
+			require.Empty(t, result.Attempts, "a blocked turn never reaches an upstream")
+			require.Empty(t, result.Debits, "a refused turn is not a served turn")
+			require.Empty(t, result.Telemetry)
+			h.requireNoSecrets(t, result)
+		})
+	}
+}
+
+// requireServedBy pins the final identity of exactly one served turn across every layer
+// that records it: response headers, the last successful attempt, telemetry and the debit.
+func (h *newModelAutoHarness) requireServedBy(t *testing.T, result newModelAutoResult, provider, model, answerPath string) {
+	t.Helper()
+	require.NoError(t, result.Err)
+	last := result.Attempts[len(result.Attempts)-1]
+	require.Equal(t, "ok", last.Outcome)
+	require.Equal(t, provider, last.Provider)
+	require.Equal(t, model, last.Model)
+	require.Equal(t, provider, result.Response.Header().Get(requestcontext.HeaderRouterProvider))
+	require.Equal(t, model, result.Response.Header().Get(requestcontext.HeaderRouterModel))
+	require.Equal(t, "ok", gjson.GetBytes(result.Response.Body.Bytes(), answerPath).String(), "the caller receives a usable answer")
+	require.Len(t, result.Telemetry, 1)
+	require.Equal(t, model, newModelAutoRecordField(t, result.Telemetry[0], "DecisionModel"))
+	require.Equal(t, provider, newModelAutoRecordField(t, result.Telemetry[0], "DecisionProvider"))
+	require.Len(t, result.Debits, 1, "a rescued or direct turn is accounted exactly once")
+	require.Equal(t, model, newModelAutoRecordField(t, result.Debits[0], "RouterModel"))
+	for _, attempt := range result.Attempts {
+		if attempt.Provider == providers.ProviderMiniMax {
+			require.Empty(t, attempt.ExternalKeyID, "the incumbent attempt never inherits a custom binding key")
+			require.NotEqual(t, newModelAutoSecretA, attempt.Credential)
+			require.NotContains(t, attempt.Credential, "new_model_binding", "the incumbent attempt is funded by its own deployment key")
+		}
+	}
 }

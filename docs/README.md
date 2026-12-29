@@ -59,6 +59,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup and proposed Auto routing for separate billing plans. |
+| [NEW_MODEL_AUTO_EVIDENCE.md](NEW_MODEL_AUTO_EVIDENCE.md) | Cross-layer offline proof that a newly discovered model can win Auto and reach its own binding: identity, rescue and billing assertions, their limits, and the discovery-report handoff (#375). |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |
 
 For engineering conventions (layer model, package layout, recipes), see the
