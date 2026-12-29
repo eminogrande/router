@@ -44,7 +44,8 @@ class PreflightCase(unittest.TestCase):
         write(self.cron / "nuri-auto-improve", "# legacy combined job\n", 0o644)
 
     def health(self, date: str, status: str, gates: bool = True) -> None:
-        value = {name: gates for name in ("models_callable", "routes_resolved", "answers_non_empty")}
+        value = {name: gates for name in ("models_callable", "routes_resolved", "answers_non_empty",
+                                        "collapse_warning_clear", "route_p95_within_limit")}
         write(
             self.reports / f"{date}.json",
             json.dumps({"date": date, "status": status, "gates": value}) + "\n",
@@ -82,13 +83,52 @@ class SplitChoreTests(PreflightCase):
         self.env("NURI_OPERATOR_TOKEN=synthetic-value\n")
         self.health(NOW, "pass")
         write(self.reports / "chores" / f"pool-measure-{NOW}.md", "Result: ok\nMeasured every enabled model.\n")
-        write(self.reports / "chores" / "retrain-2026-02-22.md", "Result: ok\nNo new labelled rows; unchanged.\n")
+        write(self.reports / "chores" / "retrain-2026-02-22.md", "Result: no_new_data\nNo new labelled rows; unchanged.\n")
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("schedule split", self.line(result.stdout, "mode"))
         self.assertTrue(self.line(result.stdout, "health").startswith("health: ok"))
         self.assertTrue(self.line(result.stdout, "pool").startswith("pool: ok"))
         self.assertTrue(self.line(result.stdout, "retrain").startswith("retrain: no_new_data"))
+
+    def test_conflicting_cron_layouts_fail(self) -> None:
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        self.split_chores()
+        self.legacy_job()
+        self.health(NOW, "pass")
+        write(self.reports / "chores" / f"pool-measure-{NOW}.md", "Result: ok")
+        write(self.reports / "chores" / f"retrain-{NOW}.md", "Result: ok")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("conflict", self.line(result.stdout, "mode"))
+
+    def test_split_results_come_from_header_only(self) -> None:
+        self.split_chores()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        pool = self.reports / "chores" / f"pool-measure-{NOW}.md"
+        write(pool, "Result: ok\n- status: failed\n")
+        write(self.reports / "chores" / f"retrain-{NOW}.md", "Result: ok\nNo new labelled rows. Evaluated cached candidate.")
+        output = self.run_check().stdout
+        self.assertIn("pool: ok", output)
+        self.assertIn("retrain: ok", output)
+        write(pool, "Started\n- status: ok\n")
+        self.assertIn("pool: failed", self.run_check().stdout)
+
+    def test_pass_requires_today_and_complete_health_gates(self) -> None:
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        for payload in ({"status": "pass"}, {"date": NOW, "status": "pass", "gates": {"models_callable": True}}):
+            write(self.reports / f"{NOW}.json", json.dumps(payload))
+            self.assertIn("health: failed", self.run_check().stdout)
+
+    def test_report_headers_match_the_expected_day(self) -> None:
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        self.legacy_job()
+        for day in ("2026-02-22", "2026-02-24"):
+            write(self.reports / f"{NOW}.md", f"# Nuri daily test {day} — PASS")
+            write(self.reports / f"auto-{NOW}.md", f"# Nuri auto-improve {day} — ok\nMeasure: updated 3 models\n")
+            output = self.run_check().stdout
+            self.assertIn("health: failed", output)
+            self.assertIn("pool: failed", output)
 
     def test_missing_operator_token_is_a_prerequisite_not_a_stale_report(self) -> None:
         self.split_chores()
@@ -216,7 +256,7 @@ class LegacyCombinedJobTests(PreflightCase):
         self.health(NOW, "pass")
         path = self.reports / f"auto-{NOW}.md"
         header = f"# Nuri auto-improve {NOW} — ok\n"
-        success = header + "Measure: updated 3 model(s)\nRetrain: trained v1 on 100 rows\n"
+        success = header + "Measure: updated 3 model(s)\nRetrain: trained v1 on 100 rows\nPromote: kept v0, gate rejected v1\n"
         write(path, success)
         self.assertEqual(self.run_check().returncode, 0)
         for text in ("no model reached 3 samples; pool config unchanged",
@@ -226,6 +266,22 @@ class LegacyCombinedJobTests(PreflightCase):
             self.assertIn("pool: failed", self.run_check().stdout)
         write(path, success * 30 + header)
         self.assertIn("pool: missed", self.run_check().stdout)
+
+    def test_missing_or_failed_promotion_gate_is_not_a_valid_rejection(self) -> None:
+        self.legacy_job()
+        self.env("NURI_OPERATOR_TOKEN=synthetic-value")
+        path = self.reports / f"auto-{NOW}.md"
+        header = f"# Nuri auto-improve {NOW} — ok\nRetrain: trained v1 on 100 rows\n"
+        for reason in ("holdout or baseline metrics missing", "no route-latency sample",
+                       "gate could not run", "env file rewrite refused", ""):
+            with self.subTest(reason=reason):
+                write(path, header + ("Promote: kept v0, " + reason if reason else ""))
+                self.assertIn("retrain: failed", self.run_check().stdout)
+        write(path, header.replace("trained v1 on 100 rows", "skipped, no new labelled or Pi rows")
+              + "Promote: kept v0, gate could not run")
+        self.assertIn("retrain: failed", self.run_check().stdout)
+        write(path, header + "Promote: promoted v1 (was v0), gate passed")
+        self.assertIn("retrain: ok", self.run_check().stdout)
 
     def test_legacy_aborted_report_and_stale_report_are_classified(self) -> None:
         self.legacy_job()

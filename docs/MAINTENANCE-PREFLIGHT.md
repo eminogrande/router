@@ -36,9 +36,12 @@ The check verifies file presence and the first exact operator token assignment u
 It cannot verify authentication, command execution or cron daemon health.
 
 Refresh installed chore prompts from [CHORES.md](CHORES.md#the-cron-file) when adopting this check.
-Split reports need an explicit `Result: ok` or `Result: failed` line. Only retraining may use
+Split reports must begin with a single `Result: ok` or `Result: failed` line. Only retraining may use
 `Result: no_new_data`. Empty or unrecognised reports fail the check. Daily health JSON takes
-precedence over Markdown. Only recognised gate names can appear in diagnostics.
+precedence over Markdown. The JSON must include the expected date and all five boolean gates.
+Health and legacy Markdown headers must match the day in the filename. A legacy report
+with missing gate inputs or a failed promotion check fails even if training succeeded.
+Only recognised gate names can appear in diagnostics.
 
 ## What it distinguishes
 
@@ -72,7 +75,7 @@ precedence over Markdown. Only recognised gate names can appear in diagnostics.
 - `none` — neither schedule is installed. Pool and retrain report
   `missing_prerequisite`; health still runs as plain cron.
 
-Do not schedule both layouts at once. Migration to the split chores disables
+The check reports a schedule conflict and exits unsuccessfully when both layouts are installed. Migration to the split chores disables
 `nuri-auto-improve` into `/etc/cron.d.disabled/`; see "What was replaced" in
 [CHORES.md](CHORES.md).
 
@@ -91,17 +94,39 @@ service, and a green check is not production recovery.
 3. `missed` health report: confirm `/etc/cron.d/nuri-daily-test` is installed
    and run the server daily test by hand with the operator token sourced from
    `.env.prod`. Read its status and failed gate names, not raw logs.
-4. `missed` pool report (`split`): run the pool-measure chore by hand with the
-   command in [CHORES.md](CHORES.md#pool-measurement). `missed` in `legacy`
-   mode: check why `auto-improve.sh` did not run today before re-enabling its
-   cron entry.
-5. `missed` retrain report (`split`, weekly Sunday): run the retrain chore by
-   hand with the command in [CHORES.md](CHORES.md#retraining). Report the
-   unchanged served version and why; only promote on a passing gate.
+4. For a missed split [pool measurement](CHORES.md#pool-measurement), use the separate
+   recovery command below with `job=pool-measure`. In legacy mode, inspect why
+   `auto-improve.sh` did not run before re-enabling the scheduled job.
+5. For a missed split [retrain](CHORES.md#retraining), use the same command with
+   `job=retrain`. Verify the served version and gate result afterward.
 6. `failed`: use the failed gate names or the report's result line to pick the
    owning job from [CHORES.md](CHORES.md), follow its prompt, and check
    `state/auto-improve.json` (`last_promote`, `last_rollback`) before any
    scorer change. Fix serving code through a pull request plus deploy chore,
    never as part of the check.
+
+### Rerun a split chore
+
+These are live operations for an authorized host operator. They can spend quota, write the
+pool or promote an artifact. First verify credentials, the actual scorer mount and the
+[installed schedule](CHORES.md#the-cron-file). Choose one job and run it from a root shell.
+The lock and timeout match the scheduled invocation. Check the dated result afterward.
+
+```sh
+job=pool-measure  # or retrain
+case "$job" in
+  pool-measure) seconds=3600 ;;
+  retrain) seconds=5400 ;;
+esac
+timeout "$seconds" flock -n "/var/lock/nuri-chore-$job.lock" bash -c '
+  set -a
+  if [ -f /opt/nuri-chores/.env ]; then . /opt/nuri-chores/.env; fi
+  set +a
+  cd /opt/nuri-router || exit 1
+  exec pi --print --no-session --agent-dir /opt/nuri-chores/agent \
+    --model nuri-router/auto --no-mcp --no-skills --no-extensions --no-approve \
+    @/opt/nuri-chores/prompts/_common.md "@/opt/nuri-chores/prompts/$1.md"
+' bash "$job" >> "/opt/nuri-router/reports/chore-$job.log" 2>&1
+```
 
 Synthetic regression tests: `python3 -m unittest scripts.test_nuri_chore_preflight`.

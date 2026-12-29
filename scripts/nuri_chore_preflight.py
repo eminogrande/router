@@ -31,14 +31,14 @@ NO_NEW_RE = re.compile(
     r"(?i)\bno[- ]new[- ](?:data|rows)\b|\bno new (?:labelled|labeled|rows?|data)\b"
     r"|\bnothing to train\b|\bno new labelled or pi rows\b"
 )
-RESULT_RE = re.compile(r"(?im)^[ \t]*(?:[-*] )?(?:status|result|verdict|outcome)[ \t]*[:=](.*)$")
+RESULT_RE = re.compile(r"(?im)^Result:[ \t]*(.*)$")
 HEALTH_GATES = {
     "models_callable", "collapse_warning_clear", "route_p95_within_limit",
     "routes_resolved", "answers_non_empty",
 }
 LEGACY_FIELD_RE = re.compile(r"^(Probes|Pool changes|Measure|Label|Pi corpus|Retrain|Promote|Health|Rollback): (.*)$")
-LEGACY_HEADER_RE = re.compile(r"^# Nuri auto-improve \S+ — (.+)$")
-HEALTH_MD_RE = re.compile(r"^# Nuri daily test \d{4}-\d{2}-\d{2} — (PASS|FAIL)\b")
+LEGACY_HEADER_RE = re.compile(r"^# Nuri auto-improve (\S+) — (.+)$")
+HEALTH_MD_RE = re.compile(r"^# Nuri daily test (\d{4}-\d{2}-\d{2}) — (PASS|FAIL)\b")
 REPORT_DATE_RE = re.compile(r"^retrain-(\d{4}-\d{2}-\d{2})\.md$")
 
 
@@ -78,7 +78,7 @@ def missing_agent_credentials(chores_root: Path) -> list[str]:
 
 def detect_mode(cron_dir: Path) -> str:
     if (cron_dir / "nuri-chores").is_file():
-        return "split"
+        return "conflict" if (cron_dir / "nuri-auto-improve").is_file() else "split"
     if (cron_dir / "nuri-auto-improve").is_file():
         return "legacy"
     return "none"
@@ -89,17 +89,14 @@ def classify_markdown(path: Path, *, retrain: bool = False) -> tuple[str, str]:
         text = path.read_text(encoding="utf-8", errors="replace").replace("**", "")
     except OSError:
         return FAILED, "unreadable report"
-    outcomes = [value.strip().lower() for value in RESULT_RE.findall(text)]
-    if not outcomes:
-        return FAILED, "missing result line"
-    for outcome in outcomes:
-        if outcome in {"ok", "pass", "passed", "success"}:
-            continue
-        if retrain and outcome in {"no_new_data", "no new data"}:
-            continue
-        return FAILED, "failed or unrecognised result line"
-    if retrain and ("no_new_data" in outcomes or NO_NEW_RE.search(text)):
+    results = list(RESULT_RE.finditer(text.lstrip()))
+    if len(results) != 1 or results[0].start() != 0:
+        return FAILED, "expected one leading result line"
+    outcome = results[0].group(1).strip().lower()
+    if retrain and outcome in {"no_new_data", "no new data"}:
         return NO_NEW_DATA, "legitimate no-new-data result"
+    if outcome != "ok":
+        return FAILED, "failed or unrecognised result line"
     return OK, "fresh report"
 
 
@@ -111,10 +108,11 @@ def health_result(reports: Path, day: str) -> Result:
             payload = json.loads(payload_path.read_text(encoding="utf-8", errors="replace"))
         except (OSError, ValueError):
             payload = None
-        if not isinstance(payload, dict) or payload.get("date", day) != day:
+        if not isinstance(payload, dict) or payload.get("date") != day:
             return Result(FAILED, f"report {day} unreadable or wrong date")
         gates = payload.get("gates", {})
-        if not isinstance(gates, dict) or any(type(value) is not bool for value in gates.values()):
+        if (not isinstance(gates, dict) or not HEALTH_GATES.issubset(gates)
+                or any(type(value) is not bool for value in gates.values())):
             return Result(FAILED, f"report {day} invalid gates")
         if payload.get("status") == "pass" and all(gates.values()):
             return Result(OK, f"report {day} pass")
@@ -127,8 +125,8 @@ def health_result(reports: Path, day: str) -> Result:
         except OSError:
             first = []
         match = HEALTH_MD_RE.match(first[0] if first else "")
-        if match:
-            if match.group(1) == "PASS":
+        if match and match.group(1) == day:
+            if match.group(2) == "PASS":
                 return Result(OK, f"report {day} PASS")
             return Result(FAILED, f"report {day} FAIL")
         return Result(FAILED, f"report {day} unrecognised format")
@@ -137,7 +135,7 @@ def health_result(reports: Path, day: str) -> Result:
     return Result(MISSED, f"no report for {day}")
 
 
-def legacy_fields(path: Path) -> tuple[str | None, dict[str, str]]:
+def legacy_fields(path: Path, day: str) -> tuple[str | None, dict[str, str]]:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -148,7 +146,7 @@ def legacy_fields(path: Path) -> tuple[str | None, dict[str, str]]:
         match = LEGACY_HEADER_RE.match(line)
         if match:
             fields.clear()
-            header = match.group(1).strip()
+            header = match.group(2).strip() if match.group(1) == day else None
             continue
         match = LEGACY_FIELD_RE.match(line)
         if match:
@@ -160,7 +158,7 @@ def legacy_pool_result(reports: Path, day: str) -> Result:
     path = reports / f"auto-{day}.md"
     if not path.is_file():
         return Result(MISSED, f"no legacy auto report for {day}")
-    header, fields = legacy_fields(path)
+    header, fields = legacy_fields(path, day)
     if header is None:
         return Result(FAILED, f"report auto-{day}.md unrecognised format")
     if header.lower() != "ok":
@@ -177,11 +175,16 @@ def legacy_retrain_result(reports: Path, day: str) -> Result:
     path = reports / f"auto-{day}.md"
     if not path.is_file():
         return Result(MISSED, f"no legacy auto report for {day}")
-    header, fields = legacy_fields(path)
+    header, fields = legacy_fields(path, day)
     if header is None:
         return Result(FAILED, f"report auto-{day}.md unrecognised format")
     if header.lower() != "ok":
         return Result(FAILED, f"report auto-{day}.md status not ok")
+    promote = fields.get("Promote", "")
+    if not (promote.startswith("promoted ") and promote.endswith(", gate passed")
+            or promote.startswith("kept ") and ", gate rejected " in promote
+            or promote.endswith(", no new candidate") or promote == "kept current version"):
+        return Result(FAILED, f"report auto-{day}.md promotion incomplete or failed")
     retrain = fields.get("Retrain", "")
     if retrain.lower().startswith("skipped") and NO_NEW_RE.search(retrain):
         return Result(NO_NEW_DATA, f"report auto-{day}.md: no new labelled or Pi rows")
@@ -227,7 +230,7 @@ def evaluate(root: Path, chores_root: Path, cron_dir: Path, now: date) -> list[t
     reports = root / "reports"
     token_ok = has_operator_token(root / ".env.prod")
     mode = detect_mode(cron_dir)
-    mode_result = Result(OK if mode != "none" else MISSING_PREREQUISITE, f"schedule {mode}")
+    mode_result = Result(OK if mode in {"legacy", "split"} else MISSING_PREREQUISITE, f"schedule {mode}")
 
     if not token_ok:
         health = Result(MISSING_PREREQUISITE, "NURI_OPERATOR_TOKEN missing from .env.prod")
@@ -240,7 +243,9 @@ def evaluate(root: Path, chores_root: Path, cron_dir: Path, now: date) -> list[t
         missing_split.append("NURI_OPERATOR_TOKEN in .env.prod")
     missing_split.extend(agent_missing)
 
-    if mode == "none":
+    if mode == "conflict":
+        pool = retrain = Result(MISSING_PREREQUISITE, "conflicting split and legacy schedules")
+    elif mode == "none":
         reason = f"no chore schedule in {cron_dir}"
         pool = Result(MISSING_PREREQUISITE, reason)
         retrain = Result(MISSING_PREREQUISITE, reason)
