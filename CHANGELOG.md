@@ -2,6 +2,20 @@
 
 Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIED` marks untested claims.
 
+## 2026-12-30
+
+- Added the read-only Health tab to the self-hosted dashboard (`/ui/health`) backed by
+  `GET /admin/v1/health`: deployed release and pool revision, observed readiness, answered /
+  rescued / unanswered operations over the last 24 hours from recorded inference attempts,
+  canonical catalog coverage with per-binding wire ids, alias and price evidence, connected
+  endpoint counts without key material, search/provider filters, and the eight-step catalog
+  refresh checklist with dated evidence. Missing or stale evidence is `unknown`, never green;
+  no live provider call, no routing control. Verified: `go test ./internal/api/admin/ ./internal/server/
+  ./internal/postgres/ ./internal/telemetry/... ./internal/architecture/...`, `make arch-ratchet
+  BASE=origin/paymentrequired`, frontend `npm test` (170), `npm run typecheck`, `npm run lint`,
+  `npm run build` (static export includes `/health`), `sqlc generate` clean (Debian, Go 1.26.12,
+  Node v22.24.0). UNVERIFIED: CI, live deployment.
+
 ## 2026-12-22
 
 - Context-overflow 400s now carry structured detail beside the unchanged "prompt is too long"

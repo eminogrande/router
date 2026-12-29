@@ -12,6 +12,7 @@ Start with the task you need to complete:
 | Understand per-action routing | [Canonical semantics](SEMANTICS.md) |
 | Configure providers, credentials, or telemetry | [Configuration reference](CONFIGURATION.md) |
 | Read session costs and routing decisions | [Session cost](SESSION_COST.md) and [analytics export](ANALYTICS_EXPORT.md) |
+| See whether the release answers requests and the catalog is ready | [Health tab](HEALTH_TAB.md) |
 | Inspect cross-format behavior | [Translation compatibility](TRANSLATION_COMPATIBILITY.md) |
 
 Use the instructions for your deployment: the hosted quickstart and self-hosted stack have different setup and credential requirements.
@@ -25,6 +26,7 @@ Index of Markdown documentation in the `router/` repo.
 | [SEMANTICS.md](SEMANTICS.md) | **Canonical terminology** for sessions, rounds, turns, actions, and steps. Read this first before other docs. |
 | [ROUTER_ARCHITECTURE.md](ROUTER_ARCHITECTURE.md) | Serving and router layers, atoms with their owner packages, the strategy contract and the check that enforces each rule. |
 | [ENDPOINTS.md](ENDPOINTS.md) | API endpoints, health checks, and cost response fields. |
+| [HEALTH_TAB.md](HEALTH_TAB.md) | Read-only dashboard Health page: release, readiness, answered/rescued/unanswered evidence, catalog and binding coverage, the eight-step refresh checklist. |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, provider keys (gateways, model aliases, key-pair auth), BYOK encryption, OTel knobs. |
 | [INFERENCE_BOUNDARY.md](INFERENCE_BOUNDARY.md) | Inference operation inventory, policy-boundary exceptions, and staged migration enforcement. |
 | [POLICY_INFERENCE.md](POLICY_INFERENCE.md) | Generated static registry of inference purposes, selection policy, constraints, fallback, and migration status. |

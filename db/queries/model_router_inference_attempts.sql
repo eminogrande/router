@@ -67,3 +67,47 @@ FROM router.model_router_inference_attempts
 WHERE installation_id = @installation_id::uuid
   AND request_id = @request_id::varchar
 ORDER BY operation_id, attempt_index;
+
+-- Final serving evidence for one installation over a time window, counted per
+-- operation (request_id + operation_id), not per attempt. An operation is
+-- answered when any of its attempts was served; rescued when a failed attempt
+-- preceded the served one; unanswered when no attempt was served. Attempts
+-- older than the first recorded attempt of an operation are still grouped with
+-- it because the window filters attempts, so an operation whose earlier
+-- attempts fall outside the window can read as answered without rescue.
+-- Operations with only skipped or aborted attempts are counted as unanswered.
+-- name: GetInferenceAttemptOutcomes :one
+WITH scoped AS (
+    SELECT request_id, operation_id,
+           BOOL_OR(outcome = 'served') AS served,
+           BOOL_OR(outcome = 'failed') AS failed
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = @installation_id::uuid
+      AND created_at >= @from_time::timestamptz
+      AND created_at < @to_time::timestamptz
+    GROUP BY request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+FROM scoped;
+
+-- name: GetInferenceAttemptOutcomesAll :one
+WITH scoped AS (
+    SELECT request_id, operation_id,
+           BOOL_OR(outcome = 'served') AS served,
+           BOOL_OR(outcome = 'failed') AS failed
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = ANY (ARRAY(SELECT id FROM router.model_router_installations))
+      AND created_at >= @from_time::timestamptz
+      AND created_at < @to_time::timestamptz
+    GROUP BY request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+FROM scoped;

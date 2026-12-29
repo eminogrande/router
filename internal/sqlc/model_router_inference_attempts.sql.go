@@ -9,7 +9,138 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const getInferenceAttemptOutcomes = `-- name: GetInferenceAttemptOutcomes :one
+WITH scoped AS (
+    SELECT request_id, operation_id,
+           BOOL_OR(outcome = 'served') AS served,
+           BOOL_OR(outcome = 'failed') AS failed
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = $1::uuid
+      AND created_at >= $2::timestamptz
+      AND created_at < $3::timestamptz
+    GROUP BY request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+FROM scoped
+`
+
+type GetInferenceAttemptOutcomesParams struct {
+	InstallationID uuid.UUID
+	FromTime       pgtype.Timestamptz
+	ToTime         pgtype.Timestamptz
+}
+
+type GetInferenceAttemptOutcomesRow struct {
+	OperationCount  int64
+	AnsweredCount   int64
+	RescuedCount    int64
+	UnansweredCount int64
+}
+
+// Final serving evidence for one installation over a time window, counted per
+// operation (request_id + operation_id), not per attempt. An operation is
+// answered when any of its attempts was served; rescued when a failed attempt
+// preceded the served one; unanswered when no attempt was served. Attempts
+// older than the first recorded attempt of an operation are still grouped with
+// it because the window filters attempts, so an operation whose earlier
+// attempts fall outside the window can read as answered without rescue.
+// Operations with only skipped or aborted attempts are counted as unanswered.
+//
+//	WITH scoped AS (
+//	    SELECT request_id, operation_id,
+//	           BOOL_OR(outcome = 'served') AS served,
+//	           BOOL_OR(outcome = 'failed') AS failed
+//	    FROM router.model_router_inference_attempts
+//	    WHERE installation_id = $1::uuid
+//	      AND created_at >= $2::timestamptz
+//	      AND created_at < $3::timestamptz
+//	    GROUP BY request_id, operation_id
+//	)
+//	SELECT
+//	    COUNT(*)::bigint AS operation_count,
+//	    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+//	    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+//	    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+//	FROM scoped
+func (q *Queries) GetInferenceAttemptOutcomes(ctx context.Context, arg GetInferenceAttemptOutcomesParams) (GetInferenceAttemptOutcomesRow, error) {
+	row := q.db.QueryRow(ctx, getInferenceAttemptOutcomes, arg.InstallationID, arg.FromTime, arg.ToTime)
+	var i GetInferenceAttemptOutcomesRow
+	err := row.Scan(
+		&i.OperationCount,
+		&i.AnsweredCount,
+		&i.RescuedCount,
+		&i.UnansweredCount,
+	)
+	return i, err
+}
+
+const getInferenceAttemptOutcomesAll = `-- name: GetInferenceAttemptOutcomesAll :one
+WITH scoped AS (
+    SELECT request_id, operation_id,
+           BOOL_OR(outcome = 'served') AS served,
+           BOOL_OR(outcome = 'failed') AS failed
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = ANY (ARRAY(SELECT id FROM router.model_router_installations))
+      AND created_at >= $1::timestamptz
+      AND created_at < $2::timestamptz
+    GROUP BY request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+FROM scoped
+`
+
+type GetInferenceAttemptOutcomesAllParams struct {
+	FromTime pgtype.Timestamptz
+	ToTime   pgtype.Timestamptz
+}
+
+type GetInferenceAttemptOutcomesAllRow struct {
+	OperationCount  int64
+	AnsweredCount   int64
+	RescuedCount    int64
+	UnansweredCount int64
+}
+
+// GetInferenceAttemptOutcomesAll
+//
+//	WITH scoped AS (
+//	    SELECT request_id, operation_id,
+//	           BOOL_OR(outcome = 'served') AS served,
+//	           BOOL_OR(outcome = 'failed') AS failed
+//	    FROM router.model_router_inference_attempts
+//	    WHERE installation_id = ANY (ARRAY(SELECT id FROM router.model_router_installations))
+//	      AND created_at >= $1::timestamptz
+//	      AND created_at < $2::timestamptz
+//	    GROUP BY request_id, operation_id
+//	)
+//	SELECT
+//	    COUNT(*)::bigint AS operation_count,
+//	    COUNT(*) FILTER (WHERE served)::bigint AS answered_count,
+//	    COUNT(*) FILTER (WHERE served AND failed)::bigint AS rescued_count,
+//	    COUNT(*) FILTER (WHERE NOT served)::bigint AS unanswered_count
+//	FROM scoped
+func (q *Queries) GetInferenceAttemptOutcomesAll(ctx context.Context, arg GetInferenceAttemptOutcomesAllParams) (GetInferenceAttemptOutcomesAllRow, error) {
+	row := q.db.QueryRow(ctx, getInferenceAttemptOutcomesAll, arg.FromTime, arg.ToTime)
+	var i GetInferenceAttemptOutcomesAllRow
+	err := row.Scan(
+		&i.OperationCount,
+		&i.AnsweredCount,
+		&i.RescuedCount,
+		&i.UnansweredCount,
+	)
+	return i, err
+}
 
 const getInferenceAttempts = `-- name: GetInferenceAttempts :many
 SELECT id, created_at, installation_id, request_id, operation_id, attempt_index, purpose, policy_id, registry_revision, policy_revision, model, provider, binding_index, outcome, failure_reason, upstream_status_code, latency_ms, usage_known, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd_micros, error_class, failure_owner, body_translated, subscription_account_id, credential_source, capacity_source, funding_pool_id, selection_policy_sha256, capacity_observed_at

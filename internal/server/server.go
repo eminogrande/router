@@ -106,6 +106,7 @@ type Features struct {
 	Admin                         admin.Config
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
+	ServingOutcomes               turnrecord.ServingOutcomeReader
 	ProviderAccounts              *provideraccounts.Service
 	PaidWallets                   admin.PaidWalletReader
 	FeedbackLinks                 *feedback.Links
@@ -293,6 +294,10 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		metrics.GET("/metrics/drill-down", admin.MetricsDrillDownHandler(features.TelemetryQueries))
 		metrics.GET("/metrics/individuals", admin.MetricsIndividualsHandler(features.TelemetryQueries))
 		metrics.GET("/subscription-pool", admin.SubscriptionPoolHandler(features.TelemetryQueries, features.SubscriptionPoolsEnabled, time.Now))
+		metrics.GET("/health", admin.HealthOverviewHandler{
+			Auth: authSvc, Policy: features.PolicyStatus, Version: features.Version, Readiness: readinessChecker,
+			Outcomes: features.ServingOutcomes, EnvProviders: features.ModelDiscoveryProviders, Now: time.Now,
+		}.Handle)
 
 		mgmt := engine.Group("/admin/v1", middleware.WithTimeout(adminTimeout), middleware.WithAdminOnly(authSvc))
 		mgmt.GET("/keys", admin.ListAPIKeysHandler(authSvc))
