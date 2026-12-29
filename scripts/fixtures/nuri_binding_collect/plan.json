@@ -1,0 +1,103 @@
+{
+  "bindings": [
+    {
+      "binding": "alpha_gateway/talios-2",
+      "endpoint": "endpoint-01",
+      "generated_at": "2026-06-02T11:00:00Z",
+      "latency_ms": null,
+      "listing": [
+        "measured",
+        "verified_fold"
+      ],
+      "observed": null,
+      "offers": [
+        "talios-2",
+        "payg:talios-2"
+      ],
+      "reason": "dry run: no observation, nothing was called",
+      "requested": {
+        "canonical_id": "talios-2",
+        "model": "talios-2",
+        "provider": "alpha_gateway"
+      },
+      "result": "planned",
+      "verified_served": null
+    },
+    {
+      "binding": "alpha_gateway/zorblatt-9",
+      "endpoint": "endpoint-01",
+      "generated_at": "2026-06-02T11:00:00Z",
+      "latency_ms": null,
+      "listing": [
+        "awaiting_measurement"
+      ],
+      "observed": null,
+      "offers": [
+        "hf:zorblatt-9"
+      ],
+      "reason": "dry run: no observation, nothing was called",
+      "requested": {
+        "canonical_id": "alpha_gateway/zorblatt-9",
+        "model": "zorblatt-9",
+        "provider": "alpha_gateway"
+      },
+      "result": "planned",
+      "verified_served": null
+    },
+    {
+      "binding": "beta_forge/quasar-1",
+      "endpoint": "endpoint-02",
+      "generated_at": "2026-06-02T11:00:00Z",
+      "latency_ms": null,
+      "listing": [
+        "awaiting_measurement"
+      ],
+      "observed": null,
+      "offers": [
+        "quasar-1"
+      ],
+      "reason": "dry run: no observation, nothing was called",
+      "requested": {
+        "canonical_id": "quasar-1",
+        "model": "quasar-1",
+        "provider": "beta_forge"
+      },
+      "result": "planned",
+      "verified_served": null
+    },
+    {
+      "binding": "gamma_curated/delta-2",
+      "endpoint": "endpoint-04",
+      "generated_at": "2026-06-02T11:00:00Z",
+      "latency_ms": null,
+      "listing": [
+        "measured",
+        "verified_fold"
+      ],
+      "observed": null,
+      "offers": [
+        "delta-2"
+      ],
+      "reason": "dry run: no observation, nothing was called",
+      "requested": {
+        "canonical_id": "",
+        "model": "delta-2",
+        "provider": "gamma_curated"
+      },
+      "result": "planned",
+      "verified_served": null
+    }
+  ],
+  "counts": {
+    "planned": 4
+  },
+  "coverage_problems": [],
+  "dry_run": true,
+  "generated_at": "2026-06-02T11:00:00Z",
+  "not_planned": [],
+  "schema_version": "nuri-binding-evidence-v1",
+  "snapshot": {
+    "findings_sha256": "203bd80f1ad86a9f77ca729137fa87c35d2a2375306db44bcb513f0e7a4f91aa"
+  },
+  "verified_served": null
+}

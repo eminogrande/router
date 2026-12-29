@@ -1,0 +1,134 @@
+Created: 2026-12-29
+Last edited: 2026-12-29
+
+# Nuri binding evidence collector
+
+Opt-in step of the model refresh (#416): collect bounded, attributable probe
+records in the #382 (`scripts/nuri_binding_probe.py`) samples format, so the offline
+verifier can tell which provider and wire model actually served each binding.
+It is advisory only: it never edits the pool, disables a route, changes rescue,
+updates model quality or starts a scheduled job.
+
+The default is an offline preview. It reads a #382 dry-run plan
+(`nuri-binding-evidence-v1`, `dry_run: true`), projects the calls and the cost
+bound, prints a `preview_sha256`, calls nothing and writes only `--json-out`.
+
+## Fixture run (offline)
+
+```sh
+python3 scripts/nuri_binding_collect.py \
+  --plan scripts/fixtures/nuri_binding_collect/plan.json \
+  --json-out /tmp/collect-preview.json
+```
+
+The fixture plan has four bindings: three are requestable and one
+(`gamma_curated/delta-2`) has no catalog id to request. The preview reports
+`projected_calls: 3`, `cost_bound_usd: null`, one row flagged
+`attribution: catalog_id_differs` (`alpha_gateway/zorblatt-9`: its wire id
+`zorblatt-9` differs from the catalog id `alpha_gateway/zorblatt-9` the router
+is asked for) and a deterministic `preview_sha256`. The same command on a clean
+checkout always prints the same hash.
+
+## Opt-in procedure (live)
+
+1. Build the plan: `scripts/nuri_model_coverage.py --endpoint-names`
+   (#403) then `scripts/nuri_binding_probe.py --coverage … --json-out plan.json`
+   (#382). Plans never supply a URL, a credential or a model of their own.
+2. Run the preview with the exact scope and limits of the intended run:
+
+   ```sh
+   python3 scripts/nuri_binding_collect.py --plan plan.json \
+     --allow-binding alpha_gateway/talios-2 \
+     --allow-binding alpha_gateway/zorblatt-9 \
+     --max-calls 2 --deadline-seconds 120 --max-cost-usd 0.05 \
+     --json-out /tmp/collect-preview.json
+   ```
+
+3. Read the projection: `projected`, `projected_calls`, `cost_bound_usd`,
+   `funding` and every `attribution` / `requestable` note. Nothing has been
+   called yet.
+4. Run the same arguments plus `--live` and the
+   `--preview-sha256` printed by step 2, with the operator's own router
+   transport in the environment:
+
+   ```sh
+   export ROUTER_BASE_URL=http://127.0.0.1:8080   # https required off loopback
+   export ROUTER_TOKEN=...                        # operator routing key, not in a file
+   python3 scripts/nuri_binding_collect.py --plan plan.json \
+     --allow-binding alpha_gateway/talios-2 \
+     --allow-binding alpha_gateway/zorblatt-9 \
+     --max-calls 2 --deadline-seconds 120 --max-cost-usd 0.05 \
+     --live --preview-sha256 <sha from step 2> --json-out /tmp/samples.json
+   ```
+
+   Live mode is refused (exit `1`, nothing called, nothing written) when
+   `--live`, `--allow-binding`, `--max-calls`, `--deadline-seconds`,
+   `--max-cost-usd`, `--preview-sha256`, `ROUTER_BASE_URL` or `ROUTER_TOKEN`
+   is missing, when an allowed binding is not in the plan or has no catalog id,
+   when the preview hash does not match these arguments, when the URL is not an
+   origin, or when plain http is used off loopback.
+5. Verify the records offline once #382/#415 is merged:
+
+   ```sh
+   python3 scripts/nuri_binding_probe.py --coverage coverage.json \
+     --samples /tmp/samples.json --json-out /tmp/evidence.json
+   ```
+
+   Several runs (for example an outage and a later recovery) are verified
+   together by concatenating their `samples` lists into one file; the verifier
+   takes the latest record per binding and keeps earlier ones as history.
+
+## What the collector sends, reads and records
+
+- Transport: exactly one `POST {ROUTER_BASE_URL}/v1/chat/completions` per
+  allowed binding, non-streaming, `max_tokens: 16`, a one-word prompt, the
+  binding's catalog id in `model` and `x-weave-allowed-models`, and the single
+  `ROUTER_TOKEN` in `Authorization`. Redirects are refused, the response read
+  is capped at 64 KiB, and no provider or installation credential is read or
+  sent.
+- Attribution: `served` is copied verbatim from the `x-router-provider` and
+  `x-router-model` response headers, or is `null` when either is missing.
+  Rescue may substitute another route, and the router headers name the route
+  that answered, not the one requested. The collector never infers a route from
+  the request, a catalog alias or a 200; it only records the headers. Exact
+  service is therefore decided later by the verifier's comparison.
+- Record fields: `binding`, `snapshot_sha256`, `generated_at` (UTC),
+  `http`, `latency_ms`, `served`, `empty` (HTTP 200 without a non-blank answer,
+  else `null`) and `error_class` (`timeout` or `null` only). No token and no
+  request or response content is stored.
+- Stop conditions (records made before the stop are kept, exit `0`):
+  `payment_required` on the first 402, `spend_unknown` when a 200 has no valid
+  `x-router-cost-usd`, `max_cost` when the cumulative cost reaches the cap,
+  `max_calls`, `deadline`, or `completed`. A 429 or 5xx is recorded and the run
+  continues to the next allowed binding.
+
+## Limitations
+
+- Funding is the router's decision for the operator routing key; this collector
+  cannot pin a binding's funding source, only bound spend with `--max-cost-usd`
+  and stop at the first 402 or unknown cost. It never adds a credential or
+  falls back to a paid endpoint on its own.
+- The collector cannot force a single binding either. `x-weave-allowed-models`
+  narrows the request, but rescue can still serve another provider or model;
+  that is recorded as `fallback`, not hidden.
+- `x-router-model` is the router's catalog model id. A binding whose wire id
+  differs from its catalog id (the `catalog_id_differs` preview row) cannot
+  read `served` through the router; the verifier reports `fallback`. The
+  collector does not rewrite the header to the wire id.
+- Every connection failure is recorded as HTTP 0 with `error_class: null`,
+  which the #382 verifier reads as `timeout`; a refused connection is not
+  distinguishable in that vocabulary.
+- Per-call read timeout is capped at 60 s. A probe may overrun the deadline by
+  that timeout when it starts just before it.
+
+## Tests
+
+```sh
+python3 -m unittest scripts/test_nuri_binding_collect.py
+```
+
+The test module blocks `socket.getaddrinfo` and `socket.create_connection` in
+every test and drives the collector through an injected fake transport with a
+fake clock, so no test reaches a provider or the router. Three integration
+tests feed collected records through `scripts/nuri_binding_probe.py` when the
+#382/#415 verifier is on the branch, and skip otherwise.
