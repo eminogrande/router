@@ -2,6 +2,23 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.40 — 2026-12-29: Dashboard telemetry stops timing out
+
+- The five dashboard telemetry aggregations (facts, active users, people,
+  drill-down, individual facts) ran under the proxy's 1.5 s per-operation
+  budget, which also covers the pool wait. The Spend tab issues sixteen of
+  them at once against a six-connection pool, so most queued past the budget
+  and answered 500 while one card rendered and the next failed (#343). They
+  now run on an 8 s budget under the 10 s admin request timeout, and the
+  handlers log the underlying error so the next 500 names its cause.
+- The dashboard aggregations moved from `internal/postgres/telemetry.go` to
+  `internal/postgres/telemetry_dashboard.go`, so the file shrinks instead of
+  growing past its size limit.
+
+No migration, Compose, model pool or sidecar change. Verified in CI: full
+test suite, race detector on core packages, smoke replay, inference
+boundary, architecture ratchet and secret scan.
+
 ## 402-v0.3.39 — 2026-12-28: Upstream sync, one Amazon Ergo, lifecycle for every provider
 
 - Upstream `weave-os/router` main is merged through `77b7e3210` (33 commits).
