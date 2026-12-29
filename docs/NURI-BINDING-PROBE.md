@@ -74,7 +74,7 @@ fixed vocabulary and no request or response content is kept.
 A record without a binding, or naming a binding the coverage report does not
 plan, is listed under `problems` and never counts as evidence. A record with a
 binding but no integer http status, a `dry_run` or `skipped` flag, or a
-non-empty `error_class` outside the vocabulary is `invalid_record`.
+non-empty `error_class` outside the vocabulary is `invalid_record`. When supplied, `latency_ms` must be a finite, non-negative number.
 
 `verified_served` equals the requested binding string only when the same
 provider served the same wire model id. Everything else stays `null`:
@@ -82,7 +82,7 @@ provider served the same wire model id. Everything else stays `null`:
 | Result | Meaning |
 | --- | --- |
 | `served` | Same provider served the requested wire id; `verified_served` set |
-| `unavailable` | Endpoint does not know the model, or a listing-confirmed drop with no sample |
+| `unavailable` | A probe recorded HTTP 404 or 410, or an explicit unavailable error. A listing alone cannot establish this. |
 | `timeout` | No response before the deadline (http 0 or `error_class: timeout`) |
 | `capacity` | 429 or 5xx: overloaded or capacity, not model quality |
 | `credential` | 401/403 and not entitlement: rejected credential |
@@ -113,7 +113,7 @@ non-positive, NaN or infinite `--max-age-hours`).
 
 ## Limitations and operator action
 
-- Only fixtures and offline verification; there is no live probe mode here.
+- This command runs offline. Issue [#416](https://github.com/eminogrande/router/issues/416) tracks collection of live samples with explicit operator authorization and call, time and spend limits.
 - It verifies what an observation record says, not that the collector was honest
   or the router did not silently rescue. A future collector must pin the exact
   binding (not the pool model name) and record the upstream served identity.

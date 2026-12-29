@@ -44,6 +44,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -122,14 +123,18 @@ def load_coverage(path: Path) -> Dict[str, Any]:
     if doc.get("complete") is not True or doc.get("problems") != []:
         raise InputError("coverage report is incomplete or has problems; fix the #403 run first")
     # Only top-level offers are the deployment scope; global_only.offers are never targets.
-    if any(row.get("binding") and not row.get("provider") for row in rows):
-        raise InputError("a bound offer has no provider name; regenerate the coverage with --endpoint-names")
-    if not any(row.get("binding") and row.get("provider") for row in rows):
+    for row in rows:
+        if row.get("binding") in (None, ""):
+            continue
+        if any(not isinstance(row.get(k), str) or not row[k].strip() for k in ("provider", "binding")):
+            raise InputError("invalid binding or provider name; regenerate the coverage with --endpoint-names")
+    if not any(row.get("binding") for row in rows):
         raise InputError("coverage report has no probe targets")
-    inputs = doc.get("inputs") or {}
-    if not inputs.get("findings_sha256"):
-        raise InputError("coverage report has no findings hash; records cannot be pinned to a snapshot")
-    return {"rows": rows, "findings_sha256": inputs["findings_sha256"], "problems": []}
+    inputs = doc.get("inputs")
+    digest = inputs.get("findings_sha256") if isinstance(inputs, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise InputError("coverage report has no valid findings hash")
+    return {"rows": rows, "findings_sha256": digest, "problems": []}
 
 
 def plan(coverage: Dict[str, Any], generated_at: str) -> Dict[str, Any]:
@@ -181,8 +186,13 @@ def invalid_record(sample: Any) -> bool:
     if not isinstance(sample, dict) or not sample.get("binding") or not isinstance(sample.get("http"), int) \
             or isinstance(sample.get("http"), bool):
         return True
+    latency = sample.get("latency_ms")
+    if latency is not None and (type(latency) not in (int, float) or not 0 <= latency < math.inf):
+        return True
     error_class = sample.get("error_class")
-    return bool(sample.get("dry_run") or sample.get("skipped")) or (error_class not in (None, "") and error_class not in RECORD_RESULTS)
+    if error_class not in (None, "") and (not isinstance(error_class, str) or error_class not in RECORD_RESULTS):
+        return True
+    return bool(sample.get("dry_run") or sample.get("skipped"))
 
 
 def status_result(sample: Dict[str, Any]) -> str:
@@ -294,7 +304,8 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
     for key in sorted(set(by_binding) - {b["binding"] for b in planned["bindings"]}):
         problems.append({"kind": "unplanned_sample", "binding": key, "reason": "record names a binding the coverage report does not plan"})
     counts = Counter(row["result"] for row in rows)
-    complete = not problems and bool(rows) and all(r["verified_served"] == r["binding"] for r in rows)
+    complete = (not coverage["problems"] and not problems and bool(rows)
+                and all(r["verified_served"] == r["binding"] for r in rows))
     return {
         "schema_version": SCHEMA,
         "dry_run": False,
@@ -370,7 +381,7 @@ def run(args: argparse.Namespace) -> int:
         code = 0 if report["complete"] else 2
     report["inputs"] = {"coverage_sha256": sha256(coverage_path),
                         "samples_sha256": sha256(samples_path) if samples_path else None}
-    Path(args.json_out).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    Path(args.json_out).write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     markdown = render_markdown(report)
     if args.markdown_out:
         Path(args.markdown_out).write_text(markdown, encoding="utf-8")

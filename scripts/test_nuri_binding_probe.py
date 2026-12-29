@@ -140,6 +140,18 @@ class PlanTests(unittest.TestCase):
         with tmp, self.assertRaisesRegex(probe.InputError, "findings hash"):
             probe.load_coverage(path)
 
+    def test_malformed_identity_and_snapshot_cannot_be_planned(self):
+        for key, value in (("binding", "  "), ("provider", " "), ("binding", 123), ("findings_sha256", "bad")):
+            with self.subTest(key=key, value=value):
+                doc = coverage()
+                if key == "findings_sha256":
+                    doc["inputs"][key] = value
+                else:
+                    next(r for r in doc["offers"] if r["binding"])[key] = value
+                tmp, path = write_coverage(doc)
+                with tmp, self.assertRaises(probe.InputError):
+                    probe.load_coverage(path)
+
     def test_cli_writes_plan_without_samples(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "plan.json"
@@ -304,6 +316,22 @@ class SafetyTests(unittest.TestCase):
         report = verify([served(b) for b in planned_bindings() if b != "delta_relay/sunder-1"])
         self.assertFalse(report["complete"])
         self.assertNotIn("PASS", probe.render_markdown(report))
+
+    def test_coverage_problems_block_direct_verification(self):
+        inventory = probe.load_coverage(FIXTURE)
+        inventory["problems"] = [{"kind": "missing_endpoint"}]
+        report = probe.verify(inventory, [served(b) for b in planned_bindings()], probe.parse_time(AS_OF), 24, AS_OF)
+        self.assertFalse(report["complete"])
+        self.assertNotIn("PASS", probe.render_markdown(report))
+
+    def test_malformed_measurements_never_verify(self):
+        binding = "beta_forge/glorp-3"
+        for fields in ({"latency_ms": -1}, {"latency_ms": True}, {"latency_ms": float("nan")},
+                       {"latency_ms": float("inf")}, {"error_class": {}}):
+            with self.subTest(fields=fields):
+                report = verify([served(binding, **fields)])
+                self.assertEqual(row(report, binding)["result"], "invalid_record")
+                json.dumps(report, allow_nan=False)
 
     def test_flagged_or_unknown_records_never_verify(self):
         binding = "beta_forge/glorp-3"
