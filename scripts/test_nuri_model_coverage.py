@@ -292,6 +292,21 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual(2, code)
         self.assertEqual(0, report["counts"]["unavailable"])
 
+    def test_hardlinked_reports_are_rejected_before_any_write(self):
+        for source, target in (("input", "json"), ("input", "markdown"), ("json", "markdown")):
+            with self.subTest(source=source, target=target), tempfile.TemporaryDirectory() as tmp:
+                paths = {key: Path(tmp) / key for key in ("input", "json", "markdown")}
+                shutil.copyfile(FIXTURE / "findings.json", paths["input"])
+                if source == "json":
+                    paths[source].write_text("existing report", encoding="utf-8")
+                paths[target].hardlink_to(paths[source])
+                before = {p: p.read_bytes() for p in paths.values() if p.exists()}
+                args = ["--findings", str(paths["input"]), "--root", str(ROOT),
+                        "--json-out", str(paths["json"]), "--markdown-out", str(paths["markdown"])]
+                with self.assertRaises(ValueError):
+                    coverage.run(coverage.build_parser().parse_args(args))
+                self.assertEqual(before, {p: p.read_bytes() for p in paths.values() if p.exists()})
+
     def test_output_must_not_overwrite_an_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "snapshot.json"

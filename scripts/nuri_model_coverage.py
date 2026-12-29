@@ -549,8 +549,11 @@ def run(args: argparse.Namespace) -> int:
         protected.add(scope_path)
     protected.update((root / path).resolve() for path in (actor.POOL_PATH, actor.POLICY_PATH, actor.GENERATED_PATH))
     protected.update(path.resolve() for path in (root / "internal/providers").glob("*.go"))
-    if len(set(outputs)) != len(outputs) or protected.intersection(outputs):
-        raise ValueError("use distinct report paths separate from all inputs")
+    # Resolve symlinks above and check existing files for hard links before either write.
+    for output in outputs:
+        if output in protected or (output.exists() and any(p.exists() and output.samefile(p) for p in protected)):
+            raise ValueError("use distinct report paths separate from all inputs")
+        protected.add(output)
     findings = actor.load_findings(findings_path)
     catalog = actor.load_catalog(Path(args.catalog)) if args.catalog else None
     confirmation = actor.load_findings(Path(args.confirmation)) if args.confirmation else None
