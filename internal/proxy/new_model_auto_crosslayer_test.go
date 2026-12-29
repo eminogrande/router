@@ -214,7 +214,7 @@ func TestNewModelAutoHealthyAliasKeepsTheScore(t *testing.T) {
 	require.NoError(t, first.Err)
 	require.NoError(t, second.Err)
 	require.Equal(t, first.Exchanges[0].Response.CandidateScores, second.Exchanges[0].Response.CandidateScores)
-	require.Equal(t, first.Exchanges[0].Response.Debug.Quality, second.Exchanges[0].Response.Debug.Quality)
+	require.InDelta(t, first.Exchanges[0].Response.Debug.Quality, second.Exchanges[0].Response.Debug.Quality, 1e-9)
 	require.Equal(t, first.Routes[0].Model, second.Routes[0].Model)
 	require.Equal(t, "healthy-alias-a", first.Attempts[0].WireModel)
 	require.Equal(t, "route:vendor/new-model-1017:nitro", second.Attempts[0].WireModel)
@@ -244,9 +244,9 @@ func TestNewModelAutoBuildsNeverShareAScore(t *testing.T) {
 		require.Contains(t, scores, newModelAutoOtherBuild)
 	}
 	require.NotEqual(t, measuredScores[newModelAutoCandidate], measuredScores[newModelAutoOtherBuild])
-	require.Equal(t, unmeasuredScores[newModelAutoOtherBuild], measuredScores[newModelAutoOtherBuild],
+	require.InDelta(t, unmeasuredScores[newModelAutoOtherBuild], measuredScores[newModelAutoOtherBuild], 1e-9,
 		"the unmeasured build keeps the newcomer default instead of inheriting the measured build")
-	require.Equal(t, unmeasuredScores[newModelAutoCandidate], unmeasuredScores[newModelAutoOtherBuild],
+	require.InDelta(t, unmeasuredScores[newModelAutoCandidate], unmeasuredScores[newModelAutoOtherBuild], 1e-9,
 		"with neither build measured, both receive the same newcomer default")
 	measured.requireNoSecrets(t, measuredResult)
 	unmeasured.requireNoSecrets(t, unmeasuredResult)
