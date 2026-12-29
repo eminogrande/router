@@ -124,6 +124,21 @@ func stepIDs(response healthOverview) []string {
 	return ids
 }
 
+func TestHealthOverviewChecklistCommands(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, response.Steps, 8)
+	discover, normalize, reconcile := response.Steps[0], response.Steps[1], response.Steps[2]
+	assert.Contains(t, discover.Command, "--github-repo ''")
+	assert.Contains(t, normalize.Command, "--catalog-json catalog.json")
+	assert.Contains(t, normalize.Command, "--catalog catalog.json")
+	assert.Contains(t, normalize.Command, "--expected-endpoints deployment-endpoints.txt")
+	assert.Contains(t, normalize.Command, "--endpoint-names")
+	assert.Empty(t, reconcile.Command)
+	assert.Contains(t, reconcile.NextAction, "disposable checkout")
+	assert.Contains(t, reconcile.NextAction, "lifecycle.json")
+}
+
 func TestHealthOverviewReportsUnknownWhenEvidenceIsMissing(t *testing.T) {
 	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 	code, response := requestHealth(t, admin.HealthOverviewHandler{

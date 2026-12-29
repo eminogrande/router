@@ -116,20 +116,19 @@ var healthRefreshSteps = []HealthStep{
 	{
 		ID:         "discover",
 		Label:      "Discovery: every configured provider's advertised models are listed",
-		Command:    "go run ./cmd/model-discovery --json findings.json --out findings.md",
-		NextAction: "Run discovery against the running router and pass its findings JSON as --discover.",
+		Command:    "go run ./cmd/model-discovery --json findings.json --out findings.md --github-repo ''",
+		NextAction: "Discovery contacts the running router to list provider models. Pass findings.json to the checklist as --discover.",
 	},
 	{
 		ID:         "normalize",
 		Label:      "Normalize: advertised ids fold into one canonical model per build",
-		Command:    "python3 scripts/nuri_model_coverage.py --findings findings.json --json-out coverage.json",
-		NextAction: "Review needs_review, unpriced and unknown_listing offers before proceeding.",
+		Command:    "go run ./cmd/model-discovery --catalog-json catalog.json && python3 scripts/nuri_model_coverage.py --findings findings.json --catalog catalog.json --expected-endpoints deployment-endpoints.txt --endpoint-names --json-out coverage.json",
+		NextAction: "Prepare deployment-endpoints.txt independently from deployment configuration, one endpoint key per line, no secrets. Run in the matching checkout and keep coverage.json local. Review needs_review, unpriced and unknown_listing offers.",
 	},
 	{
 		ID:         "reconcile",
 		Label:      "Reconcile: catalog and model pool match the discovery report",
-		Command:    "python3 scripts/nuri_model_lifecycle.py --findings findings.json",
-		NextAction: "Resolve every left_for_a_person decision, then pass the lifecycle JSON as --reconcile.",
+		NextAction: "Run scripts/nuri_model_lifecycle.py only in a disposable checkout. It writes the catalog and pool. Use --findings findings.json --catalog catalog.json and redirect stdout to lifecycle.json. Resolve every left_for_a_person decision before passing lifecycle.json as --reconcile.",
 	},
 	{
 		ID:         "probe",

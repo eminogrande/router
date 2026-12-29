@@ -74,7 +74,7 @@ function overview(): HealthOverview {
         id: "discover",
         label: "Discovery",
         status: "unknown",
-        command: "go run ./cmd/model-discovery --json findings.json",
+        command: "go run ./cmd/model-discovery --json findings.json --github-repo ''",
         next_action: "Run discovery against the running router.",
       },
       {
@@ -112,6 +112,7 @@ test("checklist steps stay unknown and offer safe commands and next actions", as
   render(<HealthOverviewPanel />);
   const rows = await screen.findAllByRole("listitem");
   expect(rows).toHaveLength(2);
+  expect(screen.getByText(/This page does not read report files/)).toBeVisible();
   expect(within(rows[0]).getByText("Unknown")).toBeVisible();
   expect(within(rows[0]).getByText("discover")).toBeVisible();
   expect(within(rows[0]).getByText(/Next: Run discovery/)).toBeVisible();
@@ -192,6 +193,20 @@ test("a failed saved-endpoint lookup reads unknown and leaves providers unconfir
   expect(screen.getByText(/remaining providers are unconfirmed/)).toBeVisible();
   expect(screen.getByText("unconfirmed")).toBeVisible();
   expect(screen.queryByText("not configured")).not.toBeInTheDocument();
+});
+
+test("no environment providers and a failed lookup leave configuration unknown", async () => {
+  const data = overview();
+  data.endpoints = { ...data.endpoints, status: "unknown", configured: 0, by_provider: {} };
+  data.catalog.configured_providers = [];
+  data.catalog.unconfigured_providers = ["alpha", "beta"];
+  data.catalog.models[0].bindings[0].configured = false;
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  await screen.findByText("model-one");
+  expect(screen.queryByText(/No provider is configured/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Provider configuration is unknown/)).toBeVisible();
+  expect(screen.getAllByText("unconfirmed")).toHaveLength(2);
 });
 
 test("null provider lists render without crashing", async () => {

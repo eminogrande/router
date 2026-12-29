@@ -13,6 +13,7 @@ import {
   healthProviders,
   healthSteps,
   outcomesLabel,
+  providerCoverage,
   readinessLabel,
   type HealthStatus,
 } from "./healthDisplay";
@@ -117,9 +118,8 @@ export function HealthOverviewPanel() {
           </button>
         </div>
         <p className="mt-1 text-caption text-wv-secondary">
-          Read-only and admin-only. Observed service health is separate from catalog readiness.
-          Missing or stale evidence is unknown, never green. This view makes no provider calls and
-          changes no route.
+          Read-only and admin-only. Observed service health is separate from catalog readiness. This
+          view makes no provider calls and changes no route.
         </p>
         <div className="mt-4 text-body" aria-live="polite">
           {!data ? (
@@ -140,15 +140,8 @@ export function HealthOverviewPanel() {
           <p className="mt-1 text-caption text-wv-secondary">
             {data.catalog.model_count} canonical models, {data.catalog.binding_count} provider
             bindings across {(data.catalog.catalog_providers ?? []).length} catalog providers.{" "}
-            {(data.catalog.configured_providers ?? []).length
-              ? `Providers configured (environment or saved endpoints): ${data.catalog.configured_providers.join(", ")}. `
-              : "No provider is configured. "}
-            {data.endpoints.status === "ok"
-              ? (data.catalog.unconfigured_providers ?? []).length
-                ? `Not configured: ${data.catalog.unconfigured_providers.join(", ")}.`
-                : "Every catalog provider is configured."
-              : "Saved endpoint lookup unavailable; remaining providers are unconfirmed, not known to be disconnected."}{" "}
-            Configuration does not mean a binding is available: no provider call is made here.
+            {providerCoverage(data)} Configuration does not mean a binding is available: no provider
+            call is made here.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-caption">
             <label className="flex items-center gap-2">
@@ -307,9 +300,8 @@ function HealthBody({
           Catalog refresh checklist
         </h4>
         <p className="text-caption text-wv-secondary">
-          The eight steps from scripts/nuri_refresh_checklist.py. Steps stay unknown until operator
-          report files are passed in; this process reads no report files and never proves a request
-          was answered.
+          This page does not read report files. All eight steps stay unknown here. Run the checklist
+          separately with local reports to review catalog readiness.
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-2 text-caption">
           <code className="select-all break-all font-mono">{data.checklist_command}</code>

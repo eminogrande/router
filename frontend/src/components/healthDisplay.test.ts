@@ -160,6 +160,15 @@ test("search matches canonical ids and wire aliases; filters compose", () => {
   expect(filterHealthModels(data, "no-such-model", "", false)).toHaveLength(0);
 });
 
+test("provider and wire id must match the same binding in either mode", () => {
+  const data = overview();
+  expect(filterHealthModels(data, "vendor/model-one", "alpha", false)).toEqual([]);
+  expect(filterHealthModels(data, "vendor/model-one", "alpha", true)).toEqual([]);
+  expect(filterHealthModels(data, "vendor/model-one", "beta", false).map(m => m.model)).toEqual([
+    "model-one",
+  ]);
+});
+
 test("configured-only matches the same binding for provider and search", () => {
   const data = overview();
   expect(filterHealthModels(data, "", "", true).map(m => m.model)).toEqual([

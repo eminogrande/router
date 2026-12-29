@@ -49,8 +49,21 @@ export function endpointsLabel(overview: HealthOverview): string {
   return `${overview.endpoints.configured} configured`;
 }
 
-// Connected-only keeps a model only when one configured binding matches both the
-// selected provider and the searched model or wire id.
+export function providerCoverage(overview: HealthOverview): string {
+  const configured = overview.catalog.configured_providers ?? [];
+  if (overview.endpoints.status !== "ok") {
+    return configured.length
+      ? `Configured in the environment: ${configured.join(", ")}. Saved endpoint lookup unavailable. The remaining providers are unconfirmed.`
+      : "Provider configuration is unknown. Saved endpoint lookup unavailable.";
+  }
+  if (!configured.length) return "No provider is configured.";
+  const remaining = overview.catalog.unconfigured_providers ?? [];
+  const summary = remaining.length
+    ? `Not configured: ${remaining.join(", ")}.`
+    : "Every catalog provider is configured.";
+  return `Providers configured (environment or saved endpoints): ${configured.join(", ")}. ${summary}`;
+}
+
 export function filterHealthModels(
   overview: HealthOverview,
   query: string,
@@ -58,20 +71,15 @@ export function filterHealthModels(
   connectedOnly: boolean,
 ): HealthOverview["catalog"]["models"] {
   const needle = query.trim().toLowerCase();
-  const searched = (model: HealthOverview["catalog"]["models"][number], wireID: string) =>
-    !needle || model.model.toLowerCase().includes(needle) || wireID.toLowerCase().includes(needle);
   return list(overview.catalog?.models).filter(model => {
-    const bindings = list(model.bindings);
-    if (connectedOnly) {
-      return bindings.some(
-        binding =>
-          binding.configured &&
-          (!provider || binding.provider === provider) &&
-          searched(model, binding.upstream_id),
-      );
-    }
-    if (provider && !list(model.providers).includes(provider)) return false;
-    return searched(model, "") || bindings.some(b => searched(model, b.upstream_id));
+    const matchesModel = model.model.toLowerCase().includes(needle);
+    if (!provider && !connectedOnly && matchesModel) return true;
+    return list(model.bindings).some(
+      binding =>
+        (!connectedOnly || binding.configured) &&
+        (!provider || binding.provider === provider) &&
+        (matchesModel || binding.upstream_id.toLowerCase().includes(needle)),
+    );
   });
 }
 
