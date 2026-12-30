@@ -1,0 +1,144 @@
+{
+  "_comment": "Synthetic fixture shaped like the calculator's data/plans.json, for bench/nuri/tests/test_plan_mix_compare.py. Costs and allowances are authored so the cheapest mix is a pair of single-family plans, not any single plan. Not real pricing.",
+  "plans": [
+    {
+      "id": "cheap-claude",
+      "name": "Cheap Claude",
+      "provider": "fixture",
+      "cost": 40.0,
+      "source": "fixture",
+      "notes": "Covers the Claude family only.",
+      "quota_basis": "credit_allowance",
+      "lineup": [
+        "claude-sonnet-5-5"
+      ],
+      "lineup_basis": "fixture",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Cheap Claude",
+          "plan_id": "cheap-claude",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 400.0
+        }
+      ]
+    },
+    {
+      "id": "cheap-terra",
+      "name": "Cheap Terra",
+      "provider": "fixture",
+      "cost": 60.0,
+      "source": "fixture",
+      "notes": "Covers the Terra family only.",
+      "quota_basis": "credit_allowance",
+      "lineup": [
+        "gpt-6-1-terra"
+      ],
+      "lineup_basis": "fixture",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Cheap Terra",
+          "plan_id": "cheap-terra",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 400.0
+        }
+      ]
+    },
+    {
+      "id": "combined-both",
+      "name": "Combined Both",
+      "provider": "fixture",
+      "cost": 130.0,
+      "source": "fixture",
+      "notes": "Covers both families in one purchase, priced above the two single-family plans together.",
+      "quota_basis": "credit_allowance",
+      "lineup": [
+        "claude-sonnet-5-5",
+        "gpt-6-1-terra"
+      ],
+      "lineup_basis": "fixture",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Combined Both",
+          "plan_id": "combined-both",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 1000.0
+        }
+      ]
+    },
+    {
+      "id": "tiny-claude",
+      "name": "Tiny Claude",
+      "provider": "fixture",
+      "cost": 5.0,
+      "source": "fixture",
+      "notes": "Cheap, but its allowance is far smaller than the Claude demand, so most of it spills to the API.",
+      "quota_basis": "credit_allowance",
+      "lineup": [
+        "claude-sonnet-5-5"
+      ],
+      "lineup_basis": "fixture",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Tiny Claude",
+          "plan_id": "tiny-claude",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 10.0
+        }
+      ]
+    },
+    {
+      "id": "exp-both",
+      "name": "Expensive Both",
+      "provider": "fixture",
+      "cost": 500.0,
+      "source": "fixture",
+      "notes": "Covers both families at a price far above the list-price demand.",
+      "quota_basis": "credit_allowance",
+      "lineup": [
+        "claude-sonnet-5-5",
+        "gpt-6-1-terra"
+      ],
+      "lineup_basis": "fixture",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Expensive Both",
+          "plan_id": "exp-both",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 1000.0
+        }
+      ]
+    },
+    {
+      "id": "no-lineup",
+      "name": "No Published Lineup",
+      "provider": "fixture",
+      "cost": 10.0,
+      "source": "fixture",
+      "notes": "Publishes a dollar allowance but no model lineup, so no demand can be attributed to it.",
+      "quota_basis": "credit_allowance",
+      "lineup": [],
+      "lineup_basis": "fixture",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "No Published Lineup",
+          "plan_id": "no-lineup",
+          "provider": "fixture",
+          "model": "",
+          "benchmark_value_usd": 200.0
+        }
+      ]
+    }
+  ],
+  "api_offers": []
+}

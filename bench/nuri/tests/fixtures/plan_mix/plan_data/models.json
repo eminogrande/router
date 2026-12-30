@@ -1,0 +1,25 @@
+{
+  "_comment": "Synthetic fixture shaped like the calculator's data/models.json, for bench/nuri/tests/test_plan_mix_compare.py. Not real pricing.",
+  "models": [
+    {
+      "id": "claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "family": "claude",
+      "family_label": "Anthropic Claude",
+      "aliases": ["claude-sonnet-5.5"],
+      "openrouter_ids": [],
+      "prices_per_million": {"input": 3.0, "cached_input": 0.3, "output": 15.0},
+      "benchmark": {"coding_index": null, "swe_verified": null, "terminal_bench": null}
+    },
+    {
+      "id": "gpt-6-1-terra",
+      "name": "GPT-6.1 Terra",
+      "family": "openai",
+      "family_label": "OpenAI",
+      "aliases": ["gpt-6.1-terra"],
+      "openrouter_ids": [],
+      "prices_per_million": {"input": 2.0, "cached_input": 0.2, "output": 10.0},
+      "benchmark": {"coding_index": null, "swe_verified": null, "terminal_bench": null}
+    }
+  ]
+}

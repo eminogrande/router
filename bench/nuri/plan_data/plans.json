@@ -1,0 +1,3106 @@
+{
+  "_comment": "Every subscription plan and API offer. A plan holds the purchase facts (cost, provider, source, notes, model lineup); each row holds one published quota the calculator scores. Model ids point into models.json. Published numbers only: a conversion (credits_per_usd, cny_per_usd, credit_value_usd) is applied by scripts/calculate.py.",
+  "plans": [
+    {
+      "id": "github-copilot-free",
+      "name": "GitHub Copilot Free",
+      "provider": "github-copilot",
+      "cost": 0.0,
+      "source": "https://github.com/features/copilot/plans",
+      "notes": "Limited chat and agent usage (no published request count); 2,000 inline suggestions per month",
+      "quota_basis": "variable_usage",
+      "lineup": [],
+      "lineup_basis": "Free tier: 50 chat/agent requests plus 2,000 completions per month; GitHub docs (retrieved 2026-12-19): Copilot Free has auto model selection only, no fixed model lineup (auto picks across families subject to plan restrictions)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "GitHub Copilot Free",
+          "plan_id": "github-copilot-free",
+          "provider": "github-copilot",
+          "model": "",
+          "notes": "Limited chat and agent usage; 2,000 inline suggestions per month"
+        }
+      ],
+      "estimate": true
+    },
+    {
+      "id": "github-copilot-pro",
+      "name": "GitHub Copilot Pro",
+      "provider": "github-copilot",
+      "cost": 10.0,
+      "source": "https://github.com/features/copilot/plans",
+      "notes": "$15 monthly AI credits; request count varies by model and task; plus a variable flex allotment ($5/month)",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "copilot-fusion"
+      ],
+      "lineup_basis": "GitHub Copilot plans page (retrieved 2026-12-15): Fusion Standard on all paid plans; Fusion High on Pro+, Fusion Max on Max",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "GitHub Copilot Pro",
+          "benchmark_value_usd": 15.0,
+          "plan_id": "github-copilot-pro",
+          "provider": "github-copilot",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "copilot-fusion"
+      ]
+    },
+    {
+      "id": "github-copilot-pro-plus",
+      "name": "GitHub Copilot Pro+",
+      "provider": "github-copilot",
+      "cost": 39.0,
+      "source": "https://github.com/features/copilot/plans",
+      "notes": "$70 monthly AI credits; request count varies by model and task; plus a variable flex allotment ($31/month)",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "copilot-fusion"
+      ],
+      "lineup_basis": "GitHub docs: Fusion on paid plans; Max effort requires Pro+ or above; Claude/GPT models also available but lineup not itemized in calculator sources",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "GitHub Copilot Pro+",
+          "benchmark_value_usd": 70.0,
+          "plan_id": "github-copilot-pro",
+          "provider": "github-copilot",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "github-copilot-max",
+      "name": "GitHub Copilot Max",
+      "provider": "github-copilot",
+      "cost": 100.0,
+      "source": "https://github.com/features/copilot/plans",
+      "notes": "$200 monthly AI credits; request count varies by model and task; plus a variable flex allotment ($100/month)",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "copilot-fusion"
+      ],
+      "lineup_basis": "GitHub Copilot plans page (retrieved 2026-12-15): Fusion Standard on all paid plans; Fusion High on Pro+, Fusion Max on Max",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "GitHub Copilot Max",
+          "benchmark_value_usd": 200.0,
+          "plan_id": "github-copilot-max",
+          "provider": "github-copilot",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "copilot-fusion"
+      ]
+    },
+    {
+      "id": "chatgpt-go",
+      "name": "ChatGPT Go",
+      "provider": "openai",
+      "cost": 8.0,
+      "source": "https://developers.openai.com/codex/pricing",
+      "notes": "GPT-6 Luna at Standard speed in the desktop app, subject to rollout",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "gpt-6-luna"
+      ],
+      "lineup_basis": "Master CSV notes: GPT-6 Luna at Standard speed",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "ChatGPT Go",
+          "plan_id": "chatgpt-go",
+          "provider": "openai",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-plus",
+      "name": "ChatGPT Plus",
+      "provider": "openai",
+      "cost": 20.0,
+      "source": "https://developers.openai.com/codex/pricing",
+      "quota_basis": "published_range_lower_bound",
+      "estimate": true,
+      "lineup": [
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-1-sol",
+        "gpt-6-1-terra",
+        "gpt-6-1-luna",
+        "gpt-5-5",
+        "gpt-5-4",
+        "gpt-5-4-mini"
+      ],
+      "lineup_basis": "Master CSV per-model rows supply capacities; family list from those rows",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "ChatGPT Plus (GPT-6 Sol)",
+          "limit_per_5h": 15,
+          "notes": "Published range: 15-150 local messages per 5h",
+          "model": "GPT-6 Sol",
+          "model_id": "gpt-6-sol",
+          "plan_id": "chatgpt-plus",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.1 Terra)",
+          "limit_per_5h": 35,
+          "notes": "Published range: 35-285 local messages per 5h",
+          "model": "GPT-6.1 Terra",
+          "model_id": "gpt-6-1-terra",
+          "plan_id": "chatgpt-plus",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.1 Sol)",
+          "limit_per_5h": 15,
+          "notes": "Published range: 15-160 local messages per 5h",
+          "model": "GPT-6.1 Sol",
+          "model_id": "gpt-6-1-sol",
+          "plan_id": "chatgpt-plus",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.1 Luna)",
+          "limit_per_5h": 350,
+          "notes": "Published range: 350-3,000 local messages per 5h",
+          "model": "GPT-6.1 Luna",
+          "model_id": "gpt-6-1-luna",
+          "plan_id": "chatgpt-plus",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6 Astra)",
+          "limit_per_5h": 5,
+          "notes": "Published range: 5-45 local messages per 5h",
+          "model": "GPT-6 Astra",
+          "model_id": "gpt-6-astra",
+          "plan_id": "chatgpt-plus",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.3 Astra)",
+          "model": "GPT-6.3 Astra",
+          "model_id": "gpt-6-3-astra",
+          "limit_per_5h": 18,
+          "notes": "Published range: 18-150 local messages per 5h"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.2 Astra)",
+          "model": "GPT-6.2 Astra",
+          "model_id": "gpt-6-2-astra",
+          "limit_per_5h": 6,
+          "notes": "Published range: 6-50 local messages per 5h"
+        },
+        {
+          "solution": "ChatGPT Plus (GPT-6.2 Sol)",
+          "model": "GPT-6.2 Sol",
+          "model_id": "gpt-6-2-sol",
+          "limit_per_5h": 17,
+          "notes": "Published range: 17-180 local messages per 5h"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-pro-100",
+      "name": "ChatGPT Pro $100",
+      "provider": "openai",
+      "cost": 100.0,
+      "source": "https://developers.openai.com/codex/pricing",
+      "estimate": true,
+      "lineup": [
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-1-terra",
+        "gpt-6-1-sol",
+        "gpt-6-1-luna",
+        "gpt-5-5",
+        "gpt-5-4",
+        "gpt-5-4-mini"
+      ],
+      "lineup_basis": "Per-model rows: the provider publishes an allowance for each of these models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6 Astra)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 5x Pro usage",
+          "model": "GPT-6 Astra",
+          "model_id": "gpt-6-astra",
+          "plan_id": "chatgpt-pro-100",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6 Sol)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 5x Pro usage",
+          "model": "GPT-6 Sol",
+          "model_id": "gpt-6-sol",
+          "plan_id": "chatgpt-pro-100",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.1 Terra)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 5x Pro usage",
+          "model": "GPT-6.1 Terra",
+          "model_id": "gpt-6-1-terra",
+          "plan_id": "chatgpt-pro-100",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.1 Sol)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 5x Pro usage",
+          "model": "GPT-6.1 Sol",
+          "model_id": "gpt-6-1-sol",
+          "plan_id": "chatgpt-pro-100",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.1 Luna)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 5x Pro usage",
+          "model": "GPT-6.1 Luna",
+          "model_id": "gpt-6-1-luna",
+          "plan_id": "chatgpt-pro-100",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.3 Astra)",
+          "model": "GPT-6.3 Astra",
+          "model_id": "gpt-6-3-astra",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 5x Pro usage"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.2 Astra)",
+          "model": "GPT-6.2 Astra",
+          "model_id": "gpt-6-2-astra",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 5x Pro usage"
+        },
+        {
+          "solution": "ChatGPT Pro ($100) (GPT-6.2 Sol)",
+          "model": "GPT-6.2 Sol",
+          "model_id": "gpt-6-2-sol",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 5x Pro usage"
+        }
+      ]
+    },
+    {
+      "id": "chatgpt-pro-200",
+      "name": "ChatGPT Pro $200",
+      "provider": "openai",
+      "cost": 200.0,
+      "source": "https://developers.openai.com/codex/pricing",
+      "estimate": true,
+      "lineup": [
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-1-terra",
+        "gpt-6-1-sol",
+        "gpt-6-1-luna",
+        "gpt-5-5",
+        "gpt-5-4",
+        "gpt-5-4-mini"
+      ],
+      "lineup_basis": "Per-model rows: the provider publishes an allowance for each of these models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6 Astra)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 20x Pro usage",
+          "model": "GPT-6 Astra",
+          "model_id": "gpt-6-astra",
+          "plan_id": "chatgpt-pro-200",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6 Sol)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 20x Pro usage",
+          "model": "GPT-6 Sol",
+          "model_id": "gpt-6-sol",
+          "plan_id": "chatgpt-pro-200",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.1 Terra)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 20x Pro usage",
+          "model": "GPT-6.1 Terra",
+          "model_id": "gpt-6-1-terra",
+          "plan_id": "chatgpt-pro-200",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.1 Sol)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 20x Pro usage",
+          "model": "GPT-6.1 Sol",
+          "model_id": "gpt-6-1-sol",
+          "plan_id": "chatgpt-pro-200",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.1 Luna)",
+          "quota_basis": "variable_usage",
+          "notes": "No fixed request count published; 20x Pro usage",
+          "model": "GPT-6.1 Luna",
+          "model_id": "gpt-6-1-luna",
+          "plan_id": "chatgpt-pro-200",
+          "provider": "openai"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.3 Astra)",
+          "model": "GPT-6.3 Astra",
+          "model_id": "gpt-6-3-astra",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 20x Pro usage"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.2 Astra)",
+          "model": "GPT-6.2 Astra",
+          "model_id": "gpt-6-2-astra",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 20x Pro usage"
+        },
+        {
+          "solution": "ChatGPT Pro ($200) (GPT-6.2 Sol)",
+          "model": "GPT-6.2 Sol",
+          "model_id": "gpt-6-2-sol",
+          "quota_basis": "variable_usage",
+          "estimate": true,
+          "notes": "No fixed request count published; 20x Pro usage"
+        }
+      ]
+    },
+    {
+      "id": "claude-free",
+      "name": "Claude Free",
+      "provider": "anthropic",
+      "cost": 0.0,
+      "source": "https://claude.com/pricing",
+      "notes": "No fixed message count; usage depends on model, task, and context",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5"
+      ],
+      "lineup_basis": "Claude pricing and help pages (retrieved 2026-12-19): Free includes Sonnet and Haiku (5.5 current; 4.5 still offered), no Opus, no Fable, no Claude Code. The 5.5 models are the ones tracked here; the older 4.5 models are not in models.json",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "Claude Free",
+          "plan_id": "claude-free",
+          "provider": "anthropic",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "claude-pro",
+      "name": "Claude Pro",
+      "provider": "anthropic",
+      "cost": 20.0,
+      "source": "https://claude.com/pricing",
+      "notes": "$17/month effective annual price is documented separately",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2"
+      ],
+      "lineup_basis": "Claude pricing/plans: Pro includes Claude Code with Opus/Sonnet/Fable access; no published request quota",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Claude Pro",
+          "plan_id": "claude-pro",
+          "provider": "anthropic",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "claude-max-5x",
+      "name": "Claude Max 5x",
+      "provider": "anthropic",
+      "cost": 100.0,
+      "source": "https://claude.com/pricing",
+      "notes": "5x Pro usage every 5 hours and weekly; $100/month in API credits",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2"
+      ],
+      "lineup_basis": "Claude plans page (retrieved 2026-12-15): Max and Ultra include everything in Pro; Pro exposes Fable, Opus, Sonnet and Haiku",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Claude Max 5x",
+          "plan_id": "claude-max-5x",
+          "provider": "anthropic",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "id": "claude-ultra",
+      "name": "Claude Ultra",
+      "provider": "anthropic",
+      "cost": 200.0,
+      "source": "https://claude.com/pricing",
+      "notes": "20x Pro usage every week; no 5-hour limit for verified accounts; $200/month in API credits",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5-2"
+      ],
+      "lineup_basis": "Claude plans page (retrieved 2026-12-15): Max and Ultra include everything in Pro; Pro exposes Fable, Opus, Sonnet and Haiku",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Claude Max 20x",
+          "plan_id": "claude-max-20x",
+          "provider": "anthropic",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ]
+    },
+    {
+      "id": "openrouter-free",
+      "name": "OpenRouter Free",
+      "provider": "openrouter",
+      "cost": 0.0,
+      "source": "https://openrouter.ai/docs/limits",
+      "notes": "Free model variants; under $10 lifetime credits",
+      "quota_basis": "published_request",
+      "lineup": [
+        "glm-5-3",
+        "gemma-4-31b"
+      ],
+      "lineup_basis": "OpenRouter free-model list (models?max_price=0, retrieved 2026-12-19): 30 free models; only the two this repo tracks are listed (z-ai/glm-5.3:free, google/gemma-4-31b-it:free). Free tier: 50 free-model requests/day (1,000/day with $10 lifetime credits)",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "OpenRouter Free",
+          "limit_daily": 50,
+          "plan_id": "openrouter-free",
+          "provider": "openrouter",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "openrouter-free-10-credits",
+      "name": "OpenRouter Free ($10+ credits)",
+      "provider": "openrouter",
+      "cost": 0.0,
+      "source": "https://openrouter.ai/docs/limits",
+      "notes": "Free model variants; requires at least $10 lifetime credits",
+      "quota_basis": "published_request",
+      "lineup": [
+        "glm-5-3",
+        "gemma-4-31b"
+      ],
+      "lineup_basis": "Same free-model list as OpenRouter Free (models?max_price=0, retrieved 2026-12-19): 30 free models, the two tracked ones listed",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "OpenRouter Free ($10+ credits)",
+          "limit_daily": 1000,
+          "plan_id": "openrouter-free-10-credits",
+          "provider": "openrouter",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "kimi-moderato",
+      "name": "Kimi Moderato",
+      "provider": "kimi",
+      "cost": 19.0,
+      "source": "https://www.kimi.ai/help/membership/membership-pricing",
+      "notes": "Approximate lower-tier Kimi Code estimate; 60 shared monthly agent credits; Code docs publish roughly 300-1,200 requests per 5h",
+      "quota_basis": "benchmark_request",
+      "estimate": true,
+      "lineup": [
+        "kimi-k3-1-pro",
+        "kimi-k3"
+      ],
+      "lineup_basis": "Kimi Code docs (retrieved 2026-12-13): Plus/Moderato tier = k3.1-pro + k3 (retiring 2026-12-18); K3.1 Pro at 262K context",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Kimi Moderato",
+          "limit_per_5h": 300,
+          "credits_monthly": 60,
+          "plan_id": "kimi-moderato",
+          "provider": "kimi",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "kimi-allegretto",
+      "name": "Kimi Allegretto",
+      "provider": "kimi",
+      "cost": 39.0,
+      "source": "https://www.kimi.ai/help/membership/membership-pricing",
+      "notes": "Approximate Kimi Code estimate; 150 shared monthly agent credits; quota is shared with Kimi membership",
+      "quota_basis": "benchmark_request",
+      "estimate": true,
+      "lineup": [
+        "kimi-k3-1-pro"
+      ],
+      "lineup_basis": "Kimi Code docs: Pro/Allegretto adds 1M context and Highspeed models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Kimi Allegretto",
+          "limit_per_5h": 500,
+          "credits_monthly": 150,
+          "plan_id": "kimi-allegretto",
+          "provider": "kimi",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "kimi-allegro",
+      "name": "Kimi Allegro",
+      "provider": "kimi",
+      "cost": 99.0,
+      "source": "https://www.kimi.ai/help/membership/membership-pricing",
+      "notes": "Approximate Kimi Code estimate; 360 shared monthly agent credits; quota is shared with Kimi membership",
+      "quota_basis": "benchmark_request",
+      "estimate": true,
+      "lineup": [
+        "kimi-k3-1-pro",
+        "kimi-k3"
+      ],
+      "lineup_basis": "Kimi Code docs tier table (retrieved 2026-12-15): K3.1 Pro and K3 access from Moderato up; 1M context and Highspeed from Allegretto up",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Kimi Allegro",
+          "limit_per_5h": 800,
+          "credits_monthly": 360,
+          "plan_id": "kimi-allegro",
+          "provider": "kimi",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "kimi-k3",
+        "kimi-k3-1-pro"
+      ]
+    },
+    {
+      "id": "kimi-vivace",
+      "name": "Kimi Vivace",
+      "provider": "kimi",
+      "cost": 199.0,
+      "source": "https://www.kimi.ai/help/membership/membership-pricing",
+      "notes": "Approximate upper-tier Kimi Code estimate; 720 shared monthly agent credits; quota is shared with Kimi membership",
+      "quota_basis": "benchmark_request",
+      "estimate": true,
+      "lineup": [
+        "kimi-k3-1-pro",
+        "kimi-k3"
+      ],
+      "lineup_basis": "Kimi Code docs tier table (retrieved 2026-12-15): K3.1 Pro and K3 access from Moderato up; 1M context and Highspeed from Allegretto up",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Kimi Vivace",
+          "limit_per_5h": 1200,
+          "credits_monthly": 720,
+          "plan_id": "kimi-vivace",
+          "provider": "kimi",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "kimi-k3",
+        "kimi-k3-1-pro"
+      ]
+    },
+    {
+      "id": "alibaba-cloud-studio-pro",
+      "name": "Alibaba Cloud Studio Pro",
+      "provider": "alibaba",
+      "cost": 50.0,
+      "source": "https://www.alibabacloud.com/help/en/model-studio/coding-plan",
+      "notes": "Each prompt deducts quota per model call (5-10 per simple task); quota replenishes daily at 00:00 UTC+8; limited-time offer. Lite is no longer available to new subscribers",
+      "quota_basis": "published_request",
+      "lineup": [
+        "qwen3-7-plus",
+        "qwen3-6-plus",
+        "kimi-k2-5",
+        "glm-5",
+        "minimax-m2-5",
+        "qwen3-5-plus"
+      ],
+      "lineup_basis": "Coding plan overview (retrieved 2026-12-15): featured models qwen3.7-plus, qwen3.6-plus, kimi-k2.5, glm-5 and MiniMax-M2.5; more models qwen3.5-plus",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Alibaba Cloud Studio Pro",
+          "limit_per_5h": 6000,
+          "limit_weekly": 45000,
+          "limit_monthly": 90000,
+          "plan_id": "alibaba-cloud-studio-pro",
+          "provider": "alibaba",
+          "model": "",
+          "notes": "Each prompt deducts quota per model call (5-10 per simple task); quota replenishes daily at 00:00 UTC+8; limited-time offer"
+        }
+      ]
+    },
+    {
+      "id": "z-ai-lite",
+      "name": "Z.ai Lite",
+      "provider": "zai",
+      "cost": 18.0,
+      "source": "https://docs.z.ai/devpack/overview",
+      "notes": "2,000/10,000 credits; request estimate uses GLM-5.3 and peak multipliers",
+      "quota_basis": "benchmark_credits",
+      "estimate": true,
+      "lineup": [
+        "glm-5-4",
+        "glm-5-3",
+        "glm-5-3-flash"
+      ],
+      "lineup_basis": "docs.z.ai/devpack/overview: all plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash (retrieved 2026-12-14)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Z.ai Lite (GLM-5.3 benchmark)",
+          "credit_limit_per_5h": 2000,
+          "credit_limit_weekly": 10000,
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "credits_from": "zai_peak_multipliers",
+          "plan_id": "z-ai-lite",
+          "provider": "zai"
+        }
+      ]
+    },
+    {
+      "id": "z-ai-pro",
+      "name": "Z.ai Pro",
+      "provider": "zai",
+      "cost": 72.0,
+      "source": "https://docs.z.ai/devpack/overview",
+      "notes": "12,000/60,000 credits; request estimate uses GLM-5.3 and peak multipliers",
+      "quota_basis": "benchmark_credits",
+      "estimate": true,
+      "lineup": [
+        "glm-5-4",
+        "glm-5-3",
+        "glm-5-3-flash"
+      ],
+      "lineup_basis": "docs.z.ai/devpack/overview: all plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash (retrieved 2026-12-14)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Z.ai Pro (GLM-5.3 benchmark)",
+          "credit_limit_per_5h": 12000,
+          "credit_limit_weekly": 60000,
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "credits_from": "zai_peak_multipliers",
+          "plan_id": "z-ai-pro",
+          "provider": "zai"
+        }
+      ]
+    },
+    {
+      "id": "z-ai-max",
+      "name": "Z.ai Max",
+      "provider": "zai",
+      "cost": 160.0,
+      "source": "https://docs.z.ai/devpack/overview",
+      "notes": "28,000/140,000 credits; request estimate uses GLM-5.3 and peak multipliers",
+      "quota_basis": "benchmark_credits",
+      "estimate": true,
+      "lineup": [
+        "glm-5-4",
+        "glm-5-3",
+        "glm-5-3-flash"
+      ],
+      "lineup_basis": "docs.z.ai/devpack/overview: all plans support GLM-5.4, GLM-5.3 and GLM-5.3-Flash (retrieved 2026-12-14)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Z.ai Max (GLM-5.3 benchmark)",
+          "credit_limit_per_5h": 28000,
+          "credit_limit_weekly": 140000,
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "credits_from": "zai_peak_multipliers",
+          "plan_id": "z-ai-max",
+          "provider": "zai"
+        }
+      ]
+    },
+    {
+      "id": "regolo-core",
+      "name": "Regolo Core",
+      "provider": "regolo",
+      "cost_eur": 39.0,
+      "usd_per_eur": 1.1,
+      "source": "https://regolo.ai/pricing/",
+      "notes": "EUR 39/month; 20M tokens/day and up to 600M tokens/month, before VAT",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "apertus-70b",
+        "brick-v1-beta",
+        "deepseek-v4-1-flash",
+        "gemma-4-31b",
+        "glm-5-2",
+        "glm-5-3",
+        "gpt-oss-120b",
+        "gpt-oss-20b",
+        "mistral-small-4-119b",
+        "qwen3-5-122b",
+        "qwen3-5-9b",
+        "qwen3-8-27b"
+      ],
+      "lineup_basis": "regolo.ai/pricing (retrieved 2026-12-15): every plan includes all 12 library models; the daily allowance is denominated in allowance units consumed at a per-model multiplier, not raw tokens",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Regolo Core (Apertus 70B)",
+          "model": "Apertus 70B",
+          "model_id": "apertus-70b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Apertus 70B burns x2 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Brick v1 Beta)",
+          "model": "Brick v1 Beta",
+          "model_id": "brick-v1-beta",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Brick v1 Beta burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (DeepSeek V4.1 Flash)",
+          "model": "DeepSeek V4.1 Flash",
+          "model_id": "deepseek-v4-1-flash",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); DeepSeek V4.1 Flash burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Gemma 4 31B)",
+          "model": "Gemma 4 31B",
+          "model_id": "gemma-4-31b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Gemma 4 31B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (GLM-5.2)",
+          "model": "GLM-5.2",
+          "model_id": "glm-5-2",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); GLM-5.2 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (GLM-5.3)",
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); GLM-5.3 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "model_id": "gpt-oss-120b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); gpt-oss-120b burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (GPT-OSS 20B)",
+          "model": "GPT-OSS 20B",
+          "model_id": "gpt-oss-20b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); GPT-OSS 20B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Mistral Small 4 119B)",
+          "model": "Mistral Small 4 119B",
+          "model_id": "mistral-small-4-119b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Mistral Small 4 119B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Qwen3.5 122B)",
+          "model": "Qwen3.5 122B",
+          "model_id": "qwen3-5-122b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Qwen3.5 122B burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Qwen3.5 9B)",
+          "model": "Qwen3.5 9B",
+          "model_id": "qwen3-5-9b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Qwen3.5 9B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Core (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "model_id": "qwen3-8-27b",
+          "tokens_daily": 20000000,
+          "notes": "EUR 39/month, 20M allowance units/day (up to 0.6B/month); Qwen3.8-27B burns x2 units per token; before VAT"
+        }
+      ]
+    },
+    {
+      "id": "regolo-boost",
+      "name": "Regolo Boost",
+      "provider": "regolo",
+      "cost_eur": 89.0,
+      "usd_per_eur": 1.1,
+      "source": "https://regolo.ai/pricing/",
+      "notes": "EUR 89/month; 50M tokens/day and up to 1.5B tokens/month, before VAT",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "apertus-70b",
+        "brick-v1-beta",
+        "deepseek-v4-1-flash",
+        "gemma-4-31b",
+        "glm-5-2",
+        "glm-5-3",
+        "gpt-oss-120b",
+        "gpt-oss-20b",
+        "mistral-small-4-119b",
+        "qwen3-5-122b",
+        "qwen3-5-9b",
+        "qwen3-8-27b"
+      ],
+      "lineup_basis": "regolo.ai/pricing (retrieved 2026-12-15): every plan includes all 12 library models; the daily allowance is denominated in allowance units consumed at a per-model multiplier, not raw tokens",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Regolo Boost (Apertus 70B)",
+          "model": "Apertus 70B",
+          "model_id": "apertus-70b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Apertus 70B burns x2 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Brick v1 Beta)",
+          "model": "Brick v1 Beta",
+          "model_id": "brick-v1-beta",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Brick v1 Beta burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (DeepSeek V4.1 Flash)",
+          "model": "DeepSeek V4.1 Flash",
+          "model_id": "deepseek-v4-1-flash",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); DeepSeek V4.1 Flash burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Gemma 4 31B)",
+          "model": "Gemma 4 31B",
+          "model_id": "gemma-4-31b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Gemma 4 31B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (GLM-5.2)",
+          "model": "GLM-5.2",
+          "model_id": "glm-5-2",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); GLM-5.2 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (GLM-5.3)",
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); GLM-5.3 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "model_id": "gpt-oss-120b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); gpt-oss-120b burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (GPT-OSS 20B)",
+          "model": "GPT-OSS 20B",
+          "model_id": "gpt-oss-20b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); GPT-OSS 20B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Mistral Small 4 119B)",
+          "model": "Mistral Small 4 119B",
+          "model_id": "mistral-small-4-119b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Mistral Small 4 119B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Qwen3.5 122B)",
+          "model": "Qwen3.5 122B",
+          "model_id": "qwen3-5-122b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Qwen3.5 122B burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Qwen3.5 9B)",
+          "model": "Qwen3.5 9B",
+          "model_id": "qwen3-5-9b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Qwen3.5 9B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Boost (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "model_id": "qwen3-8-27b",
+          "tokens_daily": 50000000,
+          "notes": "EUR 89/month, 50M allowance units/day (up to 1.5B/month); Qwen3.8-27B burns x2 units per token; before VAT"
+        }
+      ]
+    },
+    {
+      "id": "regolo-pro",
+      "name": "Regolo Pro",
+      "provider": "regolo",
+      "cost_eur": 169.0,
+      "usd_per_eur": 1.1,
+      "source": "https://regolo.ai/pricing/",
+      "notes": "EUR 169/month; 100M tokens/day and up to 3B tokens/month, before VAT",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "apertus-70b",
+        "brick-v1-beta",
+        "deepseek-v4-1-flash",
+        "gemma-4-31b",
+        "glm-5-2",
+        "glm-5-3",
+        "gpt-oss-120b",
+        "gpt-oss-20b",
+        "mistral-small-4-119b",
+        "qwen3-5-122b",
+        "qwen3-5-9b",
+        "qwen3-8-27b"
+      ],
+      "lineup_basis": "regolo.ai/pricing (retrieved 2026-12-15): every plan includes all 12 library models; the daily allowance is denominated in allowance units consumed at a per-model multiplier, not raw tokens",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Regolo Pro (Apertus 70B)",
+          "model": "Apertus 70B",
+          "model_id": "apertus-70b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Apertus 70B burns x2 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Brick v1 Beta)",
+          "model": "Brick v1 Beta",
+          "model_id": "brick-v1-beta",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Brick v1 Beta burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (DeepSeek V4.1 Flash)",
+          "model": "DeepSeek V4.1 Flash",
+          "model_id": "deepseek-v4-1-flash",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); DeepSeek V4.1 Flash burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Gemma 4 31B)",
+          "model": "Gemma 4 31B",
+          "model_id": "gemma-4-31b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Gemma 4 31B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (GLM-5.2)",
+          "model": "GLM-5.2",
+          "model_id": "glm-5-2",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); GLM-5.2 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (GLM-5.3)",
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); GLM-5.3 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "model_id": "gpt-oss-120b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); gpt-oss-120b burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (GPT-OSS 20B)",
+          "model": "GPT-OSS 20B",
+          "model_id": "gpt-oss-20b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); GPT-OSS 20B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Mistral Small 4 119B)",
+          "model": "Mistral Small 4 119B",
+          "model_id": "mistral-small-4-119b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Mistral Small 4 119B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Qwen3.5 122B)",
+          "model": "Qwen3.5 122B",
+          "model_id": "qwen3-5-122b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Qwen3.5 122B burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Qwen3.5 9B)",
+          "model": "Qwen3.5 9B",
+          "model_id": "qwen3-5-9b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Qwen3.5 9B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Pro (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "model_id": "qwen3-8-27b",
+          "tokens_daily": 100000000,
+          "notes": "EUR 169/month, 100M allowance units/day (up to 3B/month); Qwen3.8-27B burns x2 units per token; before VAT"
+        }
+      ]
+    },
+    {
+      "id": "regolo-scale",
+      "name": "Regolo Scale",
+      "provider": "regolo",
+      "cost_eur": 319.0,
+      "usd_per_eur": 1.1,
+      "source": "https://regolo.ai/pricing/",
+      "notes": "EUR 319/month; 200M tokens/day and up to 6B tokens/month, before VAT",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "apertus-70b",
+        "brick-v1-beta",
+        "deepseek-v4-1-flash",
+        "gemma-4-31b",
+        "glm-5-2",
+        "glm-5-3",
+        "gpt-oss-120b",
+        "gpt-oss-20b",
+        "mistral-small-4-119b",
+        "qwen3-5-122b",
+        "qwen3-5-9b",
+        "qwen3-8-27b"
+      ],
+      "lineup_basis": "regolo.ai/pricing (retrieved 2026-12-15): every plan includes all 12 library models; the daily allowance is denominated in allowance units consumed at a per-model multiplier, not raw tokens",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Regolo Scale (Apertus 70B)",
+          "model": "Apertus 70B",
+          "model_id": "apertus-70b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Apertus 70B burns x2 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Brick v1 Beta)",
+          "model": "Brick v1 Beta",
+          "model_id": "brick-v1-beta",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Brick v1 Beta burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (DeepSeek V4.1 Flash)",
+          "model": "DeepSeek V4.1 Flash",
+          "model_id": "deepseek-v4-1-flash",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); DeepSeek V4.1 Flash burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Gemma 4 31B)",
+          "model": "Gemma 4 31B",
+          "model_id": "gemma-4-31b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Gemma 4 31B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (GLM-5.2)",
+          "model": "GLM-5.2",
+          "model_id": "glm-5-2",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); GLM-5.2 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (GLM-5.3)",
+          "model": "GLM-5.3",
+          "model_id": "glm-5-3",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); GLM-5.3 burns x5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "model_id": "gpt-oss-120b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); gpt-oss-120b burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (GPT-OSS 20B)",
+          "model": "GPT-OSS 20B",
+          "model_id": "gpt-oss-20b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); GPT-OSS 20B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Mistral Small 4 119B)",
+          "model": "Mistral Small 4 119B",
+          "model_id": "mistral-small-4-119b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Mistral Small 4 119B burns x1 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Qwen3.5 122B)",
+          "model": "Qwen3.5 122B",
+          "model_id": "qwen3-5-122b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Qwen3.5 122B burns x3 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Qwen3.5 9B)",
+          "model": "Qwen3.5 9B",
+          "model_id": "qwen3-5-9b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Qwen3.5 9B burns x0.5 units per token; before VAT"
+        },
+        {
+          "solution": "Regolo Scale (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "model_id": "qwen3-8-27b",
+          "tokens_daily": 200000000,
+          "notes": "EUR 319/month, 200M allowance units/day (up to 6B/month); Qwen3.8-27B burns x2 units per token; before VAT"
+        }
+      ]
+    },
+    {
+      "id": "stepfun-flash-mini",
+      "name": "StepFun Flash Mini",
+      "provider": "stepfun",
+      "cost": 6.99,
+      "source": "https://platform.stepfun.ai/docs/en/step-plan/overview",
+      "notes": "400M monthly credits; no longer available for new purchases (grandfathered subscribers keep the tier)",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "step-5",
+        "step-5-preview",
+        "step-3-7-flash"
+      ],
+      "lineup_basis": "platform.stepfun.ai Step Plan overview (retrieved 2026-12-15): Step 5, Step 5 Preview and Step 3.7 Flash; peak hours cost 2x credits on Step 5 and Step 5 Preview",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "StepFun Flash Mini",
+          "credits_monthly": 400000000,
+          "credits_per_usd": 7000000,
+          "plan_id": "stepfun-flash-mini",
+          "provider": "stepfun",
+          "model": "",
+          "notes": "400M monthly credits; closed to new purchases on 2026-11-24"
+        }
+      ]
+    },
+    {
+      "id": "stepfun-flash-plus",
+      "name": "StepFun Flash Plus",
+      "provider": "stepfun",
+      "cost": 9.99,
+      "source": "https://platform.stepfun.ai/docs/en/step-plan/overview",
+      "notes": "1.6B monthly credits; old request-based Coding Plan replaced by Token Plan",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "step-5",
+        "step-5-preview",
+        "step-3-7-flash"
+      ],
+      "lineup_basis": "platform.stepfun.ai Step Plan overview (retrieved 2026-12-15): Step 5, Step 5 Preview and Step 3.7 Flash; peak hours cost 2x credits on Step 5 and Step 5 Preview",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "StepFun Flash Plus",
+          "credits_monthly": 1600000000,
+          "credits_per_usd": 7000000,
+          "plan_id": "stepfun-flash-plus",
+          "provider": "stepfun",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "stepfun-flash-pro",
+      "name": "StepFun Flash Pro",
+      "provider": "stepfun",
+      "cost": 29.0,
+      "source": "https://platform.stepfun.ai/docs/en/step-plan/overview",
+      "notes": "8B monthly credits; old request-based Coding Plan replaced by Token Plan",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "step-5",
+        "step-5-preview",
+        "step-3-7-flash"
+      ],
+      "lineup_basis": "platform.stepfun.ai Step Plan overview (retrieved 2026-12-15): Step 5, Step 5 Preview and Step 3.7 Flash; peak hours cost 2x credits on Step 5 and Step 5 Preview",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "StepFun Flash Pro",
+          "credits_monthly": 8000000000,
+          "credits_per_usd": 7000000,
+          "plan_id": "stepfun-flash-pro",
+          "provider": "stepfun",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "stepfun-flash-max",
+      "name": "StepFun Flash Max",
+      "provider": "stepfun",
+      "cost": 59.0,
+      "source": "https://platform.stepfun.ai/docs/en/step-plan/overview",
+      "notes": "20B monthly credits; tier repriced from $99/40B (verified 2026-12-15)",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "step-5",
+        "step-5-preview",
+        "step-3-7-flash"
+      ],
+      "lineup_basis": "platform.stepfun.ai Step Plan overview (retrieved 2026-12-15): Step 5, Step 5 Preview and Step 3.7 Flash; peak hours cost 2x credits on Step 5 and Step 5 Preview",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "StepFun Flash Max",
+          "credits_monthly": 20000000000,
+          "credits_per_usd": 7000000,
+          "plan_id": "stepfun-flash-max",
+          "provider": "stepfun",
+          "model": "",
+          "notes": "20B monthly credits; old $99/40B tier replaced (verified 2026-12-15)"
+        }
+      ]
+    },
+    {
+      "id": "baidu-comate-personal-professional",
+      "name": "Baidu Comate Personal Professional",
+      "provider": "baidu",
+      "source": "https://cloud.baidu.com/doc/COMATE/s/rlnvnio4a",
+      "notes": "CNY 70/month (listed; resellers note 59 promo) with 25,000 credits/month; credits burn per token at per-model rates; Auto-Free fallback at 150k tokens/h",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "cost_cny": 70.0,
+      "cny_per_usd": 7.2,
+      "lineup": [],
+      "lineup_basis": "Agent-credit plan (CNY 55 monthly); lineup not itemized in calculator sources",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "cost_cny": 100.0,
+          "cny_per_usd": 7.2,
+          "solution": "Baidu Comate Personal Professional",
+          "plan_id": "baidu-comate-personal-professional",
+          "provider": "baidu",
+          "model": "",
+          "credits_monthly": 25000,
+          "notes": "25,000 credits/month; credit-per-request rate not published"
+        }
+      ],
+      "credits_cny": null
+    },
+    {
+      "id": "baidu-comate-personal-flagship",
+      "name": "Baidu Comate Personal Flagship",
+      "provider": "baidu",
+      "source": "https://cloud.baidu.com/doc/COMATE/s/rlnvnio4a",
+      "notes": "CNY 280/month (listed; resellers note 199 promo) with 100,000 credits/month; credits burn per token at per-model rates; Auto-Free fallback at 500k tokens/h",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "cost_cny": 280.0,
+      "cny_per_usd": 7.2,
+      "lineup": [],
+      "lineup_basis": "Agent-credit plan (CNY 199 monthly); lineup not itemized in calculator sources",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "cost_cny": 299.0,
+          "cny_per_usd": 7.2,
+          "solution": "Baidu Comate Personal Flagship",
+          "plan_id": "baidu-comate-personal-flagship",
+          "provider": "baidu",
+          "model": "",
+          "credits_monthly": 100000,
+          "notes": "100,000 credits/month; credit-per-request rate not published"
+        }
+      ]
+    },
+    {
+      "id": "byteplus-lite",
+      "name": "BytePlus Lite",
+      "provider": "byteplus",
+      "cost": 10.0,
+      "source": "https://docs.byteplus.com/en/docs/ModelArk/1925114",
+      "notes": "Current Coding Plan quota; verified 2026-12-15: quotas unchanged (1,900/5h, 12,000/week, 24,000/month); quota is model invocations, shared across models",
+      "quota_basis": "published_request",
+      "lineup": [
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "glm-5-1",
+        "glm-5-2",
+        "kimi-k2-5",
+        "seed-code"
+      ],
+      "lineup_basis": "Coding Plan overview (retrieved 2026-12-15): mainline coding models Dola Seed 2.0, GLM and DeepSeek; quotas unchanged (1,900/5h, 12,000/week, 24,000/month)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "BytePlus Lite",
+          "limit_per_5h": 1900,
+          "limit_weekly": 12000,
+          "limit_monthly": 24000,
+          "plan_id": "byteplus-lite",
+          "provider": "byteplus",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "byteplus-pro",
+      "name": "BytePlus Pro",
+      "provider": "byteplus",
+      "cost": 50.0,
+      "source": "https://docs.byteplus.com/en/docs/ModelArk/1925114",
+      "notes": "Current Coding Plan quota; verified 2026-12-15: quotas unchanged (1,900/5h, 12,000/week, 24,000/month); quota is model invocations, shared across models",
+      "quota_basis": "published_request",
+      "lineup": [
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "glm-5-1",
+        "glm-5-2",
+        "kimi-k2-5",
+        "seed-code"
+      ],
+      "lineup_basis": "BytePlus ModelArk doc: same catalog as Lite at ~5x the invocation quota (9,500/5h, 60,000/week, 120,000/month). A user prompt consumes 5-15 model calls, so end-user prompts are far below the invocation count",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "BytePlus Pro",
+          "limit_per_5h": 9500,
+          "limit_weekly": 60000,
+          "limit_monthly": 120000,
+          "plan_id": "byteplus-pro",
+          "provider": "byteplus",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "standard-compute-starter",
+      "name": "Standard Compute Starter",
+      "provider": "standard-compute",
+      "cost": 19.0,
+      "source": "https://standardcompute.com/",
+      "notes": "Flat-rate smart routing with a private monthly compute budget; no public numeric request quota",
+      "quota_basis": "variable_compute",
+      "lineup": [],
+      "lineup_basis": "",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "Standard Compute Starter",
+          "plan_id": "standard-compute-starter",
+          "provider": "standard-compute",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "standard-compute-economy",
+      "name": "Standard Compute Economy",
+      "provider": "standard-compute",
+      "cost": 39.0,
+      "source": "https://standardcompute.com/",
+      "notes": "Flat-rate smart routing with a private monthly compute budget; no public numeric request quota",
+      "quota_basis": "variable_compute",
+      "lineup": [],
+      "lineup_basis": "User finding 2026-12-13: Standard Compute effectively charges API list prices - the monthly budget is metered at provider rates with no subscription discount, so it is a pay-as-you-go wallet rather than a discounted coding plan. Unscored for that reason, not for missing model data",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Standard Compute Economy",
+          "plan_id": "standard-compute-economy",
+          "provider": "standard-compute",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "standard-compute-standard",
+      "name": "Standard Compute Standard",
+      "provider": "standard-compute",
+      "cost": 89.0,
+      "source": "https://standardcompute.com/",
+      "notes": "Flat-rate smart routing with a private monthly compute budget; no public numeric request quota",
+      "quota_basis": "variable_compute",
+      "lineup": [],
+      "lineup_basis": "",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "Standard Compute Standard",
+          "plan_id": "standard-compute-standard",
+          "provider": "standard-compute",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "standard-compute-pro",
+      "name": "Standard Compute Pro",
+      "provider": "standard-compute",
+      "cost": 249.0,
+      "source": "https://standardcompute.com/",
+      "notes": "Flat-rate smart routing with a private monthly compute budget; no public numeric request quota",
+      "quota_basis": "variable_compute",
+      "lineup": [],
+      "lineup_basis": "",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "Standard Compute Pro",
+          "plan_id": "standard-compute-pro",
+          "provider": "standard-compute",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "featherless-chat",
+      "name": "Featherless Chat",
+      "provider": "featherless",
+      "cost": 25.0,
+      "source": "https://featherless.ai/docs/plans",
+      "notes": "Unlimited monthly requests; four concurrent units, context up to 32K, model-dependent concurrency",
+      "quota_basis": "concurrency",
+      "lineup": [],
+      "lineup_basis": "55k+ open-weight catalog (browser-retrieved 2026-12-13, featherless.ai/models); Chat tier is the consumer tier - small models, 32K context, 4 concurrent units; no frontier coding lineup at this tier",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Featherless Chat",
+          "concurrent_units": 4,
+          "plan_id": "featherless-chat",
+          "provider": "featherless",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "devpass-lite",
+      "name": "DevPass Lite",
+      "provider": "devpass",
+      "cost": 29.0,
+      "source": "https://devpass.llmgateway.io/pricing",
+      "notes": "2x provider-rate usage; 10% weekly frontier fair-use allowance",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [],
+      "lineup_basis": "Pricing page (browser-retrieved 2026-12-13): all 100+ models - Claude, GPT-5, Gemini, GLM, Qwen - at provider list rates; versions not pinned (page examples are older generation); frontier fair-use capped at 10% of credits per week; unscored until versions are pinned",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "DevPass Lite",
+          "benchmark_value_usd": 58.0,
+          "plan_id": "devpass-lite",
+          "provider": "devpass",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "devpass-pro",
+      "name": "DevPass Pro",
+      "provider": "devpass",
+      "cost": 79.0,
+      "source": "https://devpass.llmgateway.io/pricing",
+      "notes": "2x provider-rate usage; 12% weekly frontier fair-use allowance",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [],
+      "lineup_basis": "Provider-rate metered access; over budget; listed for completeness only",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "DevPass Pro",
+          "benchmark_value_usd": 158.0,
+          "plan_id": "devpass-pro",
+          "provider": "devpass",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "devpass-max",
+      "name": "DevPass Max",
+      "provider": "devpass",
+      "cost": 179.0,
+      "source": "https://devpass.llmgateway.io/pricing",
+      "notes": "2x provider-rate usage; 15% weekly frontier fair-use allowance",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [],
+      "lineup_basis": "Provider-rate metered access; over budget; listed for completeness only",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "DevPass Max",
+          "benchmark_value_usd": 358.0,
+          "plan_id": "devpass-max",
+          "provider": "devpass",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "ollama-cloud-pro",
+      "name": "Ollama Cloud Pro",
+      "provider": "ollama",
+      "cost": 20.0,
+      "source": "https://ollama.com/pricing",
+      "notes": "Usage is model- and token-dependent; session and weekly limits are not published numerically",
+      "quota_basis": "variable_usage",
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "kimi-k2-7-code",
+        "kimi-k2-6",
+        "deepseek-v4-1-flash",
+        "glm-5-3-flash",
+        "glm-5-2",
+        "minimax-m3",
+        "minimax-m3-1-flash",
+        "gpt-oss-120b",
+        "hy4",
+        "mimo-v2-6-pro",
+        "mimo-v2-6-flash",
+        "nemotron-3-super"
+      ],
+      "lineup_basis": "Ollama pricing page catalog (browser-retrieved 2026-12-13); Pro is $20/mo with $60 usage credits metered at listed per-token prices; deepseek-v4.1-flash build (base vs 1017) not pinned",
+      "lineup_complete": false,
+      "rows": [
+        {
+          "solution": "Ollama Cloud Pro",
+          "plan_id": "ollama-cloud-pro",
+          "provider": "ollama",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "awan-llm-lite",
+      "name": "Awan LLM Lite",
+      "provider": "awan",
+      "cost": 0.0,
+      "source": "https://awanllm.com/pricing",
+      "quota_basis": "published_request",
+      "lineup": [
+        "llama-3-1-8b",
+        "llama-3-1-70b"
+      ],
+      "lineup_basis": "Same Llama 3.1 8B/70B pools as Core; quotas differ by tier",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Awan LLM Lite (small models)",
+          "limit_daily": 200,
+          "notes": "Free tier; small-model quota",
+          "variant": "small models",
+          "plan_id": "awan-llm-lite",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Lite (medium models)",
+          "limit_daily": 10,
+          "notes": "Free tier; medium-model quota",
+          "variant": "medium models",
+          "plan_id": "awan-llm-lite",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Lite (large models)",
+          "limit_daily": 10,
+          "notes": "Free tier; large-model quota",
+          "variant": "large models",
+          "plan_id": "awan-llm-lite",
+          "provider": "awan",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "awan-llm-core",
+      "name": "Awan LLM Core",
+      "provider": "awan",
+      "cost": 5.0,
+      "source": "https://awanllm.com/pricing",
+      "quota_basis": "published_request",
+      "lineup": [
+        "llama-3-1-8b",
+        "llama-3-1-70b"
+      ],
+      "lineup_basis": "awanllm.com/models (retrieved 2026-12-13): small pool = Llama 3.1 8B class (plus AwanLLM RP fine-tunes), large pool = Llama 3.1 70B. No current frontier coding model, which is why the large request counts do not translate into coding capability",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Awan LLM Core (small models)",
+          "limit_daily": 5000,
+          "notes": "Small-model quota; 20 requests/minute",
+          "variant": "small models",
+          "plan_id": "awan-llm-core",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Core (medium models)",
+          "limit_daily": 3000,
+          "notes": "Medium-model quota; 20 requests/minute",
+          "variant": "medium models",
+          "plan_id": "awan-llm-core",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Core (large models)",
+          "limit_daily": 10,
+          "notes": "Large-model quota; 20 requests/minute",
+          "variant": "large models",
+          "plan_id": "awan-llm-core",
+          "provider": "awan",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "awan-llm-plus",
+      "name": "Awan LLM Plus",
+      "provider": "awan",
+      "cost": 10.0,
+      "source": "https://awanllm.com/pricing",
+      "quota_basis": "published_request",
+      "lineup": [
+        "llama-3-1-8b",
+        "llama-3-1-70b"
+      ],
+      "lineup_basis": "Same Llama 3.1 8B/70B pools as Core; quotas differ by tier",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Awan LLM Plus (small models)",
+          "limit_daily": 10000,
+          "notes": "Small-model quota; 50 requests/minute",
+          "variant": "small models",
+          "plan_id": "awan-llm-plus",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Plus (medium models)",
+          "limit_daily": 6000,
+          "notes": "Medium-model quota; 50 requests/minute",
+          "variant": "medium models",
+          "plan_id": "awan-llm-plus",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Plus (large models)",
+          "limit_daily": 2000,
+          "notes": "Large-model quota; 50 requests/minute",
+          "variant": "large models",
+          "plan_id": "awan-llm-plus",
+          "provider": "awan",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "awan-llm-pro",
+      "name": "Awan LLM Pro",
+      "provider": "awan",
+      "cost": 20.0,
+      "source": "https://awanllm.com/pricing",
+      "quota_basis": "published_request",
+      "lineup": [
+        "llama-3-1-8b",
+        "llama-3-1-70b"
+      ],
+      "lineup_basis": "Same Llama 3.1 8B/70B pools as Core; quotas differ by tier",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Awan LLM Pro (small models)",
+          "limit_daily": 80000,
+          "notes": "Small-model quota; 100 requests/minute",
+          "variant": "small models",
+          "plan_id": "awan-llm-pro",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Pro (medium models)",
+          "limit_daily": 40000,
+          "notes": "Medium-model quota; 100 requests/minute",
+          "variant": "medium models",
+          "plan_id": "awan-llm-pro",
+          "provider": "awan",
+          "model": ""
+        },
+        {
+          "solution": "Awan LLM Pro (large models)",
+          "limit_daily": 30000,
+          "notes": "Large-model quota; 100 requests/minute",
+          "variant": "large models",
+          "plan_id": "awan-llm-pro",
+          "provider": "awan",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "awan-llm-max",
+      "name": "Awan LLM Max",
+      "provider": "awan",
+      "cost": 80.0,
+      "source": "https://awanllm.com/pricing",
+      "notes": "Unlimited requests/day for all model sizes; no finite CPR denominator",
+      "quota_basis": "unlimited_usage",
+      "lineup": [
+        "llama-3-1-8b",
+        "llama-3-1-70b"
+      ],
+      "lineup_basis": "Same Llama 3.1 8B/70B pools as Core; quotas differ by tier",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Awan LLM Max",
+          "plan_id": "awan-llm-max",
+          "provider": "awan",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "provider": "opencode",
+      "cost": 10.0,
+      "source": "https://opencode.ai/console/go",
+      "notes": "Console estimate of model requests per 5 hours; billed at the plan's own per-token rates",
+      "quota_basis": "published_model_estimate",
+      "estimate": true,
+      "lineup": [
+        "kimi-k3",
+        "gemini-4-argon",
+        "qwen3-8-max",
+        "grok-4-7",
+        "glm-5-4",
+        "qwen4-max",
+        "kimi-k3-1-pro",
+        "minimax-m4",
+        "deepseek-v4-pro",
+        "step-5",
+        "gpt-5-6-luna",
+        "glm-5-3",
+        "hy4",
+        "minimax-m3",
+        "mimo-v2-6-pro",
+        "claude-haiku-5-5",
+        "minimax-m3-1-flash",
+        "gpt-6-luna",
+        "qwen3-7-plus",
+        "qwen3-8-flash",
+        "glm-5-3-flash",
+        "longcat-2-5",
+        "mimo-v2-6-flash",
+        "deepseek-v4-1-flash-1214",
+        "muse-spark-1-2-contributor",
+        "muse-spark-1-3-contributor",
+        "hy4-flash"
+      ],
+      "lineup_basis": "Two tables on the plan page supply this file: 'Limits' gives estimated requests per 5 hours and the monthly dollar limit; 'Pricing' gives the per-1M-token rates the plan charges. The 5-hour limit is 20% of the monthly allowance and the weekly limit is 50%, so weekly and monthly request limits are derived from the 5-hour estimate. The console's request estimate assumes its own per-model token profile, which the page no longer publishes; the calculator uses this repo's 61,000-token request profile for the comparison columns. Published request counts are never altered. Rates are the standard (non-peak) rates. The console lists higher peak-hour rates for DeepSeek V4 Pro and DeepSeek V4.1 Flash 1214 (weekdays 01:00-10:00 UTC) and higher rates above some context lengths; the standard rate is used so a worst case cannot come out better than the typical estimate. Four models are uncounted and are listed in uncounted_models: Beam Contributor, Iceman Contributor Free, Muse Ember 1.1 Free, and SubQ Savant 1.4 Free (unlimited usage, no request denominator).",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "OpenCode Go (Kimi K3)",
+          "model": "Kimi K3",
+          "limit_per_5h": 98,
+          "limit_weekly": 245,
+          "limit_monthly": 490,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 3.0,
+          "worst_case_cached_price_per_million": 0.3,
+          "worst_case_output_price_per_million": 15.0,
+          "model_id": "kimi-k3",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Gemini 4 Argon)",
+          "model": "Gemini 4 Argon",
+          "limit_per_5h": 142,
+          "limit_weekly": 355,
+          "limit_monthly": 710,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 4.0,
+          "worst_case_cached_price_per_million": 0.2,
+          "worst_case_output_price_per_million": 20.0,
+          "model_id": "gemini-4-argon",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Qwen3.8 Max)",
+          "model": "Qwen3.8 Max",
+          "limit_per_5h": 162,
+          "limit_weekly": 405,
+          "limit_monthly": 810,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 2.0,
+          "worst_case_cached_price_per_million": 0.25,
+          "worst_case_output_price_per_million": 6.0,
+          "model_id": "qwen3-8-max",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Grok 4.7)",
+          "model": "Grok 4.7",
+          "limit_per_5h": 169,
+          "limit_weekly": 422,
+          "limit_monthly": 845,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 2.0,
+          "worst_case_cached_price_per_million": 0.5,
+          "worst_case_output_price_per_million": 6.0,
+          "model_id": "grok-4-7",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (GLM-5.4)",
+          "model": "GLM-5.4",
+          "limit_per_5h": 198,
+          "limit_weekly": 495,
+          "limit_monthly": 990,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 1.4,
+          "worst_case_cached_price_per_million": 0.26,
+          "worst_case_output_price_per_million": 4.4,
+          "model_id": "glm-5-4",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Qwen4 Max)",
+          "model": "Qwen4 Max",
+          "limit_per_5h": 463,
+          "limit_weekly": 1157,
+          "limit_monthly": 2315,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 1.5,
+          "worst_case_cached_price_per_million": 0.075,
+          "worst_case_output_price_per_million": 4.5,
+          "model_id": "qwen4-max",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Kimi K3.1 Pro)",
+          "model": "Kimi K3.1 Pro",
+          "limit_per_5h": 588,
+          "limit_weekly": 1470,
+          "limit_monthly": 2940,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 2.0,
+          "worst_case_cached_price_per_million": 0.2,
+          "worst_case_output_price_per_million": 10.0,
+          "model_id": "kimi-k3-1-pro",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (MiniMax M4)",
+          "model": "MiniMax M4",
+          "limit_per_5h": 790,
+          "limit_weekly": 1975,
+          "limit_monthly": 3950,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.8,
+          "worst_case_cached_price_per_million": 0.05,
+          "worst_case_output_price_per_million": 3.1,
+          "model_id": "minimax-m4",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (DeepSeek V4 Pro)",
+          "model": "DeepSeek V4 Pro",
+          "limit_per_5h": 1040,
+          "limit_weekly": 2600,
+          "limit_monthly": 5200,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.66,
+          "worst_case_cached_price_per_million": 0.022,
+          "worst_case_output_price_per_million": 1.98,
+          "model_id": "deepseek-v4-pro",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Step 5)",
+          "model": "Step 5",
+          "limit_per_5h": 1700,
+          "limit_weekly": 4250,
+          "limit_monthly": 8500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 1.0,
+          "worst_case_cached_price_per_million": 0.1,
+          "worst_case_output_price_per_million": 2.7,
+          "model_id": "step-5",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (GPT-5.6 Luna)",
+          "model": "GPT-5.6 Luna",
+          "limit_per_5h": 2050,
+          "limit_weekly": 5125,
+          "limit_monthly": 10250,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.2,
+          "worst_case_cached_price_per_million": 0.02,
+          "worst_case_output_price_per_million": 1.2,
+          "model_id": "gpt-5-6-luna",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (GLM-5.3)",
+          "model": "GLM-5.3",
+          "limit_per_5h": 2640,
+          "limit_weekly": 6600,
+          "limit_monthly": 13200,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 200.0,
+          "worst_case_input_price_per_million": 1.4,
+          "worst_case_cached_price_per_million": 0.26,
+          "worst_case_output_price_per_million": 4.4,
+          "model_id": "glm-5-3",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Hy4)",
+          "model": "Hy4",
+          "limit_per_5h": 2710,
+          "limit_weekly": 6775,
+          "limit_monthly": 13550,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.834,
+          "worst_case_cached_price_per_million": 0.042,
+          "worst_case_output_price_per_million": 2.501,
+          "model_id": "hy4",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (MiniMax M3)",
+          "model": "MiniMax M3",
+          "limit_per_5h": 3210,
+          "limit_weekly": 8025,
+          "limit_monthly": 16050,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.3,
+          "worst_case_cached_price_per_million": 0.06,
+          "worst_case_output_price_per_million": 1.2,
+          "model_id": "minimax-m3",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (MiMo-V2.6-Pro)",
+          "model": "MiMo-V2.6-Pro",
+          "limit_per_5h": 3260,
+          "limit_weekly": 8150,
+          "limit_monthly": 16300,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.435,
+          "worst_case_cached_price_per_million": 0.0036,
+          "worst_case_output_price_per_million": 0.87,
+          "model_id": "mimo-v2-6-pro",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Claude Haiku 5.5)",
+          "model": "Claude Haiku 5.5",
+          "limit_per_5h": 3850,
+          "limit_weekly": 9625,
+          "limit_monthly": 19250,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.1,
+          "worst_case_cached_price_per_million": 0.01,
+          "worst_case_output_price_per_million": 0.5,
+          "model_id": "claude-haiku-5-5",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (MiniMax M3.1 Flash)",
+          "model": "MiniMax M3.1 Flash",
+          "limit_per_5h": 3880,
+          "limit_weekly": 9700,
+          "limit_monthly": 19400,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 20.0,
+          "worst_case_input_price_per_million": 0.15,
+          "worst_case_cached_price_per_million": 0.015,
+          "worst_case_output_price_per_million": 0.6,
+          "model_id": "minimax-m3-1-flash",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (GPT-6 Luna)",
+          "model": "GPT-6 Luna",
+          "limit_per_5h": 4230,
+          "limit_weekly": 10575,
+          "limit_monthly": 21150,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 15.0,
+          "worst_case_input_price_per_million": 0.1,
+          "worst_case_cached_price_per_million": 0.01,
+          "worst_case_output_price_per_million": 0.5,
+          "model_id": "gpt-6-luna",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Qwen3.7 Plus)",
+          "model": "Qwen3.7 Plus",
+          "limit_per_5h": 4310,
+          "limit_weekly": 10775,
+          "limit_monthly": 21550,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.4,
+          "worst_case_cached_price_per_million": 0.04,
+          "worst_case_output_price_per_million": 1.6,
+          "model_id": "qwen3-7-plus",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Qwen3.8 Flash)",
+          "model": "Qwen3.8 Flash",
+          "limit_per_5h": 5400,
+          "limit_weekly": 13500,
+          "limit_monthly": 27000,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 30.0,
+          "worst_case_input_price_per_million": 0.15,
+          "worst_case_cached_price_per_million": 0.016,
+          "worst_case_output_price_per_million": 0.47,
+          "model_id": "qwen3-8-flash",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (GLM-5.3-Flash)",
+          "model": "GLM-5.3-Flash",
+          "limit_per_5h": 6320,
+          "limit_weekly": 15800,
+          "limit_monthly": 31600,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.15,
+          "worst_case_cached_price_per_million": 0.03,
+          "worst_case_output_price_per_million": 0.5,
+          "model_id": "glm-5-3-flash",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (LongCat 2.5)",
+          "model": "LongCat 2.5",
+          "limit_per_5h": 11400,
+          "limit_weekly": 28500,
+          "limit_monthly": 57000,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.3,
+          "worst_case_cached_price_per_million": 0.006,
+          "worst_case_output_price_per_million": 1.2,
+          "model_id": "longcat-2-5",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (MiMo-V2.6-Flash)",
+          "model": "MiMo-V2.6-Flash",
+          "limit_per_5h": 30100,
+          "limit_weekly": 75250,
+          "limit_monthly": 150500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.14,
+          "worst_case_cached_price_per_million": 0.0028,
+          "worst_case_output_price_per_million": 0.28,
+          "model_id": "mimo-v2-6-flash",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (DeepSeek V4.1 Flash 1214)",
+          "model": "DeepSeek V4.1 Flash 1214",
+          "limit_per_5h": 43300,
+          "limit_weekly": 108250,
+          "limit_monthly": 216500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 100.0,
+          "worst_case_input_price_per_million": 0.15,
+          "worst_case_cached_price_per_million": 0.003,
+          "worst_case_output_price_per_million": 0.6,
+          "model_id": "deepseek-v4-1-flash-1214",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Muse Spark 1.2 Contributor)",
+          "model": "Muse Spark 1.2 Contributor",
+          "limit_per_5h": 45300,
+          "limit_weekly": 113250,
+          "limit_monthly": 226500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.1,
+          "worst_case_cached_price_per_million": 0.002,
+          "worst_case_output_price_per_million": 0.2,
+          "model_id": "muse-spark-1-2-contributor",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Muse Spark 1.3 Contributor)",
+          "model": "Muse Spark 1.3 Contributor",
+          "limit_per_5h": 45300,
+          "limit_weekly": 113250,
+          "limit_monthly": 226500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 60.0,
+          "worst_case_input_price_per_million": 0.1,
+          "worst_case_cached_price_per_million": 0.002,
+          "worst_case_output_price_per_million": 0.2,
+          "model_id": "muse-spark-1-3-contributor",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        },
+        {
+          "solution": "OpenCode Go (Hy4 flash)",
+          "model": "Hy4 flash",
+          "limit_per_5h": 60700,
+          "limit_weekly": 151750,
+          "limit_monthly": 303500,
+          "usage_limit_per_5h_usd": 12.0,
+          "usage_limit_weekly_usd": 30.0,
+          "usage_limit_monthly_usd": 60.0,
+          "usage_budget_usd": 100.0,
+          "worst_case_input_price_per_million": 0.07,
+          "worst_case_cached_price_per_million": 0.003,
+          "worst_case_output_price_per_million": 0.281,
+          "model_id": "hy4-flash",
+          "plan_id": "opencode-go",
+          "provider": "opencode"
+        }
+      ],
+      "retrieved": "2026-12-14",
+      "lineup_uncounted": [
+        "Beam Contributor",
+        "Iceman Contributor Free",
+        "Muse Ember 1.1 Free",
+        "SubQ Savant 1.4 Free"
+      ]
+    },
+    {
+      "id": "synthetic-go",
+      "name": "Synthetic Go",
+      "provider": "synthetic",
+      "cost": 9.0,
+      "source": "https://synthetic.new/pricing",
+      "notes": "Generous limits and reliable access. $9/month; weekly credit limit regenerates (2% every ~3.4 h, full reset in 1 week); no 5-hour or monthly limits. Token allowance is per model and is the published monthly equivalent; discounted subscription rates apply. Fast and Infinite modes need the Big plan or higher.",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "gpt-oss-120b",
+        "amazon-ergo",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "deepseek-v4-1-flash-1214",
+        "kimi-k3-1-pro",
+        "qwen3-8-27b",
+        "inkling-2-mini",
+        "glm-4-7-flash"
+      ],
+      "lineup_basis": "Per-model rows: the provider publishes an allowance for each of these models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Synthetic Go (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "tokens_monthly": 2195121951,
+          "model_id": "gpt-oss-120b",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Go (Amazon Ergo)",
+          "model": "Amazon Ergo",
+          "tokens_monthly": 118421053,
+          "model_id": "amazon-ergo",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Go (GLM-5.3)",
+          "model": "GLM-5.3",
+          "tokens_monthly": 74380165,
+          "model_id": "glm-5-3",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Go (GLM-5.3-Flash)",
+          "model": "GLM-5.3-Flash",
+          "tokens_monthly": 305084746,
+          "model_id": "glm-5-3-flash",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Go (DeepSeek V4.1 Flash 1214)",
+          "model": "DeepSeek V4.1 Flash 1214",
+          "tokens_monthly": 810810811,
+          "model_id": "deepseek-v4-1-flash-1214",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Go (Kimi K3.1 Pro)",
+          "model": "Kimi K3.1 Pro",
+          "tokens_monthly": 47244094,
+          "model_id": "kimi-k3-1-pro",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Go (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "tokens_monthly": 117340287,
+          "model_id": "qwen3-8-27b",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Go (Inkling 2 Mini)",
+          "model": "Inkling 2 Mini",
+          "tokens_monthly": 1034482759,
+          "model_id": "inkling-2-mini",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Go (GLM-4.7-Flash)",
+          "model": "GLM-4.7-Flash",
+          "tokens_monthly": 2195121951,
+          "model_id": "glm-4-7-flash",
+          "plan_id": "synthetic-go",
+          "provider": "synthetic"
+        }
+      ]
+    },
+    {
+      "id": "synthetic-standard",
+      "name": "Synthetic Standard",
+      "provider": "synthetic",
+      "cost": 30.0,
+      "source": "https://synthetic.new/pricing",
+      "notes": "Larger limits for more demanding projects. $30/month; weekly credit limit regenerates (2% every ~3.4 h, full reset in 1 week); no 5-hour or monthly limits. Token allowance is per model and is the published monthly equivalent; discounted subscription rates apply. Fast and Infinite modes need the Big plan or higher.",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "gpt-oss-120b",
+        "amazon-ergo",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "deepseek-v4-1-flash-1214",
+        "kimi-k3-1-pro",
+        "qwen3-8-27b",
+        "inkling-2-mini",
+        "glm-4-7-flash"
+      ],
+      "lineup_basis": "Per-model rows: the provider publishes an allowance for each of these models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Synthetic Standard (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "tokens_monthly": 7317073171,
+          "model_id": "gpt-oss-120b",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Standard (Amazon Ergo)",
+          "model": "Amazon Ergo",
+          "tokens_monthly": 394736842,
+          "model_id": "amazon-ergo",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Standard (GLM-5.3)",
+          "model": "GLM-5.3",
+          "tokens_monthly": 247933884,
+          "model_id": "glm-5-3",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Standard (GLM-5.3-Flash)",
+          "model": "GLM-5.3-Flash",
+          "tokens_monthly": 1016949153,
+          "model_id": "glm-5-3-flash",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Standard (DeepSeek V4.1 Flash 1214)",
+          "model": "DeepSeek V4.1 Flash 1214",
+          "tokens_monthly": 2702702703,
+          "model_id": "deepseek-v4-1-flash-1214",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Standard (Kimi K3.1 Pro)",
+          "model": "Kimi K3.1 Pro",
+          "tokens_monthly": 157480315,
+          "model_id": "kimi-k3-1-pro",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Standard (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "tokens_monthly": 391134289,
+          "model_id": "qwen3-8-27b",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Standard (Inkling 2 Mini)",
+          "model": "Inkling 2 Mini",
+          "tokens_monthly": 3448275862,
+          "model_id": "inkling-2-mini",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Standard (GLM-4.7-Flash)",
+          "model": "GLM-4.7-Flash",
+          "tokens_monthly": 7317073171,
+          "model_id": "glm-4-7-flash",
+          "plan_id": "synthetic-standard",
+          "provider": "synthetic"
+        }
+      ]
+    },
+    {
+      "id": "synthetic-big",
+      "name": "Synthetic Big",
+      "provider": "synthetic",
+      "cost": 90.0,
+      "source": "https://synthetic.new/pricing",
+      "notes": "Biggest limits for the biggest projects. $90/month; weekly credit limit regenerates (2% every ~3.4 h, full reset in 1 week); no 5-hour or monthly limits. Token allowance is per model and is the published monthly equivalent; discounted subscription rates apply. Fast mode (2x credits and speed) and Infinite mode (uncounted, slower, DeepSeek V4.1 Flash only) are included with Big and Bigger ($300/month, untracked).",
+      "quota_basis": "benchmark_tokens",
+      "estimate": true,
+      "lineup": [
+        "gpt-oss-120b",
+        "amazon-ergo",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "deepseek-v4-1-flash-1214",
+        "kimi-k3-1-pro",
+        "qwen3-8-27b",
+        "inkling-2-mini",
+        "glm-4-7-flash"
+      ],
+      "lineup_basis": "Per-model rows: the provider publishes an allowance for each of these models",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Synthetic Big (gpt-oss-120b)",
+          "model": "gpt-oss-120b",
+          "tokens_monthly": 21951219512,
+          "model_id": "gpt-oss-120b",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Big (Amazon Ergo)",
+          "model": "Amazon Ergo",
+          "tokens_monthly": 1184210526,
+          "model_id": "amazon-ergo",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Big (GLM-5.3)",
+          "model": "GLM-5.3",
+          "tokens_monthly": 743801653,
+          "model_id": "glm-5-3",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Big (GLM-5.3-Flash)",
+          "model": "GLM-5.3-Flash",
+          "tokens_monthly": 3050847458,
+          "model_id": "glm-5-3-flash",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Big (DeepSeek V4.1 Flash 1214)",
+          "model": "DeepSeek V4.1 Flash 1214",
+          "tokens_monthly": 8108108108,
+          "model_id": "deepseek-v4-1-flash-1214",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Big (Kimi K3.1 Pro)",
+          "model": "Kimi K3.1 Pro",
+          "tokens_monthly": 472440945,
+          "model_id": "kimi-k3-1-pro",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Big (Qwen3.8-27B)",
+          "model": "Qwen3.8-27B",
+          "tokens_monthly": 1173402868,
+          "model_id": "qwen3-8-27b",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        },
+        {
+          "solution": "Synthetic Big (Inkling 2 Mini)",
+          "model": "Inkling 2 Mini",
+          "tokens_monthly": 10344827586,
+          "model_id": "inkling-2-mini",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic",
+          "_notes_extra": "Model is in Beta.",
+          "notes_extra": "Model is in Beta."
+        },
+        {
+          "solution": "Synthetic Big (GLM-4.7-Flash)",
+          "model": "GLM-4.7-Flash",
+          "tokens_monthly": 21951219512,
+          "model_id": "glm-4-7-flash",
+          "plan_id": "synthetic-big",
+          "provider": "synthetic"
+        }
+      ]
+    },
+    {
+      "id": "charm-hyper-shred-diet",
+      "name": "Charm Hyper Shred Diet",
+      "provider": "charm",
+      "cost": 10.0,
+      "source": "https://hyper.charm.land/docs/plans-billing.html",
+      "notes": "$10/month; 180 Hypercredits/week (≈$9.00 inference/week); 100 credits per 5-hour window; 2 concurrent requests. Credits refresh weekly (Sunday 00:00 UTC) with a 5-hour rolling window; 1 Hypercredit = $0.05 of inference. Team plans (per-user, ZDR) and Pay As You Go prepaid bundles (from $5) also available.",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "deepseek-v4-1-flash-1017",
+        "glm-5-3-flash",
+        "minimax-m3",
+        "qwen3-8-max",
+        "qwen3-8-27b",
+        "gpt-oss-120b"
+      ],
+      "lineup_basis": "Live /v1/models probe via browser 2026-12-13: 24 catalog models incl. Kimi K3.1 Pro and GLM-5.4 (November tracker lists are stale - Kimi K2.7 Code, GLM-5.2, Qwen3.7 models, MiniMax M2.7 and DeepSeek V4 Flash are no longer served). 180 Hypercredits/week = $9.00/week of list-price inference; 100 credits per 5-hour window; 2 concurrent requests",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Charm Hyper Shred Diet",
+          "limit_per_5h": 100,
+          "concurrent_units": 2,
+          "credits_weekly": 180,
+          "credit_value_usd": 0.05,
+          "plan_id": "charm-hyper-shred-diet",
+          "provider": "charm",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "charm-hyper-shred-classic",
+      "name": "Charm Hyper Shred Classic",
+      "provider": "charm",
+      "cost": 20.0,
+      "source": "https://hyper.charm.land/docs/plans-billing.html",
+      "notes": "$20/month; 250 Hypercredits/week (≈$12.50 inference/week); 150 credits per 5-hour window; 3 concurrent requests. Credits refresh weekly (Sunday 00:00 UTC) with a 5-hour rolling window; 1 Hypercredit = $0.05 of inference. Team plans (per-user, ZDR) and Pay As You Go prepaid bundles (from $5) also available.",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "deepseek-v4-1-flash-1017",
+        "glm-5-3-flash",
+        "minimax-m3",
+        "qwen3-8-max",
+        "qwen3-8-27b",
+        "gpt-oss-120b"
+      ],
+      "lineup_basis": "Live /v1/models probe via browser 2026-12-13: 24 catalog models incl. Kimi K3.1 Pro and GLM-5.4 (November tracker lists are stale - Kimi K2.7 Code, GLM-5.2, Qwen3.7 models, MiniMax M2.7 and DeepSeek V4 Flash are no longer served). 250 Hypercredits/week = $12.50/week of list-price inference; 150 credits per 5-hour window; 3 concurrent requests",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Charm Hyper Shred Classic",
+          "limit_per_5h": 150,
+          "concurrent_units": 3,
+          "credits_weekly": 250,
+          "credit_value_usd": 0.05,
+          "plan_id": "charm-hyper-shred-classic",
+          "provider": "charm",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "charm-hyper-shred-energy",
+      "name": "Charm Hyper Shred Energy",
+      "provider": "charm",
+      "cost": 50.0,
+      "source": "https://hyper.charm.land/docs/plans-billing.html",
+      "notes": "$50/month; 400 Hypercredits/week (≈$20.00 inference/week); 250 credits per 5-hour window; 4 concurrent requests. Credits refresh weekly (Sunday 00:00 UTC) with a 5-hour rolling window; 1 Hypercredit = $0.05 of inference. Team plans (per-user, ZDR) and Pay As You Go prepaid bundles (from $5) also available.",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "deepseek-v4-1-flash-1017",
+        "glm-5-3-flash",
+        "minimax-m3",
+        "qwen3-8-max",
+        "qwen3-8-27b",
+        "gpt-oss-120b"
+      ],
+      "lineup_basis": "Live /v1/models probe via browser 2026-12-13: 24 catalog models incl. Kimi K3.1 Pro and GLM-5.4 (November tracker lists are stale - Kimi K2.7 Code, GLM-5.2, Qwen3.7 models, MiniMax M2.7 and DeepSeek V4 Flash are no longer served). 400 Hypercredits/week = $20.00/week of list-price inference; 400 credits per 5-hour window; 4 concurrent requests",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Charm Hyper Shred Energy",
+          "limit_per_5h": 250,
+          "concurrent_units": 4,
+          "credits_weekly": 400,
+          "credit_value_usd": 0.05,
+          "plan_id": "charm-hyper-shred-energy",
+          "provider": "charm",
+          "model": ""
+        }
+      ]
+    },
+    {
+      "id": "charm-hyper-shred-nitro",
+      "name": "Charm Hyper Shred Nitro",
+      "provider": "charm",
+      "cost": 100.0,
+      "source": "https://hyper.charm.land/docs/plans-billing.html",
+      "notes": "$100/month; 690 Hypercredits/week (≈$34.50 inference/week); 400 credits per 5-hour window; 8 concurrent requests. Credits refresh weekly (Sunday 00:00 UTC) with a 5-hour rolling window; 1 Hypercredit = $0.05 of inference. Team plans (per-user, ZDR) and Pay As You Go prepaid bundles (from $5) also available.",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "deepseek-v4-1-flash-1017",
+        "glm-5-3-flash",
+        "minimax-m3",
+        "qwen3-8-max",
+        "qwen3-8-27b",
+        "gpt-oss-120b"
+      ],
+      "lineup_basis": "Charm docs: every Shred tier includes all available models and Prism (same catalog as Diet/Classic/Energy, probe 2026-12-13)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Charm Hyper Shred Nitro",
+          "limit_per_5h": 400,
+          "concurrent_units": 8,
+          "credits_weekly": 690,
+          "credit_value_usd": 0.05,
+          "plan_id": "charm-hyper-shred-nitro",
+          "provider": "charm",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "deepseek-v4-1-flash-1017",
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "glm-5-4",
+        "gpt-oss-120b",
+        "kimi-k3",
+        "kimi-k3-1-pro",
+        "minimax-m3",
+        "qwen3-8-27b",
+        "qwen3-8-max"
+      ]
+    },
+    {
+      "id": "charm-hyper-shred-animal",
+      "name": "Charm Hyper Shred Animal",
+      "provider": "charm",
+      "cost": 200.0,
+      "source": "https://hyper.charm.land/docs/plans-billing.html",
+      "notes": "$200/month; 1,200 Hypercredits/week (≈$60.00 inference/week); 700 credits per 5-hour window; 12 concurrent requests. Credits refresh weekly (Sunday 00:00 UTC) with a 5-hour rolling window; 1 Hypercredit = $0.05 of inference. Team plans (per-user, ZDR) and Pay As You Go prepaid bundles (from $5) also available.",
+      "quota_basis": "credit_allowance",
+      "estimate": true,
+      "lineup": [
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-4",
+        "kimi-k3-1-pro",
+        "kimi-k3",
+        "deepseek-v4-1-flash-1017",
+        "glm-5-3-flash",
+        "minimax-m3",
+        "qwen3-8-max",
+        "qwen3-8-27b",
+        "gpt-oss-120b"
+      ],
+      "lineup_basis": "Charm docs: every Shred tier includes all available models and Prism (same catalog as Diet/Classic/Energy, probe 2026-12-13)",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "Charm Hyper Shred Animal",
+          "limit_per_5h": 700,
+          "concurrent_units": 12,
+          "credits_weekly": 1200,
+          "credit_value_usd": 0.05,
+          "plan_id": "charm-hyper-shred-animal",
+          "provider": "charm",
+          "model": ""
+        }
+      ],
+      "row_model_ids": [
+        "deepseek-v4-1-flash-1017",
+        "deepseek-v4-pro",
+        "glm-5-3",
+        "glm-5-3-flash",
+        "glm-5-4",
+        "gpt-oss-120b",
+        "kimi-k3",
+        "kimi-k3-1-pro",
+        "minimax-m3",
+        "qwen3-8-27b",
+        "qwen3-8-max"
+      ]
+    },
+    {
+      "id": "minimax-go",
+      "name": "MiniMax Go",
+      "provider": "minimax",
+      "cost": 22.0,
+      "source": "https://www.minimax.io/m-plan",
+      "notes": "1x Go usage; no 5-hour limit on M4, DeepSeek V4.1 Flash and M3.1 Flash; usage relative, no fixed prompt count",
+      "quota_basis": "variable_usage",
+      "estimate": true,
+      "lineup": [
+        "minimax-m4",
+        "minimax-m3-1-flash",
+        "deepseek-v4-1-flash"
+      ],
+      "lineup_basis": "M Plan docs (retrieved 2026-12-15): every tier includes M4, M3.1 Flash and DeepSeek V4.1 Flash",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "MiniMax Go"
+        }
+      ]
+    },
+    {
+      "id": "minimax-explore",
+      "name": "MiniMax Explore",
+      "provider": "minimax",
+      "cost": 55.0,
+      "source": "https://www.minimax.io/m-plan",
+      "notes": "3x Go usage; no 5-hour limit on M4, DeepSeek V4.1 Flash and M3.1 Flash; usage relative, no fixed prompt count",
+      "quota_basis": "variable_usage",
+      "estimate": true,
+      "lineup": [
+        "minimax-m4",
+        "minimax-m3-1-flash",
+        "deepseek-v4-1-flash"
+      ],
+      "lineup_basis": "M Plan docs (retrieved 2026-12-15): every tier includes M4, M3.1 Flash and DeepSeek V4.1 Flash",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "MiniMax Explore"
+        }
+      ]
+    },
+    {
+      "id": "minimax-build",
+      "name": "MiniMax Build",
+      "provider": "minimax",
+      "cost": 132.0,
+      "source": "https://www.minimax.io/m-plan",
+      "notes": "7.5x Go usage; usage relative, no fixed prompt count",
+      "quota_basis": "variable_usage",
+      "estimate": true,
+      "lineup": [
+        "minimax-m4",
+        "minimax-m3-1-flash",
+        "deepseek-v4-1-flash"
+      ],
+      "lineup_basis": "M Plan docs (retrieved 2026-12-15): every tier includes M4, M3.1 Flash and DeepSeek V4.1 Flash",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "MiniMax Build"
+        }
+      ]
+    },
+    {
+      "id": "minimax-scale",
+      "name": "MiniMax Scale",
+      "provider": "minimax",
+      "cost": 200.0,
+      "source": "https://www.minimax.io/m-plan",
+      "notes": "11.5x Go usage; all models subject only to the weekly limit; usage relative, no fixed prompt count",
+      "quota_basis": "variable_usage",
+      "estimate": true,
+      "lineup": [
+        "minimax-m4",
+        "minimax-m3-1-flash",
+        "deepseek-v4-1-flash"
+      ],
+      "lineup_basis": "M Plan docs (retrieved 2026-12-15): every tier includes M4, M3.1 Flash and DeepSeek V4.1 Flash",
+      "lineup_complete": true,
+      "rows": [
+        {
+          "solution": "MiniMax Scale"
+        }
+      ]
+    },
+    {
+      "id": "neuralwatt-basic",
+      "name": "Neuralwatt Basic",
+      "provider": "neuralwatt",
+      "cost": 20.0,
+      "source": "https://portal.neuralwatt.com/pricing",
+      "notes": "$20/month buys 2.35 kWh at $8.50/kWh; covers about $23.53 of listed token prices; energy allowance, monthly; every request is held to its listed token price",
+      "quota_basis": "energy",
+      "estimate": true,
+      "lineup": [],
+      "lineup_complete": false,
+      "lineup_basis": "Energy-billed inference: billing is per kWh of GPU work and never above the listed token price; no fixed model allowance applies",
+      "rows": [
+        {
+          "solution": "Neuralwatt Basic",
+          "energy_kwh": 2.35,
+          "notes": "2.35 kWh/month at $8.5/kWh"
+        }
+      ]
+    },
+    {
+      "id": "neuralwatt-standard",
+      "name": "Neuralwatt Standard",
+      "provider": "neuralwatt",
+      "cost": 50.0,
+      "source": "https://portal.neuralwatt.com/pricing",
+      "notes": "$50/month buys 6.25 kWh at $8.00/kWh; covers about $62.50 of listed token prices; energy allowance, monthly; every request is held to its listed token price",
+      "quota_basis": "energy",
+      "estimate": true,
+      "lineup": [],
+      "lineup_complete": false,
+      "lineup_basis": "Energy-billed inference: billing is per kWh of GPU work and never above the listed token price; no fixed model allowance applies",
+      "rows": [
+        {
+          "solution": "Neuralwatt Standard",
+          "energy_kwh": 6.25,
+          "notes": "6.25 kWh/month at $8.0/kWh"
+        }
+      ]
+    },
+    {
+      "id": "neuralwatt-pro",
+      "name": "Neuralwatt Pro",
+      "provider": "neuralwatt",
+      "cost": 100.0,
+      "source": "https://portal.neuralwatt.com/pricing",
+      "notes": "$100/month buys 13.33 kWh at $7.50/kWh; covers about $133.33 of listed token prices; energy allowance, monthly; every request is held to its listed token price",
+      "quota_basis": "energy",
+      "estimate": true,
+      "lineup": [],
+      "lineup_complete": false,
+      "lineup_basis": "Energy-billed inference: billing is per kWh of GPU work and never above the listed token price; no fixed model allowance applies",
+      "rows": [
+        {
+          "solution": "Neuralwatt Pro",
+          "energy_kwh": 13.33,
+          "notes": "13.33 kWh/month at $7.5/kWh"
+        }
+      ]
+    },
+    {
+      "id": "neuralwatt-max",
+      "name": "Neuralwatt Max",
+      "provider": "neuralwatt",
+      "cost": 200.0,
+      "source": "https://portal.neuralwatt.com/pricing",
+      "notes": "$200/month buys 28.57 kWh at $7.00/kWh; covers about $285.71 of listed token prices; energy allowance, monthly; every request is held to its listed token price",
+      "quota_basis": "energy",
+      "estimate": true,
+      "lineup": [],
+      "lineup_complete": false,
+      "lineup_basis": "Energy-billed inference: billing is per kWh of GPU work and never above the listed token price; no fixed model allowance applies",
+      "rows": [
+        {
+          "solution": "Neuralwatt Max",
+          "energy_kwh": 28.57,
+          "notes": "28.57 kWh/month at $7.0/kWh"
+        }
+      ]
+    }
+  ],
+  "api_offers": [
+    {
+      "id": "deepseek-v4-flash-off-peak",
+      "provider": "deepseek",
+      "name": "DeepSeek Direct: deepseek-flash (off-peak)",
+      "model_id": "deepseek-v4-1-flash-1214",
+      "prices_per_million": {
+        "input": 0.22,
+        "cached_input": 0.007,
+        "output": 0.66
+      },
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "notes": "DeepSeek's API now serves deepseek-v4-flash as DeepSeek-V4.1-Flash-1214, billed at the Flash price; prices per the docs table 2026-12-15; peak hours 01:00-04:00 and 06:00-10:00 UTC Mon-Fri"
+    },
+    {
+      "id": "deepseek-v4-flash-peak",
+      "provider": "deepseek",
+      "name": "DeepSeek Direct: deepseek-flash (peak)",
+      "model_id": "deepseek-v4-1-flash-1214",
+      "prices_per_million": {
+        "input": 0.44,
+        "cached_input": 0.014,
+        "output": 1.32
+      },
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "notes": "DeepSeek's API now serves deepseek-v4-flash as DeepSeek-V4.1-Flash-1214, billed at the Flash price; prices per the docs table 2026-12-15; peak hours 01:00-04:00 and 06:00-10:00 UTC Mon-Fri"
+    },
+    {
+      "id": "deepseek-v4-pro-off-peak",
+      "provider": "deepseek",
+      "name": "DeepSeek Direct: deepseek-v4-pro (off-peak)",
+      "model_id": "deepseek-v4-pro",
+      "prices_per_million": {
+        "input": 0.66,
+        "cached_input": 0.022,
+        "output": 1.98
+      },
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "notes": "DeepSeek's API now serves deepseek-v4-flash as DeepSeek-V4.1-Flash-1214, billed at the Flash price; prices per the docs table 2026-12-15; peak hours 01:00-04:00 and 06:00-10:00 UTC Mon-Fri"
+    },
+    {
+      "id": "deepseek-v4-pro-peak",
+      "provider": "deepseek",
+      "name": "DeepSeek Direct: deepseek-v4-pro (peak)",
+      "model_id": "deepseek-v4-pro",
+      "prices_per_million": {
+        "input": 1.32,
+        "cached_input": 0.044,
+        "output": 3.96
+      },
+      "source": "https://api-docs.deepseek.com/quick_start/pricing",
+      "notes": "DeepSeek's API now serves deepseek-v4-flash as DeepSeek-V4.1-Flash-1214, billed at the Flash price; prices per the docs table 2026-12-15; peak hours 01:00-04:00 and 06:00-10:00 UTC Mon-Fri"
+    }
+  ]
+}
