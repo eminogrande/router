@@ -24,8 +24,8 @@ import (
 
 // Credit, entitlement and quota refusals are upstream facts in these tests.
 // #42 owns the balance-aware gate, #358 owns entitlement cooldown and #394
-// owns provider/catalog changes; this file records the current multi-turn
-// behavior without changing serving policy.
+// owns provider/catalog changes; this file records the multi-turn behavior of
+// a temporarily refused route and of a recovered one.
 type issue379Refusal struct {
 	name       string
 	step       goldenStep
@@ -45,20 +45,23 @@ func issue379Refusals() []issue379Refusal {
 	}
 }
 
-func issue379CreditHarness(t *testing.T, refusal goldenStep) (*goldenHarness, []router.Decision, map[string]*issue379Provider) {
+func issue379CreditHarness(t *testing.T, refusal issue379Refusal) (*goldenHarness, []router.Decision, map[string]*issue379Provider) {
 	t.Helper()
 	choices := backupPool(t, 3).choices
 	ranking := &issue379Ranking{choices: choices, ranked: 2}
 	var mu sync.Mutex
-	primaryCalls := map[string]int{}
+	var clock *goldenClock
+	refusedAt := map[string]time.Time{}
 	upstreams := map[string]*issue379Provider{
 		choices[0].Provider: {respond: func(ctx context.Context, _ router.Decision) goldenStep {
 			installation := contextString(ctx, requestcontext.InstallationIDContextKey{})
 			mu.Lock()
 			defer mu.Unlock()
-			primaryCalls[installation]++
-			if installation == issue379InstallationB || primaryCalls[installation] == 1 {
-				return refusal
+			if _, seen := refusedAt[installation]; !seen {
+				refusedAt[installation] = clock.Now()
+			}
+			if installation == issue379InstallationB || clock.Now().Before(refusedAt[installation].Add(refusal.resetAfter)) {
+				return refusal.step
 			}
 			return compatOK(true, "refilled")
 		}},
@@ -67,13 +70,15 @@ func issue379CreditHarness(t *testing.T, refusal goldenStep) (*goldenHarness, []
 			return issue379UpstreamError(http.StatusServiceUnavailable, `{"error":{"message":"unused route down"}}`, "")
 		}},
 	}
-	return newIssue379Harness(t, ranking, upstreams), choices, upstreams
+	h := newIssue379Harness(t, ranking, upstreams)
+	clock = h.clock
+	return h, choices, upstreams
 }
 
 func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 	for _, refusal := range issue379Refusals() {
 		t.Run(refusal.name, func(t *testing.T) {
-			h, choices, upstreams := issue379CreditHarness(t, refusal.step)
+			h, choices, upstreams := issue379CreditHarness(t, refusal)
 			refused := choices[0].Provider + "/" + choices[0].Model + "/" + goldenOutcome(refusal.step.err)
 			alternate := choices[1].Provider + "/" + choices[1].Model + "/ok"
 			turns := []struct {
@@ -84,9 +89,9 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA},
 					[]string{refused, alternate}, choices[1].Provider},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA, advance: time.Second},
-					[]string{alternate}, choices[1].Provider},
+					[]string{refused, alternate}, choices[1].Provider},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA, advance: refusal.resetAfter},
-					[]string{alternate}, choices[1].Provider},
+					[]string{choices[0].Provider + "/" + choices[0].Model + "/ok"}, choices[0].Provider},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: "issue379-session-c", advance: time.Second},
 					[]string{choices[0].Provider + "/" + choices[0].Model + "/ok"}, choices[0].Provider},
 				{issue379Turn{installationID: issue379InstallationB, organizationID: issue379OrganizationB, sessionID: issue379SessionB, advance: time.Second},
@@ -111,7 +116,7 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 			}
 
 			calls, _ := upstreams[choices[0].Provider].snapshot()
-			require.Len(t, calls, 3, "the failed route is session-pinned away, then retried by a new session and another installation")
+			require.Len(t, calls, 5, "the rescued session retries the route on each turn and adopts it once it answers")
 			require.Equal(t, issue379InstallationB, calls[len(calls)-1].InstallationID)
 			for _, d := range choices {
 				_, ok := catalog.BindingFor(d.Model, d.Provider)
@@ -144,15 +149,11 @@ func TestIssue379InactiveEntitlementCooldownRegression(t *testing.T) {
 }
 
 // TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression is the precise
-// regression for the observed gap: a credit rescue repins the alternate and
-// the same session does not return after the upstream balance is refilled.
-// Skipped by default (#177); ROUTER_ISSUE379_KNOWN_GAPS=1 opts in.
+// regression for the observed gap: a credit rescue pins the alternate, and the
+// same session must return to the recovered route once the upstream answers.
 func TestIssue379RecoveredRouteWinsOnNextHealthyTurnRegression(t *testing.T) {
-	if os.Getenv("ROUTER_ISSUE379_KNOWN_GAPS") != "1" {
-		t.Skip("known gap owned by #177: a recovered credit route does not win in the rescued session; set ROUTER_ISSUE379_KNOWN_GAPS=1 to reproduce the failing assertion")
-	}
 	refusal := issue379Refusals()[0]
-	h, choices, _ := issue379CreditHarness(t, refusal.step)
+	h, choices, _ := issue379CreditHarness(t, refusal)
 	initial := issue379Serve(t, h, issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA})
 	require.Equal(t, choices[1].Provider, issue379Served(t, initial).Provider)
 	next := issue379Serve(t, h, issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA, advance: refusal.resetAfter})
