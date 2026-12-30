@@ -1,21 +1,21 @@
 Created: 2026-12-30
 Last edited: 2026-12-30
 
-# Field note: a declared tool schema re-labels the task and leaves difficulty alone
+# Field note: a declared tool schema re-labels the task in a replay and leaves difficulty estimates unchanged
 
 Observations dated 2026-12-30. Scope is a controlled offline replay of the task
 classifier on the frozen 300-prompt holdout, one independent 40-case
 diagnostic set, the 402-v0.3.43 incremental measurement run and the lifecycle
-sampler. Nothing was deployed and no classifier change is live.
+sample plan. Nothing was deployed and no classifier change is live.
 
 ## Summary
 
 In a controlled feature-only replay with no embeddings and the same prior
 selection history per prompt, marking tools available on every prompt classified
 300 of 300 prompts as tools tasks. That changed 275 domain labels and 209 model
-choices, and zero difficulty estimates. Some clients include tool schemas and
-some do not. Where a schema is declared, the domain label is where it reaches
-routing, and difficulty is unaffected.
+choices, and zero difficulty estimates in this run. Some clients include tool
+schemas and some do not. Where a schema is declared, the domain label is where
+it reaches routing, and the difficulty estimate did not move.
 
 ## What we observed
 
@@ -24,12 +24,16 @@ This replay is a separate controlled experiment, not a run of
 
 | Replay (same prior history per prompt) | Prompts classified tools | Domain labels changed | Model choices changed | Difficulty estimates changed |
 | --- | ---: | ---: | ---: | ---: |
-| Baseline (tools only where tool activity is observed) | 25 / 300 | 0 | 0 | 0 |
+| Original replay requests | 25 / 300 | 0 | 0 | 0 |
 | Tools declared available on every prompt | 300 / 300 | 275 | 209 | 0 |
 
 The baseline classifier returns tools as soon as a request declares a nonempty
-tool schema, before any text is examined. Difficulty is estimated separately
-from the prompt label and the request shape, so the schema does not move it. The
+tool schema, before any text is examined. The original requests carry that
+schema where the record has tools or prior tool errors, which is what
+`pref_ab.sidecar_request` produces. Difficulty is not read from the request
+schema. No target labels are passed to the scorer. It uses separate
+deterministic rules and a feature-only regressor without embeddings, and the
+estimate did not change in this run. The
 audit in [DOMAIN_AUDIT.md](../../bench/nuri/DOMAIN_AUDIT.md) records the
 mechanism and the rubric. Under the rubric, tools means observed tool activity
 (a call, a result or an error history), and a declared schema is only an
@@ -64,14 +68,15 @@ advisory run withheld all 16 difficulty centres, and the existing pool values
 were retained. A verified centre needs at least two graded prompts in each
 band, and that sample had no mid band rows at all.
 
-The stock lifecycle sampler has a similar gap in a different shape. At its
-default `--limit 12` it plans 8 easy, 0 mid and 4 hard prompts and no tools
-prompt on the holdout. [#460](https://github.com/eminogrande/router/pull/460),
-at its initial revision `6f455ad50` with work ongoing, proposes a
-`--sample coverage` mode that plans 4 easy, 2 mid and 6 hard across 3 prompts
-per domain. Its offline proof grades the balanced sample as `incomplete-bands`
-and the coverage sample as verified, using synthetic grades over the real
-labels. It is a proposal and is not deployed.
+The stock balanced eval sample has a similar gap in a different shape. At its
+`--limit 12` it plans 8 easy, 0 mid and 4 hard prompts and no tools prompt on
+the holdout. The coverage mode from
+[#460](https://github.com/eminogrande/router/pull/460) is merged into trunk
+(`f3274c70e`, reviewed commit `731fc00a7`). Lifecycle measurements now pass
+`--sample coverage`, while the eval CLI default stays `balanced`. A dry run of
+the coverage mode on the frozen holdout reproduced the plan of 4 easy, 2 mid
+and 6 hard prompts and 3 prompts per domain, with no shortfalls. No live
+measurement ran for it and no difficulty centre is verified by this change.
 
 ## Which release did what
 
@@ -103,7 +108,9 @@ labels. It is a proposal and is not deployed.
   tool-intent loss.
 - Keep the existing pool difficulty centres. Do not backfill the withheld ones
   from this run.
-- Support the coverage sampler in #460 as the next measurement step.
+- Lifecycle measurements now use the coverage sample from #460, and the eval
+  CLI default stays `balanced`. The dry run confirms the plan only. A verified
+  difficulty centre still needs graded rows in every band.
 
 ## Reproduce offline
 
@@ -115,6 +122,10 @@ sidecars/nuri-scorer/.venv/bin/python bench/nuri/domain_audit.py controls
 # difficulty centre withholding and the stock sampler (standard library)
 PATH=$HOME/sdk/go/bin:$PATH python3 -m unittest scripts.test_nuri_model_lifecycle
 cd bench/nuri && python3 -m unittest tests.test_eval_model
+
+# coverage sample plan on the frozen holdout, offline dry run
+python3 bench/nuri/eval_model.py --model deepseek/deepseek-v4.1-flash \
+  --sample coverage --limit 12 --dry-run --output /tmp/coverage-dry.json
 ```
 
 Checked on 2026-12-30 against `origin/paymentrequired`. The `controls` command
@@ -122,4 +133,5 @@ exited 0 and printed all eight cases with their baseline and candidate labels:
 4 of 8 pass for the baseline and 8 of 8 for the candidate. The counts also
 appear in the `negative_controls` block of the compare report. The domain-audit
 tests passed with the scorer environment. The lifecycle and `eval_model` tests
-passed. All runs are offline and use no credentials.
+passed. The dry run planned 4 easy, 2 mid and 6 hard prompts and 3 per domain,
+with an empty shortfall list. All runs are offline and use no credentials.

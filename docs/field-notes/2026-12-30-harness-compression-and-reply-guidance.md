@@ -85,7 +85,7 @@ harness in the path.
 
 | Arm | Tasks passed (of 12) | Total tokens on matched successes vs off | Matched pairs |
 | --- | ---: | ---: | ---: |
-| off | 9 | - | 12 |
+| off | 9 | — | — |
 | action-first | 9 | +1.6% | 9 |
 | terse | 9 | -22.1% | 8 |
 | minimal changes | 9 | +11.9% | 9 |
