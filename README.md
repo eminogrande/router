@@ -305,8 +305,10 @@ Authorization: L402 <base64-macaroon>:<hex-preimage>
 
 The `Payment` scheme is accepted as well. The macaroon must be packet-serialized, its identifier must contain the
 invoice's 32-byte `payment_hash`, its HMAC chain must root at `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)`
-must equal that hash. Third-party caveats are rejected. The router verifies only: it mints no invoice and no macaroon,
-so a client needs one issued with our secret.
+must equal that hash. Third-party caveats are rejected. Each payment hash is redeemed once: the first accepted
+request records it in the payment journal, and replaying the same macaroon and preimage returns HTTP 402. A
+missing or unavailable journal fails closed with HTTP 503. The router verifies only: it mints no invoice and no
+macaroon, so a client needs one issued with our secret.
 
 ### Access tokens instead
 

@@ -88,7 +88,8 @@ func (v *PayAIVerifier) VerifyPaymentWithReceipt(ctx context.Context, payment Pa
 	case RailX402:
 		return v.verifyX402(ctx, payment.Credential)
 	case RailL402:
-		return "", v.verifyL402(payment.Credential)
+		_, err := v.verifyL402(payment.Credential)
+		return "", err
 	default:
 		return "", ErrInvalidPayment
 	}
@@ -267,37 +268,37 @@ func decodeOneJSON(reader io.Reader, target any) error {
 	return nil
 }
 
-func (v *PayAIVerifier) verifyL402(credential string) error {
+func (v *PayAIVerifier) verifyL402(credential string) ([]byte, error) {
 	if len(v.l402Secret) == 0 {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	encodedMacaroon, encodedPreimage, ok := strings.Cut(strings.TrimSpace(credential), ":")
 	if !ok || encodedMacaroon == "" || strings.Contains(encodedPreimage, ":") {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	macaroonBytes, err := decodeBase64(strings.TrimSpace(encodedMacaroon))
 	if err != nil {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	macaroon, err := parseMacaroon(macaroonBytes)
 	if err != nil {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	matches := paymentHashPattern.FindSubmatch(macaroon.identifier)
 	if len(matches) != 2 {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	paymentHash, err := hex.DecodeString(string(matches[1]))
 	if err != nil {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	preimage, err := hex.DecodeString(strings.TrimSpace(encodedPreimage))
 	if err != nil || len(preimage) != sha256.Size {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 	actualHash := sha256.Sum256(preimage)
 	if subtle.ConstantTimeCompare(actualHash[:], paymentHash) != 1 {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
 
 	signature := hmacSHA256(v.l402Secret, macaroon.identifier)
@@ -305,9 +306,9 @@ func (v *PayAIVerifier) verifyL402(credential string) error {
 		signature = hmacSHA256(signature, caveat)
 	}
 	if subtle.ConstantTimeCompare(signature, macaroon.signature) != 1 {
-		return ErrInvalidPayment
+		return nil, ErrInvalidPayment
 	}
-	return nil
+	return paymentHash, nil
 }
 
 type parsedMacaroon struct {
