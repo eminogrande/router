@@ -84,9 +84,8 @@ func (e *RequestEnvelope) PrepareAnthropic(in http.Header, opts EmitOptions) (pr
 	if opts.TargetProvider == providers.ProviderAnthropic || opts.TargetProvider == providers.ProviderAnthropicGateway {
 		body = fitAnthropicImages(body)
 	}
-	body, err = AppendReplyGuidance(body, FormatAnthropic, opts.ReplyGuidance)
-	if err != nil {
-		return providers.PreparedRequest{}, err
+	if guided, guideErr := AppendReplyGuidance(body, FormatAnthropic, opts.ReplyGuidance); guideErr == nil {
+		body = guided
 	}
 	return providers.PreparedRequest{Body: body, Headers: deriveAnthropicHeaders(in, opts, body), ResponseToolNames: toolAliases}, nil
 }

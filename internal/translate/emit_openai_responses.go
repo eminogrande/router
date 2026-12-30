@@ -45,9 +45,8 @@ func (e *RequestEnvelope) PrepareOpenAIResponses(in http.Header, opts EmitOption
 	if err != nil {
 		return providers.PreparedRequest{}, err
 	}
-	body, err = AppendReplyGuidance(body, FormatOpenAIResponses, opts.ReplyGuidance)
-	if err != nil {
-		return providers.PreparedRequest{}, err
+	if guided, guideErr := AppendReplyGuidance(body, FormatOpenAIResponses, opts.ReplyGuidance); guideErr == nil {
+		body = guided
 	}
 	return providers.PreparedRequest{Body: body, Endpoint: providers.EndpointResponses, Stats: stats, ResponseToolNames: toolNames}, nil
 }

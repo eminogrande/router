@@ -46,6 +46,7 @@ Index of Markdown documentation in the `router/` repo.
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
 | [ISSUE_379_DIAGNOSTICS.md](ISSUE_379_DIAGNOSTICS.md) | Offline replay of outage, listing failure and credit/quota recovery across consecutive Auto turns, with observed gaps and owning issues. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
+| [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md) | Operator-opt-in reply guidance fragments for Auto requests: flags, exact text, append locations, skip rules and rollback. |
 | [JSON_PATHS.md](JSON_PATHS.md) | Reading and editing JSON by path in `internal/jsonpath`: supported syntax, gjson parity, memory rules, and Go or sonic upgrades. |
 | [TRANSLATION_COMPATIBILITY.md](TRANSLATION_COMPATIBILITY.md) | Cross-format translation requirements and rollout modes. |
 | [TRANSLATION_REWRITES.md](TRANSLATION_REWRITES.md) | Why translation rewrites requests and responses: markers, footers, directives, reasoning, cache control, tool history. |

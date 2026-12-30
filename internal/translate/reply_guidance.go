@@ -19,17 +19,29 @@ func AppendReplyGuidance(body []byte, format Format, fragments []string) ([]byte
 	if text == "" {
 		return body, nil
 	}
+	var (
+		out []byte
+		err error
+	)
 	switch format {
 	case FormatAnthropic:
-		return appendAnthropicGuidance(body, text)
+		out, err = appendAnthropicGuidance(body, text)
 	case FormatOpenAI:
-		return appendChatGuidance(body, text)
+		out, err = appendChatGuidance(body, text)
 	case FormatOpenAIResponses:
-		return appendResponsesGuidance(body, text)
+		out, err = appendResponsesGuidance(body, text)
 	case FormatGemini:
-		return appendGeminiGuidance(body, text)
+		out, err = appendGeminiGuidance(body, text)
+	default:
+		return body, nil
 	}
-	return body, nil
+	if err != nil {
+		return body, err
+	}
+	if out == nil {
+		return body, nil
+	}
+	return out, nil
 }
 
 func replyGuidanceText(body []byte, format Format, fragments []string) string {
@@ -60,9 +72,37 @@ func replyGuidanceSystemText(body []byte, format Format) string {
 			return instructions.String()
 		}
 	case FormatGemini:
-		return geminiSystemText(body)
+		return replyGuidanceGeminiText(body)
 	}
 	return ""
+}
+
+func replyGuidanceGeminiText(body []byte) string {
+	system := jsonpath.GetBytes(body, geminiSystemKey(body))
+	if !system.IsObject() {
+		return ""
+	}
+	if parts := system.Get("parts"); parts.IsArray() {
+		return geminiPartsText(parts)
+	}
+	if text := system.Get("text"); text.Type == jsonpath.String {
+		return text.String()
+	}
+	return ""
+}
+
+func geminiSystemKey(body []byte) string {
+	if replyGuidancePresent(jsonpath.GetBytes(body, "systemInstruction")) {
+		return "systemInstruction"
+	}
+	if replyGuidancePresent(jsonpath.GetBytes(body, "system_instruction")) {
+		return "system_instruction"
+	}
+	return "systemInstruction"
+}
+
+func replyGuidancePresent(result jsonpath.Result) bool {
+	return result.Exists() && result.Type != jsonpath.Null
 }
 
 func appendAnthropicGuidance(body []byte, text string) ([]byte, error) {
@@ -92,28 +132,45 @@ func appendAnthropicGuidance(body []byte, text string) ([]byte, error) {
 			return nil, fmt.Errorf("append anthropic guidance block: %w", err)
 		}
 		return out, nil
-	case system.Type == jsonpath.String && system.String() != "":
-		out, err := jsonpath.SetBytes(body, "system", system.String()+"\n\n"+text)
+	case system.Type == jsonpath.String:
+		next := text
+		if system.String() != "" {
+			next = system.String() + "\n\n" + text
+		}
+		out, err := jsonpath.SetBytes(body, "system", next)
 		if err != nil {
 			return nil, fmt.Errorf("append anthropic guidance text: %w", err)
 		}
 		return out, nil
-	default:
+	case !replyGuidancePresent(system):
 		out, err := jsonpath.SetBytes(body, "system", text)
 		if err != nil {
 			return nil, fmt.Errorf("set anthropic guidance text: %w", err)
 		}
 		return out, nil
+	default:
+		return body, nil
 	}
 }
 
 func appendChatGuidance(body []byte, text string) ([]byte, error) {
+	messages := jsonpath.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return body, nil
+	}
 	first := jsonpath.GetBytes(body, "messages.0")
+	if first.Exists() && !first.IsObject() {
+		return body, nil
+	}
 	if first.Exists() && chatSystemRole(first.Get("role").String()) {
 		content := first.Get("content")
 		switch {
-		case content.Type == jsonpath.String && content.String() != "":
-			out, err := jsonpath.SetBytes(body, "messages.0.content", content.String()+"\n\n"+text)
+		case content.Type == jsonpath.String:
+			next := text
+			if content.String() != "" {
+				next = content.String() + "\n\n" + text
+			}
+			out, err := jsonpath.SetBytes(body, "messages.0.content", next)
 			if err != nil {
 				return nil, fmt.Errorf("append chat guidance text: %w", err)
 			}
@@ -128,6 +185,14 @@ func appendChatGuidance(body []byte, text string) ([]byte, error) {
 				return nil, fmt.Errorf("append chat guidance part: %w", err)
 			}
 			return out, nil
+		case !replyGuidancePresent(content):
+			out, err := jsonpath.SetBytes(body, "messages.0.content", text)
+			if err != nil {
+				return nil, fmt.Errorf("set chat guidance text: %w", err)
+			}
+			return out, nil
+		default:
+			return body, nil
 		}
 	}
 	return prependChatSystemMessage(body, text)
@@ -146,12 +211,13 @@ func prependChatSystemMessage(body []byte, text string) ([]byte, error) {
 		return nil, fmt.Errorf("build chat guidance message: %w", err)
 	}
 	messages := jsonpath.GetBytes(body, "messages")
+	if !messages.IsArray() {
+		return body, nil
+	}
 	raw := "[" + string(message) + "]"
-	if messages.IsArray() {
-		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(messages.Raw), "["), "]"))
-		if strings.TrimSpace(inner) != "" {
-			raw = "[" + string(message) + "," + inner + "]"
-		}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(messages.Raw), "["), "]"))
+	if strings.TrimSpace(inner) != "" {
+		raw = "[" + string(message) + "," + inner + "]"
 	}
 	out, err := jsonpath.SetRawBytes(body, "messages", []byte(raw))
 	if err != nil {
@@ -162,6 +228,9 @@ func prependChatSystemMessage(body []byte, text string) ([]byte, error) {
 
 func appendResponsesGuidance(body []byte, text string) ([]byte, error) {
 	instructions := jsonpath.GetBytes(body, "instructions")
+	if instructions.Type != jsonpath.String && replyGuidancePresent(instructions) {
+		return body, nil
+	}
 	next := text
 	if instructions.Type == jsonpath.String && instructions.String() != "" {
 		next = instructions.String() + "\n\n" + text
@@ -174,11 +243,17 @@ func appendResponsesGuidance(body []byte, text string) ([]byte, error) {
 }
 
 func appendGeminiGuidance(body []byte, text string) ([]byte, error) {
-	key := "systemInstruction"
-	if !jsonpath.GetBytes(body, key).Exists() && jsonpath.GetBytes(body, "system_instruction").Exists() {
-		key = "system_instruction"
+	key := geminiSystemKey(body)
+	system := jsonpath.GetBytes(body, key)
+	if !replyGuidancePresent(system) {
+		return setGeminiGuidance(body, key, text)
 	}
-	if parts := jsonpath.GetBytes(body, key+".parts"); parts.IsArray() {
+	if !system.IsObject() {
+		return body, nil
+	}
+	parts := system.Get("parts")
+	switch {
+	case parts.IsArray():
 		part, err := jsonpath.SetBytes([]byte(`{"text":""}`), "text", text)
 		if err != nil {
 			return nil, fmt.Errorf("build gemini guidance part: %w", err)
@@ -188,14 +263,25 @@ func appendGeminiGuidance(body []byte, text string) ([]byte, error) {
 			return nil, fmt.Errorf("append gemini guidance part: %w", err)
 		}
 		return out, nil
+	case replyGuidancePresent(parts):
+		return body, nil
 	}
-	if existing := jsonpath.GetBytes(body, key+".text"); existing.Type == jsonpath.String && existing.String() != "" {
-		out, err := jsonpath.SetBytes(body, key+".text", existing.String()+"\n\n"+text)
-		if err != nil {
-			return nil, fmt.Errorf("append gemini guidance text: %w", err)
-		}
-		return out, nil
+	existing := system.Get("text")
+	if existing.Type != jsonpath.String {
+		return body, nil
 	}
+	next := text
+	if existing.String() != "" {
+		next = existing.String() + "\n\n" + text
+	}
+	out, err := jsonpath.SetBytes(body, key+".text", next)
+	if err != nil {
+		return nil, fmt.Errorf("append gemini guidance text: %w", err)
+	}
+	return out, nil
+}
+
+func setGeminiGuidance(body []byte, key, text string) ([]byte, error) {
 	part, err := jsonpath.SetBytes([]byte(`{"text":""}`), "text", text)
 	if err != nil {
 		return nil, fmt.Errorf("build gemini guidance part: %w", err)

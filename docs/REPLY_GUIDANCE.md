@@ -43,6 +43,8 @@ Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `in
 - Turn type is not main loop, tool result or sub-agent dispatch (classifier, compaction, title, recap and probe turns are untouched, so the classifier scoring input is byte-identical).
 - The request declares strict structured output (`env.StructuredJSONOutput()`: `response_format`/`text.format`/`output_config.format` other than text).
 - A fragment's exact text is already present in that target's system text (no stacking).
+- The target system/instructions field has an unexpected shape (for example non-string Responses `instructions`, non-object or non-standard Gemini `systemInstruction`, non-array Chat `messages`, or unknown Anthropic `system`): the body is returned byte-identical, never replacing caller content.
+- Guidance transformation is best effort: any guidance-only failure leaves the original outbound body and never prevents an attempt.
 - Provider/route selectors, credentials, funding, availability, token limits and tool definitions are never changed by this feature.
 
 ## Interfaces

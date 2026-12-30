@@ -166,6 +166,40 @@ func TestAppendReplyGuidance_SkipsFragmentAlreadyPresentAndIsIdempotent(t *testi
 	assert.Equal(t, string(once), string(twice))
 }
 
+func TestAppendReplyGuidance_IncompatibleTargetFieldsLeaveBodyUnchanged(t *testing.T) {
+	cases := []struct {
+		name   string
+		format translate.Format
+		body   string
+	}{
+		{"anthropic object system", translate.FormatAnthropic, `{"model":"m","system":{"type":"text","text":"caller"},"messages":[{"role":"user","content":"hi"}]}`},
+		{"anthropic numeric system", translate.FormatAnthropic, `{"model":"m","system":7,"messages":[{"role":"user","content":"hi"}]}`},
+		{"chat missing messages", translate.FormatOpenAI, `{"model":"m","input":"hi"}`},
+		{"chat object messages", translate.FormatOpenAI, `{"model":"m","messages":{"role":"user","content":"hi"}}`},
+		{"chat string messages", translate.FormatOpenAI, `{"model":"m","messages":"hi"}`},
+		{"chat incompatible first system content", translate.FormatOpenAI, `{"model":"m","messages":[{"role":"system","content":{"text":"caller"}},{"role":"user","content":"hi"}]}`},
+		{"responses object instructions", translate.FormatOpenAIResponses, `{"model":"m","instructions":{"text":"caller"},"input":"hi"}`},
+		{"responses array instructions", translate.FormatOpenAIResponses, `{"model":"m","instructions":[{"type":"text","text":"caller"}],"input":"hi"}`},
+		{"gemini string system", translate.FormatGemini, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":"caller"}`},
+		{"gemini array system", translate.FormatGemini, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":[{"text":"caller"}]}`},
+		{"gemini string parts", translate.FormatGemini, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":"caller"}}`},
+		{"gemini unknown system object", translate.FormatGemini, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"role":"system"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := translate.AppendReplyGuidance([]byte(tc.body), tc.format, replyGuidanceFragments())
+			require.NoError(t, err)
+			assert.Equal(t, tc.body, string(out), "incompatible target shape must return the original bytes")
+		})
+	}
+}
+
+func TestAppendReplyGuidance_TransformationErrorKeepsOriginalBody(t *testing.T) {
+	body := []byte(`[]`)
+	out, _ := translate.AppendReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
+	assert.Equal(t, string(body), string(out), "a guidance-only failure leaves the original body intact")
+}
+
 func TestAppendReplyGuidance_PreservesUnrelatedFieldsOnEveryFormat(t *testing.T) {
 	for format, body := range map[translate.Format]string{
 		translate.FormatAnthropic:       `{"model":"m","stream":false,"max_tokens":64,"temperature":0.2,"tools":[{"name":"Read","description":"r","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`,
