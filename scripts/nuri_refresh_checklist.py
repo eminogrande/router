@@ -119,8 +119,11 @@ def _pr_blockage(pr: Any) -> Tuple[bool, Optional[str], Dict[str, Any]]:
         return True, "lifecycle PR closed without merging", detail
     if state != "open":
         return True, "lifecycle PR state unknown", detail
-    if pr.get("draft") is True:
-        return True, "lifecycle PR is a draft", detail
+    if pr.get("draft") is not False:
+        # Only an explicit boolean False is a clear draft state; absent, None and
+        # truthy look-alikes ("true", 1, ...) all fail closed to review.
+        return True, ("lifecycle PR is a draft" if pr.get("draft") is True
+                      else "lifecycle PR draft state not explicitly false"), detail
     mergeable = name(pr.get("mergeable")).lower()
     if mergeable == "conflicting":
         return True, "lifecycle PR has merge conflicts", detail
@@ -139,29 +142,51 @@ def _pr_blockage(pr: Any) -> Tuple[bool, Optional[str], Dict[str, Any]]:
 
 
 def _selected_vs_served(rows: Sequence[Any]) -> Dict[str, Any]:
-    """Compare the selected (requested) binding with the actually served identity."""
+    """Compare the selected (requested) binding with the actually served identity.
+
+    Rows that never served anything (``unavailable``) or whose record is ``stale``
+    are not selected-vs-served mismatches. For producer rows carrying a
+    requested/observed pair, that pair decides: matched only when the observed
+    identity equals the request, or when a trusted ``alias_evidence`` attestation
+    covers the difference. A ``verified_served`` claim never overrides a
+    disagreeing (or absent) observed identity. ``mismatched_total`` reports every
+    real mismatch so the bounded display list can never hide one.
+    """
     matched = 0
     mismatched: List[Dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, Mapping):
             continue
+        if row.get("result") in ("unavailable", "stale"):
+            continue  # nothing was served, or the record is stale: not a mismatch
         binding = name(row.get("binding"))
         verified = row.get("verified_served")
-        if row.get("result") == "served" and binding and isinstance(verified, str) and verified == binding:
-            matched += 1
-            continue
+        has_pair = isinstance(row.get("requested"), Mapping) or isinstance(row.get("observed"), Mapping)
         requested = row.get("requested") if isinstance(row.get("requested"), Mapping) else {}
         observed = row.get("observed") if isinstance(row.get("observed"), Mapping) else {}
-        selected = ("%s/%s" % (requested.get("provider"), requested.get("model"))
-                    if name(requested.get("provider")) and name(requested.get("model")) else binding)
-        if name(observed.get("provider")) and name(observed.get("model")):
-            served: Optional[str] = "%s/%s" % (observed.get("provider"), observed.get("model"))
+        req_provider, req_model = name(requested.get("provider")), name(requested.get("model"))
+        obs_provider, obs_model = name(observed.get("provider")), name(observed.get("model"))
+        selected = "%s/%s" % (req_provider, req_model) if req_provider and req_model else binding
+        if obs_provider and obs_model:
+            served: Optional[str] = "%s/%s" % (obs_provider, obs_model)
         elif isinstance(verified, str) and verified:
             served = verified
         else:
             served = None
+        if has_pair:
+            # The requested/observed pair is the source of truth, never verified_served.
+            is_match = bool(row.get("alias_evidence")) or (bool(req_provider and req_model)
+                                                           and obs_provider == req_provider and obs_model == req_model)
+        else:
+            # Bare rows without identities keep the exact verified_served attribution.
+            is_match = (row.get("result") == "served" and bool(binding)
+                        and isinstance(verified, str) and verified == binding)
+        if is_match:
+            matched += 1
+            continue
         mismatched.append({"binding": binding, "selected": selected, "served": served, "result": row.get("result")})
-    return {"matched": matched, "mismatched": sorted(mismatched, key=lambda m: m["binding"])[:5]}
+    return {"matched": matched, "mismatched": sorted(mismatched, key=lambda m: m["binding"])[:5],
+            "mismatched_total": len(mismatched)}
 
 
 def _compare_changes(doc: Mapping[str, Any]) -> Dict[str, Any]:
@@ -186,33 +211,37 @@ def _compare_changes(doc: Mapping[str, Any]) -> Dict[str, Any]:
 def _comparability_problems(doc: Mapping[str, Any]) -> List[str]:
     """The three sides must be measured on the same basis to be comparable.
 
-    A shared holdout hash is required; task counts and judge panels, when
-    present, must agree. Absent holdout evidence means comparability is not
-    established, never assumed.
+    ``holdout_sha256`` resolves per side (the side's own value, else the shared
+    top-level one) and all three sides must resolve to the same digest; absent
+    evidence is never assumed comparable. ``tasks`` and ``judge_models`` are
+    optional, but a present-but-malformed value (a string where an integer or a
+    list belongs) is a problem, never silently dropped, and values that disagree
+    are a problem too.
     """
-    sides = [doc.get("current"), doc.get("baseline"), doc.get("candidate")]
+    bags = [doc.get(side) if isinstance(doc.get(side), Mapping) else {}
+            for side in ("current", "baseline", "candidate")]
 
-    def collect(key: str, norm: Any) -> List[Any]:
-        values = []
-        if doc.get(key) is not None:
-            values.append(norm(doc[key]))
-        for side in sides:
-            if isinstance(side, Mapping) and side.get(key) is not None:
-                values.append(norm(side[key]))
-        return values
+    def resolve(key: str) -> List[Any]:
+        # Side value first, else the shared top-level value; None when absent everywhere.
+        return [bag[key] if bag.get(key) is not None else doc.get(key) for bag in bags]
 
-    holdouts = [h for h in collect("holdout_sha256", name) if h]
-    tasks = [t for t in collect("tasks", lambda v: v if is_int(v) else None) if t is not None]
-    judges = [j for j in collect("judge_models", lambda v: tuple(sorted(name(x) for x in v)) if isinstance(v, list) else None)
-              if j is not None]
     problems = []
-    if not holdouts:
+    holdouts = [name(value) for value in resolve("holdout_sha256")]
+    if not all(holdouts):
         problems.append("no holdout evidence")
     elif len(set(holdouts)) > 1:
         problems.append("holdout differs")
-    if tasks and len(set(tasks)) > 1:
+
+    tasks = [value for value in resolve("tasks") if value is not None]
+    if any(not is_int(value) for value in tasks):
+        problems.append("task count malformed")
+    elif len(set(tasks)) > 1:
         problems.append("task count differs")
-    if judges and len(set(judges)) > 1:
+
+    judges = [value for value in resolve("judge_models") if value is not None]
+    if any(not isinstance(value, list) for value in judges):
+        problems.append("judge panel malformed")
+    elif len({tuple(sorted(name(x) for x in value)) for value in judges}) > 1:
         problems.append("judge panel differs")
     return problems
 
@@ -300,6 +329,11 @@ def check_reconcile(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
     counts = {k: doc[k] for k in ("bound", "folded", "offered", "left_for_a_person")}
     if not all(is_int(v) and v >= 0 for v in counts.values()):
         raise InputError("lifecycle summary counts must be non-negative integers")
+    # Optional activity counters are validated strictly: a present-but-malformed
+    # value (a string like "2") is never silently ignored, PR block or not.
+    for key in ("retired", "pool_rows_removed"):
+        if doc.get(key) is not None and not (is_int(doc[key]) and doc[key] >= 0):
+            raise InputError("lifecycle %s must be a non-negative integer" % key)
     age = age_hours(doc.get("generated_at"), as_of)  # the stdout summary carries no time; an old report does
     if doc.get("generated_at") is not None and is_stale(age, max_age):
         return stale_block(doc["generated_at"], age, max_age)
@@ -374,6 +408,12 @@ def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Di
     expected = {f"{offer['provider']}/{offer['binding']}" for offer in coverage[1]["offers"] if offer.get("binding")}
     if len(rows) != len(expected) or {r["binding"] for r in rows} != expected:
         return {"state": "review", "age_hours": fresh_age, "reason": "probe rows do not match deployment bindings",
+                "selected_vs_served": selected_vs_served}
+    if selected_vs_served["mismatched_total"]:
+        # Every row here is a fresh served row, so a mismatch is a row that was not
+        # served as selected. It never passes.
+        return {"state": "review", "age_hours": fresh_age,
+                "reason": "%d probe row(s) were not served as selected" % selected_vs_served["mismatched_total"],
                 "selected_vs_served": selected_vs_served}
     return {"state": "pass", "age_hours": fresh_age, "bindings": len(rows), "selected_vs_served": selected_vs_served}
 
