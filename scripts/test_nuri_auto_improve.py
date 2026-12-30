@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,6 +60,11 @@ def chunk(start: str, end: str) -> str:
 
 # The script's shared Python helpers, written into the work directory as it does.
 HELPERS = chunk("cat > \"$WORK/nuri_auto.py\" <<'PY'\n", "\nPY\n").split("\n", 1)[1]
+# The measure result block, extracted verbatim.
+MEASURE = chunk(
+    'python3 - "$WORK" "$CONFIG" "$MIN_MEASURE_SAMPLES" "$ROOT" "$MEASURE_CODE" \\\n',
+    "\nPY\n",
+).split("<<'PY'\n", 1)[1]
 
 # The snapshot manifest block and the rollback function, extracted verbatim.
 SNAPSHOT_MANIFEST = chunk('python3 - "$WORK" "$SNAP"', "\n# --- 1. probe")
@@ -129,6 +135,198 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("no Compose file", result.stderr)
             self.assertEqual(result.stdout, "")
+
+
+class MeasureTests(unittest.TestCase):
+    """Runs the script's own measure gate with synthetic reports and no network."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "work"
+        (self.root / "config").mkdir(parents=True)
+        self.work.mkdir()
+        self.config = self.root / "config/nuri-models.yaml"
+        self.work_config = self.work / "measure.yaml"
+        self.work_report = self.work / "measure.json"
+        (self.work / "nuri_auto.py").write_text(HELPERS)
+        # JSON is valid YAML; the stub keeps these tests stdlib-only.
+        (self.work / "yaml.py").write_text(
+            "import json\n"
+            "def safe_load(text):\n"
+            "    return json.loads(text)\n"
+            "def safe_dump(payload, **kwargs):\n"
+            "    return json.dumps(payload, indent=2) + '\\n'\n"
+        )
+        scorer = self.root / "sidecars/nuri-scorer"
+        scorer.mkdir(parents=True)
+        (scorer / "capability_table.py").write_text(
+            "def load_capability_table(path):\n"
+            "    return {'models': ['synthetic']}\n"
+        )
+
+    def profile(self, coding: float, overall: float, speed: float) -> dict:
+        return {
+            "enabled": True,
+            "provider": "synthetic",
+            "tier": "tier",
+            "capability": overall,
+            "skills": {"coding": coding, "overall_win_rate": overall},
+            "speed_score": speed,
+        }
+
+    def summary(self, graded, succeeded: int = 3, p50: float = 1000.0, **extra) -> dict:
+        counts = isinstance(graded, int) and not isinstance(graded, bool)
+        summary = {
+            "requests": succeeded + int(extra.get("errors") or 0),
+            "succeeded": succeeded,
+            "errors": 0,
+            "graded": graded,
+            "ungraded": succeeded - graded if counts else 0,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.8},
+            "latency_ms": {"p50_ms": p50},
+            "total_cost_usd": 0.001,
+        }
+        summary.update(extra)
+        return summary
+
+    def run_measure(self, before: dict, measured: dict, report: dict, min_samples: int = 3):
+        self.config.write_text(json.dumps(before), encoding="utf-8")
+        self.work_config.write_text(json.dumps(measured), encoding="utf-8")
+        self.work_report.write_text(json.dumps(report), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-",
+                str(self.work),
+                str(self.config),
+                str(min_samples),
+                str(self.root),
+                "0",
+            ],
+            input=MEASURE,
+            cwd=self.work,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        return payload, json.loads(self.config.read_text(encoding="utf-8"))
+
+    def test_measure_requires_enough_graded_answers_and_keeps_the_previous_profile(self):
+        # #392: succeeded counts inference answers, not grades. Only the fully
+        # graded healthy peer may update; the fast under-evidenced target keeps
+        # its old profile and cannot set the speed reference.
+        before = {
+            "models": {
+                "healthy": self.profile(0.1, 0.1, 0.5),
+                "target": self.profile(0.2, 0.2, 0.9),
+            }
+        }
+        measured = {
+            "models": {
+                "healthy": self.profile(0.88, 0.88, 0.5),
+                "target": self.profile(0.77, 0.77, 0.9),
+            }
+        }
+        legacy_errors = self.summary(2, succeeded=2)
+        legacy_errors.pop("graded")
+        legacy_errors.pop("ungraded")
+        partial = self.summary(3)
+        partial.pop("graded")
+        cases = [
+            ("zero graded", self.summary(0)),
+            ("one graded", self.summary(1)),
+            ("just under", self.summary(2)),
+            ("true inference errors", self.summary(2, succeeded=3, errors=2, requests=5)),
+            ("judge failure not a zero grade", self.summary(2, judge_failures=3, ungraded=1)),
+            ("legacy inference errors", legacy_errors),
+            ("partial report without graded", partial),
+            ("graded above succeeded", self.summary(4, ungraded=0)),
+            ("negative graded", self.summary(-1, ungraded=0)),
+            ("non-integer graded", self.summary("3", ungraded=0)),
+            ("boolean graded", self.summary(True, ungraded=0)),
+        ]
+        for label, target_summary in cases:
+            with self.subTest(case=label):
+                report = {
+                    "models": {
+                        "healthy": self.summary(3, p50=1000.0),
+                        "target": target_summary,
+                    }
+                }
+                payload, config = self.run_measure(before, measured, report)
+                self.assertTrue(payload["applied"])
+                self.assertEqual(["healthy"], payload["accepted"])
+                self.assertEqual(["target"], payload["reverted"])
+                self.assertIn("insufficient evidence", payload["line"])
+                self.assertEqual(before["models"]["target"], config["models"]["target"])
+                self.assertEqual(0.88, config["models"]["healthy"]["skills"]["coding"])
+                # The rejected fast target (p50 10 ms) must not make the
+                # healthy 1000 ms peer look slow.
+                self.assertEqual(1.0, config["models"]["healthy"]["speed_score"])
+                self.assertEqual(3, config["models"]["healthy"]["measured"]["samples"])
+
+    def test_measure_updates_the_model_when_the_minimum_graded_answers_are_reached(self):
+        before = {
+            "models": {
+                "healthy": self.profile(0.1, 0.1, 0.5),
+                "target": self.profile(0.2, 0.2, 0.9),
+            }
+        }
+        measured = {
+            "models": {
+                "healthy": self.profile(0.88, 0.88, 0.5),
+                "target": self.profile(0.77, 0.77, 0.9),
+            }
+        }
+        report = {
+            "models": {
+                "healthy": self.summary(3, p50=1000.0),
+                "target": self.summary(3, p50=10.0),
+            }
+        }
+        payload, config = self.run_measure(before, measured, report)
+        self.assertTrue(payload["applied"])
+        self.assertEqual({"healthy", "target"}, set(payload["accepted"]))
+        self.assertEqual([], payload["reverted"])
+        self.assertEqual(0.77, config["models"]["target"]["skills"]["coding"])
+        self.assertEqual(3, config["models"]["target"]["measured"]["samples"])
+        self.assertEqual(1.0, config["models"]["target"]["speed_score"])
+        self.assertEqual(0.05, config["models"]["healthy"]["speed_score"])
+
+    def test_legacy_report_without_graded_field_still_uses_succeeded(self):
+        before = {"models": {"target": self.profile(0.2, 0.2, 0.9)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        summary = self.summary(3, p50=1000.0)
+        summary.pop("graded")
+        summary.pop("ungraded")
+        payload, config = self.run_measure(before, measured, {"models": {"target": summary}})
+        self.assertTrue(payload["applied"])
+        self.assertEqual(["target"], payload["accepted"])
+        self.assertEqual(0.77, config["models"]["target"]["skills"]["coding"])
+        self.assertEqual(3, config["models"]["target"]["measured"]["samples"])
+
+    def test_measure_reports_insufficient_evidence_without_writing(self):
+        before = {"models": {"target": self.profile(0.2, 0.2, 0.9)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        report = {"models": {"target": self.summary(1)}}
+        payload, config = self.run_measure(before, measured, report)
+        self.assertFalse(payload["applied"])
+        self.assertIn("insufficient evidence", payload["line"])
+        self.assertEqual(before, config)
+
+    def test_measure_still_keeps_a_refusal_only_model(self):
+        before = {"models": {"target": dict(self.profile(0.2, 0.2, 0.9), refusal_only=True)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        report = {"models": {"target": self.summary(3, p50=1000.0)}}
+        payload, config = self.run_measure(before, measured, report)
+        self.assertFalse(payload["applied"])
+        self.assertEqual(before, config)
 
 
 class PromoteTests(unittest.TestCase):
