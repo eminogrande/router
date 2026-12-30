@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
+import json
 import math
 import os
 import re
@@ -11,7 +13,8 @@ import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
-from typing import Any, Container, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Container, FrozenSet, Mapping, Sequence
 
 import httpx
 import numpy as np
@@ -56,6 +59,52 @@ COLLAPSE_SOFT_SHARE = 0.65
 # proportional to their own measured quality, so the preference stays data-driven.
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
+
+# Capability variants are distinct models after #352: a ``:vision`` sibling of a
+# measured ``:text`` base is a separate candidate with its own price and its own
+# (still unmeasured) profile. The shared identity contract lives in
+# ``config/nuri-lifecycle.json`` next to ``nuri-models.yaml`` (#351, PR #374);
+# the scorer container mounts ``./config`` at ``/config`` the same way it reads
+# ``NURI_CAPABILITY_TABLE``. Tier suffixes such as ``:free`` are NOT variants:
+# those still fold into the base, exactly as before.
+_LIFECYCLE_ENV = "NURI_LIFECYCLE_POLICY"
+_LIFECYCLE_DEFAULT = "/config/nuri-lifecycle.json"
+_LIFECYCLE_FALLBACK: FrozenSet[str] = frozenset(
+    {
+        "text",
+        "vision",
+        "image",
+        "images",
+        "audio",
+        "video",
+        "multimodal",
+        "omni",
+        "embedding",
+        "embeddings",
+    }
+)
+
+
+@functools.lru_cache(maxsize=8)
+def _capability_variants(path: str) -> FrozenSet[str]:
+    """Read the capability-variant suffix list; fail closed to the known set.
+
+    Missing, unreadable or malformed policy must never silently fold a
+    capability variant back into its base, so an unreadable file falls back to
+    the contract shipped with the scorer rather than to "no variants".
+    """
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+        variants = document.get("capability_variants")
+        if isinstance(variants, list) and variants:
+            return frozenset(str(token).strip().lower() for token in variants if str(token).strip())
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return _LIFECYCLE_FALLBACK
+
+
+def _variants() -> FrozenSet[str]:
+    return _capability_variants(os.environ.get(_LIFECYCLE_ENV, _LIFECYCLE_DEFAULT))
 
 
 def refusal_min_confidence() -> float:
@@ -182,14 +231,32 @@ def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _canonical_name(names: Sequence[str], table: Container[str]) -> str:
-    """Resolve a candidate id to its configured pool entry, ignoring variant suffixes."""
+    """Resolve a candidate id to its configured pool entry.
+
+    An exact id always wins. A *tier* suffix (``acme/large:free``) folds into
+    the base id, because the suffix only labels a price tier of the same model.
+    A *capability-variant* suffix (``acme/large:vision``) never folds: after
+    #352 that id is a distinct candidate, and an unmeasured variant falls
+    through to the #197 cold-start default instead of inheriting the base's
+    measured profile. An explicitly disabled variant id is still returned
+    verbatim by the exact-match loop, so explicit restrictions keep working.
+    """
     for name in names:
         if name in table:
             return name
+    variants = _variants()
     for name in names:
-        base = name.split(":", 1)[0]
-        if base in table:
-            return base
+        # Walk tier suffixes away from the right, stopping at the first
+        # capability variant: ``acme/large:vision:free`` folds to
+        # ``acme/large:vision`` and never to ``acme/large``.
+        base = name
+        while ":" in base:
+            parent, _, suffix = base.rpartition(":")
+            if not parent or suffix.lower() in variants:
+                break
+            base = parent
+            if base in table:
+                return base
     return ""
 
 
