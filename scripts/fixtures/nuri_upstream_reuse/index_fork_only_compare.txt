@@ -1,0 +1,5 @@
+Synthetic drift index: a fork-only addition that calls an upstream seam.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 1, modified 0, deleted 0]: `internal/modeldiscovery/compare.go`

@@ -24,6 +24,100 @@ scanner error stops the release before tagging. After a clean scan it reads
 the newest `402-v*` section of the changelog, tags the branch tip, pushes
 only that tag to the fork, and publishes the release. This does not deploy it.
 
+## Reuse and fork-drift report (#398)
+
+Before a routing change, and again after a sync, compare a fixed upstream
+revision with a fixed fork revision:
+
+```sh
+python3 scripts/nuri_upstream_reuse.py --repo . --upstream origin/main --fork paymentrequired
+```
+
+It is offline and read-only: revisions must already exist locally, and the only
+git commands it runs are `rev-parse`, `merge-base`, `diff`, `cat-file` and the
+same `git merge-tree --write-tree` preview the dry run uses. That preview writes
+only unreferenced tree objects (and, on conflicts, the conflict-marker blob)
+into `.git/objects`: it creates no ref, touches no index and no worktree, and
+makes no network call. The report never merges,
+fetches, commits or pushes. `--print-checklist` prints the worker checklist
+without reading a repository; `--json-out` and `--markdown-out` write the report;
+`--no-index` skips the drift-index checks. Both output paths are refused when
+they would overwrite an input file (the seam inventory or the drift index) or
+each other. Each report is written to a temporary sibling file first and moved
+onto its destination only after every report was written, so a destination
+that cannot be opened or written leaves an existing report untouched and
+removes the temporary files. The moves are one file at a time, not a
+multi-file transaction: if the second move fails, the first destination already
+holds the new report and the second keeps the old one. Any of these failures is
+an input error (exit 2), never a traceback.
+
+The report states, separately:
+
+- the merge base, the paths **both** sides changed since that base (overlapping
+  paths) and the paths the merge preview cannot merge (conflict paths);
+- how each fork-differing path classifies: shared serving code, generated file,
+  or fork-only addition;
+- what upstream already provides, from
+  `scripts/fixtures/nuri_upstream_reuse/upstream_seams.json`, for discovery,
+  provider alias maps, model choices, credentials, dispatch, folding, selected
+  versus served, billing and failover;
+- an after-sync comparison for discovery, folding, selected versus served,
+  billing and failover: which upstream seam paths the fork touched and which
+  fork-only files carry the fork-specific behavior.
+
+Exit codes: `0` no findings, `3` at least one finding, `2` input error.
+Findings are `conflict`, `duplicate_seam` (a fork file re-declares a symbol
+upstream provides in the same directory, e.g. a second `providers.ParseModelIDs`),
+`upstream_supersedes` (upstream now declares the symbol the fork patch adds, so
+the patch may be avoidable), `seam_removed`, `unindexed` (a differing path is
+missing from the coverage appendix of
+[NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md)) and
+`index_count_mismatch` (that appendix no longer sums to the differing paths).
+
+`duplicate_seam` compares the fork's new declarations only against the symbols
+inventoried in `scripts/fixtures/nuri_upstream_reuse/upstream_seams.json`, not
+against every symbol in the repository: a symbol upstream provides but the
+inventory does not list is not reported. `upstream_supersedes` compares the
+symbols both sides newly declare and, like `duplicate_seam`, only reports a name
+declared in the same directory, because a name that collides across packages is
+legitimate.
+
+Known limits: a redeclaration is only reported inside one directory, because a
+name that collides across packages is legitimate; declarations inside a grouped
+`const (` / `var (` block and in test files are not read as drift; and the
+seam inventory is a snapshot at the recorded upstream revision, so refresh it
+when upstream moves a seam.
+
+### Reuse checklist (before each routing change)
+
+1. Name the upstream seam first: run the report and read "What upstream already
+   provides". Extend that seam instead of adding a parallel one.
+2. discovery: extend `providers.ModelLister` / `providers.ParseModelIDs` in
+   `internal/providers` instead of adding a second lister or a second
+   model-list parser.
+3. folding: keep folding the same model across providers in the fork-only
+   reconciliation code; upstream ships no pool lifecycle to extend.
+4. selected versus served: keep the picked-model funding and notice seams in
+   `internal/proxy` and record the binding that actually served the turn.
+5. billing: keep exactly-once accounting in `internal/billing`; a fork addition
+   must never debit, refund or record usage twice.
+6. failover: keep every callable route in the rescue walk; a new rescue filter
+   needs a named exception.
+7. Record every differing path in the coverage appendix of
+   [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) so the next
+   comparison stays reproducible.
+8. Keep the report read-only: the checker never merges, fetches, commits or
+   pushes.
+
+The offline regression suite builds synthetic two-branch repositories and
+covers a clean fixture, a conflicting fixture, an avoidable duplicate seam, an
+upstream-only feature that removes the need for a fork patch, a deleted seam and
+a stale drift index:
+
+```sh
+python3 -m unittest scripts.test_nuri_upstream_reuse
+```
+
 ## Automated path
 
 Run from the repository root on `paymentrequired`:
@@ -36,8 +130,8 @@ scripts/nuri-sync-upstream.sh
 The dry run is report mode: it fetches upstream, inspects the merge with
 `git merge-tree`, and reports incoming changes and conflicts. It does not
 change the checkout, run tests, create commits, or push. On Git older than
-2.38, which has no in-memory merge, it merges inside a throwaway clone
-instead. The normal run
+2.38, which has no `git merge-tree --write-tree` preview, it merges inside a
+throwaway clone instead. The normal run
 merges, tests, and commits; it does not push. Review and push separately
 with `git push fork paymentrequired`.
 
