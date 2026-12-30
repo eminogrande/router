@@ -184,6 +184,7 @@ type fakeInstallationRepository struct {
 	hideTerminalSurfacesByID        map[string]bool
 	showModelSelectionReasoningByID map[string]bool
 	flagOverridesByID               map[string]flags.Overrides
+	boolFlagOverrideExternalByID    map[string]string
 	fastModeModelsByID              map[string][]string
 	// firstRequestServedIDs counts MarkFirstRequestServed calls per installation.
 	firstRequestServedIDs map[string]int
@@ -334,6 +335,35 @@ func (f *fakeInstallationRepository) UpdateFlagOverrides(ctx context.Context, ex
 		f.flagOverridesByID = map[string]flags.Overrides{}
 	}
 	f.flagOverridesByID[id] = overrides
+	return nil
+}
+func (f *fakeInstallationRepository) UpdateBoolFlagOverride(ctx context.Context, externalID, id string, key flags.Key, value *bool) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	if f.flagOverridesByID == nil {
+		f.flagOverridesByID = map[string]flags.Overrides{}
+	}
+	if f.boolFlagOverrideExternalByID == nil {
+		f.boolFlagOverrideExternalByID = map[string]string{}
+	}
+	existing := f.flagOverridesByID[id]
+	bools := make(map[flags.Key]bool, len(existing.Bools)+1)
+	for k, v := range existing.Bools {
+		bools[k] = v
+	}
+	if value == nil {
+		delete(bools, key)
+	} else {
+		bools[key] = *value
+	}
+	f.flagOverridesByID[id] = flags.Overrides{
+		Bools:   bools,
+		Ints:    existing.Ints,
+		Floats:  existing.Floats,
+		Strings: existing.Strings,
+	}
+	f.boolFlagOverrideExternalByID[id] = externalID
 	return nil
 }
 func (f *fakeInstallationRepository) UpdateHideTerminalSurfaces(ctx context.Context, externalID, id string, hide bool) error {
