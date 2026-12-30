@@ -165,6 +165,11 @@ def usable_report(document: Any) -> bool:
 def valid_graded_row(row: Dict[str, Any], model: str) -> bool:
     if row.get("selected_model") != model or row.get("error"):
         return False
+    # #421: an explicit null or non-stop finish_reason is incomplete evidence,
+    # however the judges scored it. Only an absent key keeps the legacy
+    # no-claim reading for older hand-written replays.
+    if row.get("finish_reason", "stop") not in ("stop", "end_turn"):
+        return False
     scores = row.get("judge_scores")
     if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(score) for score in scores):
         return False

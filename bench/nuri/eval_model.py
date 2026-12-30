@@ -473,6 +473,24 @@ def _usage(response: Mapping[str, Any], prompt: Mapping[str, Any], answer: str) 
         return _input_tokens(prompt), max(1, math.ceil(len(answer) / 4))
 
 
+def _finish_reason(response: Mapping[str, Any]) -> str | None:
+    """The completion's finish_reason, or None when the metadata is missing.
+
+    #421: HTTP 200 says nothing about termination. A missing or non-string
+    finish_reason is reported as missing metadata, never assumed complete.
+    """
+    choices = response.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], Mapping):
+        return None
+    reason = choices[0].get("finish_reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+def judge_quorum(judge_models: Sequence[str]) -> int:
+    """Majority of the configured judges: two of the default three (#421)."""
+    return len(judge_models) // 2 + 1
+
+
 def _judge_messages(prompt: Mapping[str, Any], answer: str) -> list[dict[str, str]]:
     original = "\n".join(
         str(message.get("content") or "")
@@ -584,6 +602,9 @@ async def evaluate_one(
         "status": None,
         "quality": 0.0,
         "judge_scores": [],
+        "judge_results": [],
+        "finish_reason": None,
+        "answer_complete": None,
         "input_tokens": _input_tokens(prompt),
         "output_tokens": 0,
         "cost_usd": 0.0,
@@ -598,16 +619,19 @@ async def evaluate_one(
         raw = (config.get("models") or {}).get(selected) or {}
         quality = _dry_quality(prompt, selected, raw)
         output_tokens = 128 + int((_jitter(str(prompt["id"]), selected) + 0.5) * 128)
+        judge_scores = [max(0.0, quality - 0.02), quality, min(1.0, quality + 0.02)]
         base.update(
             {
                 "selected_model": selected,
                 "status": 200,
                 "quality": quality,
-                "judge_scores": [
-                    max(0.0, quality - 0.02),
-                    quality,
-                    min(1.0, quality + 0.02),
+                "judge_scores": judge_scores,
+                "judge_results": [
+                    {"model": model, "score": score, "finish_reason": "stop", "failure": None}
+                    for model, score in zip(args.judge_models, judge_scores, strict=True)
                 ],
+                "finish_reason": "stop",
+                "answer_complete": True,
                 "output_tokens": output_tokens,
                 "cost_usd": _cost(raw, base["input_tokens"], output_tokens),
             }
@@ -633,6 +657,9 @@ async def evaluate_one(
             semaphore, args.url, payload, api_key, args.timeout, request_headers
         )
         answer = _message_content(response)
+        finish_reason = _finish_reason(response)
+        base["finish_reason"] = finish_reason
+        base["answer_complete"] = finish_reason == "stop"
         routed = next(
             (
                 value.strip()
@@ -666,7 +693,17 @@ async def evaluate_one(
             }
         )
 
-        async def judge(model: str) -> float:
+        async def judge(model: str) -> dict[str, Any]:
+            # #421: one exhausted or empty judge is a visible per-judge
+            # failure, not a row error; only scores and non-sensitive
+            # termination metadata are recorded, never response text. A
+            # failed judge is never retried.
+            verdict: dict[str, Any] = {
+                "model": model,
+                "score": None,
+                "finish_reason": None,
+                "failure": None,
+            }
             judge_payload = {
                 "model": model,
                 "max_tokens": 512,
@@ -674,19 +711,45 @@ async def evaluate_one(
                 "messages": _judge_messages(prompt, answer),
                 "metadata": {"user_id": "nuri-judge-" + str(uuid.uuid4())},
             }
-            _, judged, _ = await _post(
-                semaphore,
-                args.url,
-                judge_payload,
-                api_key,
-                args.timeout,
-                {"x-weave-force-model": model},
-            )
-            return _judge_score(_message_content(judged))
+            try:
+                _, judged, _ = await _post(
+                    semaphore,
+                    args.url,
+                    judge_payload,
+                    api_key,
+                    args.timeout,
+                    {"x-weave-force-model": model},
+                )
+            except RequestError:
+                verdict["failure"] = "request"
+                return verdict
+            verdict["finish_reason"] = _finish_reason(judged)
+            if verdict["finish_reason"] is not None and verdict["finish_reason"] != "stop":
+                # A truncated judge output (e.g. empty content after the 512
+                # token budget) cannot be trusted even if a fragment parses.
+                verdict["failure"] = verdict["finish_reason"]
+                return verdict
+            try:
+                content = _message_content(judged)
+            except RequestError:
+                verdict["failure"] = "empty"
+                return verdict
+            try:
+                verdict["score"] = _judge_score(content)
+            except ValueError:
+                verdict["failure"] = "invalid"
+            return verdict
 
-        scores = list(await asyncio.gather(*(judge(model) for model in args.judge_models)))
+        verdicts = list(await asyncio.gather(*(judge(model) for model in args.judge_models)))
+        base["judge_results"] = verdicts
+        scores = [float(verdict["score"]) for verdict in verdicts if verdict["score"] is not None]
         base["judge_scores"] = scores
-        base["quality"] = float(statistics.median(scores))
+        if len(scores) >= judge_quorum(args.judge_models):
+            base["quality"] = float(statistics.median(scores))
+        else:
+            # Missing quorum: abstain. The row stays ungraded and visible in
+            # the denominator instead of borrowing a fabricated zero grade.
+            base["quality"] = None
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
     base["selected_model"] = base["selected_model"] or (
@@ -754,10 +817,32 @@ def summarize_results(
             values = [float(row["quality"]) for row in graded if row["domain"] == domain]
             if values:
                 domain_scores[domain] = statistics.fmean(values)
+        # #421: incomplete answers and exhausted judge budgets are reported
+        # separately from request errors; truncated and ungraded rows stay in
+        # the mean_quality denominator (len(rows)) instead of disappearing.
+        incomplete = [
+            row for row in rows if row.get("answer_complete") is False and row.get("finish_reason")
+        ]
+        missing_termination = [
+            row
+            for row in rows
+            if row.get("answer_complete") is False and not row.get("finish_reason")
+        ]
+        judge_failures = sum(
+            1
+            for row in rows
+            for verdict in row.get("judge_results") or []
+            if verdict.get("failure")
+        )
         summaries[model] = {
             "requests": len(rows),
             "succeeded": len(successful),
             "errors": len(rows) - len(successful),
+            "graded": len(graded),
+            "ungraded": len(successful) - len(graded),
+            "incomplete_answers": len(incomplete),
+            "missing_finish_metadata": len(missing_termination),
+            "judge_failures": judge_failures,
             "mean_quality": mean_quality,
             "skill_win_rates": domain_scores,
             "overall_win_rate": mean_quality if rows else None,
@@ -808,9 +893,24 @@ def promotion_proof(
         for model in singles
     )
     beats_every = complete and beats_evaluated
+    # #421: a win measured on truncated answers, missing termination metadata
+    # or quorum-less abstentions is incomplete evidence and never promotes,
+    # regardless of the scores.
+    incomplete_evidence = {
+        model: {
+            field: int(summary.get(field) or 0)
+            for field in ("ungraded", "incomplete_answers", "missing_finish_metadata")
+            if int(summary.get(field) or 0)
+        }
+        for model, summary in summaries.items()
+    }
+    incomplete_evidence = {model: counts for model, counts in incomplete_evidence.items() if counts}
+    complete_evidence = not incomplete_evidence
     return {
         "formula": QUALITY_COST_FORMULA,
         "all_enabled_evaluated": complete,
+        "complete_evidence": complete_evidence,
+        "incomplete_evidence": incomplete_evidence,
         "compared_models": singles,
         "routing_quality_cost_score": routing["quality_cost_score"] if routing else None,
         "single_model_quality_cost_scores": {
@@ -819,7 +919,7 @@ def promotion_proof(
         "beats_every_evaluated_model": beats_evaluated,
         "beats_every_single_model": beats_every,
         "anti_collapse_passed": not bool(anti_collapse["collapse_warning"]),
-        "promotion_passed": beats_every and not bool(anti_collapse["collapse_warning"]),
+        "promotion_passed": beats_every and not bool(anti_collapse["collapse_warning"]) and complete_evidence,
     }
 
 
@@ -828,7 +928,15 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        if row["model"] not in AUTO_MODELS and _has_grade(row):
+        # #421: only complete evidence teaches the pool config. A truncated
+        # answer or missing termination metadata keeps its measured score in
+        # the report but never updates a skill; rows from older replays carry
+        # no answer_complete key and are read as making no claim.
+        if (
+            row["model"] not in AUTO_MODELS
+            and _has_grade(row)
+            and row.get("answer_complete") is not False
+        ):
             grouped[str(row["model"])].append(row)
     updated = []
     for model, rows in grouped.items():
@@ -938,6 +1046,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "dry_run": args.dry_run,
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
+            "judge_quorum": judge_quorum(args.judge_models),
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
             "sampling": sampling,
             "models": summaries,
@@ -957,7 +1066,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered, encoding="utf-8")
     print(rendered, end="")
-    return 1 if any(row.get("error") for row in results) else 0
+    # #421: keep the run fail-closed without turning a judged failure into a
+    # row error: truncated answers, missing termination metadata and quorum
+    # abstentions mark a partial run, exactly as request errors do.
+    return (
+        1
+        if any(
+            row.get("error") or row.get("answer_complete") is False or row.get("quality") is None
+            for row in results
+        )
+        else 0
+    )
 
 
 if __name__ == "__main__":

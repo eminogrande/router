@@ -383,6 +383,23 @@ class CoverageReportTest(unittest.TestCase):
         by = {(r["provider"], r["upstream_id"]): r for r in proved["offers"]}
         self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
 
+    def test_incomplete_termination_is_not_verified_evaluation_evidence(self):
+        # #421: the evaluator records finish_reason even when the provider
+        # omits it. An explicit null or a truncated answer is incomplete
+        # evidence: it never proves a model, however the judges scored it,
+        # and it stays visible as a row left for review.
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+        for reason in (None, "length", "content_filter"):
+            rows[2]["finish_reason"] = reason
+            with self.subTest(finish_reason=reason):
+                proved, review = coverage.evaluation_evidence([eval_report(rows)])
+                self.assertEqual(set(), proved)
+                self.assertEqual(1, review["talios-2"])
+        rows[2]["finish_reason"] = "stop"
+        proved, review = coverage.evaluation_evidence([eval_report(rows)])
+        self.assertEqual({"talios-2"}, proved)
+        self.assertEqual(0, review["talios-2"])
+
     def test_partial_report_keeps_measured_model_visible_for_review(self):
         rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout"),
                 eval_row("p5", scores=())]

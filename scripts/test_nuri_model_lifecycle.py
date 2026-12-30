@@ -1156,6 +1156,17 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual("incomplete-bands", withheld["withheld"])
         self.assertEqual(2, withheld["missing"]["hard"])
 
+        # #421: the evaluator now records finish_reason even when the provider
+        # omits it. An explicit null or any non-stop termination is incomplete
+        # evidence and counts as missing; only an absent key stays a legacy
+        # no-claim replay row.
+        unknown = copy.deepcopy(graded)
+        unknown["results"][4]["finish_reason"] = None
+        unknown["results"][5]["finish_reason"] = "content_filter"
+        withheld = actor.difficulty_center(unknown, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
         # With every band supported the stale 0.85 graduates to the observed mix.
         graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
         self.assertEqual("verified", graduated["provenance"])
@@ -2589,6 +2600,9 @@ json.dump(report, open(path, "w"))
                 "status",
                 "quality",
                 "judge_scores",
+                "judge_results",
+                "finish_reason",
+                "answer_complete",
                 "input_tokens",
                 "output_tokens",
                 "cost_usd",
@@ -2598,6 +2612,8 @@ json.dump(report, open(path, "w"))
             for row in rows:
                 self.assertEqual(shape, set(row))
                 self.assertEqual((200, model_id, None), (row["status"], row["selected_model"], row["error"]))
+                # #421: the mock is complete evidence by construction.
+                self.assertEqual(("stop", True), (row["finish_reason"], row["answer_complete"]))
 
             # Unchanged, the mock report is refused at both levels and nothing is written.
             with self.assertRaisesRegex(ValueError, "dry-run"):

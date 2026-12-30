@@ -350,6 +350,190 @@ class EvalModelTests(unittest.TestCase):
         }
 
 
+class TerminationEvidenceTests(unittest.TestCase):
+    """#421: HTTP 200 is not evidence of a complete answer or a valid grade.
+
+    Two answers reached the 1,024 token limit and one judge returned empty
+    content after 512 tokens, all with HTTP 200. The evaluator used to read
+    answer text without checking finish_reason, so truncation was invisible
+    and a single exhausted judge budget erased the whole row as an error.
+    """
+
+    _MISSING = object()
+
+    @staticmethod
+    def completion(content, finish_reason=_MISSING):
+        choice = {"message": {"content": content}}
+        if finish_reason is not TerminationEvidenceTests._MISSING:
+            choice["finish_reason"] = finish_reason
+        return {"choices": [choice], "usage": {"prompt_tokens": 11, "completion_tokens": 7}}
+
+    @staticmethod
+    def config():
+        return {"models": {"a": EvalModelTests.entry(0.8, 1.0)}}
+
+    def run_live(self, answer, judges):
+        calls = []
+
+        async def fake_post(semaphore, url, payload, api_key, timeout, request_headers=None):
+            calls.append(payload)
+            if payload["max_tokens"] == 512:
+                return 200, judges[payload["model"]], {}
+            return 200, answer, {}
+
+        with patch.object(eval_model, "_post", new=fake_post):
+            row = asyncio.run(
+                eval_model.evaluate_one(
+                    EvalModelTests.prompt(),
+                    "a",
+                    self.config(),
+                    EvalModelTests.live_args(),
+                    "secret",
+                    asyncio.Semaphore(1),
+                )
+            )
+        return row, calls
+
+    @staticmethod
+    def judges(first=0.4, second=0.6, third=0.8):
+        return {
+            "judge-a": TerminationEvidenceTests.completion(f'{{"score": {first}}}', "stop"),
+            "judge-b": TerminationEvidenceTests.completion(f'{{"score": {second}}}', "stop"),
+            "judge-c": TerminationEvidenceTests.completion(f'{{"score": {third}}}', "stop"),
+        }
+
+    @staticmethod
+    def proof(summary):
+        summaries = {eval_model.AUTO_MODEL: {"quality_cost_score": 2.0}, "a": summary}
+        return eval_model.promotion_proof(summaries, ["a"], {"collapse_warning": False})
+
+    def test_successful_completion_is_complete_evidence(self):
+        row, calls = self.run_live(self.completion("full answer", "stop"), self.judges())
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["finish_reason"], "stop")
+        self.assertIs(row["answer_complete"], True)
+        self.assertEqual(row["quality"], 0.6)
+        self.assertEqual(row["judge_scores"], [0.4, 0.6, 0.8])
+        self.assertEqual([v["failure"] for v in row["judge_results"]], [None, None, None])
+        self.assertEqual(row["input_tokens"], 11)
+        self.assertEqual(row["output_tokens"], 7)
+        self.assertGreaterEqual(row["latency_ms"], 0.0)
+        self.assertEqual(len(calls), 4)  # one answer plus three judges, never a retry
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["graded"], 1)
+        self.assertEqual(summary["ungraded"], 0)
+        self.assertEqual(summary["incomplete_answers"], 0)
+        self.assertEqual(summary["missing_finish_metadata"], 0)
+        self.assertEqual(summary["judge_failures"], 0)
+        self.assertEqual(summary["mean_quality"], 0.6)
+        proof = self.proof(summary)
+        self.assertTrue(proof["complete_evidence"])
+        self.assertTrue(proof["beats_every_single_model"])
+        self.assertTrue(proof["promotion_passed"])
+        self.assertEqual(eval_model.update_config_skills(self.config(), [row]), ["a"])
+
+    def test_length_answer_is_visible_graded_and_blocks_promotion(self):
+        row, calls = self.run_live(
+            self.completion("partial answer", "length"), self.judges(0.8, 0.8, 0.8)
+        )
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["finish_reason"], "length")
+        self.assertIs(row["answer_complete"], False)
+        self.assertEqual(row["quality"], 0.8)  # the partial text is still measured
+        self.assertEqual(row["output_tokens"], 7)  # usage survives the flag
+        self.assertEqual(len(calls), 4)
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["incomplete_answers"], 1)
+        self.assertEqual(summary["missing_finish_metadata"], 0)
+        self.assertEqual(summary["graded"], 1)
+        self.assertEqual(summary["mean_quality"], 0.8)  # denominator keeps the row
+        proof = self.proof(summary)
+        self.assertTrue(proof["beats_every_single_model"])
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        self.assertIn("a", proof["incomplete_evidence"])
+        # A truncated answer is measured, but it never teaches the pool config.
+        self.assertEqual(eval_model.update_config_skills(self.config(), [row]), [])
+
+    def test_missing_finish_metadata_is_visible_and_blocks_promotion(self):
+        row, _ = self.run_live(self.completion("full answer"), self.judges(0.8, 0.8, 0.8))
+        self.assertIsNone(row["error"])
+        self.assertIsNone(row["finish_reason"])
+        self.assertIs(row["answer_complete"], False)
+        self.assertEqual(row["quality"], 0.8)
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["missing_finish_metadata"], 1)
+        self.assertEqual(summary["incomplete_answers"], 0)
+        self.assertEqual(summary["mean_quality"], 0.8)
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        self.assertEqual(eval_model.update_config_skills(self.config(), [row]), [])
+
+    def test_empty_judge_output_at_budget_keeps_quorum_and_is_counted(self):
+        judges = self.judges()
+        judges["judge-b"] = self.completion("", "length")  # 512 tokens, no content
+        row, calls = self.run_live(self.completion("full answer", "stop"), judges)
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["judge_scores"], [0.4, 0.8])
+        self.assertAlmostEqual(row["quality"], 0.6)  # median of the surviving quorum
+        exhausted = [v for v in row["judge_results"] if v["model"] == "judge-b"][0]
+        self.assertEqual(exhausted["failure"], "length")
+        self.assertIsNone(exhausted["score"])
+        self.assertEqual(exhausted["finish_reason"], "length")
+        self.assertEqual(len(calls), 4)  # an exhausted budget is never retried
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["judge_failures"], 1)
+        self.assertEqual(summary["graded"], 1)
+        self.assertEqual(summary["ungraded"], 0)
+
+    def test_missing_quorum_abstains_and_stays_in_the_denominator(self):
+        judges = self.judges()
+        judges["judge-a"] = self.completion("", "length")
+        judges["judge-b"] = self.completion("", "length")
+        row, calls = self.run_live(self.completion("full answer", "stop"), judges)
+        self.assertIsNone(row["error"])
+        self.assertIs(row["answer_complete"], True)
+        self.assertIsNone(row["quality"])  # abstain, never a fabricated zero grade
+        self.assertEqual(row["judge_scores"], [0.8])
+        self.assertEqual(len(calls), 4)
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["requests"], 1)
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["graded"], 0)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertEqual(summary["judge_failures"], 2)
+        self.assertEqual(summary["mean_quality"], 0.0)  # visible in the denominator
+        self.assertEqual(summary["overall_win_rate"], 0.0)
+        self.assertEqual(eval_model.update_config_skills(self.config(), [row]), [])
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+
+    def test_dry_run_rows_are_complete_evidence(self):
+        args = SimpleNamespace(dry_run=True, judge_models=list(eval_model.DEFAULT_JUDGE_MODELS))
+        row = asyncio.run(
+            eval_model.evaluate_one(
+                EvalModelTests.prompt(), "a", self.config(), args, None, asyncio.Semaphore(1)
+            )
+        )
+        self.assertEqual(row["finish_reason"], "stop")
+        self.assertIs(row["answer_complete"], True)
+        self.assertEqual(
+            [verdict["score"] for verdict in row["judge_results"]], row["judge_scores"]
+        )
+        self.assertEqual(
+            [verdict["model"] for verdict in row["judge_results"]], args.judge_models
+        )
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["incomplete_answers"], 0)
+        self.assertEqual(summary["missing_finish_metadata"], 0)
+        self.assertEqual(summary["judge_failures"], 0)
+        self.assertEqual(summary["ungraded"], 0)
+
+
 class CoverageSampleTests(unittest.TestCase):
     """The lifecycle measurement sample (#384): every domain and band planned.
 

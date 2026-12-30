@@ -63,16 +63,18 @@ graded holdout rows of an eval report as
 hard bands (equal reference weights, distinct prompts, the means over a band's
 graded rows). A valid graded zero is data; a refused (explicit non-2xx,
 malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
-model), throttled, errored, truncated (``finish_reason == "length"``) or
-ungraded row is missing. A ``dry_run`` report is a mock and is refused before
-the pool is read. Older hand-written replays that omit ``status`` and
+model), throttled, errored, incompletely terminated (a present
+``finish_reason`` other than ``stop``/``end_turn``, including ``length`` and
+explicit ``null``; #421) or ungraded row is missing. A ``dry_run`` report is
+a mock and is refused before the pool is read. Older hand-written replays that omit ``status`` and
 ``selected_model`` are read as making no claim, which cannot prove identity.
 A band with fewer than
 ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
-``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
-answer counts only as far as the judges scored it. ``--measure`` skips models
-that already have a pool row, so a provisional row never graduates in a normal
+``bench/nuri/eval_model.py`` records ``finish_reason`` (#421), so a truncated
+answer or missing termination metadata is missing here instead of counting as
+far as the judges scored it; only an absent key stays a legacy no-claim row.
+``--measure`` skips models that already have a pool row, so a provisional row never graduates in a normal
 run; only a row measured for the first time can be written ``verified``.
 
 Measurement sample (#384). ``measure`` passes ``--sample coverage`` to
@@ -2147,9 +2149,10 @@ def difficulty_center(
     A valid graded zero is data (it counts as support and weighs nothing); a
     refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
     (a present ``selected_model`` that is not a nonempty string equal to
-    ``model``; ``null`` is missing), throttled, errored, truncated
-    (``finish_reason == "length"``) or ungraded row is missing and never proves
-    a band complete. Only an absent ``status`` or ``selected_model`` is read as
+    ``model``; ``null`` is missing), throttled, errored, incompletely
+    terminated (a present ``finish_reason`` other than ``stop``/``end_turn``,
+    #421) or ungraded row is missing and never proves a band complete. Only an
+    absent ``status`` or ``selected_model`` is read as
     making no claim, for older hand-written replays; an omission cannot prove
     identity. Duplicate prompt ids count once. A band needs MIN_BAND_SAMPLES
     graded prompts, else the observed centre is withheld
@@ -2176,7 +2179,7 @@ def difficulty_center(
             not row_served(row)
             or not row_attributable(row)
             or bool(row.get("error"))
-            or row.get("finish_reason") == "length"
+            or ("finish_reason" in row and row["finish_reason"] not in ("stop", "end_turn"))
             or quality is None
         )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
