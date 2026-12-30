@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -213,6 +214,48 @@ class ReuseReportTestCase(unittest.TestCase):
 
     def kinds(self, payload: dict) -> list[str]:
         return sorted(finding["kind"] for finding in payload.get("findings", []))
+
+    def run_in_process(self, repo: Path, *extra: str, failing_call: str) -> subprocess.CompletedProcess[str]:
+        """Run the report with one I/O call failing with ``ENOSPC``.
+
+        ``failing_call`` is ``write``, ``flush`` or ``close`` (the staged
+        file's handle fails at that point after it was created successfully)
+        or ``replace`` (the move onto the destination fails). The script is
+        imported as a module in a child interpreter and the staged-file factory
+        or ``os.replace`` is patched; patching is the only portable way to make
+        a write fail after the destination opened successfully.
+        """
+        driver = (
+            "import errno, importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('nuri_upstream_reuse', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "def no_space(*args, **kwargs):\n"
+            "    raise OSError(errno.ENOSPC, 'No space left on device')\n"
+            "if sys.argv[2] == 'replace':\n"
+            "    module.os.replace = no_space\n"
+            "else:\n"
+            "    real_factory = module.tempfile.NamedTemporaryFile\n"
+            "    class BrokenWriter:\n"
+            "        def __init__(self, handle): self._handle = handle\n"
+            "        def __getattr__(self, name): return getattr(self._handle, name)\n"
+            "    setattr(BrokenWriter, sys.argv[2], lambda self, *a, **k: no_space())\n"
+            "    module.tempfile.NamedTemporaryFile = lambda *a, **k: BrokenWriter(real_factory(*a, **k))\n"
+            "sys.exit(module.main(sys.argv[3:]))\n"
+        )
+        args = [sys.executable, "-c", driver, str(SCRIPT), failing_call]
+        args += [
+            "--repo",
+            str(repo),
+            "--upstream",
+            UPSTREAM_REF,
+            "--fork",
+            FORK_REF,
+            "--seams",
+            str(SEAMS),
+        ]
+        args += list(extra)
+        return subprocess.run(args, capture_output=True, text=True, env=git_env())
 
 
 class CleanFixtureTests(ReuseReportTestCase):
@@ -743,7 +786,14 @@ class MarkdownRenderingTests(ReuseReportTestCase):
 
 
 class AtomicOutputTests(ReuseReportTestCase):
-    """Both output destinations are opened before either is written."""
+    """Outputs are staged beside their destination and published one by one.
+
+    Each destination is written to a temporary sibling file first and only
+    then moved into place, so a destination that cannot be opened leaves an
+    existing output untouched. Publication is per file, not a multi-file
+    transaction: when the second move fails the first file already holds the
+    new report and the second still holds the old one.
+    """
 
     def clean_repo(self, root: Path) -> Path:
         return self.build_repo(
@@ -808,6 +858,121 @@ class AtomicOutputTests(ReuseReportTestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(json.loads(json_out.read_text(encoding="utf-8"))["findings"], [])
             self.assertIn("# Upstream reuse and fork-drift report", markdown_out.read_text(encoding="utf-8"))
+
+    def test_existing_json_out_survives_a_failing_markdown_out(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            json_out = root / "report.json"
+            json_out.write_text("previous report\n", encoding="utf-8")
+            result = self.run_report(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(json_out),
+                "--markdown-out",
+                str(root / "absent" / "report.md"),
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(json_out.read_text(encoding="utf-8"), "previous report\n")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["repo", "report.json"])
+
+    def test_existing_markdown_out_survives_a_failing_json_out(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            markdown_out = root / "report.md"
+            markdown_out.write_text("# previous summary\n", encoding="utf-8")
+            result = self.run_report(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(root / "absent" / "report.json"),
+                "--markdown-out",
+                str(markdown_out),
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(markdown_out.read_text(encoding="utf-8"), "# previous summary\n")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["repo", "report.md"])
+
+    def test_failing_write_exits_two_without_a_traceback(self) -> None:
+        """An I/O error during write, flush or close is an input error, not a crash."""
+        for failing_call in ("write", "flush", "close"):
+            with self.subTest(failing_call=failing_call), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repo = self.clean_repo(root)
+                json_out = root / "report.json"
+                markdown_out = root / "report.md"
+                result = self.run_in_process(
+                    repo,
+                    "--no-index",
+                    "--json-out",
+                    str(json_out),
+                    "--markdown-out",
+                    str(markdown_out),
+                    failing_call=failing_call,
+                )
+
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("nuri-upstream-reuse:", result.stderr)
+                self.assertIn("no space", result.stderr.lower())
+                self.assertFalse(json_out.exists(), "staged JSON report was published")
+                self.assertFalse(markdown_out.exists(), "staged Markdown report was published")
+                self.assertEqual(sorted(p.name for p in root.iterdir()), ["repo"])
+
+    def test_published_reports_keep_readable_permissions(self) -> None:
+        """Staging must not leave a 0600 temporary-file mode on the destination."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            json_out = root / "report.json"
+            markdown_out = root / "report.md"
+            markdown_out.write_text("# previous summary\n", encoding="utf-8")
+            markdown_out.chmod(0o640)
+            previous_umask = os.umask(0o022)
+            try:
+                result = self.run_report(
+                    repo,
+                    "--no-index",
+                    "--json-out",
+                    str(json_out),
+                    "--markdown-out",
+                    str(markdown_out),
+                )
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(stat.S_IMODE(json_out.stat().st_mode), 0o644, "new report mode")
+            self.assertEqual(stat.S_IMODE(markdown_out.stat().st_mode), 0o640, "existing report mode kept")
+
+    def test_failing_publish_exits_two_and_cleans_up(self) -> None:
+        """The move into place can fail too; it is reported, not raised."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            markdown_out = root / "report.md"
+            markdown_out.write_text("# previous summary\n", encoding="utf-8")
+            result = self.run_in_process(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(root / "report.json"),
+                "--markdown-out",
+                str(markdown_out),
+                failing_call="replace",
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("nuri-upstream-reuse:", result.stderr)
+            self.assertEqual(markdown_out.read_text(encoding="utf-8"), "# previous summary\n")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["repo", "report.md"])
 
 
 class OutputWritingTests(ReuseReportTestCase):

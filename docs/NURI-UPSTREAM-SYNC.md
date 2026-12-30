@@ -43,7 +43,13 @@ fetches, commits or pushes. `--print-checklist` prints the worker checklist
 without reading a repository; `--json-out` and `--markdown-out` write the report;
 `--no-index` skips the drift-index checks. Both output paths are refused when
 they would overwrite an input file (the seam inventory or the drift index) or
-each other, and a write that fails is an input error.
+each other. Each report is written to a temporary sibling file first and moved
+onto its destination only after every report was written, so a destination
+that cannot be opened or written leaves an existing report untouched and
+removes the temporary files. The moves are one file at a time, not a
+multi-file transaction: if the second move fails, the first destination already
+holds the new report and the second keeps the old one. Any of these failures is
+an input error (exit 2), never a traceback.
 
 The report states, separately:
 

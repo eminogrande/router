@@ -39,10 +39,12 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 SCHEMA = "nuri-upstream-reuse-v1"
 EXIT_CLEAN = 0
@@ -787,67 +789,106 @@ def reject_output_aliasing(
 OUTPUT_LABELS = {"--json-out": "JSON", "--markdown-out": "Markdown"}
 
 
-def open_outputs(outputs: Sequence[Tuple[str, Path]]) -> Tuple[Dict[str, Any], List[Path]]:
-    """Open every output destination for writing before any of them is written.
-
-    Returns the open handles keyed by option name and the paths this call
-    created. When a later destination cannot be opened, the handles already
-    opened are closed without writing, their files are removed again and the
-    error is reported as an input error, so no partial report is left behind.
-    """
-    handles: Dict[str, Any] = {}
-    created: List[Path] = []
-    try:
-        for name, path in outputs:
-            existed = path.exists()
-            try:
-                handles[name] = open(path, "w", encoding="utf-8")
-            except OSError as error:
-                raise InputError(
-                    "could not write the %s report to %s (%s)"
-                    % (OUTPUT_LABELS[name], path, error)
-                )
-            if not existed:
-                created.append(path)
-    except InputError:
-        discard_outputs(handles, created)
-        raise
-    return handles, created
+def render_outputs(
+    json_out: Optional[str], markdown_out: Optional[str], report: Mapping[str, Any], markdown: str
+) -> List[Tuple[str, Path, str]]:
+    """Pair every requested destination with the text it will receive."""
+    rendered: List[Tuple[str, Path, str]] = []
+    if json_out:
+        rendered.append(
+            ("--json-out", Path(json_out), json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        )
+    if markdown_out:
+        rendered.append(("--markdown-out", Path(markdown_out), markdown))
+    return rendered
 
 
-def discard_outputs(handles: Mapping[str, Any], created: Sequence[Path]) -> None:
-    """Close open handles and remove the files this run created."""
-    for handle in handles.values():
-        handle.close()
-    for path in created:
+def remove_quietly(paths: Iterable[Path]) -> None:
+    """Best-effort removal of staged files; a failure here is not worth reporting."""
+    for path in paths:
         try:
             path.unlink()
         except OSError:
             pass
 
 
-def write_outputs(
-    handles: Mapping[str, Any],
-    created: Sequence[Path],
-    json_out: Optional[str],
-    markdown_out: Optional[str],
-    report: Mapping[str, Any],
-    markdown: str,
-) -> None:
-    """Write both reports to the handles opened by ``open_outputs``."""
-    try:
-        if json_out:
-            handles["--json-out"].write(
-                json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
-            )
-        if markdown_out:
-            handles["--markdown-out"].write(markdown)
-    except (OSError, ValueError) as error:
-        discard_outputs(handles, created)
-        raise InputError("could not write the report: %s" % error)
-    finally:
-        for handle in handles.values():
+def close_quietly(handles: Iterable[Any]) -> None:
+    """Close staged handles, ignoring errors on the way out of an error path."""
+    for handle in handles:
+        try:
             handle.close()
+        except OSError:
+            pass
+
+
+def destination_mode(path: Path) -> int:
+    """Permissions a published report gets: the existing file's, else the umask default."""
+    try:
+        return stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        return 0o666 & ~umask
+
+
+def stage_outputs(rendered: Sequence[Tuple[str, Path, str]]) -> List[Tuple[str, Path, Path]]:
+    """Write every report to a temporary sibling of its destination.
+
+    Returns ``(option, destination, staged file)`` triples. Nothing at a
+    destination is touched yet: an existing report survives until the staged
+    files are published. A temporary file is created with the permissions the
+    destination has or, for a new report, with the umask default, so that
+    publishing does not change who can read the report. When any destination
+    cannot be created, written, flushed or closed, the staged files are removed
+    and the error is reported as an input error.
+    """
+    staged: List[Tuple[str, Path, Path, Any]] = []
+    try:
+        for name, path, text in rendered:
+            try:
+                handle = tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=str(path.parent),
+                    prefix=".%s." % path.name,
+                    suffix=".tmp",
+                    delete=False,
+                )
+            except OSError as error:
+                raise InputError("could not write the %s report to %s (%s)" % (OUTPUT_LABELS[name], path, error))
+            staged.append((name, path, Path(handle.name), handle))
+            try:
+                os.chmod(handle.name, destination_mode(path))
+                handle.write(text)
+                handle.flush()
+            except (OSError, ValueError) as error:
+                raise InputError("could not write the %s report to %s (%s)" % (OUTPUT_LABELS[name], path, error))
+        for _, _, _, handle in staged:
+            handle.close()
+    except (InputError, OSError, ValueError) as error:
+        close_quietly([item[3] for item in staged])
+        remove_quietly([item[2] for item in staged])
+        if isinstance(error, InputError):
+            raise
+        raise InputError("could not write the report: %s" % error)
+    return [(name, path, temporary) for name, path, temporary, _ in staged]
+
+
+def publish_outputs(staged: Sequence[Tuple[str, Path, Path]]) -> None:
+    """Move each staged report onto its destination, one file at a time.
+
+    Each move is atomic on its own; the set is not. A move that fails leaves
+    the files already moved in place and the remaining destinations untouched,
+    and the staged files still pending are removed.
+    """
+    for position, (name, path, temporary) in enumerate(staged):
+        try:
+            os.replace(str(temporary), str(path))
+        except OSError as error:
+            remove_quietly([item[2] for item in staged[position:]])
+            raise InputError(
+                "could not publish the %s report to %s (%s)" % (OUTPUT_LABELS[name], path, error)
+            )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -884,8 +925,7 @@ def run(args: argparse.Namespace) -> int:
 
     report = build_report(repo, args.upstream, args.fork, inventory, index_path, index_text)
     markdown = render_markdown(report)
-    handles, created = open_outputs(outputs)
-    write_outputs(handles, created, args.json_out, args.markdown_out, report, markdown)
+    publish_outputs(stage_outputs(render_outputs(args.json_out, args.markdown_out, report, markdown)))
     if not args.markdown_out:
         sys.stdout.write(markdown)
     return EXIT_FINDINGS if report["findings"] else EXIT_CLEAN
