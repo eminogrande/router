@@ -194,6 +194,7 @@ class PairedReportTests(unittest.TestCase):
             {"harness_version": "other"},
             {"task_class": "difficult"},
             {"served_model": "other-model"},
+            {"failure_kind": "provider"},
         ]
         for override in mutations:
             with self.subTest(override=override):
@@ -304,6 +305,27 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(report["decision"], "reject_regression")
         self.assertEqual(code, 2)
         self.assertIn("availability", " ".join(report["reasons"]))
+
+    def test_provider_failures_block_even_when_success_improves(self):
+        for kind in ("quota", "provider"):
+            with self.subTest(kind=kind):
+                rows = hundred_rows(candidate=lambda i: ("failed", False, 0) if i % 10 < 2 else ("success", True, 0))
+                for row in rows:
+                    if row["policy"] == CAND and row["status"] == "failed":
+                        row["failure_kind"] = kind
+                report, code = build(rows, example_plan())
+                self.assertEqual(report["arms"]["candidate"]["unanswered"], 20)
+                self.assertEqual(report["arms"]["incumbent"]["unanswered"], 0)
+                self.assertEqual(report["arms"]["incumbent"]["wrong_answers"], 60)
+                for comp in report["comparisons"].values():
+                    self.assertGreater(comp["mean_success_diff"], 0.0)
+                    self.assertEqual(comp["verdict"], "reject_regression")
+                    self.assertLess(comp["availability_ci95"][1], -0.05)
+                    for stats in comp["by_class"].values():
+                        self.assertLess(stats["availability_ci95"][1], -0.05)
+                self.assertEqual(report["decision"], "reject_regression")
+                self.assertEqual(code, 2)
+                self.assertIn("availability", " ".join(report["reasons"]))
 
     def test_corrections_block_first_pass_regression(self):
         rows = hundred_rows(candidate=lambda i: ("success", False, 3))

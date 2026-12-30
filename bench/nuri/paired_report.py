@@ -24,13 +24,15 @@ Every comparison gates the decision, not only the primary one, and every
 task class with paired evidence must be sufficient and free of regressions.
 Three paired gates run on every comparison and class: success reliability
 (reliability_margin), first-pass non-regression (quality_margin) and
-availability — the paired unanswered (timeout/unserved) rate, gated
-separately from correctness so a success-rate gain never hides new timeouts.
+availability — the paired unanswered (timeout, unserved, or failed with a
+provider/quota refusal) rate, gated separately from correctness so a
+success-rate gain never hides new endpoint failures.
 Regressions beyond the predeclared margin are rejected; a quality upgrade
 needs a positive gain whose interval excludes zero; a cheaper or faster
 route on simple tasks is allowed only when simple-task quality is
-demonstrably within the preset margin. a comparison still has missing pairs (one-sided tasks or mismatched trial
-sets), promotion fails closed even when the worst-case check passes: a
+demonstrably within the preset margin. When a comparison still has missing
+pairs (one-sided tasks or mismatched trial sets), promotion fails closed even
+when the worst-case check passes: a
 missing task could overturn a class conclusion. Measurement failures leave
 grading unknown and fail closed. Global promotion requires paired evidence
 in every task class. Unknown costs stay unknown and are never treated as
@@ -198,6 +200,8 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
             errors.append(f"{where}: harness_version does not match the frozen plan harness")
         if status == "failed" and row.get("failure_kind") not in FAILURE_KINDS:
             errors.append(f"{where}: failed trials need failure_kind in {sorted(FAILURE_KINDS)}")
+        if status == "success" and "failure_kind" in row:
+            errors.append(f"{where}: failure_kind is only valid on failed trials")
         if status != "success" and first_pass is True:
             errors.append(f"{where}: first_pass requires status success")
         if first_pass is True and corrections != 0:
@@ -214,6 +218,14 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not trials:
         raise ValueError("no trials found")
     return trials
+
+
+def _unanswered(row: Mapping[str, Any]) -> bool:
+    """A trial the endpoint never answered: terminal timeout/unserved, or a
+    failed trial refused by provider/quota. Wrong answers are answered."""
+    return row["status"] in {"timeout", "unserved"} or (
+        row["status"] == "failed" and row.get("failure_kind") in {"provider", "quota"}
+    )
 
 
 @dataclass
@@ -255,7 +267,7 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
             "domain": task_rows[0]["domain"],
             "success": statistics.fmean(1.0 if r["status"] == "success" else 0.0 for r in task_rows),
             "first_pass": statistics.fmean(1.0 if r["first_pass"] else 0.0 for r in task_rows),
-            "unanswered": statistics.fmean(1.0 if r["status"] in {"timeout", "unserved"} else 0.0 for r in task_rows),
+            "unanswered": statistics.fmean(1.0 if _unanswered(r) else 0.0 for r in task_rows),
             "cost": statistics.fmean(r["cost_usd"] for r in task_rows),
             "elapsed": statistics.fmean(r["elapsed_ms"] for r in task_rows),
             "corrections": statistics.fmean(r["corrections"] for r in task_rows),
@@ -263,11 +275,7 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
             "trial_ids": sorted(r["trial"] for r in task_rows),
             "served_models": sorted({r["served_model"] for r in task_rows}),
         }
-    endpoint = sum(
-        1
-        for r in rows
-        if r["status"] in {"timeout", "unserved"} or r.get("failure_kind") in {"provider", "quota"}
-    )
+    endpoint = sum(1 for r in rows if _unanswered(r))
     successes = sum(1 for r in rows if r["status"] == "success")
     cost_total = sum(r["cost_usd"] for r in rows)
     return ArmSummary(
@@ -279,7 +287,7 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
         endpoint_failures=endpoint,
         wrong_answers=sum(1 for r in rows if r.get("failure_kind") == "wrong_answer"),
         measurement_failures=sum(1 for r in rows if r.get("failure_kind") == "measurement"),
-        unanswered=sum(1 for r in rows if r["status"] in {"timeout", "unserved"}),
+        unanswered=sum(1 for r in rows if _unanswered(r)),
         unfinished=sum(1 for r in rows if r["status"] == "unfinished"),
         cost_usd_total=cost_total,
         cost_per_success=cost_total / successes if successes else None,

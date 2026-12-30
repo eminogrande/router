@@ -27,17 +27,19 @@ synthetic and authored for this repository.
 | `task_id`, `policy`, `trial` | identity; `trial` is an integer >= 0, unique per (task, policy) |
 | `status` | `success`, `failed`, `timeout`, `unserved`, `unfinished` |
 | `first_pass` | boolean; true only with `status=success` and zero corrections |
-| `failure_kind` | required when `status=failed`: `provider`, `quota`, `wrong_answer`, `measurement` |
+| `failure_kind` | required when `status=failed`: `provider`, `quota`, `wrong_answer`, `measurement`; rejected on `success` rows |
 | `elapsed_ms`, `cost_usd` | finite numbers >= 0 |
 | `corrections` | integer >= 0 |
 | `served_model` | nonempty string; the baseline arm must serve the preselected `baseline_model` |
 | `issue_id`, `task_class`, `domain` | clustering and stratification; `task_class` is `simple` or `difficult`; identical for a task across all arms |
 | `window_id`, `judge_version`, `harness_version` | must equal the frozen plan values on every row |
 
-Timeouts, unserved and unfinished trials count as end-to-end failures. Endpoint
-failures (`timeout`, `unserved`, `provider`, `quota`) are reported separately from
-wrong answers and measurement failures. Unknown costs stay unknown: an arm with
-zero successes has `cost_per_success = null`, never an imputed number.
+Timeouts, unserved and unfinished trials count as end-to-end failures. A trial
+is *unanswered* when it timed out, went unserved, or failed with a `provider`
+or `quota` refusal; wrong answers are answered and never count as unanswered.
+Endpoint failures are reported separately from wrong answers and measurement
+failures. Unknown costs stay unknown: an arm with zero successes has
+`cost_per_success = null`, never an imputed number.
 
 ### Predeclared plan JSON
 
@@ -54,8 +56,9 @@ Any defect fails closed with exit 1.
 ## Pairing and comparability
 
 - A task is paired only when both arms ran the **identical trial index set** for
-  it. One-sided tasks and tasks with mismatched trial sets are missing pairs,
-  listed in the report, and never enter the statistics.
+  it, even when trials are unsuccessful: a failed trial still occupies its
+  index. One-sided tasks and tasks with mismatched trial sets are missing
+  pairs, listed in the report, and never enter the statistics.
 - Per-task metadata (`issue_id`, `task_class`, `domain`) must agree across arms;
   every row must match the frozen window, judge and harness.
 - The 95% interval is a percentile cluster bootstrap resampling whole issues, so
@@ -84,6 +87,12 @@ and free of reliability regressions:
 A cheaper route is claimed only when both costs are known; an unknown incumbent
 cost is never treated as more expensive. The upstream arm is descriptive only.
 
+Three paired gates run on every comparison and class: success reliability
+(`reliability_margin`), first-pass quality (`quality_margin`) and availability
+(`reliability_margin`). Availability is the paired unanswered rate, gated
+separately from correctness so a success-rate gain never hides new endpoint
+failures. An absent class or a measurement failure fails closed: no promotion.
+
 ## Offline rerun
 
 Standard library only, system Python 3, no network:
@@ -101,6 +110,10 @@ recommends `no_change` and exits 0. The unittest suite covers known-outcome
 bootstrap math, promotion, inconclusive non-primary comparisons, class
 regressions and insufficient classes, unknown costs, mismatched trial sets,
 missing-pair sensitivity, metadata/plan validation and CLI exit codes.
+
+Output paths must not alias the input files or each other (same path, symlink
+or hard link); an aliased output path is rejected, never silently remapped, so
+a rerun cannot overwrite its own evidence.
 
 ## Operator steps and rollback
 
@@ -132,15 +145,3 @@ missing-pair sensitivity, metadata/plan validation and CLI exit codes.
   verification happens in this tool. Unverified billing defers the conclusion.
 - Public scores may prioritize exact revisions for testing but never replace
   paired held-out evidence.
-## First-pass gates, availability and missing pairs (#450)
-
-- Success: a pair counts only when both sides are answered and the predeclared
-  correctness gate passes; the paired success delta must stay within the preset margin.
-- Availability: the unanswered (timeout/unserved) rate is gated separately from
-  correctness, so a success-rate gain never hides new timeouts.
-- First-pass gates are evaluated per class. An absent class or a measurement
-  failure fails closed: no promotion.
-- Missing pairs (one-sided tasks or mismatched trial identifiers) block
-  promotion; an incomplete comparison never promotes.
-- Output alias rejection: aliased output fields in trial records are rejected,
-  not silently remapped.
