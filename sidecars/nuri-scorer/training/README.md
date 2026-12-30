@@ -118,6 +118,63 @@ The two collectors:
   on, the known `embed_input` labels and short values are rejected rather than
   mistaken for prompt text.
 
+Every judge is scored independently: one failed call is recorded as a judge
+failure and never discards the scores the other judges already returned. A
+prompt is labelled only when at least `--min-valid-judges` judges returned a
+valid score (default 3, mirroring the three-judge default in
+`bench/nuri/eval_model.py`); `--min-valid-judges 2` is the smallest accepted
+panel. Below that minimum the prompt stays ungraded: no difficulty label is
+invented, no row is written and nothing is embedded for it, so incomplete
+evidence never enters the training set. A judge whose answer did not come from
+the requested model is a failure too: the collector compares the router's
+`x-router-model` response header with the judge it asked for, and a missing or
+different served model is recorded as `unverified` or `substituted`. Only an
+answer that finished with `finish_reason: stop` and parses as one complete JSON
+object counts: a judge cut off by `max_tokens` or a content filter is a failed
+judge (`invalid`), never a label read from the numeric prefix of its truncated
+output.
+
+A judge whose provider/model is unavailable is skipped for the rest of the run
+instead of being called (and timing out) once per prompt. The skip applies to
+the errors issue #87 treats as unavailability — a missing or refused credential
+(HTTP 401/402/403), a provider/gateway that is down (HTTP 502/503/504) or a
+network failure (connection refused, DNS, timeout). A single bad answer is not
+unavailability: a judge that returns an invalid score stays in the panel and
+can recover on the next prompt. Skipping never fabricates a score; the quorum
+above still decides whether a prompt is labelled, so with the default
+minimum of 3 a lone unavailable judge still leaves the turns ungraded, and
+`--min-valid-judges 2` is the explicit operator choice to tolerate one
+unavailable judge. The skipped judges are named in the run summary
+(`unavailable_judges` in the JSON results and `unavailable judges skipped: ...`
+in the `note` column), so an operator can tell a provider outage apart from a
+bad answer without reading any provider error text.
+
+`--judge-models` must name three distinct concrete models. A name repeated after
+case and whitespace normalization, or a routing alias such as `auto` or
+`402-router/auto`, is rejected at the command line and again inside the
+collector, and a router that echoes an alias in `x-router-model` cannot verify
+which model judged: the same judge cannot be counted twice toward the median,
+and a panel from which the router picks the model is never accepted.
+
+Each run reports aggregate coverage only — sampled turns, graded turns, missing
+grades, substitutions and judge-failure counts per fixed category (`request`,
+`invalid`, `substituted`, `unverified`), plus the list of judges skipped as
+unavailable this run, in the `note` column of `reports/labels-YYYY-MM-DD.md` and
+in the JSON summary's `results` (`unavailable_judges`). No prompt text,
+credential or provider error body is ever written there.
+
+Identify a skipped batch by that note: a line such as `0/12 turns judged,
+missing grades: 12, ...; checkpoint held for retry` means the turns were sampled
+but not labelled. While any prompt is missing a grade the weekly checkpoint
+(`state/labels.json`) is not advanced, so the next scheduled run re-samples the
+same window and retries exactly the ungraded prompts; already-written rows are
+never judged or embedded twice. The checkpoint is replaced atomically (written
+to a temporary file in the same directory, then moved over the old one), so an
+interrupted run leaves the previous checkpoint intact. Resume safely by
+re-running the same command once the judges answer again, or with
+`--force-production` to re-sample immediately; nothing has to be deleted or
+repaired by hand.
+
 Rows are idempotent and append-only. Every row carries `row_id`, a SHA-256 of
 `(source, prompt, model, outcome)` (production rows also include the request
 ID); a digest already in any labelled file is never written twice, and a rerun

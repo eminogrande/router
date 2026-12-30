@@ -108,6 +108,11 @@ func directRoutingModel(r *http.Request, body []byte) (router.RoutingModel, bool
 		model, _, _ = strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1beta/models/"), ":")
 	}
 	if model == "" {
+		if !forceModelPinRecognized(r.Header) {
+			if configured, ok := installationDefaultRoutingModel(r.Context()); ok {
+				return configured, true
+			}
+		}
 		return router.ModelAutomatic, true
 	}
 	if router.IsRoutingModel(model) {

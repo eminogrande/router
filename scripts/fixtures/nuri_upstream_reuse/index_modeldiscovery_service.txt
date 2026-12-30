@@ -1,0 +1,6 @@
+Synthetic drift index: a fork-only file whose type name collides with an
+upstream symbol in another package.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 1, modified 0, deleted 0]: `internal/modeldiscovery/service.go`

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/observability"
@@ -58,6 +57,9 @@ type ResponsesToAnthropicWriter struct {
 	emittedStopReason string
 	lifecycle         *StreamLifecycle
 	toolLedger        *ToolCallLedger
+	thinkSplitter     thinkTagSplitter
+	thinkOI           int
+	thinkFed          bool
 }
 
 func NewResponsesToAnthropicWriter(w http.ResponseWriter, requestModel string, sink UsageSink) *ResponsesToAnthropicWriter {
@@ -291,24 +293,7 @@ func (t *ResponsesToAnthropicWriter) translateResponsesEvent(raw []byte) error {
 			errType, msg := responsesFailureFromResponse(resp)
 			return t.emitStreamErrorEvent(errType, msg)
 		}
-		if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() && responsesResponseHasUsableOutput(resp) {
-			if err := t.emitTerminalOutput(resp); err != nil {
-				return err
-			}
-		}
-		if err := t.settleTools(resp); err != nil {
-			return err
-		}
-		if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() {
-			t.captureFinalResponse(data)
-			return t.emitEmptyCompletion()
-		}
-		t.markOutputProgress()
-		if err := t.lifecycle.Terminal(); err != nil {
-			return err
-		}
-		t.captureFinalResponse(data)
-		return nil
+		return t.finishTerminalTurn(resp, data)
 	default:
 	}
 	return nil
@@ -329,6 +314,9 @@ func (t *ResponsesToAnthropicWriter) handleOutputItemAdded(data []byte) error {
 		if _, emitted := t.emittedTools[oi]; emitted {
 			return nil
 		}
+		if err := t.drainThinkSplitter(); err != nil {
+			return err
+		}
 		index := t.blockIdx
 		t.blockIdx++
 		t.toolUseCount++
@@ -345,14 +333,21 @@ func (t *ResponsesToAnthropicWriter) handleOutputItemAdded(data []byte) error {
 }
 
 func (t *ResponsesToAnthropicWriter) handleTextDelta(data []byte) error {
-	idx, err := t.openBlock(int(jsonpath.GetBytes(data, "output_index").Int()), "text")
-	if err != nil {
+	oi := int(jsonpath.GetBytes(data, "output_index").Int())
+	delta := jsonpath.GetBytes(data, "delta").String()
+	if delta == "" {
+		return nil
+	}
+	if err := t.beginThinkItem(oi); err != nil {
 		return err
 	}
-	if err := t.lifecycle.Output(idx); err != nil {
+	if err := feedThink(&t.thinkSplitter, delta,
+		func(seg string) error { return t.appendThinkSegment(oi, seg) },
+		func(seg string) error { return t.appendProseSegment(oi, seg) },
+	); err != nil {
 		return err
 	}
-	return t.emitContentBlockDeltaText(idx, jsonpath.GetBytes(data, "delta").String())
+	return nil
 }
 
 func (t *ResponsesToAnthropicWriter) handleReasoningDelta(data []byte) error {
@@ -377,6 +372,9 @@ func (t *ResponsesToAnthropicWriter) bufferToolArgs(data []byte, field string, a
 }
 
 func (t *ResponsesToAnthropicWriter) handleOutputItemDone(data []byte) error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
 	oi := int(jsonpath.GetBytes(data, "output_index").Int())
 	item := jsonpath.GetBytes(data, "item")
 	if responsesItemType(item.Get("type").String()) == responsesFunctionCallItem {
@@ -407,28 +405,7 @@ func (t *ResponsesToAnthropicWriter) emitDoneOnlyItem(oi int, item jsonpath.Resu
 		t.toolLedger.Close(oi, item.Get("call_id").String(), item.Get("name").String(), item.Get("arguments").String())
 		return t.emitAcceptedTool(oi)
 	case "message":
-		var text strings.Builder
-		item.Get("content").ForEach(func(_, part jsonpath.Result) bool {
-			if part.Get("type").String() == "output_text" {
-				text.WriteString(part.Get("text").String())
-			}
-			return true
-		})
-		if text.Len() == 0 {
-			return nil
-		}
-		idx := t.blockIdx
-		t.blockIdx++
-		if err := t.lifecycle.Output(idx); err != nil {
-			return err
-		}
-		if err := t.emitContentBlockStartText(idx); err != nil {
-			return err
-		}
-		if err := t.emitContentBlockDeltaText(idx, text.String()); err != nil {
-			return err
-		}
-		return t.emitContentBlockStop(idx)
+		return t.emitDoneOnlyMessage(item)
 	case "reasoning":
 		t.captureReasoningSignature(oi, item)
 		text := joinReasoningSummary(item.Get("summary"))
@@ -506,6 +483,9 @@ func (t *ResponsesToAnthropicWriter) captureFinalResponse(data []byte) {
 }
 
 func (t *ResponsesToAnthropicWriter) finishStream() error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
 	for oi, idx := range t.itemBlocks {
 		switch t.itemKind[oi] {
 		case "thinking":

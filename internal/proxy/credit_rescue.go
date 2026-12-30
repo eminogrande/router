@@ -216,6 +216,9 @@ func automaticSibling(ctx context.Context, req router.Request, failed router.Dec
 }
 
 func rescueTargetAllowed(req router.Request, next router.Decision) bool {
+	if req.HasImages && !catalog.AcceptsImages(next.Model) {
+		return false
+	}
 	_, enabled := req.EnabledProviders[next.Provider]
 	if providers.CustomProtocol(next.Provider) != "" {
 		return enabled && slices.Contains(req.CustomBindings[next.Model], next.Provider)

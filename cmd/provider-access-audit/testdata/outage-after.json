@@ -1,0 +1,27 @@
+{
+  "schema_version": "provider-access-snapshot-v1",
+  "endpoints": [
+    {
+      "id": "ep-flaky",
+      "provider": "vendor-flaky",
+      "protocol": "openai",
+      "plan": "subscription",
+      "status": "listing_failed"
+    },
+    {
+      "id": "ep-steady",
+      "provider": "vendor-steady",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    }
+  ],
+  "bindings": [
+    {
+      "model": "steady/model-theta",
+      "endpoint": "ep-steady",
+      "upstream_id": "theta",
+      "price": {"provenance": "catalog", "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0}
+    }
+  ]
+}

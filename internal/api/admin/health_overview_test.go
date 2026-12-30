@@ -373,3 +373,40 @@ func TestHealthOverviewRejectsUnauthorizedCallers(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 	assert.NotContains(t, recorder.Body.String(), "catalog")
 }
+
+func TestHealthOverviewSeparatesUserRequestsFromAncillaryOperations(t *testing.T) {
+	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	code, response := requestHealth(t, admin.HealthOverviewHandler{
+		Now: func() time.Time { return now },
+		Outcomes: healthOutcomeReaderFunc(func(context.Context, string, time.Time, time.Time) (turnrecord.ServingOutcomes, error) {
+			return turnrecord.ServingOutcomes{
+				Operations: 5, Answered: 3, Rescued: 1, Unanswered: 2,
+				UserRequests:        turnrecord.OutcomeBreakdown{Recorded: 4, Answered: 3, Rescued: 1, ConfirmedExhausted: 1},
+				AncillaryOperations: turnrecord.OutcomeBreakdown{Recorded: 1, PredispatchFailed: 1},
+			}, nil
+		}),
+	})
+	require.Equal(t, http.StatusOK, code)
+
+	assert.Equal(t, "ok", response.Outcomes.Status)
+	assert.EqualValues(t, 5, response.Outcomes.RecordedOperations)
+	assert.EqualValues(t, 4, response.Outcomes.UserRequests.Recorded)
+	assert.EqualValues(t, 3, response.Outcomes.UserRequests.Answered)
+	assert.EqualValues(t, 1, response.Outcomes.UserRequests.Rescued)
+	assert.EqualValues(t, 1, response.Outcomes.UserRequests.ConfirmedExhausted)
+	assert.EqualValues(t, 0, response.Outcomes.UserRequests.Cancelled)
+	assert.EqualValues(t, 0, response.Outcomes.UserRequests.PredispatchFailed)
+	assert.EqualValues(t, 0, response.Outcomes.UserRequests.Incomplete)
+	assert.EqualValues(t, 1, response.Outcomes.AncillaryOperations.Recorded)
+	assert.EqualValues(t, 1, response.Outcomes.AncillaryOperations.PredispatchFailed)
+	assert.EqualValues(t, 0, response.Outcomes.AncillaryOperations.ConfirmedExhausted)
+
+	requests := mustObject(t, mustField(t, response.raw["outcomes"], "user_requests"))
+	ancillary := mustObject(t, mustField(t, response.raw["outcomes"], "ancillary_operations"))
+	assert.Contains(t, requests, "recorded")
+	assert.Contains(t, requests, "confirmed_exhausted")
+	assert.Contains(t, requests, "predispatch_failed")
+	assert.Contains(t, requests, "incomplete")
+	assert.Contains(t, ancillary, "recorded")
+	assert.NotContains(t, string(response.raw["outcomes"]), "request-id")
+}

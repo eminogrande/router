@@ -71,6 +71,9 @@ func (t SessionTurn) plan(ctx context.Context, res *TurnRoute) TurnRoute {
 	outcome := continuity.Settle(decision, t.PinFound, t.PrefixBroken)
 	if outcome.Stay {
 		anchor := pin.Decision()
+		if continuity.TemporaryRescue(pin) {
+			anchor.Reason = fresh.Reason
+		}
 		res.Decision = t.Serving.BandSwap(ctx, res.TurnType, pin, fresh, req)
 		res.StickyHit = true
 		res.PinTier = outcome.PinTier

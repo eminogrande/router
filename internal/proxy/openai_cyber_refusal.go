@@ -16,9 +16,9 @@ import (
 	"weave-os/router/internal/timing"
 )
 
-const ReasonCyberRefusalRetry = "cyber-refusal-retry"
+const ReasonCyberRefusalRetry = sessionpin.ReasonRescueCyberRefusalRetry
 
-const reasonCyberRefusalRepin = "cyber-refusal-repin"
+const reasonCyberRefusalRepin = sessionpin.ReasonRescueCyberRefusalRepin
 
 const cyberRefusalHoldCap = 1 << 20
 

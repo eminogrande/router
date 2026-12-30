@@ -34,12 +34,18 @@ func WithFlagOverridesHeader(svc *auth.Service) gin.HandlerFunc {
 		}
 		ctx := c.Request.Context()
 		stored, _ := flags.OverridesFromContext(ctx)
-		effective := stored.Overlay(requested)
+		effective := stored.OverlayRequest(requested)
 		if err := flags.ValidateOverrides(effective); err != nil {
 			abortRefusal(c, refusal.FlagOverridesMalformed, gin.H{"message": err.Error()})
 			return
 		}
 		observability.FromGin(c).Debug("Flag overrides header applied", "installation_id", installation.ID, "flag_keys", requested.Keys())
+		for key := range flags.OnceOnStaysOn {
+			if requestedValue, mentioned := requested.Bools[key]; mentioned && requestedValue != effective.Bools[key] {
+				observability.FromGin(c).Warn("Flag overrides header cannot switch off a stored guard; the stored value is kept",
+					"installation_id", installation.ID, "flag", key)
+			}
+		}
 		c.Request = c.Request.WithContext(flags.WithRequestOverlay(ctx, stored, effective))
 		c.Next()
 	}

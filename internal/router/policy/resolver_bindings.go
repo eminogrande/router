@@ -6,11 +6,25 @@ import (
 )
 
 func (r *Resolver) hasBinding(req router.Request, id string, providerSet, gateways map[string]struct{}) bool {
+	return len(r.bindingsFor(req, id, providerSet, gateways)) > 0
+}
+
+func (r *Resolver) bindingsFor(req router.Request, id string, providerSet, gateways map[string]struct{}) []catalog.IndexedBinding {
 	if len(gateways) > 0 {
-		return len(gatewayBindings(id, gateways, req.CustomBindings)) > 0
+		return gatewayBindings(id, gateways, req.CustomBindings)
 	}
 	allowedBindings, _ := r.providerBindings(id, providerSet, r.allowedProviders(providerSet), req)
-	return len(allowedBindings) > 0
+	return allowedBindings
+}
+
+func (r *Resolver) rejectsImages(req router.Request, id string, bindings []catalog.IndexedBinding) bool {
+	if len(bindings) == 0 || (req.ImageCount <= 0 && !req.HasImages) {
+		return false
+	}
+	if _, textOnly := r.imageLow[id]; textOnly {
+		return true
+	}
+	return len(imageEligibleBindings(bindings, req.ImageCount)) == 0
 }
 
 func imageEligibleBindings(bindings []catalog.IndexedBinding, imageCount int) []catalog.IndexedBinding {
@@ -73,6 +87,13 @@ func (r *Resolver) enabledProviders(req router.Request) map[string]struct{} {
 		return req.EnabledProviders
 	}
 	return r.available
+}
+
+func (r *Resolver) windowExclusionReason(req router.Request, id string, imageLimitExcluded bool, providerSet, gateways map[string]struct{}) ExclusionReason {
+	if imageLimitExcluded || r.rejectsImages(req, id, r.bindingsFor(req, id, providerSet, gateways)) {
+		return ExclusionImageLimit
+	}
+	return ExclusionContextWindow
 }
 
 func (r *Resolver) windowDecisive(req router.Request, diagnostics []Diagnostic, providerSet, gateways map[string]struct{}) bool {

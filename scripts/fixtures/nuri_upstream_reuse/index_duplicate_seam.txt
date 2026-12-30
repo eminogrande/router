@@ -1,0 +1,5 @@
+Synthetic drift index: a fork-only file that re-declares an upstream seam.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 1, modified 0, deleted 0]: `internal/providers/fork_model_parse.go`

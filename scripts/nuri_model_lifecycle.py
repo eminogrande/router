@@ -63,16 +63,20 @@ graded holdout rows of an eval report as
 hard bands (equal reference weights, distinct prompts, the means over a band's
 graded rows). A valid graded zero is data; a refused (explicit non-2xx,
 malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
-model), throttled, errored, truncated (``finish_reason == "length"``) or
-ungraded row is missing. A ``dry_run`` report is a mock and is refused before
-the pool is read. Older hand-written replays that omit ``status`` and
+model), throttled, errored, incompletely terminated (a ``finish_reason``
+other than ``stop``/``end_turn``, including ``length`` and explicit ``null``, or
+an omitted ``answer_complete``/``finish_reason`` that claims nothing; #421) or
+ungraded row is missing. A ``dry_run`` report is
+a mock and is refused before the pool is read. Older hand-written replays that omit ``status`` and
 ``selected_model`` are read as making no claim, which cannot prove identity.
 A band with fewer than
 ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
-``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
-answer counts only as far as the judges scored it. ``--measure`` skips models
-that already have a pool row, so a provisional row never graduates in a normal
+``bench/nuri/eval_model.py`` records ``answer_complete`` and ``finish_reason``
+(#421), and only an explicit complete-answer claim counts: a truncated answer,
+a missing termination metadata row or a legacy row that never claimed
+completion is missing here instead of counting as far as the judges scored it.
+``--measure`` skips models that already have a pool row, so a provisional row never graduates in a normal
 run; only a row measured for the first time can be written ``verified``.
 
 Measurement sample (#384). ``measure`` passes ``--sample coverage`` to
@@ -87,6 +91,18 @@ report's ``sampling`` block lists the selected ids and the planned band/domain
 counts with any shortfall, and the pull request body repeats them as a plan,
 never as graded support. The default ``balanced`` sample and the latency
 baselines are unchanged.
+
+Graded evidence (#392). A model needs ``MIN_SAMPLES`` valid graded answers
+before its measured skills are published, not merely that many inference
+successes. ``graded_answers`` reads the report's ``graded`` count; only a
+legacy report with none of the graded-split counters falls back to
+``succeeded``. A present but malformed or contradictory count (negative,
+non-integer or above ``succeeded``), or a partial report with split counters
+but no ``graded``, is inconsistent evidence and counts as zero. Ungraded rows
+and judge failures are not graded answers and are never inferred as zero
+grades. Below the
+threshold the model stays out of the pool and the run reports insufficient
+evidence; re-measure once enough graded answers exist.
 ``--calibrate REPORT`` is the offline, advisory alternative: it scores an
 existing eval report against the pool and writes a comparison marked
 ``candidate``/``adopted: false`` without touching the pool or the generated
@@ -684,6 +700,48 @@ def row_attributable(row: Dict[str, Any]) -> bool:
         return True
     selected = row["selected_model"]
     return isinstance(selected, str) and bool(selected) and selected == row.get("model")
+
+
+def row_claims_complete_answer(row: Dict[str, Any]) -> bool:
+    """Whether a result row explicitly claims a normally terminated answer (#421).
+
+    ``bench/nuri/eval_model.py`` records both ``answer_complete`` and
+    ``finish_reason`` on every row. A row may promote, teach the pool config or
+    verify a lifecycle centre only when it explicitly claims completion.
+    The rule matches the evaluator: ``finish_reason`` is required and must be
+    an accepted stop reason; ``answer_complete`` must be true whenever the key
+    is present. A row that omits both keys (an older hand-written replay),
+    that carries an explicit null, or that claims completion without naming a
+    reason (partial metadata) makes no claim at all and is not evidence, just
+    like a truncated answer. A contradiction fails closed.
+    """
+    if "answer_complete" in row:
+        if row["answer_complete"] is not True:
+            return False
+        return row.get("finish_reason") in ("stop", "end_turn")
+    if "finish_reason" in row:
+        return row["finish_reason"] in ("stop", "end_turn")
+    return False
+
+
+def row_judge_failed(row: Dict[str, Any]) -> bool:
+    """Whether any recorded judge verdict failed (#421 re-review).
+
+    A quorum of healthy judges still grades the row in the eval report, but a
+    failed judge is incomplete evidence: the row is missing support and can
+    never mark a lifecycle centre verified. Rows without recorded verdicts
+    (older hand-written replays) make no judge claim; a malformed verdict
+    entry or a present non-list verdict record fails closed.
+    """
+    verdicts = row.get("judge_results")
+    if not isinstance(verdicts, list):
+        # Absent or explicit null makes no judge claim; a present non-list
+        # record is malformed and fails closed (#421 final review).
+        return "judge_results" in row and verdicts is not None
+    return any(
+        not isinstance(verdict, dict) or bool(verdict.get("failure"))
+        for verdict in verdicts
+    )
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2147,9 +2205,13 @@ def difficulty_center(
     A valid graded zero is data (it counts as support and weighs nothing); a
     refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
     (a present ``selected_model`` that is not a nonempty string equal to
-    ``model``; ``null`` is missing), throttled, errored, truncated
-    (``finish_reason == "length"``) or ungraded row is missing and never proves
-    a band complete. Only an absent ``status`` or ``selected_model`` is read as
+    ``model``; ``null`` is missing), throttled, errored, incompletely
+    terminated (``finish_reason`` other than ``stop``/``end_turn``, or an
+    omitted ``answer_complete``/``finish_reason`` that claims nothing, #421),
+    judge-failed (any recorded verdict with a failure, or a present non-list
+    verdict record, #421 re-review) or
+    ungraded row is missing and never proves a band complete. Only an
+    absent ``status`` or ``selected_model`` is read as
     making no claim, for older hand-written replays; an omission cannot prove
     identity. Duplicate prompt ids count once. A band needs MIN_BAND_SAMPLES
     graded prompts, else the observed centre is withheld
@@ -2176,7 +2238,8 @@ def difficulty_center(
             not row_served(row)
             or not row_attributable(row)
             or bool(row.get("error"))
-            or row.get("finish_reason") == "length"
+            or not row_claims_complete_answer(row)
+            or row_judge_failed(row)
             or quality is None
         )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
@@ -2313,11 +2376,48 @@ def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency
         return json.loads(report_path.read_text(encoding="utf-8"))
 
 
+def _nonnegative_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def graded_answers(summary: Any) -> int:
+    """Count valid graded answers in one eval-report model summary (#392).
+
+    ``succeeded`` counts inference answers, not grades: a row whose judges fail
+    is ungraded, never a zero grade and never valid evidence. Reports after the
+    graded/ungraded split carry ``graded``; only a report that predates those
+    fields (legacy, none of the split counters present) falls back to
+    ``succeeded``. A present but malformed or contradictory count (not a
+    non-negative integer, or greater than ``succeeded``), and a partial report
+    with split counters but no ``graded``, is inconsistent evidence and counts
+    as zero.
+    """
+    if not isinstance(summary, dict):
+        return 0
+    if "graded" not in summary:
+        if any(
+            key in summary
+            for key in ("ungraded", "judge_failures", "incomplete_answers", "missing_finish_metadata")
+        ):
+            return 0
+        return _nonnegative_int(summary.get("succeeded")) or 0
+    graded = _nonnegative_int(summary.get("graded"))
+    if graded is None:
+        return 0
+    if "succeeded" in summary:
+        succeeded = _nonnegative_int(summary.get("succeeded"))
+        if succeeded is None or graded > succeeded:
+            return 0
+    return graded
+
+
 def summarize(report: Dict[str, Any], model_id: str) -> Optional[Dict[str, Any]]:
     summary = (report.get("models") or {}).get(model_id)
     if not isinstance(summary, dict):
         return None
-    if int(summary.get("succeeded") or 0) < MIN_SAMPLES:
+    if graded_answers(summary) < MIN_SAMPLES:
         return None
     if float(summary.get("mean_quality") or 0.0) <= 0.0:
         return None
@@ -2406,7 +2506,7 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
         lines += [
             "### Measured and offered",
             "",
-            "| Model | Samples | Quality | Coding | Reasoning | General | Difficulty centre | p50 ms | Speed |",
+            "| Model | Graded answers | Quality | Coding | Reasoning | General | Difficulty centre | p50 ms | Speed |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for entry in measurements:
@@ -2416,7 +2516,7 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
                 "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s |"
                 % (
                     entry["model_id"],
-                    entry["summary"]["succeeded"],
+                    graded_answers(entry["summary"]),
                     number(round(float(entry["summary"]["mean_quality"]), 4)),
                     skill_cell(skills, "coding"),
                     skill_cell(skills, "reasoning"),
@@ -2444,6 +2544,14 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
         lines.append(
             "Speed is relative to the fastest model this run measured; a single-model run keeps"
             " the 0.5 default until the daily pool measurement rewrites it."
+        )
+        lines.append(
+            "A profile is published only with at least %d valid graded answers. The table counts"
+            " graded answers, not inference successes: ungraded rows and judge failures never count"
+            " and are never read as zero grades. A legacy report without a graded count falls back"
+            " to its inference successes; a malformed or contradictory count is treated as zero."
+            " A model below the threshold keeps its previous profile and stays out of the speed"
+            " reference; re-measure it after enough graded answers are available." % MIN_SAMPLES
         )
         lines += render_sampling(measurements)
         lines.append("")
@@ -2834,9 +2942,11 @@ def run(args: argparse.Namespace) -> int:
             summary = summarize(report, entry["model_id"])
             if summary is None:
                 restore_pool_row(pool, entry["model_id"], previous)
+                report_summary = (report.get("models") or {}).get(entry["model_id"])
                 notes.append(
-                    "- `%s` could not be measured yet (%s answered samples), so it stays out of the pool."
-                    % (entry["model_id"], (report.get("models") or {}).get(entry["model_id"], {}).get("succeeded", 0))
+                    "- `%s` could not be measured yet (insufficient evidence: %d graded answer(s), need %d),"
+                    " so it stays out of the pool."
+                    % (entry["model_id"], graded_answers(report_summary), MIN_SAMPLES)
                 )
                 continue
             center = difficulty_center(report, entry["model_id"], difficulties, previous_center=pool_center(previous))

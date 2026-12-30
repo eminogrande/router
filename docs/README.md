@@ -28,6 +28,7 @@ Index of Markdown documentation in the `router/` repo.
 | [ENDPOINTS.md](ENDPOINTS.md) | API endpoints, health checks, and cost response fields. |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, provider keys (gateways, model aliases, key-pair auth), BYOK encryption, OTel knobs. |
 | [PROFILING.md](PROFILING.md) | Opt-in CPU and allocation profiling: settings, object layout, units, privacy, limits and failure behavior. |
+| [PROVIDER_ACCESS_AUDIT.md](PROVIDER_ACCESS_AUDIT.md) | Offline read-only before/after audit of configured provider endpoints, model access, plan and price provenance. |
 | [INFERENCE_BOUNDARY.md](INFERENCE_BOUNDARY.md) | Inference operation inventory, policy-boundary exceptions, and staged migration enforcement. |
 | [POLICY_INFERENCE.md](POLICY_INFERENCE.md) | Generated static registry of inference purposes, selection policy, constraints, fallback, and migration status. |
 | [ANALYTICS_EXPORT.md](ANALYTICS_EXPORT.md) | Deprecated `/v1/analytics/*` raw routing-decision export: read-only keys, cursor paging, row grain, field reference. |
@@ -44,9 +45,12 @@ Index of Markdown documentation in the `router/` repo.
 | [SERVING_CONTROL.md](SERVING_CONTROL.md) | Immutable managed releases, gateway admission, activation, rollback, and deployment prerequisites. |
 | [HMM_GO_SELECTION.md](HMM_GO_SELECTION.md) | Architecture, classifier-facts (`policy_router_v5`) split, and rollback story for Go-owned HMM roster ownership and deterministic arm selection. |
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
+| [IMAGE_ROUTING_RESCUE.md](IMAGE_ROUTING_RESCUE.md) | How image turns keep their image parts, which catalog facts exclude text-only or capped routes, and the rescue walk for a capable route. |
 | [ISSUE_379_DIAGNOSTICS.md](ISSUE_379_DIAGNOSTICS.md) | Offline replay of outage, listing failure and credit/quota recovery across consecutive Auto turns, with observed gaps and owning issues. |
+| [ISSUE_410_DIAGNOSTICS.md](ISSUE_410_DIAGNOSTICS.md) | Offline replay of the nightly probe across bindings, plans and capabilities: when a model-wide fail streak disables a route, and what that hides. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
 | [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md) | Operator-opt-in reply guidance fragments for Auto requests: flags, exact text, append locations, skip rules and rollback. |
+| [WORKER_INCLUDED_FUNDING.md](WORKER_INCLUDED_FUNDING.md) | Per-installation opt-in strict Auto worker funding guard: open models on verified included subscription endpoints only, protected surfaces, authorized-route rescue limit, limitations, rollback and remaining #433 gaps. |
 | [JSON_PATHS.md](JSON_PATHS.md) | Reading and editing JSON by path in `internal/jsonpath`: supported syntax, gjson parity, memory rules, and Go or sonic upgrades. |
 | [TRANSLATION_COMPATIBILITY.md](TRANSLATION_COMPATIBILITY.md) | Cross-format translation requirements and rollout modes. |
 | [TRANSLATION_REWRITES.md](TRANSLATION_REWRITES.md) | Why translation rewrites requests and responses: markers, footers, directives, reasoning, cache control, tool history. |
@@ -59,10 +63,12 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-IMPLEMENTATION-CHECKLIST.md](NURI-IMPLEMENTATION-CHECKLIST.md) | Step-by-step plan for replacing the HMM sidecar with the Nuri stack: session pinning, Stage 1 rules, EmbeddingGemma 2 embedder, XGBoost scorer, offline training, fail-safe and eval gates. |
 | [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
+| [CHANGELOG-DECISIONS.md](CHANGELOG-DECISIONS.md) | Append-only decision log: what was built, what was refused, what was reversed and what is still open, each row linked to its issue, evidence and release. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
 | [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
+| [NURI-BINDING-COLLECT.md](NURI-BINDING-COLLECT.md) | Opt-in, bounded collector for per-binding probe evidence: offline preview, enforceable limits, exact provider and model attribution. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
 | [NURI-UPSTREAM-SYNC.md](NURI-UPSTREAM-SYNC.md) | Daily merge procedure from upstream `main`, fork-owned paths, shared files, conflict rules and fork releases. |
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
@@ -70,6 +76,9 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-REPO-TASKS.md](NURI-REPO-TASKS.md) | Offline data-only repository task pilot with fixtures, deterministic oracles, blocked isolation result and blinded review (#385). |
 | [NURI-AUTO-WORKER-REPORT.md](NURI-AUTO-WORKER-REPORT.md) | Offline Auto worker outcome attribution: joins synthetic tasks to per-turn router headers and PR revisions, separates requested alias, initial selection, verified serving, fallback and unknown, no ranking (#405). |
 | [NURI-PAIRED-REPORT.md](NURI-PAIRED-REPORT.md) | Offline paired Auto vs fixed-baseline evidence report: operator-assembled trial JSONL, predeclared plan, fail-closed decision rule, offline rerun and rollback (#436). |
+| [NURI-UPSTREAM-RUNNER.md](NURI-UPSTREAM-RUNNER.md) | Bounded, resumable upstream-only comparison runner: pinned endpoint and model, reservation ledger, abort guards, funding evidence and limits (#432, #387). |
+| [NURI-COMPARISON-PLAN.md](NURI-COMPARISON-PLAN.md) | Offline comparison plan for Auto vs a pinned included open model: 90/10 live allocation, matched Weave replay, frozen panel and fail-closed evidence validation (#387). |
+| [NURI-PRE-MERGE-REVIEW.md](NURI-PRE-MERGE-REVIEW.md) | Offline independent pre-merge review and judge calibration verification: manual structured imports, rejection of self-review, stale, duplicate and Auto-fallback evidence, blinded calibration adjudication and finding attachment (#435). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |

@@ -75,19 +75,7 @@ func responsesToAnthropicResponse(body []byte, requestModel, reasoningScope stri
 			}
 			jw.EndObj()
 		case "message":
-			item.Get("content").ForEach(func(_, part jsonpath.Result) bool {
-				if part.Get("type").String() == "output_text" {
-					if t := part.Get("text").String(); t != "" {
-						jw.Obj()
-						jw.Key("type")
-						jw.Str("text")
-						jw.Key("text")
-						jw.Str(t)
-						jw.EndObj()
-					}
-				}
-				return true
-			})
+			writeAnthropicTextBlocks(jw, item)
 		case "function_call":
 			call := accepted[index]
 			if call.Suppression != ToolCallNotSuppressed {

@@ -1025,7 +1025,16 @@ class MeasurementTests(unittest.TestCase):
             # Synthetic grades only; the prompt labels are the real ones.
             return {
                 "results": [
-                    {"model": "m", "id": prompt_id, "quality": 0.8, "status": 200, "selected_model": "m", "domain": "coding"}
+                    {
+                        "model": "m",
+                        "id": prompt_id,
+                        "quality": 0.8,
+                        "status": 200,
+                        "selected_model": "m",
+                        "domain": "coding",
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                    }
                     for prompt_id in ids
                 ]
             }
@@ -1076,15 +1085,52 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 5, "mean_quality": 0.0, "overall_win_rate": 0.0}}}, "m"))
         self.assertIsNone(actor.summarize({"models": {}}, "m"))
 
+    def test_summary_counts_valid_graded_answers_not_inference_successes(self):
+        # #392: succeeded counts inference answers, not grades. Zero, one and
+        # just-under graded answers must not publish a measured skill profile.
+        base = {
+            "succeeded": 3,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.9},
+        }
+        for graded in (0, 1, 2):
+            with self.subTest(graded=graded):
+                summary = dict(base, graded=graded, ungraded=3 - graded)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        # Exactly the minimum, and a fully graded healthy report, still publish.
+        for graded in (3, 10):
+            with self.subTest(graded=graded):
+                summary = dict(base, succeeded=max(3, graded), graded=graded, ungraded=0)
+                self.assertEqual(summary, actor.summarize({"models": {"m": summary}}, "m"))
+        # True inference errors and ungraded/judge-failed rows do not pad the
+        # count, and a judge failure is never inferred as a zero grade.
+        errors = dict(base, requests=5, succeeded=3, errors=2, graded=2, ungraded=1)
+        self.assertIsNone(actor.summarize({"models": {"m": errors}}, "m"))
+        judge_failed = dict(base, graded=2, ungraded=1, judge_failures=3)
+        self.assertIsNone(actor.summarize({"models": {"m": judge_failed}}, "m"))
+        # Legacy reports without the graded field keep using succeeded.
+        legacy = dict(base)
+        self.assertEqual(legacy, actor.summarize({"models": {"m": legacy}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(legacy, succeeded=2)}}, "m"))
+        # A present but malformed or contradictory graded count fails closed,
+        # and a partial new-format report without graded is not legacy.
+        for inconsistent in (None, -1, "3", 2.5, True, 4):
+            with self.subTest(inconsistent=inconsistent):
+                summary = dict(base, graded=inconsistent, ungraded=0)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, ungraded=0)}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, judge_failures=0)}}, "m"))
+
     def test_difficulty_centre_weights_the_labelled_difficulty_by_quality(self):
         report = {
             "results": [
-                {"model": "m", "id": "easy", "quality": 1.0, "error": None},
-                {"model": "m", "id": "easy2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "hard", "quality": 0.5, "error": None},
-                {"model": "m", "id": "hard2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "mid1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "mid2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "easy", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "easy2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "hard", "quality": 0.5, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "hard2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "mid1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "mid2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
                 {"model": "m", "id": "broken", "quality": 1.0, "error": "boom"},
             ]
         }
@@ -1106,7 +1152,12 @@ class MeasurementTests(unittest.TestCase):
         difficulties = {"e1": 0.15, "e2": 0.15, "e3": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95, "h3": 0.95}
 
         def report(ids):
-            return {"results": [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ids]}
+            return {
+                "results": [
+                    {"model": "m", "id": i, "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True}
+                    for i in ids
+                ]
+            }
 
         easy_only = actor.difficulty_center(report(["e1", "e2", "e3"]), "m", difficulties)
         self.assertEqual("provisional-fallback", easy_only["provenance"])
@@ -1129,12 +1180,12 @@ class MeasurementTests(unittest.TestCase):
         difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
         graded = {
             "results": [
-                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
             ]
         }
         # Throttled: both hard rows failed, so hard support is zero.
@@ -1156,10 +1207,160 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual("incomplete-bands", withheld["withheld"])
         self.assertEqual(2, withheld["missing"]["hard"])
 
+        # #421: the evaluator now records finish_reason even when the provider
+        # omits it. An explicit null, any non-stop termination or a row that
+        # omits the completion metadata claims nothing and counts as missing
+        # evidence; only an explicit completion claim is support.
+        unknown = copy.deepcopy(graded)
+        unknown["results"][4]["finish_reason"] = None
+        unknown["results"][5]["finish_reason"] = "content_filter"
+        withheld = actor.difficulty_center(unknown, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
         # With every band supported the stale 0.85 graduates to the observed mix.
         graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
         self.assertEqual("verified", graduated["provenance"])
         self.assertAlmostEqual((0.15 + 0.95) / 2, graduated["center"], places=4)
+
+    def test_legacy_rows_without_completion_metadata_never_verify_a_centre(self):
+        # #421 review: a replay row that omits answer_complete and
+        # finish_reason makes no claim about termination. It is missing
+        # evidence, exactly like an explicit null, and can never mark a
+        # lifecycle centre verified.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        legacy = {
+            "results": [
+                {"model": "m", "id": prompt, "quality": 1.0, "error": None}
+                for prompt in difficulties
+            ]
+        }
+        center = actor.difficulty_center(legacy, "m", difficulties, previous_center=0.85)
+        self.assertNotEqual("verified", center["provenance"])
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
+
+        # A contradictory row (answer_complete false with a stop reason) also
+        # fails closed; the explicit claim is required on every present field.
+        contradictory = copy.deepcopy(legacy)
+        for row in contradictory["results"]:
+            row["answer_complete"] = False
+            row["finish_reason"] = "stop"
+        self.assertEqual(
+            "provisional-previous",
+            actor.difficulty_center(contradictory, "m", difficulties, previous_center=0.85)["provenance"],
+        )
+
+        # The same rows with an explicit completion claim still verify.
+        claimed = copy.deepcopy(legacy)
+        for row in claimed["results"]:
+            row["answer_complete"] = True
+            row["finish_reason"] = "stop"
+        verified = actor.difficulty_center(claimed, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", verified["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, verified["support"])
+
+    def test_a_failed_judge_never_verifies_a_centre(self):
+        # #421 re-review: two good judges and one failed judge keep the row's
+        # quorum grade in the report, but the failed judge is incomplete
+        # evidence: the band it sits in is missing, never verified support.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def verdict(score, failure=None):
+            return {
+                "model": "judge",
+                "score": score,
+                "finish_reason": "stop" if failure is None else failure,
+                "failure": failure,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+            }
+
+        def report(judge_results):
+            return {
+                "results": [
+                    {
+                        "model": "m",
+                        "id": prompt,
+                        "quality": 1.0,
+                        "error": None,
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                        "judge_results": judge_results(prompt),
+                    }
+                    for prompt in difficulties
+                ]
+            }
+
+        mixed = report(
+            lambda prompt: [verdict(1.0), verdict(None, "length"), verdict(1.0)]
+            if prompt == "h1"
+            else [verdict(1.0), verdict(1.0), verdict(1.0)]
+        )
+        center = actor.difficulty_center(mixed, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+        # The same rows with every judge healthy still verify.
+        healthy = report(lambda prompt: [verdict(1.0), verdict(1.0), verdict(1.0)])
+        self.assertEqual(
+            "verified",
+            actor.difficulty_center(healthy, "m", difficulties, previous_center=0.85)["provenance"],
+        )
+
+    def test_partial_completion_metadata_never_verifies_a_centre(self):
+        # #421 re-review: answer_complete=True without finish_reason is a
+        # partial claim and must fail closed in the lifecycle exactly as it
+        # does in the evaluator.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        partial = {"model": "m", "id": "e1", "quality": 1.0, "error": None, "answer_complete": True}
+        self.assertFalse(actor.row_claims_complete_answer(partial))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason=None)))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason="length")))
+        self.assertTrue(actor.row_claims_complete_answer(dict(partial, finish_reason="stop")))
+        rows = {"results": [dict(partial, id=prompt) for prompt in difficulties]}
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
+
+    def test_non_list_judge_results_fail_closed(self):
+        # #421 final review: a present judge_results that is not a list is a
+        # malformed verdict record and fails closed exactly like a failed
+        # judge: the centre it sits in is never verified. An absent or
+        # explicit null record still makes no judge claim (older replays).
+        row = {
+            "model": "m",
+            "id": "e1",
+            "quality": 1.0,
+            "error": None,
+            "finish_reason": "stop",
+            "answer_complete": True,
+        }
+        for malformed in ({"failure": None}, "length", 3, True):
+            with self.subTest(judge_results=malformed):
+                self.assertTrue(
+                    actor.row_judge_failed(dict(row, judge_results=malformed))
+                )
+        self.assertFalse(actor.row_judge_failed(row))
+        self.assertFalse(actor.row_judge_failed(dict(row, judge_results=None)))
+        difficulties = {"e1": 0.15, "e2": 0.15}
+        rows = {
+            "results": [
+                dict(row, id="e1", judge_results={"failure": None}),
+                dict(row, id="e2"),
+            ]
+        }
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["missing"])
 
     def test_between_band_quality_moves_the_centre(self):
         # Regression: per-band normalisation cancelled every between-band
@@ -1172,7 +1373,16 @@ class MeasurementTests(unittest.TestCase):
             rows = []
             for prompt, difficulty in sorted(difficulties.items()):
                 band = actor.difficulty_band(difficulty)
-                rows.append({"model": "m", "id": prompt, "quality": qualities[band], "error": None})
+                rows.append(
+                    {
+                        "model": "m",
+                        "id": prompt,
+                        "quality": qualities[band],
+                        "error": None,
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                    }
+                )
             return {"results": rows}
 
         perfect = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 1.0}), "m", difficulties)
@@ -1193,12 +1403,12 @@ class MeasurementTests(unittest.TestCase):
         difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
         graded_zero = {
             "results": [
-                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
-                {"model": "m", "id": "h1", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
-                {"model": "m", "id": "h2", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0], "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0], "finish_reason": "stop", "answer_complete": True},
             ]
         }
         # A judge that scored zero graded the answer: support, not missing.
@@ -1221,9 +1431,12 @@ class MeasurementTests(unittest.TestCase):
 
         def report(**overrides):
             rows = [
-                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
-                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
-            ] + [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ("e1", "e2", "m1", "m2")]
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+            ] + [
+                {"model": "m", "id": i, "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True}
+                for i in ("e1", "e2", "m1", "m2")
+            ]
             rows[0].update(overrides)
             return {"results": rows}
 
@@ -1237,9 +1450,9 @@ class MeasurementTests(unittest.TestCase):
     def test_support_is_reported_by_difficulty_band_and_domain(self):
         report = {
             "results": [
-                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "domain": "coding"},
-                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "domain": "coding"},
-                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "domain": "reasoning"},
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "domain": "coding", "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "domain": "coding", "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "domain": "reasoning", "finish_reason": "stop", "answer_complete": True},
                 {"model": "m", "id": "h2", "quality": 0.0, "error": "boom", "domain": "reasoning"},
             ]
         }
@@ -1253,7 +1466,15 @@ class MeasurementTests(unittest.TestCase):
         difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
 
         def graded(prompt, **extra):
-            return {"model": "m", "id": prompt, "quality": 1.0, "error": None, **extra}
+            return {
+                "model": "m",
+                "id": prompt,
+                "quality": 1.0,
+                "error": None,
+                "finish_reason": "stop",
+                "answer_complete": True,
+                **extra,
+            }
 
         def report(*hard_rows):
             return {
@@ -1323,7 +1544,15 @@ class MeasurementTests(unittest.TestCase):
         difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
 
         def graded(prompt, **extra):
-            return {"model": "m", "id": prompt, "quality": 1.0, "error": None, **extra}
+            return {
+                "model": "m",
+                "id": prompt,
+                "quality": 1.0,
+                "error": None,
+                "finish_reason": "stop",
+                "answer_complete": True,
+                **extra,
+            }
 
         def report(*hard_rows):
             return {
@@ -1390,7 +1619,16 @@ class MeasurementTests(unittest.TestCase):
         # deterministic mock quality and selected_model equal to the request.
         # None of it is evidence for any model, so the report is refused whole.
         rows = [
-            {"model": "m", "id": i, "quality": 1.0, "error": None, "status": 200, "selected_model": "m"}
+            {
+                "model": "m",
+                "id": i,
+                "quality": 1.0,
+                "error": None,
+                "status": 200,
+                "selected_model": "m",
+                "finish_reason": "stop",
+                "answer_complete": True,
+            }
             for i in difficulties
         ]
         for dry_run in (True, 1, "yes"):
@@ -2195,8 +2433,10 @@ class RunTests(unittest.TestCase):
             "json.dump({'models': {model: {'succeeded': 3, 'requests': 3, 'mean_quality': 0.8,\n"
             "  'overall_win_rate': 0.8, 'skill_win_rates': {'coding': 0.9, 'general': 0.7},\n"
             "  'latency_ms': {'p50_ms': 1200.0}}}, 'results': [\n"
-            "  {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None},\n"
-            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None}],\n"
+            "  {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None,\n"
+            "   'finish_reason': 'stop', 'answer_complete': True},\n"
+            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None,\n"
+            "   'finish_reason': 'stop', 'answer_complete': True}],\n"
             "  'sampling': {'mode': 'coverage', 'limit': 12, 'selected_ids': ['nuri-001', 'nuri-002'],\n"
             "   'planned': {'bands': {'easy': {'minimum': 2, 'selected': 1, 'available': 1},\n"
             "     'mid': {'minimum': 2, 'selected': 0, 'available': 0},\n"
@@ -2458,7 +2698,15 @@ json.dump(report, open(path, "w"))
         return root, report_path
 
     def test_offline_calibration_is_advisory_and_cannot_overwrite_the_pool(self):
-        graded = {"id": "x", "quality": 1.0, "error": None, "status": 200, "judge_scores": [1.0, 1.0, 1.0]}
+        graded = {
+            "id": "x",
+            "quality": 1.0,
+            "error": None,
+            "status": 200,
+            "judge_scores": [1.0, 1.0, 1.0],
+            "finish_reason": "stop",
+            "answer_complete": True,
+        }
         rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2")]
         rows += [dict(graded, id=i, quality=0.02, judge_scores=[0.02, 0.02, 0.02]) for i in ("h1", "h2")]
         # A re-graded duplicate of h2 is the same prompt, not more support; the
@@ -2589,6 +2837,15 @@ json.dump(report, open(path, "w"))
                 "status",
                 "quality",
                 "judge_scores",
+                "judge_results",
+                "finish_reason",
+                "answer_complete",
+                "answer_input_tokens",
+                "answer_output_tokens",
+                "answer_cost_usd",
+                "judge_input_tokens",
+                "judge_output_tokens",
+                "judge_cost_usd",
                 "input_tokens",
                 "output_tokens",
                 "cost_usd",
@@ -2598,6 +2855,8 @@ json.dump(report, open(path, "w"))
             for row in rows:
                 self.assertEqual(shape, set(row))
                 self.assertEqual((200, model_id, None), (row["status"], row["selected_model"], row["error"]))
+                # #421: the mock is complete evidence by construction.
+                self.assertEqual(("stop", True), (row["finish_reason"], row["answer_complete"]))
 
             # Unchanged, the mock report is refused at both levels and nothing is written.
             with self.assertRaisesRegex(ValueError, "dry-run"):
@@ -2858,6 +3117,85 @@ json.dump(report, open(path, "w"))
 
             self.assertEqual(0, code)
             self.assertEqual(before, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_with_insufficient_graded_evidence_keeps_the_model_out_of_the_pool(self):
+        # #392: the under-evidenced model has three inference successes but only
+        # two graded answers. It must stay out of the pool while its fully
+        # graded peer still receives its measured profile.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, sys
+args = sys.argv[1:]
+model = args[args.index('--model') + 1]
+graded = 2 if model == 'vendor/short' else 3
+latency = 100.0 if model == 'vendor/short' else 1000.0
+json.dump({
+    'models': {model: {
+        'requests': 3, 'succeeded': 3, 'errors': 0,
+        'graded': graded, 'ungraded': 3 - graded,
+        'mean_quality': 0.8, 'overall_win_rate': 0.8,
+        'skill_win_rates': {'coding': 0.9, 'general': 0.7},
+        'latency_ms': {'p50_ms': latency},
+    }},
+    'results': [
+        {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None, 'status': 200, 'selected_model': model},
+        {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None, 'status': 200, 'selected_model': model},
+    ],
+}, open(args[args.index('--output') + 1], 'w'))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-Short", (1.0, 2.0), nearest="vendor/short"),
+                                    unbound("Vendor-Good", (1.0, 2.0), nearest="vendor/good"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "minimax",
+                    "--measure",
+                    "--router-url",
+                    "https://router.invalid/v1/chat/completions",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(report_path),
+                ]
+            )
+
+            self.assertEqual(0, code)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertNotIn("vendor/short", pool.model_ids())
+            self.assertIn("vendor/good", pool.model_ids())
+            self.assertEqual("0.8", pool.field("vendor/good", "capability"))
+            # The rejected 100 ms model never enters the speed reference; with
+            # one measured model the 0.5 default stands instead of collapsing.
+            self.assertEqual("0.5", pool.field("vendor/good", "speed_score"))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("`vendor/short` could not be measured yet", body)
+            self.assertIn("insufficient evidence", body)
 
     def test_a_run_without_the_router_key_refuses_to_measure(self):
         os.environ.pop("WEAVE_ROUTER_KEY", None)

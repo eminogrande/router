@@ -2,10 +2,14 @@ package proxy
 
 import (
 	"context"
+	"net/http"
 	"sort"
 
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/routingpolicy"
 )
 
 type RoutingCatalog Service
@@ -28,6 +32,30 @@ func (s *RoutingCatalog) RoutableModels() map[string]struct{} {
 		out[m] = struct{}{}
 	}
 	return out
+}
+
+func (s *RoutingCatalog) SelectableModels(ctx context.Context, headers http.Header) []string {
+	if s == nil {
+		return nil
+	}
+	resolver := newListModelsResolver(ctx, forceModelResolver{s: (*Service)(s), surface: providers.ProviderOpenAI, headers: headers})
+	out := make([]string, 0, len(catalog.Models))
+	for _, choice := range catalog.ModelChoices() {
+		if choice.Kind != catalog.ModelChoiceDirect {
+			continue
+		}
+		if _, refusal := resolver.Binding(ctx, choice.Model, selectablePrimaryProvider(choice.Model)); refusal == nil {
+			out = append(out, choice.Model)
+		}
+	}
+	return out
+}
+
+func selectablePrimaryProvider(model string) string {
+	if m, ok := routingpolicy.ServableForceModel(model, ""); ok {
+		return m.Providers[0].Provider
+	}
+	return ""
 }
 
 func (s *RoutingCatalog) ExcludedModelsOverride() []string {

@@ -33,7 +33,6 @@ type Model struct {
 	AgenticUse                AgenticUse
 	ImageInput                ImageInput
 	CustomToolInput           CustomToolInput
-	ThinkTagReasoning         bool
 	AdvisorRank               int
 	RequiresSignedToolHistory bool
 	ForceModelOnly            bool
@@ -385,7 +384,7 @@ var Models = withDiscovered(withSyntheticErgoBinding(withCodeFastPAYGClaudeBindi
 			Price: Pricing{InputUSDPer1M: 0.140, OutputUSDPer1M: 0.280, CacheReadMultiplier: 0.02}},
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 0.140, OutputUSDPer1M: 0.280, CacheReadMultiplier: 0.10}},
 	}},
-	{ID: ModelMiMoV26Pro, Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, ThinkTagReasoning: true, CustomToolInput: CustomToolInputUnsupported, Providers: []ProviderBinding{
+	{ID: ModelMiMoV26Pro, Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, CustomToolInput: CustomToolInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "XiaomiMiMo/MiMo-V2.6-Pro",
 			MaxImagesPerRequest: 4,
 			Price:               Pricing{InputUSDPer1M: 0.435, OutputUSDPer1M: 0.870, CacheReadMultiplier: 0.0036 / 0.435}},
@@ -424,7 +423,7 @@ var Models = withDiscovered(withSyntheticErgoBinding(withCodeFastPAYGClaudeBindi
 		{Provider: providers.ProviderWaferAnthropic, UpstreamID: "Kimi-K3",
 			Price: Pricing{InputUSDPer1M: 3.000, OutputUSDPer1M: 15.000, CacheReadMultiplier: 0.10}},
 	}},
-	{ID: "xiaomi/mimo-v2.5-pro", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, ImageInput: ImageInputUnsupported, ThinkTagReasoning: true, Providers: []ProviderBinding{
+	{ID: "xiaomi/mimo-v2.5-pro", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenRouter, Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.000, CacheReadMultiplier: 0.10}},
 	}},
 	{ID: "qwen/qwen3.6-35b-a3b", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 262_144, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{

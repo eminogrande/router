@@ -19,6 +19,10 @@ func EnforceMembership(ctx context.Context, strategy router.Strategy, req router
 		violated = router.ViolationAutomaticExcludedModels
 	}
 	fallback, found := router.EligibleRankedFallback(req, decision, func(model string) bool {
+		if req.HasImages && (!catalog.AcceptsImages(model) ||
+			!catalog.AcceptsImageCount(model, req.ImageCount, req.EnabledProviders)) {
+			return false
+		}
 		return catalog.PermittedBy(req.ProductEligibility, model)
 	})
 	log := observability.FromContext(ctx)

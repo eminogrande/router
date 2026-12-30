@@ -34,7 +34,9 @@ export interface PaidWalletsResponse {
 
 const BASE = "/admin/v1";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+const inFlightReads = new Map<string, Promise<unknown>>();
+
+async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...((init?.headers as Record<string, string>) ?? {}),
@@ -66,6 +68,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+/**
+ * Coalesces identical dashboard telemetry GETs that are in flight at the same
+ * time. The key is the full request path, including the query string, so
+ * different filters and ranges never share; settled reads are evicted so
+ * refreshes stay fresh.
+ */
+function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method !== "GET" || !path.startsWith("/metrics/")) {
+    // A write can change the session or the data a read returns; reads still
+    // in flight must not answer requests issued after it.
+    if (method !== "GET") inFlightReads.clear();
+    return fetchJSON<T>(path, init);
+  }
+  const existing = inFlightReads.get(path);
+  if (existing) return existing as Promise<T>;
+  const shared = fetchJSON<T>(path, init).finally(() => {
+    if (inFlightReads.get(path) === shared) inFlightReads.delete(path);
+  });
+  inFlightReads.set(path, shared);
+  return shared;
 }
 
 export const api = {
@@ -376,6 +401,16 @@ export interface ReportSummaryResponse {
   total_tokens: number;
 }
 
+export interface HealthOutcomeBreakdown {
+  recorded: number;
+  answered: number;
+  rescued: number;
+  confirmed_exhausted: number;
+  cancelled: number;
+  predispatch_failed: number;
+  incomplete: number;
+}
+
 export interface HealthOverview {
   generated_at: string;
   release: {
@@ -426,6 +461,8 @@ export interface HealthOverview {
     answered: number;
     rescued: number;
     unanswered: number;
+    user_requests?: HealthOutcomeBreakdown;
+    ancillary_operations?: HealthOutcomeBreakdown;
   };
   checklist_command: string;
   steps: {

@@ -26,8 +26,10 @@ def load(path):
 
 
 def eval_row(prompt, model="talios-2", selected="talios-2", scores=(0.8, 0.9, 0.7), quality=0.8, error=None):
+    # #421: a row is graded evidence only when it explicitly claims a normally
+    # terminated answer, so every valid fixture carries the completion claim.
     return {"id": prompt, "model": model, "selected_model": selected, "judge_scores": list(scores),
-            "quality": quality, "error": error}
+            "quality": quality, "error": error, "finish_reason": "stop", "answer_complete": True}
 
 
 def eval_report(rows, judges=("j1", "j2", "j3"), **extra):
@@ -382,6 +384,70 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual(0, code)
         by = {(r["provider"], r["upstream_id"]): r for r in proved["offers"]}
         self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+
+    def test_incomplete_termination_is_not_verified_evaluation_evidence(self):
+        # #421: the evaluator records finish_reason even when the provider
+        # omits it. An explicit null or a truncated answer is incomplete
+        # evidence: it never proves a model, however the judges scored it,
+        # and it stays visible as a row left for review.
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+        for reason in (None, "length", "content_filter"):
+            rows[2]["finish_reason"] = reason
+            with self.subTest(finish_reason=reason):
+                proved, review = coverage.evaluation_evidence([eval_report(rows)])
+                self.assertEqual(set(), proved)
+                self.assertEqual(1, review["talios-2"])
+        rows[2]["finish_reason"] = "stop"
+        proved, review = coverage.evaluation_evidence([eval_report(rows)])
+        self.assertEqual({"talios-2"}, proved)
+        self.assertEqual(0, review["talios-2"])
+
+    def test_legacy_rows_without_completion_metadata_prove_nothing(self):
+        # #421 review: a row that omits answer_complete and finish_reason
+        # makes no claim about termination, so it is never valid graded
+        # evidence and never proves a model as measured.
+        legacy = [dict(eval_row(p)) for p in ("p1", "p2", "p3")]
+        for row in legacy:
+            row.pop("finish_reason", None)
+            row.pop("answer_complete", None)
+        self.assertFalse(coverage.valid_graded_row(legacy[0], "talios-2"))
+        proved, review = coverage.evaluation_evidence([eval_report(legacy)])
+        self.assertEqual(set(), proved)
+        self.assertEqual(3, review["talios-2"])
+
+        # An explicit null on either field is the same: no claim at all.
+        for override in ({"answer_complete": None}, {"finish_reason": None}, {"answer_complete": False}):
+            with self.subTest(override=override):
+                rows = [dict(eval_row(p)) for p in ("p1", "p2", "p3")]
+                rows[0].update(override)
+                self.assertFalse(coverage.valid_graded_row(rows[0], "talios-2"))
+
+    def test_failed_or_malformed_judge_verdicts_are_not_graded_evidence(self):
+        # #421 final review: a row whose recorded judge verdicts failed (or
+        # whose verdict record is malformed) is incomplete evidence. It is
+        # never a valid graded row and never proves a model as measured,
+        # however healthy the remaining quorum scored it.
+        failed = {"model": "j1", "score": None, "failure": "length"}
+        healthy = {"model": "j2", "score": 0.8, "failure": None}
+        for verdicts in (
+            [healthy, failed, healthy],
+            {"failure": None},
+            "length",
+            3,
+        ):
+            with self.subTest(judge_results=verdicts):
+                rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+                rows[0]["judge_results"] = verdicts
+                self.assertFalse(coverage.valid_graded_row(rows[0], "talios-2"))
+                proved, review = coverage.evaluation_evidence([eval_report(rows)])
+                self.assertEqual(set(), proved)
+                self.assertEqual(1, review["talios-2"])
+        # A healthy verdict record still proves the model.
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+        rows[0]["judge_results"] = [healthy, healthy, healthy]
+        self.assertTrue(coverage.valid_graded_row(rows[0], "talios-2"))
+        proved, _ = coverage.evaluation_evidence([eval_report(rows)])
+        self.assertEqual({"talios-2"}, proved)
 
     def test_partial_report_keeps_measured_model_visible_for_review(self):
         rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout"),

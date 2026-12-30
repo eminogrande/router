@@ -68,16 +68,29 @@ def metrics(score):
 
 
 LIFECYCLE = {"bound": 1, "folded": 0, "offered": 1, "retired": 0, "pool_rows_removed": 0, "left_for_a_person": 0}
+
+
+def pull_request(**kw):
+    """A lifecycle PR block as an operator saves it from `gh pr view`."""
+    pr = {"number": 388, "state": "merged", "draft": False, "mergeable": "mergeable",
+          "checks": "passing", "review_required": False}
+    pr.update(kw)
+    return pr
+
+
+HEALTHY_PR = pull_request()
+COMPARABLE = {"holdout_sha256": "a" * 64, "tasks": 40, "judge_models": ["j1", "j2", "j3"]}
 RELEASE = {"version": "402-v0.3.41", "released_at": FRESH, "dry_run": False, "status": "released"}
 
 GOOD = {
     "discover": findings(),
     "normalize": coverage(),
-    "reconcile": {**LIFECYCLE, "generated_at": FRESH},
+    "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": HEALTHY_PR},
     "probe": probe_report(probe_row()),
     "benchmark": evaluation(),
     "simulate": baseline(),
-    "compare": {"generated_at": FRESH, "current": metrics(1.0), "baseline": metrics(0.9), "candidate": metrics(1.1)},
+    "compare": {"generated_at": FRESH, **COMPARABLE,
+                "current": metrics(1.0), "baseline": metrics(0.9), "candidate": metrics(1.1)},
     "publish": RELEASE,
 }
 
@@ -320,7 +333,7 @@ class ChecklistTest(unittest.TestCase):
     def test_old_reconciliation_with_timestamp_is_stale(self):
         states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": OLD}})
         self.assertEqual(states["reconcile"], "stale")
-        states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH}})
+        states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": HEALTHY_PR}})
         self.assertEqual(states["reconcile"], "pass")
 
     def test_reconcile_decisions_left_are_review_and_bad_counts_fail(self):
@@ -328,6 +341,111 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(states["reconcile"], "review")
         states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "bound": "1"}})
         self.assertEqual(states["reconcile"], "failed")
+
+    def test_markdown_surfaces_blockage_served_and_changes(self):
+        states, report = self.states(GOOD)
+        text = rc.render_markdown(report)
+        self.assertIn("lifecycle PR #388 merged, not blocked", text)
+        self.assertIn("1 bindings selected and served as selected", text)
+        self.assertIn("+0.2 vs baseline", text)
+        row = {"binding": "alpha/m", "generated_at": FRESH, "verified_served": None, "result": "identity_mismatch",
+               "requested": {"provider": "alpha", "model": "m"}, "observed": {"provider": "beta", "model": "x"}}
+        _, report = self.states({**GOOD, "probe": probe_report(row)})
+        self.assertIn("alpha/m: selected alpha/m, served beta/x", rc.render_markdown(report))
+        _, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH,
+                                                        "pull_request": pull_request(state="open", draft=True)}})
+        self.assertIn("lifecycle PR is a draft", rc.render_markdown(report))
+
+    # --- 9b. the lifecycle pull request ---
+
+    def test_blocked_lifecycle_pull_request_is_review(self):
+        blocked = {
+            "draft": {"draft": True},
+            "conflicting": {"mergeable": "conflicting"},
+            "failing_checks": {"checks": "failing"},
+            "pending_checks": {"checks": "pending"},
+            "no_checks": {"checks": "none"},
+            "review_required": {"review_required": True},
+            "unknown_mergeable": {"mergeable": "unknown"},
+            "unknown_review": {"review_required": None},
+            "closed": {"state": "closed"},
+            "unknown_state": {"state": "weird"},
+        }
+        for name_, change in blocked.items():
+            with self.subTest(blockage=name_):
+                pr = {**pull_request(), **change, "state": change.get("state", "open")}
+                states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": pr}})
+                self.assertEqual(states["reconcile"], "review", name_)
+                self.assertTrue(self.row(report, "reconcile")["reason"])
+        states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": "nonsense"}})
+        self.assertEqual(states["reconcile"], "review")
+        self.assertIn("unreadable", self.row(report, "reconcile")["reason"])
+
+    def test_healthy_lifecycle_pull_request_passes(self):
+        for state in ("merged", "open"):
+            states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH,
+                                                                "pull_request": pull_request(state=state)}})
+            self.assertEqual(states["reconcile"], "pass", state)
+            self.assertEqual(self.row(report, "reconcile")["detail"]["pull_request"]["state"], state)
+
+    def test_missing_lifecycle_pull_request_state_is_review_not_pass(self):
+        # A run that bound, folded or offered something opened a PR: its blockage is unknown.
+        states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH}})
+        self.assertEqual(states["reconcile"], "review")
+        self.assertIn("PR state not supplied", self.row(report, "reconcile")["reason"])
+        # No activity at all means no pull request is expected.
+        quiet = {"bound": 0, "folded": 0, "offered": 0, "retired": 0, "pool_rows_removed": 0, "left_for_a_person": 0}
+        states, _ = self.states({**GOOD, "reconcile": {**quiet, "generated_at": FRESH}})
+        self.assertEqual(states["reconcile"], "pass")
+
+    # --- 7b. selected versus served ---
+
+    def test_selected_and_served_bindings_are_reported(self):
+        states, report = self.states(GOOD)
+        self.assertEqual(states["probe"], "pass")
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual(comparison["matched"], 1)
+        self.assertEqual(comparison["mismatched"], [])
+        # A row whose observed identity is another provider's binding is not served as selected.
+        row = {"binding": "alpha/m", "generated_at": FRESH, "verified_served": None, "result": "identity_mismatch",
+               "requested": {"provider": "alpha", "model": "m"}, "observed": {"provider": "beta", "model": "x"}}
+        states, report = self.states({**GOOD, "probe": probe_report(row)})
+        self.assertEqual(states["probe"], "review")
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual(comparison["matched"], 0)
+        self.assertEqual(comparison["mismatched"], [{"binding": "alpha/m", "selected": "alpha/m",
+                                                      "served": "beta/x", "result": "identity_mismatch"}])
+
+    # --- 11b. comparable baseline changes ---
+
+    def test_compare_reports_changes_from_baseline(self):
+        states, report = self.states(GOOD)
+        self.assertEqual(states["compare"], "pass")
+        changes = self.row(report, "compare")["detail"]["changes"]
+        self.assertAlmostEqual(changes["quality_cost_score"]["vs_baseline"], 0.2)
+        self.assertAlmostEqual(changes["quality_cost_score"]["vs_current"], 0.1)
+        self.assertAlmostEqual(changes["p95_ms"]["vs_baseline"], 0.0)
+
+    def test_incomparable_sides_are_review(self):
+        cases = {
+            "no holdout": {k: v for k, v in GOOD["compare"].items() if k != "holdout_sha256"},
+            "holdout differs": {**GOOD["compare"], "candidate": {**metrics(1.1), "holdout_sha256": "b" * 64}},
+            "task count differs": {**GOOD["compare"], "baseline": {**metrics(0.9), "tasks": 12}},
+            "judge panel differs": {**GOOD["compare"], "current": {**metrics(1.0), "judge_models": ["j1", "j2", "j9"]}},
+        }
+        for name_, doc in cases.items():
+            with self.subTest(case=name_):
+                states, report = self.states({**GOOD, "compare": doc})
+                self.assertEqual(states["compare"], "review", name_)
+                self.assertIn("not comparable", self.row(report, "compare")["reason"])
+                self.assertEqual(report["overall"], "review")
+
+    def test_comparable_sides_per_side_are_accepted(self):
+        doc = {**GOOD["compare"], "current": {**metrics(1.0), "holdout_sha256": "a" * 64, "tasks": 40},
+               "baseline": {**metrics(0.9), "holdout_sha256": "a" * 64, "tasks": 40},
+               "candidate": {**metrics(1.1), "holdout_sha256": "a" * 64, "tasks": 40}}
+        states, _ = self.states({**GOOD, "compare": doc})
+        self.assertEqual(states["compare"], "pass")
 
     # --- 10, 11, 12. simulate --
 
@@ -429,6 +547,144 @@ class ChecklistTest(unittest.TestCase):
             self.assertEqual(rc.main(["--as-of", "not-a-date", "--json-out", str(out)]), 2)
             argv += ["--discover", str(out)]
             self.assertEqual(rc.main(argv), 2)  # output may not overwrite an input
+
+    # --- F1-F5: fail-closed regressions from the independent review of #476 ---
+
+    def test_f1_pr_draft_must_be_explicitly_false(self):
+        healthy_open = pull_request(state="open")
+        for draft in (None, "true", "false", "True", 1, 0):
+            with self.subTest(draft=draft):
+                pr = {**healthy_open, "draft": draft}
+                states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": pr}})
+                self.assertEqual(states["reconcile"], "review", draft)
+                self.assertTrue(self.row(report, "reconcile")["reason"])
+        absent = {k: v for k, v in healthy_open.items() if k != "draft"}
+        states, report = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": absent}})
+        self.assertEqual(states["reconcile"], "review")
+        self.assertTrue(self.row(report, "reconcile")["reason"])
+        # Only an explicit boolean False is a clear draft state.
+        states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH, "pull_request": healthy_open}})
+        self.assertEqual(states["reconcile"], "pass")
+
+    def test_f2_spoofed_observed_never_counts_as_matched(self):
+        # verified_served claims the binding, but the observed identity is another model:
+        # the requested/observed pair decides, never the spoofable verified_served claim.
+        spoof = {"binding": "alpha/m", "generated_at": FRESH, "verified_served": "alpha/m", "result": "served",
+                 "requested": {"provider": "alpha", "model": "m"},
+                 "observed": {"provider": "alpha", "model": "spoofed"}}
+        states, report = self.states({**GOOD, "probe": probe_report(spoof)})
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual(comparison["matched"], 0)
+        self.assertEqual(comparison["mismatched"], [{"binding": "alpha/m", "selected": "alpha/m",
+                                                    "served": "alpha/spoofed", "result": "served"}])
+        self.assertNotEqual(states["probe"], "pass")  # a mismatch never passes
+        # A served row whose observed identity equals the request is matched.
+        honest = {**spoof, "observed": {"provider": "alpha", "model": "m"}}
+        states, report = self.states({**GOOD, "probe": probe_report(honest)})
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual((comparison["matched"], comparison["mismatched"]), (1, []))
+        self.assertEqual(states["probe"], "pass")
+        # A trusted alias attestation also matches a differing observed identity.
+        aliased = {**spoof, "observed": {"provider": "alpha", "model": "alias"},
+                   "alias_evidence": {"build_id": "build-1", "settings_sha256": "c" * 64}}
+        _, report = self.states({**GOOD, "probe": probe_report(aliased)})
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual((comparison["matched"], comparison["mismatched"]), (1, []))
+        # A producer-format row without an observed identity cannot be matched either.
+        no_observed = {k: v for k, v in spoof.items() if k != "observed"}
+        _, report = self.states({**GOOD, "probe": probe_report(no_observed)})
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual(comparison["matched"], 0)
+        self.assertEqual(len(comparison["mismatched"]), 1)
+
+    def test_f2_alias_evidence_requires_producer_shape(self):
+        base = {"binding": "alpha/m", "generated_at": FRESH, "verified_served": "alpha/m", "result": "served",
+                "requested": {"provider": "alpha", "model": "m"},
+                "observed": {"provider": "alpha", "model": "alias"}}
+        bad_evidence = ("yes", 123, [1], {"junk": 1},
+                        {"build_id": "", "settings_sha256": "c" * 64},
+                        {"build_id": "build-1", "settings_sha256": ""},
+                        {"build_id": "build-1", "settings_sha256": "g" * 64},
+                        {"build_id": "build-1", "settings_sha256": "C" * 64},
+                        {"build_id": "build 1", "settings_sha256": "c" * 64},
+                        {"build_id": 1, "settings_sha256": "c" * 64})
+        for evidence in bad_evidence:
+            with self.subTest(alias_evidence=evidence):
+                row = {**base, "alias_evidence": evidence}
+                states, report = self.states({**GOOD, "probe": probe_report(row)})
+                comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+                self.assertEqual((comparison["matched"], comparison["mismatched_total"]), (0, 1))
+                self.assertNotEqual(states["probe"], "pass")
+        good = {"build_id": "build-1", "settings_sha256": "c" * 64}
+        _, report = self.states({**GOOD, "probe": probe_report({**base, "alias_evidence": good})})
+        self.assertEqual(self.row(report, "probe")["detail"]["selected_vs_served"]["matched"], 1)
+        # Alias evidence on a row that did not serve never matches.
+        not_served = {**base, "result": "identity_mismatch", "alias_evidence": good}
+        _, report = self.states({**GOOD, "probe": probe_report(not_served)})
+        self.assertEqual(self.row(report, "probe")["detail"]["selected_vs_served"]["matched"], 0)
+
+    def test_f3_holdout_resolved_per_side_and_malformed_evidence_flagged(self):
+        # Top-level holdout absent, one side without it: all three sides must resolve.
+        doc = {k: v for k, v in GOOD["compare"].items() if k != "holdout_sha256"}
+        doc["current"] = {**metrics(1.0), "holdout_sha256": "a" * 64}
+        doc["baseline"] = {**metrics(0.9), "holdout_sha256": "a" * 64}
+        states, report = self.states({**GOOD, "compare": doc})
+        self.assertEqual(states["compare"], "review")
+        self.assertIn("not comparable", self.row(report, "compare")["reason"])
+        # Present-but-malformed tasks / judge_models are flagged, never silently dropped.
+        for change in ({"tasks": "40"}, {"judge_models": "j1,j2,j3"},
+                       {"candidate": {**metrics(1.1), "tasks": "40"}},
+                       {"baseline": {**metrics(0.9), "judge_models": "j1"}},
+                       {"tasks": True}, {"judge_models": {"j1": 1}},
+                       {"tasks": -1}, {"judge_models": ["j1", 1]}):
+            with self.subTest(change=change):
+                states, report = self.states({**GOOD, "compare": {**GOOD["compare"], **change}})
+                self.assertEqual(states["compare"], "review", change)
+                self.assertIn("not comparable", self.row(report, "compare")["reason"])
+        # All three sides resolving to the same holdout without a top-level value passes.
+        doc = {k: v for k, v in GOOD["compare"].items() if k != "holdout_sha256"}
+        for side, score in (("current", 1.0), ("baseline", 0.9), ("candidate", 1.1)):
+            doc[side] = {**metrics(score), "holdout_sha256": "a" * 64}
+        states, _ = self.states({**GOOD, "compare": doc})
+        self.assertEqual(states["compare"], "pass")
+
+    def test_f4_unserved_rows_excluded_and_mismatch_total_reported(self):
+        def spoof(i):
+            return {"binding": "alpha/m%d" % i, "generated_at": FRESH, "verified_served": "alpha/m%d" % i,
+                    "result": "served", "requested": {"provider": "alpha", "model": "m%d" % i},
+                    "observed": {"provider": "alpha", "model": "other"}}
+        rows = [spoof(i) for i in range(7)]
+        rows.append({"binding": "alpha/u", "generated_at": FRESH, "verified_served": None, "result": "unavailable",
+                     "requested": {"provider": "alpha", "model": "u"}, "observed": {"provider": None, "model": None}})
+        rows.append({"binding": "alpha/s", "generated_at": OLD, "verified_served": None, "result": "stale",
+                     "requested": {"provider": "alpha", "model": "s"}, "observed": {"provider": "alpha", "model": "other"}})
+        _, report = self.states({**GOOD, "probe": probe_report(*rows)})
+        comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+        self.assertEqual(comparison["matched"], 0)
+        self.assertEqual(comparison["mismatched_total"], 7)  # real mismatches are never truncated away
+        self.assertEqual(len(comparison["mismatched"]), 5)  # the display stays bounded
+        shown = {m["binding"] for m in comparison["mismatched"]}
+        self.assertNotIn("alpha/u", shown)  # unavailable rows never served anything
+        self.assertNotIn("alpha/s", shown)  # stale rows are not selected-vs-served mismatches
+
+    def test_f5_retired_and_pool_rows_removed_are_strict_ints(self):
+        quiet = {"bound": 0, "folded": 0, "offered": 0, "left_for_a_person": 0}
+        for key in ("retired", "pool_rows_removed"):
+            for bad in ("2", "0", 2.0, True, [2], None):
+                with self.subTest(key=key, bad=bad):
+                    states, report = self.states({**GOOD, "reconcile": {**quiet, key: bad, "generated_at": FRESH}})
+                    self.assertEqual(states["reconcile"], "failed", (key, bad))
+                    self.assertTrue(self.row(report, "reconcile")["reason"])
+            # A malformed count is not ignored even when a healthy PR block is supplied.
+            states, _ = self.states({**GOOD, "reconcile": {**LIFECYCLE, "generated_at": FRESH,
+                                                            "pull_request": HEALTHY_PR, key: "2"}})
+            self.assertEqual(states["reconcile"], "failed", key)
+        # Valid ints still count as activity when no PR block is supplied.
+        states, report = self.states({**GOOD, "reconcile": {**quiet, "retired": 2, "generated_at": FRESH}})
+        self.assertEqual(states["reconcile"], "review")
+        self.assertIn("PR state not supplied", self.row(report, "reconcile")["reason"])
+        states, _ = self.states({**GOOD, "reconcile": {**quiet, "retired": 0, "pool_rows_removed": 0, "generated_at": FRESH}})
+        self.assertEqual(states["reconcile"], "pass")
 
 
 if __name__ == "__main__":
