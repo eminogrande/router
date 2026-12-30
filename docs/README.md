@@ -62,6 +62,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-UPSTREAM-SYNC.md](NURI-UPSTREAM-SYNC.md) | Daily merge procedure from upstream `main`, fork-owned paths, shared files, conflict rules and fork releases. |
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
 | [NURI-MODEL-COVERAGE.md](NURI-MODEL-COVERAGE.md) | Offline read-only discovery coverage report: command, report contract, outcomes, limits and upstream reuse (#375). |
+| [NURI-REPO-TASKS.md](NURI-REPO-TASKS.md) | Offline data-only repository task pilot with fixtures, deterministic oracles, blocked isolation result and blinded review (#385). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup and proposed Auto routing for separate billing plans. |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |

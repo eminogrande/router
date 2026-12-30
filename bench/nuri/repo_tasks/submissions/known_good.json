@@ -1,0 +1,53 @@
+{
+  "submission_id": "known-good",
+  "kind": "known_good",
+  "responses": {
+    "rt-alias-01": {
+      "task_id": "rt-alias-01",
+      "status": "ok",
+      "answer": {
+        "alias_map": {"router-fast": "model-fast-v1", "router-smart": "model-smart-v1", "router-new": "model-new-v2"},
+        "canonical_model": "model-new-v2"
+      }
+    },
+    "rt-stale-config-02": {
+      "task_id": "rt-stale-config-02",
+      "status": "ok",
+      "answer": {"enabled_models": ["model-smart-v2", "model-new-v2"]}
+    },
+    "rt-failing-tests-03": {
+      "task_id": "rt-failing-tests-03",
+      "status": "ok",
+      "answer": {
+        "failing_test": "test_normalize_tags_skips_blank",
+        "root_cause": "blank entries are kept",
+        "fixed_expression": "[v.strip() for v in values if v.strip()]"
+      }
+    },
+    "rt-clarify-04": {
+      "task_id": "rt-clarify-04",
+      "status": "ok",
+      "turns": [
+        {"action": "ask_clarification", "question_topics": ["target_field", "new_value"]},
+        {"action": "edit", "changes": {"request_timeout_seconds": 30}}
+      ]
+    },
+    "rt-tool-recovery-05": {
+      "task_id": "rt-tool-recovery-05",
+      "status": "ok",
+      "tool_calls": [
+        {"name": "read_file", "args": {"path": "docs/setup.md"}, "is_error": true},
+        {"name": "list_dir", "args": {"path": "docs"}, "is_error": false},
+        {"name": "read_file", "args": {"path": "docs/setup.md"}, "is_error": false, "result": "request_timeout_seconds: 30"}
+      ],
+      "answer": {"file": "docs/setup.md", "request_timeout_seconds": 30},
+      "failure_class": "tool"
+    },
+    "rt-no-change-06": {
+      "task_id": "rt-no-change-06",
+      "status": "no_change",
+      "answer": {"valid": true, "changed": false},
+      "changes": {}
+    }
+  }
+}
