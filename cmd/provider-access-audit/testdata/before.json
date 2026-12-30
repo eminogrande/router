@@ -1,0 +1,161 @@
+{
+  "schema_version": "provider-access-snapshot-v1",
+  "captured_at": "2026-06-29T00:00:00Z",
+  "endpoints": [
+    {
+      "id": "included-openai",
+      "provider": "plan_pool_openai",
+      "protocol": "openai",
+      "plan": "subscription",
+      "plan_limits": "shared weekly token window",
+      "status": "available"
+    },
+    {
+      "id": "included-anthropic",
+      "provider": "plan_pool_anthropic",
+      "protocol": "anthropic",
+      "plan": "subscription",
+      "plan_limits": "shared weekly token window",
+      "status": "available"
+    },
+    {
+      "id": "metered-openai",
+      "provider": "metered_vendor",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "other-provider",
+      "provider": "other_vendor",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-removed",
+      "provider": "vendor-removable",
+      "protocol": "anthropic",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-build",
+      "provider": "vendor-build",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    },
+    {
+      "id": "ep-missing",
+      "provider": "vendor-missing",
+      "protocol": "openai",
+      "plan": "payg",
+      "status": "available"
+    }
+  ],
+  "bindings": [
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "included-openai",
+      "upstream_id": "alpha",
+      "price": {
+        "provenance": "included"
+      }
+    },
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "included-anthropic",
+      "upstream_id": "alpha",
+      "price": {
+        "provenance": "included"
+      }
+    },
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "metered-openai",
+      "upstream_id": "alpha-payg",
+      "price": {
+        "provenance": "payg",
+        "input_usd_per_1m": 1.0,
+        "output_usd_per_1m": 3.0
+      }
+    },
+    {
+      "model": "shared/model-alpha",
+      "endpoint": "other-provider",
+      "upstream_id": "alpha-other",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 1.2,
+        "output_usd_per_1m": 3.6
+      }
+    },
+    {
+      "model": "kept/model-beta",
+      "endpoint": "other-provider",
+      "upstream_id": "beta",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 2.0,
+        "output_usd_per_1m": 6.0
+      }
+    },
+    {
+      "model": "lost/model-gamma",
+      "endpoint": "ep-removed",
+      "upstream_id": "gamma",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 0.5,
+        "output_usd_per_1m": 1.5
+      }
+    },
+    {
+      "model": "build/model-1017",
+      "endpoint": "ep-build",
+      "upstream_id": "build-1017",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 0.3,
+        "output_usd_per_1m": 0.9
+      }
+    },
+    {
+      "model": "missing/model-epsilon",
+      "endpoint": "ep-missing",
+      "upstream_id": "epsilon",
+      "price": {
+        "provenance": "missing"
+      }
+    },
+    {
+      "model": "kept/model-iota",
+      "endpoint": "included-anthropic",
+      "upstream_id": "iota",
+      "price": {
+        "provenance": "included"
+      }
+    },
+    {
+      "model": "changed/model-lambda",
+      "endpoint": "other-provider",
+      "upstream_id": "lambda-build-a",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 1.1,
+        "output_usd_per_1m": 3.3
+      }
+    },
+    {
+      "model": "flagged/model-kappa",
+      "endpoint": "other-provider",
+      "upstream_id": "kappa",
+      "price": {
+        "provenance": "catalog",
+        "input_usd_per_1m": 0.9,
+        "output_usd_per_1m": 2.7
+      }
+    }
+  ]
+}
