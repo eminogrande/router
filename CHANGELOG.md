@@ -2,6 +2,25 @@
 
 Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIED` marks untested claims.
 
+## 2026-12-30
+
+- `docs/CODEFAST-PI.md`: replaced the retired CodeFast base URLs with the per-API bases published on
+  2026-12-30 (`https://api.codefast.app/open-source-api/v1` for Open Source, `https://api.codefast.app/claude-vertex-api`
+  for Claude Messages, `https://api.codefast.app/codex-api/v1`, `.../composer-api/v1`, `.../gemini-api/v1`,
+  `.../grok-api/v1`), and separated package access (daily quota, monthly fixed-request, per-API balance, Unlimited
+  Plan) from metered PAYG, which the published FAQ excludes account-delivery and monthly fixed-request packages from.
+  The guide no longer pins a model list; it points at live discovery (`<base>/models`, and the public aggregate
+  `GET https://api.codefast.app/v1/models`, whose entries carry the serving `codefast_api_slug`). The
+  `https://api.codefast.app/core/packages/unlimited*` paths the router uses are marked unpublished and unverified.
+  Verified: public unauthenticated probes on 2026-12-30 (`/v1/models` 200 with 91 catalog entries; the published
+  per-API bases 401 `API_KEY_REQUIRED`; the bare host 401 `TURNSTILE_REQUIRED`) and the published docs pages listed
+  in the guide. UNVERIFIED: account entitlement, per-mode model lists, live requests, CI.
+- `.agents/skills/codefast-pi/SKILL.md`: new agent skill matching the runbook, with the same base URLs, the
+  package-vs-metered rule, discovery over a fixed model list, the no-secrets rule and the "a client guide does not
+  move router constants" boundary. The matching skill did not exist at `origin/paymentrequired`; the router-side
+  constants in `internal/providers/codefast.go` still name `https://api.codefast.app/v1` and `https://api.codefast.app`
+  and are left unchanged here on purpose.
+
 ## 2026-12-29
 
 - Added the read-only Health tab to the self-hosted dashboard (`/ui/health`) backed by
