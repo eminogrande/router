@@ -384,6 +384,18 @@ class RepoTasksTests(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertIn("tool_calls", result["failure"])
 
+    def test_clarify_fixture_prompt_requires_status_and_turns(self):
+        task = self.task_by_category("multi_turn_clarification")
+        prompt = task["_fixture_data"]["prompt"]
+        self.assertIn('status "ok"', prompt)
+        self.assertIn("turns as a list", prompt)
+        self.assertIn("Include no other keys", prompt)
+        good = self.submission("known_good")["responses"][task["id"]]
+        self.assertEqual(set(good) - {"task_id"}, {"status", "turns"})
+        self.assertEqual(good["status"], "ok")
+        self.assertTrue(repo_tasks.evaluate_response(task, good)["passed"])
+        self.assertFalse(repo_tasks.evaluate_response(task, dict(good, turns=[{"action": "edit", "changes": {"request_timeout_seconds": 30}}] + good["turns"]))["passed"])
+
     def test_clarify_enforces_status_actions_and_no_changes(self):
         task = self.task_by_category("multi_turn_clarification")
         good = self.submission("known_good")["responses"][task["id"]]
