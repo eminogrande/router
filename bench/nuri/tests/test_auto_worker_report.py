@@ -54,6 +54,14 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(row["turn_facts"]["r1"]["0"]["state"], "served")
         self.assertEqual(row["evidence"], "router_reported_dispatch")
 
+    def test_mismatched_primary_name_is_not_inferred_as_rescue(self):
+        def other_primary(data):
+            _task(data, "t-single")["primary_model"] = "m-other"
+        row = _row(_load(other_primary), "t-single")
+        self.assertEqual(row["initial_selection"], {"provider": "prov-a", "model": "m-other"})
+        self.assertEqual(row["attribution"], "single_model")  # one reported serving identity, no marker
+        self.assertIsNone(row["unknown_reason"])
+
     def test_primary_model_unknown_without_trusted_metadata(self):
         def drop_primary(data):
             for t in data["tasks"]:
@@ -206,6 +214,25 @@ class OutcomeTests(unittest.TestCase):
         self.assertNotIn("ci_or_tool_failure", report["single_model"]["outcomes"].get("incorrect", []))
         self.assertEqual(awr._outcome([{"revision": "r1", "suite": "ci", "kind": "quota", "result": "fail"}], [], "r1"),
                          "ci_or_tool_failure")
+
+    def test_cumulative_fix_rows_deduped_by_revision_and_by(self):
+        def cumulative(data):
+            rows = [t for t in data["tasks"] if t["task_id"] == "t-later-fail"]
+            r1 = next(t for t in rows if t["submission_revision"] == "r1")
+            r2 = next(t for t in rows if t["submission_revision"] == "r2")
+            r1["fixes"] = [dict(f) for f in r2["fixes"]]  # cumulative history: r1 repeats r2's fix
+        row = _row(_load(cumulative), "t-later-fail")
+        self.assertEqual(row["fix_rounds"], {"fresh_worker": 0, "reviewer": 1})
+        self.assertEqual(row["outcome"], "corrected_by_reviewer")
+
+    def test_pass_with_failure_kind_is_not_infra_or_tool_failure(self):
+        def append_pass_tool_failure(data):
+            r2 = next(t for t in data["tasks"] if t["task_id"] == "t-later-fail" and t["submission_revision"] == "r2")
+            r2["checks"] = r2["checks"] + [{"revision": "r2", "suite": "tool", "result": "pass", "kind": "tool_failure"}]
+        row = _row(_load(append_pass_tool_failure), "t-later-fail")
+        self.assertEqual(row["outcome"], "corrected_by_reviewer")
+        self.assertEqual(awr._outcome([{"revision": "r1", "suite": "tool", "kind": "tool_failure", "result": "pass"}],
+                                      [], "r1"), "unknown")  # pass + failure kind: not ci_or_tool_failure
 
     def test_local_only_pass_is_not_independent(self):
         def only_local(data):

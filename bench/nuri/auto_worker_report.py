@@ -18,7 +18,12 @@ starts and ends with a letter or digit and may contain only letters, digits and
   (null when unknown). Repeated rows for one ``(task_id, revision)`` must be
   identical (replay counts them once); a ``task_id`` may repeat only with the
   same ``requested`` and ``primary_*``. The first row is the original
-  revision, the last is the final one.
+  revision, the last is the final one. One fix is counted once per distinct
+  ``(revision, by)``, so a cumulative capture that repeats a later fix in an
+  earlier row does not inflate ``fix_rounds``. Only a check with kind
+  ``ci_infrastructure``, ``tool_failure`` or ``quota`` **and** ``result: fail``
+  counts as an infra/tool/quota failure; a pass with one of those kinds is not
+  a failure.
 - ``primary_provider``/``primary_model`` (optional): the planned route from
   trusted correlated metadata. ``x-router-decision`` is a decision *reason*
   (``session_pin``, ``fallback``...), never a model, so without this field the
@@ -48,6 +53,15 @@ Rules that come from the router's own contract (docs/ENDPOINTS.md):
 - ``switch_reason=fallback`` or any ``fallback_from`` value marks a fallback.
 - Nothing here ranks models. Mixed-model tasks are reported apart from
   single-model ones and never compared per model.
+- ``single_model`` means exactly one reported serving identity across the
+  captured turns. It is never proof that the primary route was selected, and
+  never proof that no fallback occurred: a rescue on the first turn may carry
+  no ``x-router-switch-reason`` / ``x-router-fallback-from`` markers, so it is
+  indistinguishable from an un-rescued primary turn. A rescue is never inferred
+  from a model or provider name mismatching (or matching) the planned primary;
+  only an explicit fallback marker on a turn moves attribution off
+  ``single_model``. The planned primary remains unknown without trusted
+  correlation.
 
 Run: python3 bench/nuri/auto_worker_report.py --capture <file> [--json]
 """
@@ -228,7 +242,7 @@ def classify_turn(turn: Mapping[str, Any], requested: str) -> dict[str, Any]:
 
 def _outcome(checks: Sequence[Mapping[str, Any]], fixes: Sequence[Mapping[str, Any]], final_revision: str) -> str:
     """Credit needs an independent test pass at the final revision and no unaddressed failure."""
-    if any(c["kind"] in FAILURE_KINDS for c in checks):
+    if any(c["kind"] in FAILURE_KINDS and c["result"] == "fail" for c in checks):
         return "ci_or_tool_failure"
     independent = [c for c in checks if c["kind"] == "test" and c["suite"] != "local"]
     final = [c for c in independent if c["revision"] == final_revision]
@@ -269,7 +283,8 @@ def attribute_task(rows: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[st
     else:
         attribution = "switched_models" if len(served) > 1 else "single_model"
     checks = sorted((c for r in rows for c in r["checks"]), key=lambda c: (c["revision"], c["suite"], c["kind"]))
-    fixes = [f for r in rows for f in r["fixes"]]
+    # Cumulative history repeats one fix in every later row; one fix counts once.
+    fixes = list({(f["revision"], f["by"]): f for f in (f for r in rows for f in r["fixes"])}.values())
     final_revision = rows[-1]["submission_revision"]
     primary_model, primary_provider = first["primary_model"], first["primary_provider"]
     primary = {"provider": primary_provider, "model": primary_model} \

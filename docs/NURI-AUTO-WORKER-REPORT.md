@@ -54,6 +54,15 @@ planned primary route is likewise `unknown` unless both `primary_provider`
 and `primary_model` are present and the model is not the requested alias or
 an Auto alias.
 
+`single_model` means exactly one reported serving identity across the
+captured turns. It is **never** proof that the primary route was selected,
+and never proof that no fallback occurred: a rescue on the first turn may
+carry no `x-router-switch-reason` / `x-router-fallback-from` markers, so it
+is indistinguishable from an un-rescued primary turn. The report does not
+infer a rescue from a model or provider name mismatching the planned primary
+(or from a match with it); only an explicit fallback marker on a turn moves
+attribution off `single_model`.
+
 ## Operator checklist
 
 1. For each synthetic task, record an opaque `task_id`, the `requested` alias
@@ -112,7 +121,12 @@ serving model.
   even when a reviewer fix is recorded. A local pass alone is never
   independent evidence.
 - CI infrastructure, tool and quota failures are separated from incorrect
-  results; submission results are preserved as recorded.
+  results; submission results are preserved as recorded. Only a check with
+  kind `ci_infrastructure`, `tool_failure` or `quota` **and** `result: fail`
+  makes an outcome `ci_or_tool_failure` — a pass with one of those kinds is
+  not a failure.
+- Fix rounds are counted once per distinct `(revision, by)`; a cumulative
+  capture that repeats a later fix in an earlier row counts it once.
 - Cost is included only when the operator recorded it for every revision of
   the task; the tool does not estimate it.
 - There is no live capture path here; assembling the capture is the operator's
