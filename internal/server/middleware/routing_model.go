@@ -109,9 +109,13 @@ func requestedModel(c *gin.Context, body []byte) string {
 	return jsonpath.GetBytes(body, "model").String()
 }
 
+func forceModelPinRecognized(headers http.Header) bool {
+	return headers.Get(requestcontext.ForceModelHeader) != ""
+}
+
 func requestedRoutingModel(c *gin.Context, body []byte) (requested string, defaulted bool) {
 	requested = requestedModel(c, body)
-	if requested != "" || c.GetHeader(requestcontext.ForceModelHeader) != "" {
+	if requested != "" || forceModelPinRecognized(c.Request.Header) {
 		return requested, false
 	}
 	model, configured := installationDefaultRoutingModel(c.Request.Context())

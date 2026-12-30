@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/policyregistry"
@@ -265,6 +266,79 @@ func TestInstallationDefaultModelIgnoresRequestOverlay(t *testing.T) {
 			recorder, selection, _ := serveInstallationDefaultModel(t, installationDefaultModelRequest(ctx, surface.path, body), func(router.Strategy) bool { return true })
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, router.ModelHMM, selection.RoutingModel, "a request header overlay must not replace the stored installation default")
+		})
+	}
+}
+
+// A force-model pin keeps precedence over the installation default at
+// admission too, using the same recognition rule as routing-model selection:
+// any non-empty header value counts, and validating the value stays with the
+// serving path. An empty header value is treated as absent.
+func TestForceModelHeaderKeepsAdmissionPrecedenceOverInstallationDefault(t *testing.T) {
+	for _, surface := range installationDefaultModelSurfaces() {
+		for _, tc := range []struct {
+			name        string
+			header      string
+			wantDefault bool
+		}{
+			{name: "valid pin", header: "gpt-6.1-sol"},
+			{name: "invalid pin stays for the serving path to reject", header: "not-a-real-model"},
+			{name: "whitespace-only pin is still recognized", header: " "},
+			{name: "empty pin is absent", header: "", wantDefault: true},
+		} {
+			t.Run(surface.name+"/"+tc.name, func(t *testing.T) {
+				body := surface.body("")
+				ctx := withInstallationDefaultModel(router.WithStrategy(context.Background(), router.StrategyHMMEmbedding), string(router.ModelHMM))
+				request := installationDefaultModelRequest(ctx, surface.path, body)
+				request.Header.Set(requestcontext.ForceModelHeader, tc.header)
+				wantAdmission := router.ModelAutomatic
+				if tc.wantDefault {
+					wantAdmission = router.ModelHMM
+				}
+				admissionModel, selectsRouter := directRoutingModel(request, []byte(body))
+				require.True(t, selectsRouter)
+				require.Equal(t, wantAdmission, admissionModel, "admission must recognize the force-model header exactly like routing-model selection")
+				recorder, selection, _ := serveInstallationDefaultModel(t, request, func(router.Strategy) bool { return true })
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				require.Equal(t, tc.wantDefault, selection.RoutingModelSelected(), "selection and admission must agree on the force-model header")
+			})
+		}
+	}
+}
+
+// A forced request with an omitted model must not be admitted as the non-Auto
+// installation default: conversation/session strategy rules would reject the
+// pin (experimental models require a session and forbid mid-session switches)
+// or bind the session to a routing model the request never asked for.
+func TestForcedRequestIsNotRejectedBySessionRoutingModelRules(t *testing.T) {
+	decide := func(context.Context, policyregistry.SerializedAdmission) (policyregistry.SessionReleaseBinding, error) {
+		return policyregistry.SessionReleaseBinding{Target: policyregistry.TargetInternal}, nil
+	}
+	for _, tc := range []struct {
+		name        string
+		session     string
+		previous    *policyregistry.SessionReleaseBinding
+		wantBinding router.RoutingModel
+	}{
+		{name: "experimental default requires a session", session: "", wantBinding: ""},
+		{name: "session already bound to automatic routing", session: "conversation", previous: &policyregistry.SessionReleaseBinding{Target: policyregistry.TargetInternal, RoutingModel: router.ModelAutomatic}, wantBinding: router.ModelAutomatic},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primary := routingModelAdmissionFunc(func(ctx context.Context, installation, credential, _ string, decide policyregistry.AdmissionDecision) (policyregistry.AdmissionScope, policyregistry.SessionReleaseBinding, error) {
+				binding, err := decide(ctx, policyregistry.SerializedAdmission{Projection: policyregistry.AdmissionProjection{Target: policyregistry.TargetInternal}, Previous: tc.previous})
+				return policyregistry.AdmissionScope{InstallationID: installation, CredentialIdentity: credential, Persistent: true}, binding, err
+			})
+			cache, err := policyregistry.NewAdmissionDecisionCache(primary, 10, time.Minute, time.Now)
+			require.NoError(t, err)
+			body := `{"messages":[{"role":"user","content":"hello"}]}`
+			ctx := withInstallationDefaultModel(context.Background(), string(router.ModelHMM))
+			request := installationDefaultModelRequest(ctx, "/v1/chat/completions", body)
+			request.Header.Set(requestcontext.ForceModelHeader, "gpt-6.1-sol")
+			model, selectsRouter := directRoutingModel(request, []byte(body))
+			require.True(t, selectsRouter)
+			_, binding, err := cache.AdmitRoutingModel(context.Background(), "installation", "credential", tc.session, model, decide)
+			require.NoError(t, err, "a force-model pin must not be rejected by the installation default's session rules")
+			require.Equal(t, tc.wantBinding, binding.RoutingModel, "a forced request must not bind the session to the installation default")
 		})
 	}
 }
