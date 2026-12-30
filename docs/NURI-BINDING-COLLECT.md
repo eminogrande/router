@@ -45,8 +45,12 @@ checkout always prints the same hash.
    ```
 
 3. Read the projection: `projected`, `projected_calls`, `cost_bound_usd`,
-   `funding` and every `attribution` / `requestable` note. Nothing has been
-   called yet.
+   `funding` and every `attribution` / `requestable` note. `cost_bound_usd` is
+   a **stop threshold, not a hard spend cap**: the run stops at the first call
+   that pushes cumulative cost to or past it, so one call can overshoot the
+   bound and the true spend is reported in the records. The `preview_sha256`
+   covers the plan's snapshot digest, so a preview of one snapshot cannot
+   confirm a live run on a different snapshot. Nothing has been called yet.
 4. Run the same arguments plus `--live` and the
    `--preview-sha256` printed by step 2, with the operator's own router
    transport in the environment:
@@ -100,7 +104,11 @@ checkout always prints the same hash.
   `payment_required` on the first 402, `spend_unknown` when a 200 has no valid
   `x-router-cost-usd`, `max_cost` when the cumulative cost reaches the cap,
   `max_calls`, `deadline`, or `completed`. A 429 or 5xx is recorded and the run
-  continues to the next allowed binding.
+  continues to the next allowed binding. `max_cost` is a **stop threshold, not
+  a hard spend cap**: cumulative spend is checked after each 200, so the single
+  call that reaches the threshold is itself paid for and can push total spend
+  past the cap. The records report the true cumulative spend (which may exceed
+  the cap); they never clamp it to the cap.
 
 ## Limitations
 
@@ -122,8 +130,14 @@ checkout always prints the same hash.
 - Every connection failure is recorded as HTTP 0 with `error_class: null`,
   which the #382 verifier reads as `timeout`; a refused connection is not
   distinguishable in that vocabulary.
-- Per-call read timeout is capped at 60 s. A probe may overrun the deadline by
-  that timeout when it starts just before it.
+- The per-probe timeout is a **per-socket-operation** read timeout, capped at
+  60 s and additionally narrowed to the deadline time still remaining
+  (`min(60, deadline - elapsed)`). It bounds a single socket read, not the whole
+  run's wall clock. The `--deadline-seconds` wall-clock deadline is checked
+  *between* probes, so a probe that starts just before the deadline may keep a
+  socket read open for its full per-call timeout and overrun the deadline by up
+  to that per-call timeout (at most 60 s). Neither bound is a strict upper
+  limit on total wall-clock time.
 
 ## Tests
 

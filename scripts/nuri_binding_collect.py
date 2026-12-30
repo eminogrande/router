@@ -3,11 +3,13 @@
 each probe, in the ``nuri_binding_probe.py --samples`` record shape (#382).
 
 Default is an offline preview over a #382 dry-run plan: it projects the calls
-and the cost bound and makes no network connection. Live collection needs all of
+and the cost stop threshold and makes no network connection. Live collection
+needs all of
 ``--live``, one or more ``--allow-binding`` rows that the plan lists, explicit
 ``--max-calls``, ``--deadline-seconds`` and ``--max-cost-usd`` limits, and the
-``--preview-sha256`` of a preview run with the same arguments. Anything missing
-is exit 1 with nothing called.
+``--preview-sha256`` of a preview run with the same arguments. The hash covers
+the plan's snapshot digest, so a preview of one snapshot cannot confirm a live
+run on another. Anything missing is exit 1 with nothing called.
 
 Transport is the operator's own router: ``ROUTER_BASE_URL`` (https, or http on
 loopback) and ``ROUTER_TOKEN`` (the routing key the nightly loop already uses).
@@ -25,7 +27,10 @@ and only an exact provider and wire model match reads ``served``.
 
 Spend is read from ``x-router-cost-usd`` after every 200. A missing or invalid
 cost stops the run (the cap can no longer be enforced), as do 402, the call
-cap, the deadline and the cost cap. Records made before a stop are kept.
+cap, the deadline and the cost cap. The cost cap is a stop threshold, not a
+hard spend limit: cumulative spend is checked after each 200, so the call that
+reaches the threshold is paid for and may overshoot it. The records report the
+true cumulative spend. Records made before a stop are kept.
 
 Records hold no token and no request or response content: only ``binding``,
 ``snapshot_sha256``, ``generated_at``, ``http``, ``latency_ms``, ``served``,
@@ -70,6 +75,14 @@ class InputError(Exception):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         return None
+
+
+def same_file(a: Path, b: Path) -> bool:
+    """Same resolved path, or the same inode (a hard link); a missing file aliases nothing."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def log(line: str) -> None:
@@ -128,7 +141,7 @@ def project(plan: Dict[str, Any], allowed: Optional[List[str]], limits: Dict[str
     projected = [dict(r, calls=1) for r in rows if r["authorized"] and r["requestable"]]
     cap = limits["max_calls"]
     calls = len(projected) if cap is None else min(len(projected), int(cap))
-    projection = {"bindings": projected, "limits": limits}
+    projection = {"bindings": projected, "limits": limits, "snapshot": plan["snapshot"]}
     return {
         "dry_run": True,
         "generated_at": None,
@@ -173,11 +186,28 @@ def base_url(env: Dict[str, str]) -> str:
 # --- live collection ---------------------------------------------------------
 
 def answered(body: bytes) -> bool:
+    """Whether the response body holds any non-blank answer text.
+
+    Malformed JSON, a non-object document, a non-list ``choices``, a missing or
+    non-dict ``choices[0].message`` and empty text all read as not answered. No
+    exception escapes: a malformed 200 body is a record, not an abort.
+    """
     try:
-        message = ((json.loads(body).get("choices") or [{}])[0].get("message") or {})
-    except (ValueError, AttributeError, IndexError):
+        doc = json.loads(body)
+        if not isinstance(doc, dict):
+            return False
+        choices = doc.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return False
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            return False
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            return False
+        return any(str(message.get(k) or "").strip() for k in ("content", "reasoning", "reasoning_content"))
+    except (ValueError, AttributeError, IndexError, KeyError, TypeError):
         return False
-    return any(str(message.get(k) or "").strip() for k in ("content", "reasoning", "reasoning_content"))
 
 
 def cost_of(headers: Dict[str, str]) -> Optional[float]:
@@ -264,7 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-binding", action="append", help="binding a live run may call; repeatable")
     parser.add_argument("--max-calls", help="live: maximum probe requests")
     parser.add_argument("--deadline-seconds", help="live: wall-clock budget for the whole run")
-    parser.add_argument("--max-cost-usd", help="live: cumulative x-router-cost-usd bound")
+    parser.add_argument("--max-cost-usd", help="live: cumulative x-router-cost-usd stop threshold (one call can overshoot it)")
     parser.add_argument("--live", action="store_true", help="call the router (default: offline preview)")
     parser.add_argument("--preview-sha256", help="live: the preview_sha256 of a preview with these arguments")
     parser.add_argument("--generated-at", help="stamp for the records (default: now)")
@@ -279,7 +309,7 @@ def run(args: argparse.Namespace, transport: Transport, clock: Callable[[], floa
         raise InputError("live collection needs --allow-binding, --max-calls, --deadline-seconds and --max-cost-usd")
     projection = project(plan, args.allow_binding, limits, require_requestable=args.live)
     out = Path(args.json_out)
-    if out.resolve() in {Path(args.plan).resolve()}:
+    if out.resolve() in {Path(args.plan).resolve()} or same_file(out, Path(args.plan).resolve()):
         raise InputError("use an output path distinct from the plan")
     if args.live:
         url, token = base_url(env), env.get("ROUTER_TOKEN", "").strip()
@@ -292,10 +322,15 @@ def run(args: argparse.Namespace, transport: Transport, clock: Callable[[], floa
     else:
         report = dict(projection, generated_at=args.generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    log(("preview: %d projected call(s), cost bound %s USD; rerun with --live and --preview-sha256 %s"
-         % (report["projected_calls"], report["cost_bound_usd"], report["preview_sha256"])) if not args.live
-        else "live: %d call(s), %s USD, stopped: %s" % (report["collection"]["calls"], report["collection"]["cost_usd"],
+    if args.live:
+        log("live: %d call(s), %s USD, stopped: %s" % (report["collection"]["calls"], report["collection"]["cost_usd"],
                                                         report["collection"]["stopped_because"]))
+    else:
+        bound = report["cost_bound_usd"]
+        cost_note = ("cost bound %s USD (a stop threshold, not a hard limit: one call can overshoot it)" % bound
+                     if bound is not None else "no cost bound set")
+        log("preview: %d projected call(s), %s; rerun with --live and --preview-sha256 %s"
+            % (report["projected_calls"], cost_note, report["preview_sha256"]))
     return 0
 
 
