@@ -25,9 +25,7 @@ func recordErrorJournal(ctx context.Context, writer errorjournal.Writer, p turnr
 	if trace := attemptTraceFromContext(ctx); trace != nil {
 		if last, ok := trace.LastFailure(); ok && last.Err != nil {
 			message = last.Err.Error()
-			if text := redactedUpstreamErrorText(last.Err); text != "" {
-				message += ": " + text
-			}
+			message += journalUpstreamErrorSuffix(last.Err)
 			if status == 0 {
 				status = upstreamStatus(last.Err)
 			}

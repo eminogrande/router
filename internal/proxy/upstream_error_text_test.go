@@ -22,6 +22,7 @@ import (
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/telemetry/capture"
 )
 
 type capturedJournal struct {
@@ -51,7 +52,7 @@ func failingRoutes(t *testing.T, upstreamErr error) ([]router.Decision, []*fakeP
 	return choices, stubs
 }
 
-func loggedTurnWithJournal(t *testing.T, stubs []*fakeProvider, choices []router.Decision, journal errorjournal.Writer) (*httptest.ResponseRecorder, *bytes.Buffer) {
+func loggedTurnWithJournal(t *testing.T, stubs []*fakeProvider, choices []router.Decision, journal errorjournal.Writer, mode capture.Mode) *bytes.Buffer {
 	t.Helper()
 	const strategy router.Strategy = "test-auto"
 	clients := map[string]providers.Client{}
@@ -63,7 +64,7 @@ func loggedTurnWithJournal(t *testing.T, stubs []*fakeProvider, choices []router
 	scorer := &backupScorer{choices: choices}
 	svc := proxy.WithDeps(makeProxyService(router.Decision{}, clients), proxy.Deps{
 		DeploymentKeyedProviders: keyed,
-		Telemetry:                proxy.TelemetryDeps{Billing: billing.NewService(&capturingBillingRepo{})},
+		Telemetry:                proxy.TelemetryDeps{Billing: billing.NewService(&capturingBillingRepo{}), ContentCapture: mode},
 		ErrorJournal:             journal,
 	}).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: scorer})
 	logs := &bytes.Buffer{}
@@ -74,58 +75,53 @@ func loggedTurnWithJournal(t *testing.T, stubs []*fakeProvider, choices []router
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 	body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Explain a tree."}]}`)
 	_ = svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
-	return rec, logs
+	return logs
 }
 
-func TestAttemptLogKeepsTheUpstream4xxMessage(t *testing.T) {
-	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
-		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"Invalid value at 'messages[0].content'."}}`),
-	})
+const echoedUpstreamBody = `{"error":{"message":" Invalid value at 'messages[0].content': \"my private customer prompt\" for key sk-live-abcdef1234567890 (user@example.com)","type":"invalid_request_error","code":"context_length_exceeded"}}`
 
-	_, logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{})
+func echoedUpstreamRejection() *providers.UpstreamErrorResponse {
+	return &providers.UpstreamErrorResponse{
+		Status: http.StatusBadRequest,
+		Body:   []byte(echoedUpstreamBody),
+	}
+}
+
+func TestAttemptLogKeepsTheUpstream4xxMessageWhenCaptureIsOn(t *testing.T) {
+	choices, stubs := failingRoutes(t, echoedUpstreamRejection())
+
+	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Full)
 
 	attempts := turnLogRecords(t, logs, "Upstream attempt ")
 	require.NotEmpty(t, attempts)
-	require.Equal(t, "Invalid value at 'messages[0].content'.", attempts[0].attr(t, "upstream_err_body"))
+	require.Equal(t, "invalid_request_error", attempts[0].attr(t, "upstream_err_type"))
+	require.Equal(t, "context_length_exceeded", attempts[0].attr(t, "upstream_err_code"))
+	text := fmt.Sprint(attempts[0].attr(t, "upstream_err_body"))
+	require.Contains(t, text, "messages[0].content")
+	require.NotContains(t, text, "sk-live-abcdef1234567890")
+	require.NotContains(t, text, "user@example.com")
 }
 
-func TestAttemptLogKeepsTheUpstream4xxMessageOfAStreamedStatus(t *testing.T) {
+func TestAttemptLogKeepsTheUpstream4xxMessageOfAStreamedStatusWhenCaptureIsOn(t *testing.T) {
 	choices, stubs := failingRoutes(t, &providers.UpstreamStatusError{
 		Status: http.StatusBadRequest,
 		Body:   []byte(`{"error":{"message":"tool schema rejected by the provider"}}`),
 	})
 
-	_, logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{})
+	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Hashed)
 
 	attempts := turnLogRecords(t, logs, "Upstream attempt ")
 	require.NotEmpty(t, attempts)
 	require.Equal(t, "tool schema rejected by the provider", attempts[0].attr(t, "upstream_err_body"))
 }
 
-func TestAttemptLogRedactsSecretsInTheUpstreamMessage(t *testing.T) {
-	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
-		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"rejected key sk-live-abcdef1234567890 for user@example.com"}}`),
-	})
-
-	_, logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{})
-
-	attempts := turnLogRecords(t, logs, "Upstream attempt ")
-	require.NotEmpty(t, attempts)
-	text := fmt.Sprint(attempts[0].attr(t, "upstream_err_body"))
-	require.NotContains(t, text, "sk-live-abcdef1234567890")
-	require.NotContains(t, text, "user@example.com")
-	require.Contains(t, text, "rejected key")
-}
-
-func TestAttemptLogTruncatesTheUpstreamMessage(t *testing.T) {
+func TestAttemptLogTruncatesTheUpstreamMessageWhenCaptureIsOn(t *testing.T) {
 	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
 		Status: http.StatusBadRequest,
 		Body:   []byte(`{"error":{"message":"` + strings.Repeat("a", 5000) + `"}}`),
 	})
 
-	_, logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{})
+	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Full)
 
 	attempts := turnLogRecords(t, logs, "Upstream attempt ")
 	require.NotEmpty(t, attempts)
@@ -134,32 +130,70 @@ func TestAttemptLogTruncatesTheUpstreamMessage(t *testing.T) {
 	require.LessOrEqual(t, len(text), 200)
 }
 
-func TestErrorJournalKeepsTheUpstream4xxMessage(t *testing.T) {
-	journal := &capturedJournal{}
-	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
-		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"Invalid value at 'messages[0].content'."}}`),
-	})
+func TestCaptureOffKeepsEchoedRequestTextAndCredentialsOutOfAttemptAndCompletionLogs(t *testing.T) {
+	choices, stubs := failingRoutes(t, echoedUpstreamRejection())
 
-	loggedTurnWithJournal(t, stubs, choices, journal)
+	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Off)
 
-	events := journal.all()
-	require.NotEmpty(t, events)
-	require.Contains(t, events[0].Message, "Invalid value at 'messages[0].content'.")
-	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatus)
+	attempts := turnLogRecords(t, logs, "Upstream attempt ")
+	require.NotEmpty(t, attempts)
+	for _, attempt := range attempts {
+		require.Equal(t, "400", fmt.Sprint(attempt.attr(t, "upstream_status")))
+		require.Empty(t, attempt.attr(t, "upstream_err_body"))
+		require.Equal(t, "invalid_request_error", attempt.attr(t, "upstream_err_type"))
+		require.Equal(t, "context_length_exceeded", attempt.attr(t, "upstream_err_code"))
+	}
+	completions := turnLogRecords(t, logs, "ProxyOpenAIChatCompletion complete")
+	require.NotEmpty(t, completions)
+	for _, completion := range completions {
+		require.Equal(t, "400", fmt.Sprint(completion.attr(t, "upstream_status")))
+		require.Empty(t, completion.attr(t, "upstream_err_body"))
+		require.Equal(t, "context_length_exceeded", completion.attr(t, "upstream_err_code"))
+	}
+	require.NotContains(t, logs.String(), "private customer prompt")
+	require.NotContains(t, logs.String(), "sk-live-abcdef1234567890")
+	require.NotContains(t, logs.String(), "user@example.com")
 }
 
-func TestErrorJournalRedactsSecretsInTheUpstreamMessage(t *testing.T) {
+func TestCaptureOffKeepsEchoedRequestTextAndCredentialsOutOfTheErrorJournal(t *testing.T) {
 	journal := &capturedJournal{}
-	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
-		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"rejected key sk-live-abcdef1234567890 for user@example.com"}}`),
-	})
+	choices, stubs := failingRoutes(t, echoedUpstreamRejection())
 
-	loggedTurnWithJournal(t, stubs, choices, journal)
+	loggedTurnWithJournal(t, stubs, choices, journal, capture.Off)
 
 	events := journal.all()
 	require.NotEmpty(t, events)
+	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatus)
+	require.Equal(t, "upstream returned status 400 (buffered) code=context_length_exceeded type=invalid_request_error", events[0].Message)
+	require.NotContains(t, events[0].Message, "private customer prompt")
 	require.NotContains(t, events[0].Message, "sk-live-abcdef1234567890")
 	require.NotContains(t, events[0].Message, "user@example.com")
+}
+
+func TestErrorJournalKeepsFreeTextOutOfTheMessageEvenWhenCaptureIsOn(t *testing.T) {
+	journal := &capturedJournal{}
+	choices, stubs := failingRoutes(t, echoedUpstreamRejection())
+
+	loggedTurnWithJournal(t, stubs, choices, journal, capture.Full)
+
+	events := journal.all()
+	require.NotEmpty(t, events)
+	require.NotContains(t, events[0].Message, "private customer prompt")
+	require.NotContains(t, events[0].Message, "sk-live-abcdef1234567890")
+	require.Contains(t, events[0].Message, "code=context_length_exceeded")
+}
+
+func TestUntrustedUpstreamTokensAreDroppedFromStructuredMetadata(t *testing.T) {
+	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
+		Status: http.StatusBadRequest,
+		Body:   []byte(`{"error":{"message":"bad","type":"has space in it","code":"sk-live-abcdef1234567890"}}`),
+	})
+
+	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Off)
+
+	attempts := turnLogRecords(t, logs, "Upstream attempt ")
+	require.NotEmpty(t, attempts)
+	require.Empty(t, attempts[0].attr(t, "upstream_err_type"))
+	require.Empty(t, attempts[0].attr(t, "upstream_err_code"))
+	require.Equal(t, "400", fmt.Sprint(attempts[0].attr(t, "upstream_status")))
 }

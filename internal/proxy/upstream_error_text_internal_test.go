@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/telemetry/capture"
 )
 
 func TestRedactedUpstreamErrorTextExtractsBothErrorKinds(t *testing.T) {
@@ -35,4 +36,46 @@ func TestRedactedUpstreamErrorTextRedactsSecretsAndCapsLength(t *testing.T) {
 	capped := redactedUpstreamErrorText(long)
 	require.NotEmpty(t, capped)
 	require.LessOrEqual(t, len(capped), maxRedactedUpstreamErrorTextBytes)
+}
+
+func TestUpstreamErrorTokensAreAllowlisted(t *testing.T) {
+	require.Empty(t, upstreamErrorCode(nil))
+	require.Empty(t, upstreamErrorType(errors.New("transport blew up")))
+
+	typed := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"bad","type":"invalid_request_error","code":"context_length_exceeded"}}`)}
+	require.Equal(t, "context_length_exceeded", upstreamErrorCode(typed))
+	require.Equal(t, "invalid_request_error", upstreamErrorType(typed))
+
+	topLevel := &providers.UpstreamStatusError{Status: http.StatusBadRequest, Body: []byte(`{"code":"rate_limit_exceeded"}`)}
+	require.Equal(t, "rate_limit_exceeded", upstreamErrorCode(topLevel))
+	require.Empty(t, upstreamErrorType(topLevel))
+
+	for name, body := range map[string]string{
+		"spaces":          `{"code":"invalid request"}`,
+		"credential-like": `{"code":"sk-live-abcdef1234567890"}`,
+		"too-long":        `{"code":"` + strings.Repeat("a", 65) + `"}`,
+		"json":            `{"code":"{\"a\":1}"}`,
+		"not-a-string":    `{"code":42}`,
+		"non-json-body":   `not json`,
+	} {
+		err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(body)}
+		require.Empty(t, upstreamErrorCode(err), name)
+	}
+}
+
+func TestUpstreamErrorLogValuesKeepFreeTextBehindCapture(t *testing.T) {
+	err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"messages[0].content is invalid","code":"invalid_request_error"}}`)}
+
+	code, errType, body := upstreamErrorLogValues(capture.Off, err)
+	require.Equal(t, "invalid_request_error", code)
+	require.Empty(t, errType)
+	require.Empty(t, body)
+
+	code, errType, body = upstreamErrorLogValues(capture.Full, err)
+	require.Equal(t, "invalid_request_error", code)
+	require.Empty(t, errType)
+	require.Equal(t, "messages[0].content is invalid", body)
+
+	require.Equal(t, " code=invalid_request_error", journalUpstreamErrorSuffix(err))
+	require.Empty(t, journalUpstreamErrorSuffix(errors.New("transport blew up")))
 }

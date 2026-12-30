@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router/candidates"
+	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/telemetry/turnrecord"
 	"weave-os/router/internal/timing"
 )
@@ -61,7 +62,7 @@ func observeAttemptSent(trace *dispatch.AttemptTrace) func(context.Context, []by
 	}
 }
 
-func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
+func describeAttempt(ctx context.Context, mode capture.Mode, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
 	return trace.Record(attempt, err, func(inbound, sent []byte, customerCredential bool) inference.AttemptDiagnosis {
 		diagnosis := inference.AttemptDiagnosis{BodyTranslated: bodyRewritten(inbound, sent)}
 		if err != nil {
@@ -73,7 +74,7 @@ func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt 
 				RejectedFieldUnchanged: ingress.RejectedFieldUnchanged(err, inbound, sent),
 			}))
 		}
-		logAttempt(ctx, attempt, outcome, err, diagnosis)
+		logAttempt(ctx, mode, attempt, outcome, err, diagnosis)
 		return diagnosis
 	})
 }
@@ -99,7 +100,7 @@ func sanitisedAttemptMessage(err error) string {
 	return observability.Preview(strings.TrimSpace(oneLine), maxAttemptMessageBytes)
 }
 
-func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error, diagnosis inference.AttemptDiagnosis) {
+func logAttempt(ctx context.Context, mode capture.Mode, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error, diagnosis inference.AttemptDiagnosis) {
 	status := upstreamStatus(err)
 	fields := []any{
 		"model", attempt.Target.CatalogID,
@@ -112,8 +113,9 @@ func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference
 		"failure_owner", diagnosis.FailureOwner,
 		"body_translated", diagnosis.BodyTranslated,
 		"message", sanitisedAttemptMessage(err),
-		"upstream_err_body", redactedUpstreamErrorText(err),
 	}
+	upstreamErrCode, upstreamErrType, upstreamErrBody := upstreamErrorLogValues(mode, err)
+	fields = append(fields, "upstream_err_code", upstreamErrCode, "upstream_err_type", upstreamErrType, "upstream_err_body", upstreamErrBody)
 	if status == http.StatusForbidden {
 		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
 	}
