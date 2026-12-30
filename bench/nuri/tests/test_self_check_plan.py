@@ -11,6 +11,7 @@ import contextlib
 import copy
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -68,6 +69,13 @@ def full_records(plan: dict, control_fail: set[str], treatment_fail: set[str]) -
 
 def claim(report: dict, metric: str) -> dict:
     return next(c for c in report["benefit_claims"] if c["metric"] == metric)
+
+
+def run_cli(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = pilot.main(argv)
+    return code, out.getvalue(), err.getvalue()
 
 
 class PlanTests(unittest.TestCase):
@@ -229,7 +237,7 @@ class ReportTests(unittest.TestCase):
             if row["task_id"] == task_id and row["arm"] == TREATMENT:
                 row["truncated"] = True
                 row["served_model"] = "auto"
-                row["self_check_finding"] = "No defect"
+                row["self_check_finding"] = "missing_required_field"
         report, _ = pilot.build_report(plan, rows)
         treatment = report["arms"][TREATMENT]
         self.assertEqual(treatment["accepted_first_pass"], 11)
@@ -478,10 +486,7 @@ class ReportTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def _run(self, argv: list[str]) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = pilot.main(argv)
-        return code, out.getvalue(), err.getvalue()
+        return run_cli(argv)
 
     def test_plan_and_report_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -552,6 +557,224 @@ class CliTests(unittest.TestCase):
             )
             self.assertEqual(code, 1)
             self.assertIn("plan", err)
+
+
+class ReviewCounterexampleTests(unittest.TestCase):
+    """Counterexamples from the independent review of #466 (head 320c50716)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.plan = load_plan()
+        cls.ids = [task["task_id"] for task in cls.plan["tasks"]]
+
+    def _report(self, rows: list[dict]) -> tuple[dict, int]:
+        return pilot.build_report(self.plan, rows)
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str]:
+        return run_cli(argv)
+
+    def test_b1_truncated_attempt_cannot_produce_a_promotion(self) -> None:
+        failing = set(self.ids[:4])
+        rows = full_records(self.plan, failing, set())
+        rows = [row for row in rows if not (row["arm"] == CONTROL and row["task_id"] == self.ids[4])]
+        rows.append(
+            record(self.plan, CONTROL, self.ids[4], True, truncated=True, self_check_finding=None)
+        )
+        report, exit_code = self._report(rows)
+        self.assertNotEqual(report["decision"]["recommendation"], "candidate_ahead_on_paired_evidence")
+        self.assertNotEqual(report["decision"]["paired_report_decision"], "promote_candidate")
+        self.assertEqual(exit_code, 2)
+        control_rows = [
+            r for r in report["paired"]["rows"][CONTROL] if r["task_id"] == self.ids[4]
+        ]
+        self.assertEqual(control_rows[0]["status"], "failed")
+        self.assertEqual(control_rows[0]["failure_kind"], "measurement")
+
+    def test_b2_failed_status_counts_as_failed_and_keeps_failure_kind(self) -> None:
+        rows = full_records(self.plan, set(), set())
+        for row in rows:
+            if row["arm"] == CONTROL and row["task_id"] == self.ids[0]:
+                row.update(status="failed", failure_kind="provider", response=None)
+            if row["arm"] == CONTROL and row["task_id"] == self.ids[1]:
+                row.update(status="failed", failure_kind="wrong_answer", response=None)
+        report, _ = self._report(rows)
+        control = report["arms"][CONTROL]
+        self.assertEqual(control["failed"], 2)
+        self.assertEqual(control["incomplete"], 0)
+        self.assertEqual(control["failure_kinds"], {"provider": 1, "wrong_answer": 1})
+        kinds = {
+            r["task_id"]: r.get("failure_kind")
+            for r in report["paired"]["rows"][CONTROL]
+        }
+        self.assertEqual(kinds[self.ids[0]], "provider")
+        self.assertEqual(kinds[self.ids[1]], "wrong_answer")
+        control_summary = report["paired"]["arm_summaries"]["incumbent"]
+        self.assertEqual(control_summary["endpoint_failures"], 1)
+        self.assertEqual(control_summary["wrong_answers"], 1)
+
+    def test_b3_attribution_requires_every_attempt_verified(self) -> None:
+        rows = full_records(self.plan, set(), set())
+        rows = [row for row in rows if not (row["arm"] == TREATMENT and row["task_id"] == self.ids[0])]
+        rows.append(record(self.plan, TREATMENT, self.ids[0], False, served_model="auto"))
+        rows.append(
+            record(self.plan, TREATMENT, self.ids[0], True, attempt=2, served_model="worker-model-v1")
+        )
+        report, _ = self._report(rows)
+        self.assertEqual(report["arms"][TREATMENT]["unknown_model_attribution"], 1)
+        self.assertIn(self.ids[0], report["paired"]["missing_treatment"])
+        self.assertEqual(report["paired"]["pairs"], len(self.ids) - 1)
+
+    def test_b4_unknown_attribution_withholds_comparative_claims(self) -> None:
+        failing = set(self.ids[:4])
+        rows = full_records(self.plan, failing, set())
+        for row in rows:
+            row["served_model"] = "auto"
+        report, exit_code = self._report(rows)
+        self.assertEqual(report["paired"]["pairs"], 0)
+        self.assertEqual(exit_code, 2)
+        self.assertFalse(claim(report, "accepted_first_pass")["supported"])
+        self.assertIsNone(claim(report, "accepted_first_pass")["delta"])
+        self.assertFalse(claim(report, "cost_usd")["supported"])
+        self.assertFalse(claim(report, "extra_tool_calls")["supported"])
+        first_pass = report["descriptive_first_pass"]
+        self.assertIsNone(first_pass["mean_first_pass_diff"])
+        self.assertIsNone(first_pass["ci95"])
+        self.assertEqual(
+            first_pass["per_arm"][CONTROL]["accepted_first_pass"], len(self.ids) - 4
+        )
+        self.assertTrue(all(not c["supported"] for c in report["benefit_claims"]))
+    def test_b5_cli_rejects_outputs_that_alias_inputs_or_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "tasks.json"
+            shutil.copytree(NURI_ROOT / "self_check_fixtures", root / "self_check_fixtures")
+            manifest.write_text(MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
+            before = manifest.read_bytes()
+            code, _, err = self._run(
+                ["plan", "--manifest", str(manifest), "--json-out", str(manifest)]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("aliases", err)
+            self.assertEqual(manifest.read_bytes(), before)
+
+            alias = root / "tasks-alias.json"
+            alias.symlink_to(manifest)
+            code, _, err = self._run(
+                ["plan", "--manifest", str(manifest), "--json-out", str(alias)]
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(manifest.read_bytes(), before)
+
+            hardlink = root / "tasks-hard.json"
+            hardlink.hardlink_to(manifest)
+            code, _, _ = self._run(
+                ["plan", "--manifest", str(manifest), "--json-out", str(hardlink)]
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(manifest.read_bytes(), before)
+
+            plan_path = root / "plan.json"
+            results_path = root / "results.jsonl"
+            report_path = root / "report.json"
+            self._run(["plan", "--manifest", str(manifest), "--json-out", str(plan_path)])
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            rows = full_records(plan, set(), set())
+            results_path.write_text(
+                "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+            )
+            results_before = results_path.read_bytes()
+            plan_before = plan_path.read_bytes()
+            code, _, _ = self._run(
+                [
+                    "report", "--manifest", str(manifest), "--plan", str(plan_path),
+                    "--results", str(results_path), "--json-out", str(results_path),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(results_path.read_bytes(), results_before)
+            code, _, _ = self._run(
+                [
+                    "report", "--manifest", str(manifest), "--plan", str(plan_path),
+                    "--results", str(results_path),
+                    "--json-out", str(report_path),
+                    "--markdown-out", str(report_path),
+                ]
+            )
+            self.assertEqual(code, 1)
+            self.assertFalse(report_path.exists())
+            code, _, _ = self._run(
+                ["demo", "--manifest", str(manifest), "--plan", str(plan_path),
+                 "--json-out", str(plan_path)]
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(plan_path.read_bytes(), plan_before)
+
+    def test_b6_finding_on_an_earlier_attempt_survives_a_retry(self) -> None:
+        rows = full_records(self.plan, set(), set())
+        rows = [row for row in rows if not (row["arm"] == TREATMENT and row["task_id"] == self.ids[0])]
+        rows.append(
+            record(
+                self.plan, TREATMENT, self.ids[0], False, status="failed", failure_kind="wrong_answer",
+                response=None, self_check_finding="missing_required_field",
+                independent_review="confirmed",
+            )
+        )
+        rows.append(
+            record(self.plan, TREATMENT, self.ids[0], True, attempt=2, self_check_finding=None)
+        )
+        report, _ = self._report(rows)
+        treatment = report["arms"][TREATMENT]
+        self.assertEqual(treatment["self_reported_findings"], 1)
+        self.assertEqual(treatment["independently_confirmed_findings"], 1)
+        self.assertEqual(
+            treatment["independently_confirmed_defect_ids"],
+            {self.ids[0]: ["missing_required_field"]},
+        )
+        report, _ = self._report(
+            [dict(row, independent_review=None) if row.get("self_check_finding") else row for row in rows]
+        )
+        treatment = report["arms"][TREATMENT]
+        self.assertEqual(treatment["self_reported_findings"], 1)
+        self.assertEqual(treatment["independently_confirmed_findings"], 0)
+
+    def test_b7_free_text_and_no_defect_sentinels_are_rejected(self) -> None:
+        rows = full_records(self.plan, set(), set())
+        for row in rows:
+            if row["arm"] == TREATMENT:
+                row["self_check_finding"] = "missing_required_field"
+        probe = next(row for row in rows if row["arm"] == TREATMENT)
+        with tempfile.TemporaryDirectory() as directory:
+            results_path = Path(directory) / "results.jsonl"
+            for bad in ("No defect", "the model missed a field", "", "unknown-defect"):
+                with self.subTest(finding=bad):
+                    probe["self_check_finding"] = bad
+                    results_path.write_text(
+                        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+                    )
+                    code, _, err = self._run(["report", "--results", str(results_path)])
+                    self.assertEqual(code, 1)
+                    self.assertIn("defect", err.lower())
+            probe["self_check_finding"] = "missing_required_field"
+            self.assertEqual(self._report(rows)[0]["arms"][TREATMENT]["self_reported_findings"], 12)
+            control_rows = [row for row in rows if row["arm"] == CONTROL]
+            control_rows[0]["self_check_finding"] = "missing_required_field"
+            with self.assertRaises(pilot.InputError):
+                self._report(rows)
+        self.assertEqual(sorted(self.plan["defect_ids"]), sorted(pilot.DEFECT_IDS))
+
+    def test_unknown_grade_is_not_counted_as_a_definite_failure(self) -> None:
+        rows = full_records(self.plan, set(), set())
+        for row in rows:
+            if row["arm"] == CONTROL and row["task_id"] == self.ids[0]:
+                row["response"] = {"nonsense": True}
+        report, _ = self._report(rows)
+        control = report["arms"][CONTROL]
+        self.assertEqual(control["failed"], 0)
+        self.assertEqual(control["unknown_grading"], 1)
+        row = next(
+            r for r in report["paired"]["rows"][CONTROL] if r["task_id"] == self.ids[0]
+        )
+        self.assertEqual((row["status"], row["failure_kind"]), ("failed", "measurement"))
 
 
 if __name__ == "__main__":

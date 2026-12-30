@@ -133,6 +133,18 @@ CLASS_OF_DIFFICULTY = {"easy": "simple", "medium": "difficult", "hard": "difficu
 
 METRIC_KEYS = ("extra_tool_calls", "extra_model_calls", "tokens", "elapsed_ms", "cost_usd")
 
+# The only self-check findings a record may carry. Free text and no-defect
+# sentinels are rejected; null means the self-check found nothing.
+DEFECT_IDS = (
+    "wrong_answer",
+    "missing_required_field",
+    "alias_not_preserved",
+    "stale_entry_kept",
+    "ambiguous_edit_without_clarification",
+    "tool_error_misread",
+    "format_violation",
+)
+
 
 class InputError(ValueError):
     """Raised for any malformed input; the CLI turns it into exit code 1."""
@@ -211,6 +223,11 @@ def _verified_serving_model(record: dict) -> str | None:
     if _is_alias(model):
         return None
     return model.strip()
+
+
+def _attribution_known(records: list[dict]) -> bool:
+    """Attribution is known only when every attempt carried a verified serving model."""
+    return bool(records) and all(_verified_serving_model(record) for record in records)
 
 
 # --------------------------------------------------------------------------
@@ -405,6 +422,7 @@ def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
         "seed": seed,
         "arms": {"control": ARM_CONTROL, "treatment": ARM_TREATMENT},
         "self_check_instruction": SELF_CHECK_INSTRUCTION,
+        "defect_ids": list(DEFECT_IDS),
         "limits": LIMITS,
         "freeze": freeze,
         "balance": {
@@ -509,11 +527,20 @@ def _validate_record(row: dict, where: str) -> dict:
     if served_model is not None and (not isinstance(served_model, str) or not served_model.strip()):
         raise InputError(f"{where}: served_model must be a nonempty string or null")
     finding = record.get("self_check_finding")
-    if finding is not None and not isinstance(finding, str):
-        raise InputError(f"{where}: self_check_finding must be a string or null")
+    if finding is not None and finding not in DEFECT_IDS:
+        raise InputError(
+            f"{where}: self_check_finding must be null or a defect id in {list(DEFECT_IDS)}; "
+            f"got {finding!r}"
+        )
     review = record.get("independent_review")
     if review is not None and review not in INDEPENDENT_REVIEW:
         raise InputError(f"{where}: independent_review must be one of {list(INDEPENDENT_REVIEW)} or null")
+    if review is not None and finding is None:
+        raise InputError(f"{where}: independent_review needs a self_check_finding defect id")
+    if finding is not None and record["arm"] == ARM_CONTROL:
+        raise InputError(
+            f"{where}: the control arm has no self-check step; it cannot report a defect id"
+        )
     response = record.get("response")
     if response is not None and not isinstance(response, dict):
         raise InputError(f"{where}: response must be an object or absent")
@@ -578,9 +605,17 @@ def _grader_task(task: dict) -> dict:
 
 
 def _grade(task: dict, record: dict) -> bool | None:
-    """Grade one record with the shared oracle. None means unknown grading."""
+    """Grade one record with the shared oracle. None means unknown grading: no
+    usable response, or a response whose shape the oracle cannot grade."""
     response = record.get("response")
     if not isinstance(response, dict):
+        return None
+    oracle_type = task["oracle"]["type"]
+    if oracle_type in ("exact_answer", "no_change") and "answer" not in response:
+        return None
+    if oracle_type == "clarify_then_edit" and not isinstance(response.get("turns"), list):
+        return None
+    if oracle_type == "tool_recovery" and not isinstance(response.get("tool_calls"), list):
         return None
     try:
         result = repo_tasks.evaluate_response(_grader_task(task), response)
@@ -663,9 +698,10 @@ def _arm_summary(
     unknown_grading = 0
     retries = 0
     restarts = 0
-    self_reported_findings = 0
-    independently_confirmed_findings = 0
-    unknown_attribution = 0
+    failure_kinds: dict[str, int] = {}
+    self_reported: dict[str, list[str]] = {}
+    confirmed: dict[str, list[str]] = {}
+    unknown_attribution: list[str] = []
     missing_records: list[str] = []
     metric_values: dict[str, list[float]] = {key: [] for key in METRIC_KEYS}
     metric_unknown: dict[str, list[str]] = {key: [] for key in METRIC_KEYS}
@@ -694,21 +730,35 @@ def _arm_summary(
             accepted_first_pass += 1
         elif final_grade is True and _attempt_succeeded(final):
             accepted_after_correction += 1
+        elif _attempt_succeeded(final):
+            if final_grade is None:
+                # A completed answer the oracle cannot grade is unknown, not failed.
+                unknown_grading += 1
+            else:
+                failed += 1
+                failure_kinds["wrong_answer"] = failure_kinds.get("wrong_answer", 0) + 1
+        elif final.get("status") == "failed":
+            failed += 1
+            kind = final.get("failure_kind") or "measurement"
+            failure_kinds[kind] = failure_kinds.get(kind, 0) + 1
         elif final.get("status") == "timeout":
             timeouts += 1
-        elif not _attempt_succeeded(final):
-            incomplete += 1
         else:
-            failed += 1
-        if _attempt_succeeded(final) and final_grade is None:
-            unknown_grading += 1
-        if _verified_serving_model(final) is None:
-            unknown_attribution += 1
-        finding = final.get("self_check_finding")
-        if isinstance(finding, str) and finding.strip():
-            self_reported_findings += 1
-            if final.get("independent_review") == "confirmed":
-                independently_confirmed_findings += 1
+            incomplete += 1
+        if not _attribution_known(records):
+            unknown_attribution.append(task_id)
+        if arm == ARM_TREATMENT:
+            for record in records:
+                finding = record.get("self_check_finding")
+                if finding is None:
+                    continue
+                self_reported.setdefault(task_id, [])
+                if finding not in self_reported[task_id]:
+                    self_reported[task_id].append(finding)
+                if record.get("independent_review") == "confirmed":
+                    confirmed.setdefault(task_id, [])
+                    if finding not in confirmed[task_id]:
+                        confirmed[task_id].append(finding)
         for record in records:
             for key in METRIC_KEYS:
                 value = record.get(key)
@@ -767,17 +817,19 @@ def _arm_summary(
         "accepted_after_correction": accepted_after_correction,
         "total_accepted": total_accepted,
         "failed": failed,
+        "failure_kinds": dict(sorted(failure_kinds.items())),
         "incomplete": incomplete,
         "timeouts": timeouts,
         "out_of_budget": out_of_budget,
         "retries": retries,
         "restarts": restarts,
         "unknown_grading": unknown_grading,
-        "unknown_model_attribution": unknown_attribution,
-        "self_reported_findings": self_reported_findings if is_treatment else None,
-        "independently_confirmed_findings": (
-            independently_confirmed_findings if is_treatment else None
-        ),
+        "unknown_model_attribution": len(unknown_attribution),
+        "unknown_attribution_tasks": sorted(unknown_attribution),
+        "self_reported_findings": len(self_reported) if is_treatment else None,
+        "independently_confirmed_findings": len(confirmed) if is_treatment else None,
+        "self_reported_defect_ids": {k: sorted(v) for k, v in sorted(self_reported.items())} if is_treatment else None,
+        "independently_confirmed_defect_ids": {k: sorted(v) for k, v in sorted(confirmed.items())} if is_treatment else None,
         "self_check_note": (
             None
             if is_treatment
@@ -816,11 +868,11 @@ def _paired_rows(
             missing.append(task_id)
             continue
         served_model = _verified_serving_model(_final(records))
-        if served_model is None:
+        if not _attribution_known(records) or served_model is None:
             missing.append(task_id)
             continue
         over_budget = any(_out_of_budget(record, limits) for record in records)
-        status, failure_kind = _paired_status(tasks_by_id[task_id], first, over_budget)
+        status, failure_kind = _paired_status(tasks_by_id[task_id], records, over_budget)
         row = {
             "task_id": task_id,
             "policy": arm,
@@ -841,14 +893,22 @@ def _paired_rows(
     return rows, sorted(missing)
 
 
-def _paired_status(task: dict, record: dict, over_budget: bool) -> tuple[str, str]:
+def _paired_status(task: dict, records: list[dict], over_budget: bool) -> tuple[str, str]:
+    """Map a task's attempts to one paired row; incomplete evidence is a measurement failure."""
+    first = _first(records)
+    if first is None:
+        return "failed", "measurement"
     if over_budget:
         return "failed", "measurement"
-    if not _attempt_succeeded(record):
-        if record["status"] == "timeout":
-            return "timeout", ""
+    if any(record.get("truncated") for record in records):
+        return "failed", "measurement"
+    if first.get("status") == "failed":
+        return "failed", first.get("failure_kind") or "measurement"
+    if first.get("status") == "timeout":
+        return "timeout", ""
+    if first.get("status") == "incomplete":
         return "unfinished", ""
-    grade = _grade(task, record)
+    grade = _grade(task, first)
     if grade is True:
         return "success", ""
     if grade is False:
@@ -915,6 +975,8 @@ def build_report(
             "pairs": None,
             "missing_control": [],
             "missing_treatment": [],
+            "arm_summaries": None,
+            "rows": None,
             "verdict": "simulated_not_evaluated",
             "reasons": ["simulated outcomes are not worker evidence"],
             "margins": None,
@@ -970,9 +1032,11 @@ def build_report(
             "missing_treatment": treatment_missing,
             "missing_note": (
                 "A task without a first attempt, without complete measurement across every attempt, "
-                "or without a verified serving model cannot be paired. Missing pairs fail the "
-                "decision closed."
+                "or without a verified serving model on every attempt cannot be paired. Missing pairs "
+                "fail the decision closed."
             ),
+            "arm_summaries": {"candidate": _arm_stats(candidate), "incumbent": _arm_stats(incumbent)},
+            "rows": {ARM_CONTROL: control_rows, ARM_TREATMENT: treatment_rows},
             "mean_diff": comparison.mean_diff,
             "ci95": list(comparison.ci95),
             "first_pass_diff": comparison.first_pass_diff,
@@ -1027,11 +1091,32 @@ def build_report(
         "notes": [
             "Difficulty, tool availability and tool intent are reported as separate dimensions.",
             "Unknown measurements stay unknown; they are never read as zero and never as a win.",
-            "A truncated attempt never passes any counter, paired row or correction.",
-            "Self-reported findings stay unverified unless an independent review confirms them.",
+            "A truncated attempt never passes any counter, paired row or correction; it is a measurement failure.",
+            "Attribution is known only when every attempt carried a verified, non-alias serving model.",
+            "Findings are structured defect ids; they stay unverified unless an independent review confirms them.",
+            "Raw first-pass totals are reported; comparative claims need complete, verified evidence.",
         ],
     }
     return report, exit_code
+
+
+def _arm_stats(summary: Any) -> dict:
+    return {
+        "policy": summary.policy,
+        "tasks": summary.tasks,
+        "success_rate": summary.success_rate,
+        "first_pass_rate": summary.first_pass_rate,
+        "endpoint_failures": summary.endpoint_failures,
+        "wrong_answers": summary.wrong_answers,
+        "measurement_failures": summary.measurement_failures,
+        "unanswered": summary.unanswered,
+        "unfinished": summary.unfinished,
+        "cost_usd_total": summary.cost_usd_total,
+        "cost_per_success": summary.cost_per_success,
+        "mean_elapsed_ms": summary.mean_elapsed_ms,
+        "mean_corrections": summary.mean_corrections,
+        "served_models": summary.served_models,
+    }
 
 
 def _descriptive_first_pass(
@@ -1042,16 +1127,22 @@ def _descriptive_first_pass(
 ) -> dict:
     """First-pass accounting over every task, independent of the cost fields."""
     limits = plan["limits"]
+
+    def _grade_for(arm: str, task_id: str) -> bool | None:
+        """Raw first-pass grade for one arm and task; attribution is checked apart."""
+        records = grouped.get((arm, task_id), [])
+        if not records:
+            return None
+        first = _first(records)
+        over_budget = any(_out_of_budget(record, limits) for record in records)
+        return _first_pass_outcome(tasks_by_id[task_id], first, over_budget)
+
     per_arm: dict[str, dict] = {}
     for arm in ARMS:
         accepted = 0
         unknown = 0
         for task in plan["tasks"]:
-            task_id = task["task_id"]
-            records = grouped.get((arm, task_id), [])
-            first = _first(records)
-            over_budget = any(_out_of_budget(record, limits) for record in records)
-            grade = _first_pass_outcome(tasks_by_id[task_id], first, over_budget)
+            grade = _grade_for(arm, task["task_id"])
             if grade is None:
                 unknown += 1
                 continue
@@ -1073,30 +1164,38 @@ def _descriptive_first_pass(
     missing: list[str] = []
     for task in plan["tasks"]:
         task_id = task["task_id"]
-        grades = {}
+        grades: dict[str, bool | None] = {}
         for arm in ARMS:
             records = grouped.get((arm, task_id), [])
-            first = _first(records)
-            over_budget = any(_out_of_budget(record, limits) for record in records)
-            grades[arm] = _first_pass_outcome(tasks_by_id[task_id], first, over_budget)
-        if grades[ARM_CONTROL] is None or grades[ARM_TREATMENT] is None:
+            if not records or not _attribution_known(records):
+                grades[arm] = None
+                break
+            grades[arm] = _grade_for(arm, task_id)
+            if grades[arm] is None:
+                break
+        if len(grades) != len(ARMS) or any(value is None for value in grades.values()):
             missing.append(task_id)
             continue
         diff = (1.0 if grades[ARM_TREATMENT] else 0.0) - (1.0 if grades[ARM_CONTROL] else 0.0)
         diffs.append(diff)
         clusters.setdefault(task["family"], []).append(diff)
-    ci = paired_report.cluster_bootstrap_ci(
-        clusters, BOOTSTRAP_REPLICATES, int(plan.get("seed", DEFAULT_SEED))
+    ci = (
+        paired_report.cluster_bootstrap_ci(
+            clusters, BOOTSTRAP_REPLICATES, int(plan.get("seed", DEFAULT_SEED))
+        )
+        if diffs and not missing
+        else None
     )
     return {
         "per_arm": per_arm,
-        "paired_tasks": len(diffs),
+        "paired_tasks": len(diffs) if not missing else None,
         "missing_pairs": missing,
-        "mean_first_pass_diff": (statistics.fmean(diffs) if diffs else None),
-        "ci95": [ci[1], ci[2]] if diffs else None,
+        "mean_first_pass_diff": (statistics.fmean(diffs) if diffs and not missing else None),
+        "ci95": [ci[1], ci[2]] if ci else None,
         "note": (
             "Descriptive first-pass accounting, kept separate from corrections. A missing pair or an "
-            "unknown grade keeps the comparison inconclusive; no benefit is claimed from it."
+            "unknown grade or serving-model attribution keeps the comparison inconclusive; no benefit "
+            "is claimed from it. Raw first-pass totals are reported per arm without any contrast."
         ),
     }
 
@@ -1104,6 +1203,10 @@ def _descriptive_first_pass(
 def _benefit_claims(arms: dict, first_pass: dict, simulated: bool) -> list[dict]:
     treatment = arms[ARM_TREATMENT]
     claims: list[dict] = []
+    attribution_known = all(
+        arms[arm]["unknown_model_attribution"] == 0 and not arms[arm]["tasks_without_records"]
+        for arm in ARMS
+    )
 
     def claim(metric: str, control_value, treatment_value, supported: bool, reason: str) -> None:
         if simulated:
@@ -1126,30 +1229,30 @@ def _benefit_claims(arms: dict, first_pass: dict, simulated: bool) -> list[dict]
     control_first = first_pass["per_arm"][ARM_CONTROL]["accepted_first_pass"]
     treatment_first = first_pass["per_arm"][ARM_TREATMENT]["accepted_first_pass"]
     missing = first_pass["missing_pairs"]
-    supported = not simulated and not missing and bool(first_pass["paired_tasks"])
+    supported = not simulated and not missing and bool(first_pass["paired_tasks"]) and attribution_known
     claim(
         "accepted_first_pass",
         control_first,
         treatment_first,
         supported,
-        "paired first-pass outcome known for every planned task"
+        "paired first-pass outcome known for every planned task with verified attribution"
         if supported
-        else f"unknown: {len(missing) or 'all'} task(s) without a paired first-pass outcome",
+        else f"unknown: {len(missing) or 'all'} task(s) without a paired first-pass outcome or verified attribution",
     )
     for metric in (*METRIC_KEYS, "cost_per_accepted"):
         control_metric = arms[ARM_CONTROL]["metrics"][metric]
         treatment_metric = treatment["metrics"][metric]
-        known = control_metric["known"] and treatment_metric["known"]
+        known = control_metric["known"] and treatment_metric["known"] and attribution_known
         unknown_tasks = sorted(
             set(control_metric["unknown_tasks"]) | set(treatment_metric["unknown_tasks"])
         )
-        reason = "measured in both arms"
+        reason = "measured in both arms with verified attribution"
         if not known:
             detail = control_metric.get("note") or treatment_metric.get("note")
             reason = (
                 f"unknown: missing in {len(unknown_tasks)} task(s) ({', '.join(unknown_tasks[:5])})"
                 if unknown_tasks
-                else f"unknown: {detail or 'not measured'}"
+                else f"unknown: {detail or 'not measured or unverified attribution'}"
             )
         claim(metric, control_metric["value"], treatment_metric["value"], known, reason)
     return claims
@@ -1303,10 +1406,22 @@ def render_markdown(report: dict) -> str:
         "independently_confirmed_findings",
     ):
         lines.append(f"| {key} | {report['arms'][ARM_CONTROL][key]} | {report['arms'][ARM_TREATMENT][key]} |")
+    control_kinds = report["arms"][ARM_CONTROL]["failure_kinds"]
+    treatment_kinds = report["arms"][ARM_TREATMENT]["failure_kinds"]
+    lines.append(f"| failure_kinds | {control_kinds or 'none'} | {treatment_kinds or 'none'} |")
     for metric in (*METRIC_KEYS, "cost_per_accepted"):
         control = report["arms"][ARM_CONTROL]["metrics"][metric]
         treatment = report["arms"][ARM_TREATMENT]["metrics"][metric]
         lines.append(f"| {metric} | {_metric_cell(control)} | {_metric_cell(treatment)} |")
+    lines.append("")
+    lines.append("## Findings")
+    lines.append("")
+    for arm in ARMS:
+        summary = report["arms"][arm]
+        lines.append(f"- {arm}: self-reported {summary['self_reported_findings']}, "
+                     f"independently confirmed {summary['independently_confirmed_findings']}")
+        for task_id, ids in (summary["independently_confirmed_defect_ids"] or {}).items():
+            lines.append(f"  - {task_id}: {', '.join(ids)}")
     lines.append("")
     lines.append("## Benefit claims")
     lines.append("")
@@ -1343,6 +1458,21 @@ def _write(path: str | None, text: str) -> None:
     Path(path).write_text(text, encoding="utf-8")
 
 
+def _check_output_paths(inputs: list[str], outputs: list[tuple[str, str]]) -> None:
+    """Outputs must not alias inputs or each other (same path, symlink, hard link)."""
+    input_paths = [Path(item) for item in inputs if item]
+    for index, (flag, output) in enumerate(outputs):
+        if not output:
+            continue
+        out = Path(output)
+        for other in input_paths:
+            if repo_tasks._same_file(out, Path(other)):
+                raise InputError(f"{flag} aliases {other}; outputs must not overwrite inputs")
+        for _, other in outputs[index + 1:]:
+            if other and repo_tasks._same_file(out, Path(other)):
+                raise InputError(f"{flag} aliases another output; report outputs must not overwrite each other")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1368,6 +1498,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
+            _check_output_paths([args.manifest], [("--json-out", args.json_out)])
             tasks = load_manifest(Path(args.manifest))
             plan = build_plan(tasks, args.seed)
             text = json.dumps(plan, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
@@ -1376,6 +1507,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(text, end="")
             return 0
 
+        inputs = [args.manifest, args.plan, args.results if args.command == "report" else None]
+        _check_output_paths(
+            [item for item in inputs if item],
+            [("--json-out", args.json_out), ("--markdown-out", args.markdown_out)],
+        )
         plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
         if args.command == "demo":
             records = demo_records(plan)

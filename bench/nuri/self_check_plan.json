@@ -40,6 +40,15 @@
       ]
     }
   },
+  "defect_ids": [
+    "wrong_answer",
+    "missing_required_field",
+    "alias_not_preserved",
+    "stale_entry_kept",
+    "ambiguous_edit_without_clarification",
+    "tool_error_misread",
+    "format_violation"
+  ],
   "freeze": {
     "acceptance_checks": {
       "checks": {

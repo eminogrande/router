@@ -145,9 +145,15 @@ Operator-recorded results are JSON lines, one run record per line:
   simulated report never produces a benefit or adoption claim.
 - `status` is `completed`, `incomplete`, `failed` or `timeout`; set `truncated`
   (a boolean) when a stream stopped early — a truncated attempt never passes any
-  counter, paired row or correction, even if its status says `completed`.
+  counter, paired row or correction, even if its status says `completed`, and in
+  the paired row it is a measurement failure.
   `attempt` 2 and above are corrections, never first-pass results; attempts must
   be contiguous from 1 and must stay within the plan limits.
+- A `failed` status carries a `failure_kind` (`provider`, `quota`, `wrong_answer`
+  or `measurement`); the arm reports it under `failed` and `failure_kinds`, and
+  the paired row keeps the kind, so an endpoint failure counts as unanswered and
+  a wrong answer as a wrong answer. A completed answer the oracle cannot grade is
+  reported as unknown grading, never as a definite failure.
 - Unrecorded fields stay `null`. Cost, elapsed time, extra calls, tokens and
   served model are optional; when any attempt lacks one, the arm value is
   reported as `unknown` and the matching benefit claim is marked unsupported.
@@ -156,13 +162,21 @@ Operator-recorded results are JSON lines, one run record per line:
 - `serving_route_verified` (boolean, default false) must be true and the served
   model must not be an Auto or router alias; otherwise the route counts as
   unknown attribution, never as evidence. An exact serving route is preserved
-  only when verified.
+  only when verified. Attribution is known only when *every* attempt of a task
+  carried a verified, non-alias serving model: a task with an unknown attempt
+  is a missing pair and never enters a contrast or a supported claim.
 - `tokens` records total tokens for the attempt.
-- `self_check_finding` records a defect the self-check caught. It is reported as
-  self-reported; it is counted as independently corroborated only when the run
+- `self_check_finding` records a defect the self-check caught. It must be `null`
+  (nothing found) or one of the frozen defect ids in the plan
+  (`wrong_answer`, `missing_required_field`, `alias_not_preserved`,
+  `stale_entry_kept`, `ambiguous_edit_without_clarification`,
+  `tool_error_misread`, `format_violation`); free text and no-defect sentinels
+  such as `"No defect"` are rejected. Findings are collected over every attempt,
+  so a defect found on the first attempt survives a retry; it is counted as
+  independently corroborated only when the attempt that carries the defect also
   carries `independent_review: "confirmed"`. A passing final answer never
-  upgrades a self-report, and the control arm has no self-check step and reports
-  `null`, not zero.
+  upgrades a self-report, and the control arm has no self-check step: it may not
+  carry a defect id at all, and it reports `null`, not zero.
 - Tool availability and tool intent are separate dimensions from difficulty.
 
 ## Simulated outcomes
@@ -172,6 +186,12 @@ with real worker results: the CLI refuses a file that mixes both, and a simulate
 report never emits a supported benefit claim, a paired contrast or a promotion.
 It shows graded counts only, with every claim `unknown` and the decision
 `simulated_demo_no_conclusion`.
+
+## Output paths
+
+`--json-out` and `--markdown-out` must not alias an input (`--manifest`,
+`--plan`, `--results`) or each other — same path, symlink or hard link. The CLI
+rejects such a run with exit code 1 before anything is written.
 
 ## Report contents
 
@@ -186,7 +206,10 @@ It shows graded counts only, with every claim `unknown` and the decision
   `paired_report` verdict and fail-closed reasons. `reject_regression` is
   preserved in the recommendation; missing evidence keeps the decision
   fail-closed.
-- Benefit claims for measured metrics only; unknown metrics carry the reason.
+- Raw first-pass totals per arm, kept separate from any contrast.
+- Benefit claims for measured metrics only; unknown metrics carry the reason. A
+  claim is supported only when the metric is known in both arms, the serving
+  model attribution is known for every task, and no pair is missing.
 - Clear separation of simulated and real worker results.
 
 ## Limits
