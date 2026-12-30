@@ -110,19 +110,26 @@ On the frozen holdout evaluator labels (development only, not independent):
 macro F1 0.6961 -> 0.8661, paired bootstrap 95% CI for delta
 [0.1179, 0.2281], exact McNemar improved 86 / worsened 28. Candidate per-domain
 recall: coding 0.6750, reasoning 1.0000, tools 1.0000, general 0.9846.
-Measured offline added latency over 10 rounds x 300 requests: mean -8.39 us,
-p95 -5.13 us (candidate was not slower in this run). Full details and changed
-predictions are in `bench/nuri/evidence/domain_candidate_dev.json`. These dev
-scores were not used to tune the frozen candidate further.
+Measured offline added latency over 10 rounds x 300 requests: mean -4.17 us,
+p95 -2.08 us (candidate was not slower in this run). Full details,
+prompt-level disagreement arrays (`baseline_disagreements`,
+`candidate_disagreements`), confusion matrices and changed predictions are in
+`bench/nuri/evidence/domain_candidate_dev.json`, with the same fields as the
+command above. These dev scores were not used to tune the frozen candidate
+further.
 
-### Independent evaluation (provided by issue owner)
+### External independent audit summary (issue-owner supplied evidence)
 
-The issue owner evaluated the frozen candidate on a separate 40-prompt set:
-candidate 21/40 vs baseline 19/40, with 7 improved and 5 regressed, including
-five missed tool tasks. Those labels were generated independently and are not
-claimed as author labels here. This is a small set with mixed results, so a
-better label score does not establish better answers and does not support a
-routing change.
+The issue owner supplied a separate external audit over 40 independently
+authored cases (10 per category), where tool requests count as tools even
+without previous tool use. On those cases baseline scored 19/40 correct and
+the frozen candidate 21/40; macro F1 was 0.4596 -> 0.5563, paired bootstrap
+delta 95% CI [-0.0493, 0.2442], exact McNemar p=0.7744, and tools recall
+10/10 -> 5/10. Under matched baseline history, 15 labels changed and 13
+winning model choices changed (five included candidates), using the
+feature-only v0.3.0 scorer. There was no live inference and this evidence makes
+no claim of quality gain. It also does not establish better answers and does
+not support a routing change.
 
 ## Repeatable commands
 
@@ -144,21 +151,27 @@ python3 bench/nuri/domain_audit.py predict \
 python3 -m unittest bench/nuri/tests/test_domain_audit.py -v
 ```
 
-Independent labels are JSONL records `{"id": "...", "domain": "coding"}`
-(one per prompt, no duplicates; all primary prompt IDs must be covered).
-Output paths that alias an input path are rejected. When `--with-go` is used
-with independent labels, the 8 Go tasks are always scored against evaluator
+Labels are JSONL records `{"id": "...", "domain": "coding"}` (one per prompt;
+invalid, duplicate or missing IDs are rejected, and all primary prompt IDs must
+be covered). A `--labels` file is operator supplied: the harness cannot verify
+who authored it or how, so `evaluation_labels_independent: true` only means
+the run scored against that file instead of evaluator `prompt_domain` labels.
+It is **not** proof of independence. Output paths that alias an input path or
+an adjacent input `manifest.json` are rejected. When `--with-go` is used with
+operator-supplied labels, the 8 Go tasks are always scored against evaluator
 `prompt_domain` labels and explicitly marked
-`"label_source": "evaluator_prompt_domain_only"`, because the independent
-label file covers only the primary prompt set. The solver input never receives
-any labels.
+`"label_source": "evaluator_prompt_domain_only"`, because the label file covers
+only the primary prompt set. The solver input never receives any labels.
 
 ## Dependency note
 
-This authoring environment lacked `xgboost` and `httpx`, so local test and CLI
-runs used uncommitted import-only stubs under `/tmp/fake`; no stub is committed
-to the repository. The earlier seven tests also passed under the issue owner's real-dependency run; the two added CLI/label tests passed locally with the same uncommitted stubs.
-No network, secrets, paid calls or production changes are used by this module.
+This authoring environment lacked `xgboost`, `httpx` and `numpy`, so local test
+and CLI runs used uncommitted import-only stubs under `/tmp`; no stub is
+committed to the repository. The original nine tests also passed in the issue
+owner's real-dependency run. The added prompt-ID, label-coverage, bootstrap
+and manifest-alias validation tests run without those sidecar imports locally
+(12 tests total passed locally). No network, secrets, paid calls or production
+changes are used by this module.
 
 ## Limitations
 

@@ -149,10 +149,87 @@ class DomainAuditTests(unittest.TestCase):
             self.assertEqual(report["go_tasks"]["baseline"]["count"], 8)
             self.assertEqual(report["go_tasks"]["candidate"]["count"], 8)
 
-    def test_cli_rejects_output_aliasing_inputs(self):
+    def test_prompt_ids_must_be_present_unique_and_valid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cases = {
+                "missing.jsonl": [{"messages": []}],
+                "blank.jsonl": [{"id": "   ", "messages": []}],
+                "nonstring.jsonl": [{"id": 7, "messages": []}],
+                "duplicate.jsonl": [{"id": "same"}, {"id": "same"}],
+            }
+            for name, rows in cases.items():
+                path = Path(directory) / name
+                path.write_text(
+                    "".join(json.dumps(row) + "\n" for row in rows),
+                    encoding="utf-8",
+                )
+                with self.subTest(name=name):
+                    with self.assertRaises(ValueError):
+                        domain_audit.load_prompts(path)
+
+    def test_labels_validate_ids_domains_and_prompt_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {
+                "missing_id.jsonl": json.dumps({"domain": "general"}) + "\n",
+                "blank_id.jsonl": json.dumps({"id": " ", "domain": "general"}) + "\n",
+                "bad_domain.jsonl": json.dumps({"id": "p1", "domain": "unknown"}) + "\n",
+            }.items():
+                path = root / name
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(name=name):
+                    with self.assertRaises(ValueError):
+                        domain_audit.load_independent_labels(path)
+
+            prompts = root / "prompts.jsonl"
+            prompts.write_text(
+                json.dumps({"id": "p1", "messages": []})
+                + "\n"
+                + json.dumps({"id": "p2", "messages": []})
+                + "\n",
+                encoding="utf-8",
+            )
+            labels = root / "labels.jsonl"
+            labels.write_text(
+                json.dumps({"id": "p1", "domain": "general"}) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                domain_audit.compare_report(prompts, labels, bootstrap_samples=10)
+
+    def test_nonpositive_bootstrap_samples_rejected(self):
+        rows = [
+            {
+                "id": "p1",
+                "category": "simple_qa",
+                "expected": "general",
+                "predicted": "general",
+            }
+        ]
+        for samples in (0, -1, True):
+            with self.subTest(samples=samples):
+                with self.assertRaises(ValueError):
+                    domain_audit.paired_uncertainty(rows, rows, samples=samples)
+                with self.assertRaises(ValueError):
+                    domain_audit.compare_report(
+                        domain_audit.HOLDOUT, None, bootstrap_samples=samples
+                    )
         with tempfile.TemporaryDirectory() as directory:
             prompts = Path(directory) / "prompts.jsonl"
             prompts.write_text("{}\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                domain_audit.main(
+                    ["compare", "--prompts", str(prompts), "--bootstrap-samples", "0"]
+                )
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_cli_rejects_output_aliasing_inputs_and_manifests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prompts = Path(directory) / "prompts.jsonl"
+            prompts.write_text("{}\n", encoding="utf-8")
+            labels = Path(directory) / "labels.jsonl"
+            labels.write_text("{}\n", encoding="utf-8")
+            manifest = prompts.with_name("manifest.json")
             for argv in (
                 ["sample", "--prompts", str(prompts), "--out", str(prompts)],
                 ["predict", "--prompts", str(prompts), "--out", str(prompts)],
@@ -162,6 +239,22 @@ class DomainAuditTests(unittest.TestCase):
                     str(prompts),
                     "--out",
                     str(prompts),
+                ],
+                [
+                    "baseline",
+                    "--prompts",
+                    str(prompts),
+                    "--out",
+                    str(manifest),
+                ],
+                [
+                    "compare",
+                    "--prompts",
+                    str(prompts),
+                    "--labels",
+                    str(labels),
+                    "--out",
+                    str(labels.with_name("manifest.json")),
                 ],
             ):
                 with self.assertRaises(SystemExit) as caught:

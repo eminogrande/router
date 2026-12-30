@@ -56,7 +56,995 @@
       }
     }
   },
+  "baseline_disagreements": [
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-028",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-029",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-030",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-032",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-034",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-038",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-039",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-040",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-041",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-044",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-045",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-048",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-049",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-050",
+      "predicted": "general"
+    },
+    {
+      "category": "formatting",
+      "expected": "general",
+      "id": "nuri-055",
+      "predicted": "coding"
+    },
+    {
+      "category": "formatting",
+      "expected": "general",
+      "id": "nuri-070",
+      "predicted": "coding"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-105",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-108",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-110",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-112",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-113",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-114",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-116",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-117",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-118",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-119",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-120",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-121",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-123",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-127",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-128",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-129",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-130",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-131",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-132",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-134",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-135",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-136",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-139",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-140",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-141",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-142",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-143",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-144",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-145",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-146",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-147",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-148",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-149",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-150",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-152",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-153",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-154",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-155",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-156",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-157",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-158",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-159",
+      "predicted": "general"
+    },
+    {
+      "category": "sql_query",
+      "expected": "coding",
+      "id": "nuri-160",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-189",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-192",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-194",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-195",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-196",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-197",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-199",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-200",
+      "predicted": "general"
+    },
+    {
+      "category": "distributed_systems_design",
+      "expected": "reasoning",
+      "id": "nuri-203",
+      "predicted": "coding"
+    },
+    {
+      "category": "distributed_systems_design",
+      "expected": "reasoning",
+      "id": "nuri-208",
+      "predicted": "coding"
+    },
+    {
+      "category": "distributed_systems_design",
+      "expected": "reasoning",
+      "id": "nuri-212",
+      "predicted": "coding"
+    },
+    {
+      "category": "distributed_systems_design",
+      "expected": "reasoning",
+      "id": "nuri-216",
+      "predicted": "coding"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-227",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-230",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-231",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-232",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-233",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-234",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-237",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-238",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-239",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-240",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-241",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-242",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-243",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-244",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-248",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-250",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-251",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-252",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-253",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-254",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-255",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-256",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-257",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-258",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-259",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-260",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-261",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-262",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-263",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-264",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-265",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-266",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-267",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-268",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-269",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-270",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-271",
+      "predicted": "coding"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-272",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-273",
+      "predicted": "general"
+    },
+    {
+      "category": "security_audit",
+      "expected": "reasoning",
+      "id": "nuri-274",
+      "predicted": "general"
+    }
+  ],
   "candidate": "domain-candidate-v1:cb2f526eb6b528b148b4104c03042785fae7eaad4ce3961d02116fa0d6992b6f",
+  "candidate_disagreements": [
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-001",
+      "predicted": "general"
+    },
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-002",
+      "predicted": "general"
+    },
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-008",
+      "predicted": "general"
+    },
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-011",
+      "predicted": "general"
+    },
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-014",
+      "predicted": "general"
+    },
+    {
+      "category": "simple_qa",
+      "expected": "coding",
+      "id": "nuri-021",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-033",
+      "predicted": "general"
+    },
+    {
+      "category": "quick_edit",
+      "expected": "coding",
+      "id": "nuri-036",
+      "predicted": "general"
+    },
+    {
+      "category": "formatting",
+      "expected": "coding",
+      "id": "nuri-053",
+      "predicted": "general"
+    },
+    {
+      "category": "formatting",
+      "expected": "general",
+      "id": "nuri-055",
+      "predicted": "coding"
+    },
+    {
+      "category": "formatting",
+      "expected": "coding",
+      "id": "nuri-056",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-101",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-107",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-110",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-111",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-112",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-115",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-116",
+      "predicted": "general"
+    },
+    {
+      "category": "bug_fix",
+      "expected": "coding",
+      "id": "nuri-119",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-133",
+      "predicted": "general"
+    },
+    {
+      "category": "api_wiring",
+      "expected": "coding",
+      "id": "nuri-135",
+      "predicted": "general"
+    },
+    {
+      "category": "test_writing",
+      "expected": "coding",
+      "id": "nuri-167",
+      "predicted": "general"
+    },
+    {
+      "category": "test_writing",
+      "expected": "coding",
+      "id": "nuri-169",
+      "predicted": "general"
+    },
+    {
+      "category": "test_writing",
+      "expected": "coding",
+      "id": "nuri-173",
+      "predicted": "general"
+    },
+    {
+      "category": "test_writing",
+      "expected": "coding",
+      "id": "nuri-176",
+      "predicted": "general"
+    },
+    {
+      "category": "test_writing",
+      "expected": "coding",
+      "id": "nuri-180",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-187",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-188",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-189",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-192",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-193",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-194",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-195",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-196",
+      "predicted": "general"
+    },
+    {
+      "category": "multi_step_refactor",
+      "expected": "coding",
+      "id": "nuri-200",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-228",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-230",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-233",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-234",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-237",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-238",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-239",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-240",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-241",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-242",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-243",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-244",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-245",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-246",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-247",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-248",
+      "predicted": "general"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-249",
+      "predicted": "reasoning"
+    },
+    {
+      "category": "concurrency_debugging",
+      "expected": "coding",
+      "id": "nuri-250",
+      "predicted": "general"
+    }
+  ],
   "candidate_metrics": {
     "accuracy": 0.8233,
     "confusion_matrix": {
@@ -942,7 +1930,6 @@
       "id": "nuri-274"
     }
   ],
-  "changed_predictions_count": 118,
   "evaluation_labels_independent": false,
   "fixture": {
     "count": 300,

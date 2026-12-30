@@ -17,7 +17,7 @@ import random
 import statistics
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -28,7 +28,7 @@ for _path in (HERE, ROOT / "sidecars" / "nuri-scorer"):
         sys.path.insert(0, str(_path))
 
 from eval_model import DOMAINS, prompt_domain  # noqa: E402
-from latency import load_prompts, percentile  # noqa: E402
+from latency import load_prompts as _load_prompts_raw, percentile  # noqa: E402
 
 HOLDOUT = HERE / "holdout" / "prompts.jsonl"
 GO_TASKS = HERE / "go_tasks" / "prompts.jsonl"
@@ -39,6 +39,31 @@ _DISALLOWED_REQUEST_KEYS = {
     "expected_domain",
     "domain_label",
 }
+
+
+def _validated_records(
+    records: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, Mapping[str, Any]]]:
+    validated: list[tuple[str, Mapping[str, Any]]] = []
+    seen: set[str] = set()
+    for index, record in enumerate(records, start=1):
+        if not isinstance(record, Mapping):
+            raise ValueError(f"prompt record {index} must be an object")
+        raw_id = record.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"invalid prompt id at record {index}")
+        record_id = raw_id.strip()
+        if record_id in seen:
+            raise ValueError(f"duplicate prompt id: {record_id}")
+        seen.add(record_id)
+        validated.append((record_id, record))
+    return validated
+
+
+def load_prompts(path: Path) -> list[dict[str, Any]]:
+    records = _load_prompts_raw(path)
+    _validated_records(records)
+    return records
 
 
 def _sidecar_request() -> Callable[[Mapping[str, Any]], dict[str, Any]]:
@@ -137,16 +162,16 @@ def classification_rows(
     labels: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     rows = []
-    for record in records:
+    for record_id, record in _validated_records(records):
         request = build_request(record)
         expected = (
-            labels[str(record["id"])]
+            labels[record_id]
             if labels is not None
             else prompt_domain(record)
         )
         rows.append(
             {
-                "id": str(record["id"]),
+                "id": record_id,
                 "category": str(record.get("category") or ""),
                 "expected": expected,
                 "predicted": _predict(request, classifier),
@@ -169,6 +194,7 @@ def disagreements(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def load_independent_labels(path: Path) -> dict[str, str]:
+    """Load operator-supplied labels; provenance is not verified."""
     labels: dict[str, str] = {}
     for line_number, line in enumerate(
         path.read_text(encoding="utf-8").splitlines(), start=1
@@ -178,11 +204,17 @@ def load_independent_labels(path: Path) -> dict[str, str]:
         item = json.loads(line)
         if not isinstance(item, Mapping):
             raise ValueError(f"label line {line_number} must be an object")
-        item_id = str(item.get("id") or "").strip()
-        label = str(
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"invalid label id at line {line_number}")
+        item_id = raw_id.strip()
+        raw_label = (
             item.get("domain") or item.get("label") or item.get("task_domain") or ""
-        ).strip().lower()
-        if not item_id or label not in DOMAINS:
+        )
+        if not isinstance(raw_label, str):
+            raise ValueError(f"invalid label at line {line_number}")
+        label = raw_label.strip().lower()
+        if label not in DOMAINS:
             raise ValueError(f"invalid label at line {line_number}")
         if item_id in labels:
             raise ValueError(f"duplicate label id: {item_id}")
@@ -221,6 +253,8 @@ def paired_uncertainty(
     seed: int = 20260442,
 ) -> dict[str, Any]:
     """Paired prompt-level bootstrap of the macro-F1 difference."""
+    if isinstance(samples, bool) or not isinstance(samples, int) or samples <= 0:
+        raise ValueError("bootstrap samples must be a positive integer")
     count = len(baseline_rows)
     if count == 0 or count != len(candidate_rows):
         raise ValueError("paired bootstrap requires equal non-empty row sets")
@@ -445,9 +479,9 @@ def stratified_audit_sample(
         "multi_step_refactor": 3,
         "api_wiring": 3,
     }
-    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for record in records:
-        grouped[str(record.get("category") or "")].append(record)
+    grouped: dict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
+    for record_id, record in _validated_records(records):
+        grouped[str(record.get("category") or "")].append((record_id, record))
     sample = []
     for category, wanted in strata.items():
         pool = grouped.get(category, [])
@@ -460,10 +494,10 @@ def stratified_audit_sample(
                 {round(index * (len(pool) - 1) / (wanted - 1)) for index in range(wanted)}
             )
         for index in picks:
-            record = pool[index]
+            record_id, record = pool[index]
             sample.append(
                 {
-                    "id": record["id"],
+                    "id": record_id,
                     "category": category,
                     "tier": record.get("expected_tier"),
                     "text": " ".join(
@@ -522,10 +556,16 @@ def compare_report(
     include_controls: bool = True,
     bootstrap_samples: int = 2000,
 ) -> dict[str, Any]:
+    if (
+        isinstance(bootstrap_samples, bool)
+        or not isinstance(bootstrap_samples, int)
+        or bootstrap_samples <= 0
+    ):
+        raise ValueError("bootstrap samples must be a positive integer")
     records = load_prompts(prompts)
+    record_ids = {record_id for record_id, _ in _validated_records(records)}
     labels = load_independent_labels(labels_path) if labels_path else None
     if labels is not None:
-        record_ids = {str(record["id"]) for record in records}
         if set(labels) != record_ids:
             missing = sorted(record_ids - set(labels))[:5]
             extra = sorted(set(labels) - record_ids)[:5]
@@ -578,9 +618,9 @@ def compare_report(
 def predict_rows(prompts: Path, classifier: str) -> list[dict[str, Any]]:
     records = load_prompts(prompts)
     output = []
-    for record in records:
+    for record_id, record in _validated_records(records):
         request = build_request(record)
-        item = {"id": str(record["id"]), "predicted": _predict(request, classifier)}
+        item = {"id": record_id, "predicted": _predict(request, classifier)}
         if classifier == "candidate":
             item["candidate"] = _candidate_version()
         output.append(item)
@@ -591,15 +631,18 @@ def _reject_aliasing(out: Path | None, inputs: Sequence[Path | None]) -> None:
     if out is None:
         return
     out_resolved = out.resolve()
+    protected: list[Path] = []
     for source in inputs:
         if source is None:
             continue
+        protected.extend((source, source.with_name("manifest.json")))
+    for source in protected:
         if out_resolved == source.resolve():
-            raise ValueError(f"output path aliases input: {out}")
+            raise ValueError(f"output path aliases input or manifest: {out}")
         if out.exists() and source.exists():
             try:
                 if os.path.samefile(out, source):
-                    raise ValueError(f"output path aliases input: {out}")
+                    raise ValueError(f"output path aliases input or manifest: {out}")
             except FileNotFoundError:
                 pass
 
@@ -624,7 +667,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     compare = subparsers.add_parser("compare")
     compare.add_argument("--prompts", type=Path, default=HOLDOUT)
-    compare.add_argument("--labels", type=Path)
+    compare.add_argument(
+        "--labels",
+        type=Path,
+        help="operator-supplied labels JSONL; provenance is not verified",
+    )
     compare.add_argument("--with-go", action="store_true")
     compare.add_argument("--no-controls", action="store_true")
     compare.add_argument("--bootstrap-samples", type=int, default=2000)
@@ -649,6 +696,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "baseline":
             _reject_aliasing(args.out, (args.prompts, args.go_tasks))
         elif args.command == "compare":
+            if args.bootstrap_samples <= 0:
+                raise ValueError("--bootstrap-samples must be positive")
             _reject_aliasing(
                 args.out,
                 (args.prompts, args.labels, GO_TASKS if args.with_go else None),
