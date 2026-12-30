@@ -587,5 +587,130 @@ class JudgedRowsTest(unittest.TestCase):
                 self.assertEqual(collect_labels.main(), 0)
             self.assertIn("line", json.loads(stdout.getvalue()))
 
+class UnavailableProviderSkipTest(unittest.TestCase):
+    """Issue #87: an unavailable provider/model is skipped, not retried per prompt.
+
+    These preserve #393/#489's fail-closed quorum and strict score validation:
+    skipping an unavailable judge never fabricates a score or promotes a
+    below-quorum label; it only stops calling a judge that is already down and
+    records the skip in the run summary.
+    """
+
+    def collect(self, root, turns, judge, **kwargs):
+        return run_collection(root, turns, judge, **kwargs)
+
+    def test_unavailable_judge_is_skipped_and_remaining_models_complete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            calls = {model: 0 for model in JUDGES}
+
+            def judge(_base_url, _token, model, _prompt, _timeout):
+                calls[model] += 1
+                if model == "judge-c":
+                    raise urllib.error.HTTPError(
+                        "http://synthetic", 503, "synthetic unavailable", {}, None
+                    )
+                return JUDGE_SCORES[model]
+
+            result, rows, _embedder, state_path = self.collect(
+                directory,
+                synthetic_turns(3),
+                judge,
+                args=synthetic_args(min_valid_judges=2),
+            )
+            # The unavailable judge is probed once, then skipped for the rest of
+            # the run instead of being called (and timing out) for every prompt.
+            self.assertEqual(calls["judge-c"], 1)
+            self.assertEqual(calls["judge-a"], 3)
+            self.assertEqual(calls["judge-b"], 3)
+            self.assertEqual(result["new"], 3)
+            self.assertEqual(result["graded"], 3)
+            self.assertEqual(result["missing_grades"], 0)
+            self.assertEqual(result["unavailable_judges"], ["judge-c"])
+            self.assertIn("unavailable judges skipped: judge-c", result["note"])
+            self.assertEqual(len(rows), 3)
+            for row in rows:
+                self.assertEqual(row["judge_models"], ["judge-a", "judge-b"])
+                self.assertEqual(row["judge_scores"], [0.2, 0.5])
+            self.assertTrue(state_path.exists())
+
+    def test_all_judges_unavailable_fails_closed_without_fabricating_labels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            calls = {model: 0 for model in JUDGES}
+
+            def judge(_base_url, _token, model, _prompt, _timeout):
+                calls[model] += 1
+                if model == "judge-a":
+                    raise urllib.error.HTTPError(
+                        "http://synthetic", 401, "synthetic", {}, None
+                    )
+                if model == "judge-b":
+                    raise urllib.error.HTTPError(
+                        "http://synthetic", 402, "synthetic", {}, None
+                    )
+                raise urllib.error.URLError("synthetic network down")
+
+            result, rows, embedder, state_path = self.collect(
+                directory, synthetic_turns(2), judge
+            )
+            self.assertEqual(result["new"], 0)
+            self.assertEqual(rows, [])
+            self.assertEqual(embedder.calls, [])
+            self.assertEqual(result["graded"], 0)
+            self.assertEqual(result["missing_grades"], 2)
+            self.assertEqual(result["unavailable_judges"], sorted(JUDGES))
+            self.assertIn("checkpoint held for retry", result["note"])
+            self.assertFalse(state_path.exists())
+            # Each judge is probed once and then skipped; nothing is fabricated.
+            for model in JUDGES:
+                self.assertEqual(calls[model], 1)
+
+    def test_unavailable_error_classification(self):
+        for code in (401, 402, 403, 502, 503, 504):
+            with self.subTest(code=code):
+                self.assertTrue(
+                    collect_labels.judge_unavailable(
+                        urllib.error.HTTPError("http://synthetic", code, "synthetic", {}, None)
+                    )
+                )
+        for code in (400, 404, 429, 500):
+            with self.subTest(code=code):
+                self.assertFalse(
+                    collect_labels.judge_unavailable(
+                        urllib.error.HTTPError("http://synthetic", code, "synthetic", {}, None)
+                    )
+                )
+        self.assertTrue(collect_labels.judge_unavailable(urllib.error.URLError("synthetic")))
+        self.assertTrue(collect_labels.judge_unavailable(ConnectionResetError("synthetic")))
+        self.assertTrue(collect_labels.judge_unavailable(TimeoutError("synthetic")))
+        self.assertFalse(collect_labels.judge_unavailable(ValueError("synthetic")))
+        self.assertFalse(
+            collect_labels.judge_unavailable(collect_labels.JudgeSubstitutedError("synthetic"))
+        )
+
+    def test_invalid_score_judge_is_not_skipped_as_unavailable(self):
+        # A bad answer is a per-response validation failure, not provider
+        # unavailability: the judge stays in the panel and can recover.
+        with tempfile.TemporaryDirectory() as directory:
+            calls = {model: 0 for model in JUDGES}
+            first_prompt = synthetic_turns(2)[0]["prompt"]
+
+            def judge(_base_url, _token, model, prompt, _timeout):
+                calls[model] += 1
+                if model == "judge-a" and prompt == first_prompt:
+                    return float("nan")
+                return JUDGE_SCORES[model]
+
+            result, rows, _embedder, _state = self.collect(
+                directory,
+                synthetic_turns(2),
+                judge,
+                args=synthetic_args(min_valid_judges=2),
+            )
+            self.assertEqual(calls["judge-a"], 2)
+            self.assertEqual(result["unavailable_judges"], [])
+            self.assertEqual(result["graded"], 2)
+            self.assertEqual(len(rows), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
