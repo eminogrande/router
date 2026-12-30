@@ -18,7 +18,7 @@ from capability_table import (
     load_routing_prefs,
     routing_prefs_payload,
 )
-from scorer import NuriScorer
+from scorer import NuriScorer, _variants
 
 CAPABILITIES = {
     "schema_version": "policy_router_v1",
@@ -52,6 +52,7 @@ def create_app(
             artifact = load_artifact(artifact_root, artifact_version)
             cap_file = capability_path or os.environ.get("NURI_CAPABILITY_TABLE") or None
             table = load_capability_table(cap_file)
+            _variants()  # fail closed at startup when the capability contract is unusable
             service = NuriScorer(
                 artifact,
                 table=table,
