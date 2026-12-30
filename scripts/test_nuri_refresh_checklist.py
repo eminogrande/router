@@ -586,8 +586,7 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(states["probe"], "pass")
         # A trusted alias attestation also matches a differing observed identity.
         aliased = {**spoof, "observed": {"provider": "alpha", "model": "alias"},
-                   "alias_evidence": {"provider": "alpha", "requested_model": "m", "observed_model": "alias",
-                                       "build_id": "build-1", "settings_sha256": "c" * 64}}
+                   "alias_evidence": {"build_id": "build-1", "settings_sha256": "c" * 64}}
         _, report = self.states({**GOOD, "probe": probe_report(aliased)})
         comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
         self.assertEqual((comparison["matched"], comparison["mismatched"]), (1, []))
@@ -597,6 +596,32 @@ class ChecklistTest(unittest.TestCase):
         comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
         self.assertEqual(comparison["matched"], 0)
         self.assertEqual(len(comparison["mismatched"]), 1)
+
+    def test_f2_alias_evidence_requires_producer_shape(self):
+        base = {"binding": "alpha/m", "generated_at": FRESH, "verified_served": "alpha/m", "result": "served",
+                "requested": {"provider": "alpha", "model": "m"},
+                "observed": {"provider": "alpha", "model": "alias"}}
+        bad_evidence = ("yes", 123, [1], {"junk": 1},
+                        {"build_id": "", "settings_sha256": "c" * 64},
+                        {"build_id": "build-1", "settings_sha256": ""},
+                        {"build_id": "build-1", "settings_sha256": "g" * 64},
+                        {"build_id": "build-1", "settings_sha256": "C" * 64},
+                        {"build_id": "build 1", "settings_sha256": "c" * 64},
+                        {"build_id": 1, "settings_sha256": "c" * 64})
+        for evidence in bad_evidence:
+            with self.subTest(alias_evidence=evidence):
+                row = {**base, "alias_evidence": evidence}
+                states, report = self.states({**GOOD, "probe": probe_report(row)})
+                comparison = self.row(report, "probe")["detail"]["selected_vs_served"]
+                self.assertEqual((comparison["matched"], comparison["mismatched_total"]), (0, 1))
+                self.assertNotEqual(states["probe"], "pass")
+        good = {"build_id": "build-1", "settings_sha256": "c" * 64}
+        _, report = self.states({**GOOD, "probe": probe_report({**base, "alias_evidence": good})})
+        self.assertEqual(self.row(report, "probe")["detail"]["selected_vs_served"]["matched"], 1)
+        # Alias evidence on a row that did not serve never matches.
+        not_served = {**base, "result": "identity_mismatch", "alias_evidence": good}
+        _, report = self.states({**GOOD, "probe": probe_report(not_served)})
+        self.assertEqual(self.row(report, "probe")["detail"]["selected_vs_served"]["matched"], 0)
 
     def test_f3_holdout_resolved_per_side_and_malformed_evidence_flagged(self):
         # Top-level holdout absent, one side without it: all three sides must resolve.
@@ -610,7 +635,8 @@ class ChecklistTest(unittest.TestCase):
         for change in ({"tasks": "40"}, {"judge_models": "j1,j2,j3"},
                        {"candidate": {**metrics(1.1), "tasks": "40"}},
                        {"baseline": {**metrics(0.9), "judge_models": "j1"}},
-                       {"tasks": True}, {"judge_models": {"j1": 1}}):
+                       {"tasks": True}, {"judge_models": {"j1": 1}},
+                       {"tasks": -1}, {"judge_models": ["j1", 1]}):
             with self.subTest(change=change):
                 states, report = self.states({**GOOD, "compare": {**GOOD["compare"], **change}})
                 self.assertEqual(states["compare"], "review", change)
@@ -644,7 +670,7 @@ class ChecklistTest(unittest.TestCase):
     def test_f5_retired_and_pool_rows_removed_are_strict_ints(self):
         quiet = {"bound": 0, "folded": 0, "offered": 0, "left_for_a_person": 0}
         for key in ("retired", "pool_rows_removed"):
-            for bad in ("2", "0", 2.0, True, [2]):
+            for bad in ("2", "0", 2.0, True, [2], None):
                 with self.subTest(key=key, bad=bad):
                     states, report = self.states({**GOOD, "reconcile": {**quiet, key: bad, "generated_at": FRESH}})
                     self.assertEqual(states["reconcile"], "failed", (key, bad))

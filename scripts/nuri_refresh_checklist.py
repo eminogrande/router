@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -141,6 +142,18 @@ def _pr_blockage(pr: Any) -> Tuple[bool, Optional[str], Dict[str, Any]]:
     return False, None, detail
 
 
+def _valid_alias_evidence(row: Mapping[str, Any]) -> bool:
+    """Alias evidence only on a served row with the producer's exact field shapes."""
+    if row.get("result") != "served":
+        return False
+    evidence = row.get("alias_evidence")
+    if not isinstance(evidence, Mapping):
+        return False
+    build_id, digest = evidence.get("build_id"), evidence.get("settings_sha256")
+    return (isinstance(build_id, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", build_id) is not None
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None)
+
+
 def _selected_vs_served(rows: Sequence[Any]) -> Dict[str, Any]:
     """Compare the selected (requested) binding with the actually served identity.
 
@@ -175,8 +188,8 @@ def _selected_vs_served(rows: Sequence[Any]) -> Dict[str, Any]:
             served = None
         if has_pair:
             # The requested/observed pair is the source of truth, never verified_served.
-            is_match = bool(row.get("alias_evidence")) or (bool(req_provider and req_model)
-                                                           and obs_provider == req_provider and obs_model == req_model)
+            is_match = _valid_alias_evidence(row) or (bool(req_provider and req_model)
+                                                      and obs_provider == req_provider and obs_model == req_model)
         else:
             # Bare rows without identities keep the exact verified_served attribution.
             is_match = (row.get("result") == "served" and bool(binding)
@@ -233,15 +246,16 @@ def _comparability_problems(doc: Mapping[str, Any]) -> List[str]:
         problems.append("holdout differs")
 
     tasks = [value for value in resolve("tasks") if value is not None]
-    if any(not is_int(value) for value in tasks):
+    if any(not is_int(value) or value < 0 for value in tasks):
         problems.append("task count malformed")
     elif len(set(tasks)) > 1:
         problems.append("task count differs")
 
     judges = [value for value in resolve("judge_models") if value is not None]
-    if any(not isinstance(value, list) for value in judges):
+    if any(not isinstance(value, list) or not value
+           or any(not isinstance(entry, str) or not entry.strip() for entry in value) for value in judges):
         problems.append("judge panel malformed")
-    elif len({tuple(sorted(name(x) for x in value)) for value in judges}) > 1:
+    elif len({tuple(sorted(value)) for value in judges}) > 1:
         problems.append("judge panel differs")
     return problems
 
@@ -332,7 +346,7 @@ def check_reconcile(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
     # Optional activity counters are validated strictly: a present-but-malformed
     # value (a string like "2") is never silently ignored, PR block or not.
     for key in ("retired", "pool_rows_removed"):
-        if doc.get(key) is not None and not (is_int(doc[key]) and doc[key] >= 0):
+        if key in doc and not (is_int(doc[key]) and doc[key] >= 0):
             raise InputError("lifecycle %s must be a non-negative integer" % key)
     age = age_hours(doc.get("generated_at"), as_of)  # the stdout summary carries no time; an old report does
     if doc.get("generated_at") is not None and is_stale(age, max_age):
