@@ -1,7 +1,13 @@
 # Issue 379: outage, credit and recovery diagnostics
 
-Tests and diagnostics. No serving default changed; the rescue pin is a soft
-choice for the next Auto turn since #177.
+Tests and diagnostics. No serving default changed; with the continuity planner
+enabled, a rescue-born pin is a soft choice for the next Auto turn since #177:
+the fresh pick wins whenever it names a different model, and the pin refreshes
+to the fresh reason when the scorer agrees with it. Softening does not apply
+when the planner is disabled (`ROUTER_PLANNER_ENABLED=false`), in tool-result
+turns that are pinned sticky, or when the fresh pick is the same model (including
+only a different provider); those cases keep the pin or fall back to the
+ordinary planner decision as before.
 
 ## Reproduce
 
@@ -56,9 +62,9 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
    attempts the `PACKAGE_NOT_ACTIVE` provider again:
    `expected [bedrock/... ok]`, actual `[together/... upstream_status_403 bedrock/... ok]`.
 2. **#42: balance-aware gate / max-token clamp remains absent.** The current
-   behavior is per-turn rescue and a soft rescue pin; the raw provider wording
-   is hidden in these paths, but the router still attempts the credit-blocked
-   route on the first turn.
+   behavior is per-turn rescue and a soft rescue pin (continuity planner
+   enabled); the raw provider wording is hidden in these paths, but the router
+   still attempts the credit-blocked route on the first turn.
 3. **`ROUTER_TRANSIENT_RATE_LIMIT` default is off.** Without the flag,
    `Retry-After` is ignored for same-binding retry and a sole route waits the
    default 250 ms backoff instead of the header. Enabling the flag is the
