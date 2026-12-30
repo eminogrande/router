@@ -315,24 +315,34 @@ class VerifierIntegrationTests(NoNetwork):
         self.assertEqual(code, 0)
         return json.loads(self.out.read_text())
 
-    def test_exact_service_fallback_and_missing_attribution(self):
+    def test_exact_service_fallback_identity_mismatch_and_missing_attribution(self):
         with tempfile.TemporaryDirectory() as work:
             verifier, coverage, path = self.plan_from_coverage(work)
             cases = [
-                ([response()], "served"),
-                ([response(provider="beta_forge", model="talios-2")], "fallback"),
-                ([response(model="talios-2-large")], "fallback"),
-                ([response(provider=None, model=None)], "missing_attribution"),
+                ("exact", [response()], "served", {"provider": "alpha_gateway", "model": "talios-2"}),
+                ("other provider rescue", [response(provider="beta_forge", model="talios-2")],
+                 "fallback", {"provider": "beta_forge", "model": "talios-2"}),
+                ("same provider other model", [response(model="talios-2-large")],
+                 "identity_mismatch", {"provider": "alpha_gateway", "model": "talios-2-large"}),
+                ("no attribution", [response(provider=None, model=None)],
+                 "missing_attribution", {"provider": None, "model": None}),
             ]
-            for outcomes, expected in cases:
-                with self.subTest(expected=expected):
+            for label, outcomes, expected, observed in cases:
+                with self.subTest(case=label):
                     self.clock[0] += 10
                     doc = self.collect_through(verifier, path, outcomes)
                     report = verifier.verify(coverage, doc["samples"], datetime.datetime.fromisoformat(
                         doc["samples"][0]["generated_at"].replace("Z", "+00:00")), 24.0, "now")
                     row = {r["binding"]: r for r in report["bindings"]}["alpha_gateway/talios-2"]
                     self.assertEqual(row["result"], expected)
+                    self.assertEqual((row["requested"]["provider"], row["requested"]["model"]),
+                                     ("alpha_gateway", "talios-2"))
+                    self.assertEqual(row["observed"], observed)
                     self.assertEqual(row["verified_served"], "alpha_gateway/talios-2" if expected == "served" else None)
+                    if expected == "identity_mismatch":
+                        # No suffix, namespace or alias inference: the raw pair and reason stay visible.
+                        self.assertNotIn("alias_evidence", row)
+                        self.assertEqual(row["reason"], verifier.REASONS["identity_mismatch"])
 
     def test_partial_outage_quota_exhaustion_and_recovery(self):
         with tempfile.TemporaryDirectory() as work:

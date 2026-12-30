@@ -109,12 +109,16 @@ checkout always prints the same hash.
   and stop at the first 402 or unknown cost. It never adds a credential or
   falls back to a paid endpoint on its own.
 - The collector cannot force a single binding either. `x-weave-allowed-models`
-  narrows the request, but rescue can still serve another provider or model;
-  that is recorded as `fallback`, not hidden.
+  narrows the request, but rescue can still serve another provider or model.
+  The answering route is recorded as-is, not hidden: the verifier reports
+  `fallback` when another provider answers, and `identity_mismatch` when the
+  same provider returns a different response id that no trusted attestation
+  ties to the requested one.
 - `x-router-model` is the router's catalog model id. A binding whose wire id
   differs from its catalog id (the `catalog_id_differs` preview row) cannot
-  read `served` through the router; the verifier reports `fallback`. The
-  collector does not rewrite the header to the wire id.
+  read `served` through the router; the verifier reports `identity_mismatch`
+  unless a trusted attestation proves that exact alias. The collector does not
+  rewrite the header to the wire id.
 - Every connection failure is recorded as HTTP 0 with `error_class: null`,
   which the #382 verifier reads as `timeout`; a refused connection is not
   distinguishable in that vocabulary.
