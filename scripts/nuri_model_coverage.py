@@ -14,8 +14,14 @@ Identity, folding and price rules stay in their owner: this script imports
 checkout state, so the outcomes here are the lifecycle actor's own decisions.
 
 Outcomes (one per offer):
-  measured              the canonical model has at least one domain score
-  awaiting_measurement  bound (or planned by the actor) but not measured yet
+  measured              an explicit offline evaluation report proves the exact
+                        canonical model ID graded on >=3 unique prompts with
+                        three valid judge scores each, exact selected_model,
+                        no dry run and no score-only summary claims
+  provisional           bound (or planned) with numeric skill scores in the pool
+                        but no verified evaluation report (copied estimates)
+  unknown               bound (or planned) with no skill scores and no verified
+                        evaluation report
   verified_fold         a same-model id the actor folds into an existing binding
   unpriced              no published price and no same-provider price to inherit
   needs_review          ambiguous ids, unconfirmed drops, conflicts, a person decides
@@ -38,6 +44,18 @@ separate ``global_only`` section without failing deployment completeness. A
 missing expected endpoint fails; empty or malformed scope lists are rejected.
 Without ``--expected-endpoints`` the strict full-inventory default is unchanged.
 
+Optional ``--evaluation-report FILE`` (repeatable) supplies explicit offline
+``bench/nuri/eval_model.py`` reports. A report is evidence only when it is not a
+dry run and its per-prompt ``results`` rows actually carry the exact requested
+and selected model ID, three valid judge scores and a valid grade. Summary
+``models`` scores alone never count. Evaluation reports prove a model revision
+was graded, never that a specific endpoint or binding serves it; binding proof
+stays with ``nuri_binding_probe.py --samples``.
+
+``evaluation_plan`` lists each active, listed, bound, enabled canonical model
+whose evidence is provisional or unknown, deduplicated with folded aliases and
+separate builds retained, and flags ``refusal_only`` pool rows.
+
 Exit codes: 0 complete, 2 completeness check failed (reports still written),
 1 input or usage error.
 """
@@ -48,6 +66,7 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import re
 import sys
 from collections import Counter
@@ -60,11 +79,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nuri_model_lifecycle as actor  # noqa: E402
 
 SCHEMA = "nuri-model-coverage-v1"
+EVALUATION_SCHEMA = "nuri-model-evaluation-v1"
 ENDPOINT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 OUTCOMES = (
     "measured",
-    "awaiting_measurement",
+    "provisional",
+    "unknown",
     "verified_fold",
     "unpriced",
     "needs_review",
@@ -77,6 +98,48 @@ OUTCOMES = (
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def unit_score(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value) and 0.0 <= value <= 1.0
+
+
+def evaluation_proofs(reports: Sequence[Dict[str, Any]]) -> Dict[str, set]:
+    """Model IDs proved by explicit offline evaluation reports.
+
+    A report counts only when ``dry_run`` is explicitly false and its
+    per-prompt results pass every check. Aggregate ``models`` summaries are
+    score-only claims and never count.
+    """
+    graded: Dict[str, set] = {}
+    for document in reports:
+        if not isinstance(document, dict) or document.get("schema_version") != EVALUATION_SCHEMA:
+            continue
+        if document.get("dry_run") is not False:
+            continue
+        rows = document.get("results")
+        if not isinstance(rows, list) or not rows:
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            model = row.get("model")
+            if not isinstance(model, str) or not model or row.get("selected_model") != model:
+                continue
+            if row.get("error"):
+                continue
+            scores = row.get("judge_scores")
+            if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(s) for s in scores):
+                continue
+            if not unit_score(row.get("quality")):
+                continue
+            prompt = row.get("id")
+            if not isinstance(prompt, str) or not prompt:
+                continue
+            graded.setdefault(model, set()).add(prompt)
+    return {model: prompts for model, prompts in graded.items() if len(prompts) >= actor.MIN_SAMPLES}
 
 
 def validate_expected_endpoints(names: Sequence[Any], source: Any) -> List[str]:
@@ -195,6 +258,7 @@ def coverage(
     input_hashes: Dict[str, Any],
     endpoint_names: bool = False,
     expected_endpoints: Optional[Sequence[str]] = None,
+    evaluation_reports: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     expected = (
         validate_expected_endpoints(list(expected_endpoints), "expected endpoints")
@@ -256,7 +320,9 @@ def coverage(
         if "model" not in entry:
             provider_skip[entry["provider"]] = entry["reason"]
 
-    def measured(model_id: str) -> bool:
+    proofs = evaluation_proofs(evaluation_reports or ())
+
+    def has_skills(model_id: str) -> bool:
         block = pool.block(model_id) if model_id else None
         in_skills = False
         for line in block or []:
@@ -275,6 +341,11 @@ def coverage(
                         continue
         return False
 
+    def evidence(model_id: str) -> str:
+        if model_id and model_id in proofs:
+            return "measured"
+        return "provisional" if has_skills(model_id) else "unknown"
+
     def assign(endpoint: str, upstream: str, **fields: Any) -> None:
         offer = offers.get((endpoint, upstream))
         if offer is None or offer.get("conflict"):
@@ -292,7 +363,7 @@ def coverage(
             assign(entry["provider"], upstream, outcome="verified_fold", canonical_id=entry["model_id"],
                    binding=entry["bound_upstream_id"], price_source="none", reason="same-model id folded into a bound upstream")
     for entry in result["bind"]:
-        outcome = "measured" if measured(entry["model_id"]) else "awaiting_measurement"
+        outcome = evidence(entry["model_id"])
         for upstream in sorted(set(entry.get("folded_ids") or []) | {entry["upstream_id"]}):
             assign(entry["provider"], upstream, outcome=outcome, canonical_id=entry["model_id"],
                    binding=entry["upstream_id"], planned=True, price_source=entry.get("price_source", "published"),
@@ -334,7 +405,7 @@ def coverage(
                          reason="dropped by the endpoint; a second listing must confirm it")
             continue
         if known and any(row["kind"] == "known" for row in offer["rows"]):
-            offer.update(outcome="measured" if measured(canonical) else "awaiting_measurement",
+            offer.update(outcome=evidence(canonical),
                          canonical_id=canonical, binding=upstream, price_source="catalog", reason="already bound in the catalog")
             continue
         # Leave uncovered offers for the completeness check below.
@@ -350,6 +421,7 @@ def coverage(
                 problems.append({"kind": "endpoint_absent", "endpoint": name,
                                  "reason": "configured in the catalog or pool but absent from the discovery snapshot"})
     row_entries: List[Tuple[str, Dict[str, Any]]] = []
+    plan_sources: Dict[str, set] = {}
     for (endpoint, upstream), offer in sorted(offers.items()):
         if not offer.get("outcome"):
             problems.append({"kind": "missing_outcome", "endpoint": endpoint, "upstream_id": upstream,
@@ -358,8 +430,12 @@ def coverage(
         canonical = offer.get("canonical_id", "")
         enabled = pool.field(canonical, "enabled") if canonical else None
         disabled = enabled is not None and enabled.partition("#")[0].strip().lower() == "false"
-        if disabled and offer["outcome"] in ("measured", "awaiting_measurement", "verified_fold"):
+        if disabled and offer["outcome"] in ("measured", "provisional", "unknown", "verified_fold"):
             offer.update(outcome="disabled", reason="canonical model disabled in the scorer pool")
+        if canonical and offer["listed"] and offer.get("binding") and offer["outcome"] in (
+            "measured", "provisional", "unknown", "verified_fold"
+        ):
+            plan_sources.setdefault(canonical, set()).add((endpoint, upstream))
         namespace, sep, suffix = canonical.partition("/")
         if not endpoint_names and sep and namespace in labels:
             canonical = labels[namespace] + "/" + suffix
@@ -380,6 +456,35 @@ def coverage(
             row["provider"] = endpoint
         row_entries.append((endpoint, row))
     rows = [row for _endpoint, row in row_entries]
+
+    def display(canonical: str) -> str:
+        namespace, sep, suffix = canonical.partition("/")
+        if not endpoint_names and sep and namespace in labels:
+            return labels[namespace] + "/" + suffix
+        return canonical
+
+    def refusal_only(model_id: str) -> bool:
+        value = pool.field(model_id, "refusal_only") if model_id else None
+        return bool(value and value.partition("#")[0].strip().lower() == "true")
+
+    def make_plan(scope_endpoints: Optional[set]) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for canonical in sorted(plan_sources):
+            state = evidence(canonical)
+            if state == "measured":
+                continue
+            sources = plan_sources[canonical]
+            if scope_endpoints is not None:
+                sources = {pair for pair in sources if pair[0] in scope_endpoints}
+            if not sources:
+                continue
+            items.append({
+                "model_id": display(canonical),
+                "evidence": state,
+                "refusal_only": refusal_only(canonical),
+                "upstream_ids": sorted({upstream for _endpoint, upstream in sources}),
+            })
+        return sorted(items, key=lambda item: (item["model_id"], item["upstream_ids"]))
 
     endpoint_entries: List[Tuple[str, Dict[str, Any]]] = []
     for name in names:
@@ -416,6 +521,7 @@ def coverage(
             "endpoints": endpoints,
             "counts": counts,
             "offers": rows,
+            "evaluation_plan": make_plan(None),
         }
 
     label_to_name = {label: name for name, label in labels.items()}
@@ -461,6 +567,7 @@ def coverage(
         "endpoints": deployment_endpoints,
         "counts": deployment_counts,
         "offers": deployment_rows,
+        "evaluation_plan": make_plan(deployment_scope),
         "global_only": {
             "endpoints": global_endpoints,
             "problems": render_problems(global_problems),
@@ -530,6 +637,22 @@ def render_markdown(report: Dict[str, Any]) -> str:
                     problem["kind"], problem["endpoint"],
                     " `%s`" % problem["upstream_id"] if problem.get("upstream_id") else "",
                     problem["reason"]))
+    plan = report.get("evaluation_plan") or []
+    lines += ["", "## Incremental evaluation plan", ""]
+    if plan:
+        lines += [
+            "Offline targets only: running an evaluation is a separate operator action."
+            " A graded report proves the model revision, not that an endpoint serves it.",
+            "",
+            "| Model | Evidence | Refusal only | Offered IDs |",
+            "| --- | --- | --- | --- |",
+        ]
+        for item in plan:
+            lines.append("| `%s` | %s | %s | %s |" % (
+                item["model_id"], item["evidence"], "yes" if item["refusal_only"] else "no",
+                ", ".join("`%s`" % upstream for upstream in item["upstream_ids"])))
+    else:
+        lines.append("No unverified active listed canonical models; every active model has verified evaluation evidence.")
     lines += [
         "",
         "Listed, eligible and verified served are separate facts per offer in the JSON."
@@ -544,7 +667,9 @@ def run(args: argparse.Namespace) -> int:
     findings_path = Path(args.findings)
     scope_path = Path(args.expected_endpoints).resolve() if args.expected_endpoints else None
     outputs = [Path(path).resolve() for path in (args.json_out, args.markdown_out) if path]
+    report_paths = [Path(path) for path in (args.evaluation_report or [])]
     protected = {Path(path).resolve() for path in (args.findings, args.catalog, args.confirmation) if path}
+    protected.update(path.resolve() for path in report_paths)
     if scope_path is not None:
         protected.add(scope_path)
     protected.update((root / path).resolve() for path in (actor.POOL_PATH, actor.POLICY_PATH, actor.GENERATED_PATH))
@@ -557,6 +682,12 @@ def run(args: argparse.Namespace) -> int:
     findings = actor.load_findings(findings_path)
     catalog = actor.load_catalog(Path(args.catalog)) if args.catalog else None
     confirmation = actor.load_findings(Path(args.confirmation)) if args.confirmation else None
+    evaluation_reports = []
+    for report_path in report_paths:
+        try:
+            evaluation_reports.append(json.loads(report_path.read_text(encoding="utf-8")))
+        except ValueError as error:
+            raise ValueError("invalid evaluation report JSON in %s: %s" % (report_path, error))
     expected = load_expected_endpoints(scope_path) if scope_path is not None else None
     inputs = {
         "findings_sha256": sha256(findings_path),
@@ -565,8 +696,10 @@ def run(args: argparse.Namespace) -> int:
     }
     if scope_path is not None:
         inputs["expected_endpoints_sha256"] = sha256(scope_path)
+    if report_paths:
+        inputs["evaluation_reports_sha256"] = sorted(sha256(path) for path in report_paths)
     report = coverage(findings, confirmation, catalog, root, inputs, args.endpoint_names,
-                      expected_endpoints=expected)
+                      expected_endpoints=expected, evaluation_reports=evaluation_reports)
     text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     markdown = render_markdown(report)
     Path(args.json_out).write_text(text, encoding="utf-8")
@@ -587,6 +720,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="operator list of expected configured endpoints (JSON array or one key per line); scopes deployment completeness, rejects empty/bad lists")
     parser.add_argument("--json-out", required=True, help="write the deterministic JSON report here")
     parser.add_argument("--markdown-out", help="write the Markdown summary here (default: stdout)")
+    parser.add_argument("--evaluation-report", action="append",
+                        help="explicit offline eval_model.py JSON report(s) that may prove verified measurements; repeatable, never a dry run")
     parser.add_argument("--endpoint-names", action="store_true", help="include provider keys beside the opaque endpoint labels")
     return parser
 

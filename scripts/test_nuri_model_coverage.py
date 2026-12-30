@@ -28,7 +28,7 @@ def load(path):
 SCOPE_ENDPOINTS = ["alpha_gateway", "beta_forge", "delta_relay", "gamma_curated", "openrouter"]
 
 
-def run_tool(findings, catalog=None, confirmation=None, root=ROOT, names=False, expected=None):
+def run_tool(findings, catalog=None, confirmation=None, root=ROOT, names=False, expected=None, reports=None):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "report.json"
         args = [sys.executable, str(HERE / "nuri_model_coverage.py"),
@@ -41,6 +41,8 @@ def run_tool(findings, catalog=None, confirmation=None, root=ROOT, names=False, 
             args.append("--endpoint-names")
         if expected:
             args += ["--expected-endpoints", str(expected)]
+        for report in reports or []:
+            args += ["--evaluation-report", str(report)]
         proc = subprocess.run(args, capture_output=True, text=True)
         return proc.returncode, load(out), proc.stdout
 
@@ -110,14 +112,14 @@ class CoverageReportTest(unittest.TestCase):
         code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", names=True)
         self.assertEqual(0, code)
         by = {(row["provider"], row["upstream_id"]): row for row in report["offers"]}
-        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+        self.assertEqual("provisional", by[("alpha_gateway", "talios-2")]["outcome"])
         self.assertIsNone(by[("alpha_gateway", "talios-2")]["verified_served"])
         self.assertEqual("verified_fold", by[("alpha_gateway", "payg:talios-2")]["outcome"])
         self.assertEqual("talios-2", by[("alpha_gateway", "payg:talios-2")]["canonical_id"])
-        self.assertEqual("measured", by[("beta_forge", "beta-talios-2")]["outcome"])
+        self.assertEqual("provisional", by[("beta_forge", "beta-talios-2")]["outcome"])
         self.assertEqual("talios-2", by[("beta_forge", "beta-talios-2")]["canonical_id"])
-        self.assertEqual("awaiting_measurement", by[("alpha_gateway", "zorblatt-9")]["outcome"])
-        self.assertEqual("awaiting_measurement", by[("alpha_gateway", "hf:zorblatt-9")]["outcome"])
+        self.assertEqual("unknown", by[("alpha_gateway", "zorblatt-9")]["outcome"])
+        self.assertEqual("unknown", by[("alpha_gateway", "hf:zorblatt-9")]["outcome"])
         self.assertEqual(by[("alpha_gateway", "zorblatt-9")]["canonical_id"],
                          by[("alpha_gateway", "hf:zorblatt-9")]["canonical_id"])
         # distinct builds stay separate models
@@ -223,6 +225,85 @@ class CoverageReportTest(unittest.TestCase):
         expected = [("endpoint-01", "a"), ("endpoint-01", "b")]
         self.assertEqual([("endpoint-01", "b")], coverage.missing_outcomes(rows, expected))
 
+    def test_copied_skills_are_provisional_until_an_offline_report_proves_the_exact_id(self):
+        def report(rows):
+            return {"schema_version": "nuri-model-evaluation-v1", "dry_run": False,
+                    "judge_models": ["j1", "j2", "j3"], "models": {"talios-2": {"succeeded": 3}},
+                    "results": rows}
+
+        def row(prompt, model="talios-2", selected="talios-2", scores=(0.8, 0.9, 0.7), quality=0.8, error=None):
+            return {"id": prompt, "model": model, "selected_model": selected, "judge_scores": list(scores),
+                    "quality": quality, "error": error}
+
+        good = [row("p1"), row("p2"), row("p3")]
+        invalid = {
+            "dry_run": {**report(good), "dry_run": True},
+            "no_results": {"schema_version": "nuri-model-evaluation-v1", "dry_run": False,
+                           "models": {"talios-2": {"succeeded": 3, "overall_win_rate": 0.8}}},
+            "wrong_selected": report([row("p%d" % i, selected="payg:talios-2") for i in (1, 2, 3)]),
+            "working_alias_only": report([row("p%d" % i, model="payg:talios-2", selected="payg:talios-2")
+                                          for i in (1, 2, 3)]),
+            "duplicate_prompts": report([row("p1")] * 3),
+            "two_scores": report([row("p%d" % i, scores=(0.8, 0.9)) for i in (1, 2, 3)]),
+            "bad_score": report([row("p%d" % i, scores=(0.8, 1.2, 0.7)) for i in (1, 2, 3)]),
+            "bool_score": report([row("p%d" % i, scores=(True, 0.9, 0.7)) for i in (1, 2, 3)]),
+            "errored_prompt": report([row("p1"), row("p2"), row("p3", error="timeout")]),
+            "two_prompts": report([row("p1"), row("p2")]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, document in invalid.items():
+                path = Path(tmp) / (name + ".json")
+                path.write_text(json.dumps(document), encoding="utf-8")
+                with self.subTest(case=name):
+                    code, result, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                               names=True, reports=[path])
+                    self.assertEqual(0, code)
+                    by = {(r["provider"], r["upstream_id"]): r for r in result["offers"]}
+                    self.assertEqual("provisional", by[("alpha_gateway", "talios-2")]["outcome"])
+                    self.assertIn("talios-2", {e["model_id"] for e in result["evaluation_plan"]})
+            good_path = Path(tmp) / "good.json"
+            good_path.write_text(json.dumps(report(good)), encoding="utf-8")
+            code, result, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                              names=True, reports=[good_path])
+        self.assertEqual(0, code)
+        by = {(r["provider"], r["upstream_id"]): r for r in result["offers"]}
+        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+        self.assertEqual("measured", by[("beta_forge", "beta-talios-2")]["outcome"])
+        self.assertNotIn("talios-2", {e["model_id"] for e in result["evaluation_plan"]})
+        self.assertIn("Incremental evaluation plan", markdown)
+
+    def test_evaluation_plan_deduplicates_aliases_keeps_builds_and_flags_refusal_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = shutil.copytree(ROOT, Path(tmp) / "root")
+            pool = root / actor.POOL_PATH
+            pool.write_text(pool.read_text().replace(
+                "  talios-2:\n    enabled: true\n", "  talios-2:\n    enabled: true\n    refusal_only: true\n"),
+                encoding="utf-8")
+            catalog = load(FIXTURE / "catalog.json")
+            catalog["models"].append({
+                "id": "static-9", "tier": "balanced",
+                "bindings": [{"provider": "alpha_gateway", "upstream_id": "static-9",
+                              "input_usd_per_1m": 1.0, "output_usd_per_1m": 2.0}],
+            })
+            findings = load(FIXTURE / "findings.json")
+            findings["providers"][0]["known"].append(
+                {"model_id": "static-9", "upstream_id": "static-9", "tier": "balanced"})
+            cpath = Path(tmp) / "catalog.json"
+            fpath = Path(tmp) / "findings.json"
+            cpath.write_text(json.dumps(catalog), encoding="utf-8")
+            fpath.write_text(json.dumps(findings), encoding="utf-8")
+            code, report, markdown = run_tool(fpath, cpath, root=root, names=True)
+        self.assertEqual(0, code)
+        by_model = {entry["model_id"]: entry for entry in report["evaluation_plan"]}
+        self.assertEqual(1, len([m for m in by_model if m == "talios-2"]))
+        self.assertEqual(["beta-talios-2", "payg:talios-2", "talios-2"], by_model["talios-2"]["upstream_ids"])
+        self.assertEqual("provisional", by_model["talios-2"]["evidence"])
+        self.assertTrue(by_model["talios-2"]["refusal_only"])
+        self.assertIn("vendorx/quix-1017", by_model)
+        self.assertIn("vendorx/quix-1214", by_model)
+        self.assertEqual("unknown", by_model["static-9"]["evidence"])
+        self.assertIn("| `talios-2` | provisional | yes |", markdown)
+
     def test_report_is_read_only(self):
         before = {p: p.read_bytes() for p in ROOT.rglob("*") if p.is_file()}
         code, _, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json")
@@ -243,7 +324,7 @@ class CoverageReportTest(unittest.TestCase):
             root = shutil.copytree(ROOT, Path(tmp) / "root")
             path = root / actor.POOL_PATH
             empty = path.read_text().replace("      coding: 0.8\n      reasoning: 0.7\n", "")
-            for enabled, expected in (("false", "disabled"), ("true", "awaiting_measurement")):
+            for enabled, expected in (("false", "disabled"), ("true", "unknown")):
                 path.write_text(empty.replace("enabled: true", "enabled: " + enabled))
                 _, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json", root=root)
                 row = next(r for r in report["offers"] if r["upstream_id"] == "talios-2")
@@ -414,7 +495,7 @@ class CoverageReportTest(unittest.TestCase):
         row = next(r for r in report["offers"]
                    if r.get("provider") == "alpha_gateway" and r["upstream_id"] == "orbit-7")
         self.assertEqual("orbit-7", row["canonical_id"])
-        self.assertEqual("awaiting_measurement", row["outcome"])
+        self.assertEqual("unknown", row["outcome"])
         self.assertIsNone(row["verified_served"])
         global_row = next(r for r in report["global_only"]["offers"]
                           if r.get("provider") == "global_vault" and r["upstream_id"] == "orbit-7")
