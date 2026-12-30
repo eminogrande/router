@@ -541,6 +541,274 @@ class DeclarationScopeTests(ReuseReportTestCase):
             self.assertNotIn("duplicate_seam", self.kinds(payload))
             self.assertEqual(payload["findings"], [])
 
+    def test_untyped_function_local_var_and_const_are_not_read_as_a_seam(self) -> None:
+        """An untyped Go local (``var Name = 3``) is indented, so it is not a declaration."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/providers/local.go": (
+                        "package providers\n\n"
+                        "func Local() int {\n"
+                        "\tvar FamilyFor = 3\n"
+                        "\tconst ProviderFamilies = 3\n"
+                        "\treturn FamilyFor + ProviderFamilies\n"
+                        "}\n"
+                    )
+                },
+                upstream_changes={},
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("duplicate_seam", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
+
+    def test_untyped_package_level_var_and_const_are_read_as_a_seam(self) -> None:
+        """The same untyped declarations at column zero stay package-level and flag."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/providers/locals.go": (
+                        "package providers\n\n"
+                        "var FamilyFor = 3\n\n"
+                        "const ProviderFamilies = 3\n"
+                    )
+                },
+                upstream_changes={},
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            flagged = sorted(
+                f["symbol"] for f in payload["findings"] if f["kind"] == "duplicate_seam"
+            )
+            self.assertEqual(flagged, ["FamilyFor", "ProviderFamilies"])
+
+    def test_receiver_method_is_not_read_as_a_duplicate_seam(self) -> None:
+        """``func (h *Holder) FamilyFor()`` is type-scoped, not a package-level redeclaration."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/providers/holder.go": (
+                        "package providers\n\n"
+                        "type Holder struct{}\n\n"
+                        "func (h *Holder) FamilyFor(provider string) int { return 0 }\n"
+                    )
+                },
+                upstream_changes={},
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("duplicate_seam", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
+
+    def test_package_level_func_is_read_as_a_duplicate_seam(self) -> None:
+        """A column-zero ``func FamilyFor()`` without a receiver still flags."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/providers/family.go": (
+                        "package providers\n\n"
+                        "func FamilyFor(provider string) int { return 0 }\n"
+                    )
+                },
+                upstream_changes={},
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            finding = next(f for f in payload["findings"] if f["kind"] == "duplicate_seam")
+            self.assertEqual(finding["symbol"], "FamilyFor")
+
+    def test_js_binding_in_a_workflow_file_is_not_a_symbol_declaration(self) -> None:
+        """Embedded workflow JavaScript (``const owner =``) is not a code declaration."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    ".github/workflows/ci.yml": (
+                        "name: ci\n"
+                        "jobs:\n"
+                        "  report:\n"
+                        "    runs-on: ubuntu-latest\n"
+                        "    steps:\n"
+                        "      - run: |\n"
+                        "          const owner = 1\n"
+                        "          const body = 2\n"
+                        "          console.log(owner + body)\n"
+                    )
+                },
+                upstream_changes={
+                    "scripts/report.js": (
+                        "const owner = 1;\nconst body = 2;\nconsole.log(owner + body);\n"
+                    )
+                },
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("upstream_supersedes", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
+
+    def test_js_binding_in_a_js_file_is_a_symbol_declaration(self) -> None:
+        """The same ``const owner =`` in ``.js`` / ``.ts`` still reads as a declaration."""
+        for suffix in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repo = self.build_repo(
+                    root,
+                    fork_changes={
+                        f"scripts/fork_report{suffix}": (
+                            "const ParseModelEntries = 1;\nexport default ParseModelEntries;\n"
+                        )
+                    },
+                    upstream_changes={
+                        "scripts/report.js": "const ParseModelEntries = 2;\nconsole.log(ParseModelEntries);\n"
+                    },
+                )
+                result, payload = self.report(repo, no_index=True)
+
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                finding = next(
+                    f for f in payload["findings"] if f["kind"] == "upstream_supersedes"
+                )
+                self.assertEqual(finding["symbol"], "ParseModelEntries")
+                self.assertEqual(finding["path"], f"scripts/fork_report{suffix}")
+
+    def test_python_binding_in_a_py_file_is_a_symbol_declaration(self) -> None:
+        """``.py`` declarations still read from Python files only."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "scripts/fork_parse.py": "def ParseModelEntries(body):\n    return []\n"
+                },
+                upstream_changes={
+                    "scripts/parse.py": "def ParseModelEntries(body):\n    return []\n"
+                },
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+            self.assertIn("upstream_supersedes", self.kinds(payload))
+
+class MarkdownRenderingTests(ReuseReportTestCase):
+    """Explicit ``null`` inventory fields never render as the text ``None``."""
+
+    def test_null_label_and_concern_never_render_as_none(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={"internal/providers/model_list_parse.go": EXTENDS_SEAM},
+                upstream_changes={},
+            )
+            seams = root / "seams.json"
+            seams.write_text(
+                json.dumps(
+                    {
+                        "schema_version": "nuri-upstream-seams-v1",
+                        "areas": [
+                            {
+                                "area": "discovery",
+                                "label": None,
+                                "concern": None,
+                                "why_fork_specific": None,
+                                "comparison": True,
+                                "upstream_paths": ["internal/providers/model_list_parse.go"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result, payload = self.report(repo, no_index=True, seams=seams)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("| discovery |", result.stdout)
+            self.assertNotIn("None", result.stdout)
+            self.assertNotIn("None", json.dumps(payload["seams"]))
+            self.assertNotIn("None", json.dumps(payload["areas"]))
+
+
+class AtomicOutputTests(ReuseReportTestCase):
+    """Both output destinations are opened before either is written."""
+
+    def clean_repo(self, root: Path) -> Path:
+        return self.build_repo(
+            root,
+            fork_changes={"internal/providers/model_list_parse.go": EXTENDS_SEAM},
+            upstream_changes={},
+        )
+
+    def test_failing_markdown_out_leaves_no_json_out_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            json_out = root / "report.json"
+            result = self.run_report(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(json_out),
+                "--markdown-out",
+                str(root / "absent" / "report.md"),
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("markdown", result.stderr.lower())
+            self.assertFalse(json_out.exists(), "partial JSON report left behind")
+
+    def test_failing_json_out_leaves_no_markdown_out_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            markdown_out = root / "report.md"
+            result = self.run_report(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(root / "absent" / "report.json"),
+                "--markdown-out",
+                str(markdown_out),
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("json", result.stderr.lower())
+            self.assertFalse(markdown_out.exists(), "partial Markdown report left behind")
+
+    def test_both_outputs_are_written_when_both_destinations_are_writable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            json_out = root / "report.json"
+            markdown_out = root / "report.md"
+            result = self.run_report(
+                repo,
+                "--no-index",
+                "--json-out",
+                str(json_out),
+                "--markdown-out",
+                str(markdown_out),
+            )
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(json_out.read_text(encoding="utf-8"))["findings"], [])
+            self.assertIn("# Upstream reuse and fork-drift report", markdown_out.read_text(encoding="utf-8"))
+
 
 class OutputWritingTests(ReuseReportTestCase):
     """Output paths are written safely and never alias an input file."""
@@ -677,6 +945,18 @@ class DocumentationTests(unittest.TestCase):
         self.assertNotIn("in-memory", doc)
         self.assertIn("unreferenced", doc)
         self.assertIn(".git/objects", doc)
+
+    def test_merge_preview_wording_names_the_conflict_marker_blob(self) -> None:
+        """A conflicted preview also writes the conflict-marker blob; the wording says so."""
+        doc = " ".join((REPO / "docs" / "NURI-UPSTREAM-SYNC.md").read_text(encoding="utf-8").split())
+        self.assertIn(
+            "writes only unreferenced tree objects (and, on conflicts, the conflict-marker "
+            "blob) into `.git/objects`",
+            doc,
+        )
+        source = " ".join(SCRIPT.read_text(encoding="utf-8").split())
+        self.assertIn("conflict-marker blob", source)
+        self.assertNotIn("writes only unreferenced tree objects into", source)
 
     def test_duplicate_seam_scope_is_documented(self) -> None:
         doc = (REPO / "docs" / "NURI-UPSTREAM-SYNC.md").read_text(encoding="utf-8")

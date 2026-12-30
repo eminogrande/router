@@ -36,8 +36,9 @@ python3 scripts/nuri_upstream_reuse.py --repo . --upstream origin/main --fork pa
 It is offline and read-only: revisions must already exist locally, and the only
 git commands it runs are `rev-parse`, `merge-base`, `diff`, `cat-file` and the
 same `git merge-tree --write-tree` preview the dry run uses. That preview writes
-only unreferenced tree objects into `.git/objects`: it creates no ref, touches no
-index and no worktree, and makes no network call. The report never merges,
+only unreferenced tree objects (and, on conflicts, the conflict-marker blob)
+into `.git/objects`: it creates no ref, touches no index and no worktree, and
+makes no network call. The report never merges,
 fetches, commits or pushes. `--print-checklist` prints the worker checklist
 without reading a repository; `--json-out` and `--markdown-out` write the report;
 `--no-index` skips the drift-index checks. Both output paths are refused when

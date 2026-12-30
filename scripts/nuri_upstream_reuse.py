@@ -25,8 +25,9 @@ No network call is made: revisions must already exist in the repository, and
 the only git commands used are read-only plumbing (rev-parse, merge-base, diff,
 cat-file and the ``merge-tree --write-tree`` preview that
 ``scripts/nuri-sync-upstream.sh --dry-run`` also uses). The preview writes only
-unreferenced tree objects into ``.git/objects``: it creates no ref, touches no
-index and no worktree, and makes no network call.
+unreferenced tree objects (and, on conflicts, the conflict-marker blob) into
+``.git/objects``: it creates no ref, touches no index and no worktree, and
+makes no network call.
 
 Exit codes: 0 no findings, 3 at least one finding, 2 input error.
 """
@@ -72,23 +73,43 @@ TEST_PATH_RE = re.compile(
     r"(_test\.go$|\.test\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|[^/]*_test\.py$|(^|/)tests?/)"
 )
 
-DECLARATION_RES = (
-    re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[\(\[]"),
-    re.compile(r"^\s*type\s+([A-Za-z_]\w*)"),
-    # Package-level Go declarations only: a function-local ``var`` or ``const``
-    # is indented and never declares an upstream seam.
-    re.compile(r"^(?:const|var)\s+([A-Za-z_]\w*)"),
-    re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)"),
-    re.compile(r"^\s*class\s+([A-Za-z_]\w*)"),
-    re.compile(
-        r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-        r"(?:function|class|interface)\s+([A-Za-z_$][\w$]*)"
+GO_SUFFIXES = (".go",)
+PYTHON_SUFFIXES = (".py",)
+JS_TS_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+
+# Declaration patterns are selected strictly by file extension, so a Go local,
+# a workflow's embedded JavaScript or a prose snippet in Markdown never reads as
+# a symbol declaration. Within a language every pattern is package-level only:
+# an indented ``var`` or ``const`` is function-local, and a ``func`` with a
+# receiver is type-scoped rather than a package-level redeclaration.
+DECLARATION_RES_BY_SUFFIX: Tuple[Tuple[Sequence[str], Sequence["re.Pattern[str]"]], ...] = (
+    (
+        GO_SUFFIXES,
+        (
+            re.compile(r"^func\s+([A-Za-z_]\w*)"),
+            re.compile(r"^type\s+([A-Za-z_]\w*)"),
+            re.compile(r"^(?:const|var)\s+([A-Za-z_]\w*)"),
+        ),
     ),
-    # A JavaScript or TypeScript binding names its type or its initializer, so
-    # a Go local such as ``var Name int = 3`` does not match here either.
-    re.compile(
-        r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-        r"(?:type|const|let|var)\s+([A-Za-z_$][\w$]*)\s*[:=]"
+    (
+        PYTHON_SUFFIXES,
+        (
+            re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)"),
+            re.compile(r"^\s*class\s+([A-Za-z_]\w*)"),
+        ),
+    ),
+    (
+        JS_TS_SUFFIXES,
+        (
+            re.compile(
+                r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+                r"(?:function|class|interface)\s+([A-Za-z_$][\w$]*)"
+            ),
+            re.compile(
+                r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+                r"(?:type|const|let|var)\s+([A-Za-z_$][\w$]*)\s*[:=]"
+            ),
+        ),
     ),
 )
 COMMENT_PREFIXES = ("//", "#", "*", "/*", "--")
@@ -206,17 +227,25 @@ def added_declarations(repo: Path, base: str, rev: str) -> Dict[str, Set[str]]:
             continue
         if not current or not line.startswith("+") or line.startswith("+++"):
             continue
-        symbol = declared_symbol(line[1:])
+        symbol = declared_symbol(line[1:], current)
         if symbol:
             declared.setdefault(current, set()).add(symbol)
     return declared
 
 
-def declared_symbol(line: str) -> Optional[str]:
+def declaration_patterns(path: str) -> Sequence["re.Pattern[str]"]:
+    """Return the declaration patterns for ``path``'s language; none for non-code files."""
+    for suffixes, patterns in DECLARATION_RES_BY_SUFFIX:
+        if path.endswith(suffixes):
+            return patterns
+    return ()
+
+
+def declared_symbol(line: str, path: str = "") -> Optional[str]:
     stripped = line.strip()
     if not stripped or stripped.startswith(COMMENT_PREFIXES):
         return None
-    for pattern in DECLARATION_RES:
+    for pattern in declaration_patterns(path):
         match = pattern.match(line)
         if match:
             return match.group(1)
@@ -574,13 +603,15 @@ def build_report(
         upstream_paths = [p for p in area.get("upstream_paths", []) or []]
         row = {
             "area": area["area"],
-            "label": area.get("label", area["area"]),
-            "concern": area.get("concern", area["area"]),
+            # An explicit JSON null falls back to the area name so Markdown never
+            # renders the literal text "None".
+            "label": area.get("label") or area["area"],
+            "concern": area.get("concern") or area["area"],
             "upstream_paths": upstream_paths,
             "symbols": [dict(s) for s in area.get("symbols", []) or []],
             "fork_touched": sorted(p for p in upstream_paths if p in fork_path_set),
             "fork_only_paths": [p for p in area.get("fork_only_paths", []) or []],
-            "why_fork_specific": area.get("why_fork_specific", ""),
+            "why_fork_specific": area.get("why_fork_specific") or "",
         }
         seams.append(row)
         if area.get("comparison"):
@@ -753,6 +784,72 @@ def reject_output_aliasing(
                 )
 
 
+OUTPUT_LABELS = {"--json-out": "JSON", "--markdown-out": "Markdown"}
+
+
+def open_outputs(outputs: Sequence[Tuple[str, Path]]) -> Tuple[Dict[str, Any], List[Path]]:
+    """Open every output destination for writing before any of them is written.
+
+    Returns the open handles keyed by option name and the paths this call
+    created. When a later destination cannot be opened, the handles already
+    opened are closed without writing, their files are removed again and the
+    error is reported as an input error, so no partial report is left behind.
+    """
+    handles: Dict[str, Any] = {}
+    created: List[Path] = []
+    try:
+        for name, path in outputs:
+            existed = path.exists()
+            try:
+                handles[name] = open(path, "w", encoding="utf-8")
+            except OSError as error:
+                raise InputError(
+                    "could not write the %s report to %s (%s)"
+                    % (OUTPUT_LABELS[name], path, error)
+                )
+            if not existed:
+                created.append(path)
+    except InputError:
+        discard_outputs(handles, created)
+        raise
+    return handles, created
+
+
+def discard_outputs(handles: Mapping[str, Any], created: Sequence[Path]) -> None:
+    """Close open handles and remove the files this run created."""
+    for handle in handles.values():
+        handle.close()
+    for path in created:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def write_outputs(
+    handles: Mapping[str, Any],
+    created: Sequence[Path],
+    json_out: Optional[str],
+    markdown_out: Optional[str],
+    report: Mapping[str, Any],
+    markdown: str,
+) -> None:
+    """Write both reports to the handles opened by ``open_outputs``."""
+    try:
+        if json_out:
+            handles["--json-out"].write(
+                json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
+            )
+        if markdown_out:
+            handles["--markdown-out"].write(markdown)
+    except (OSError, ValueError) as error:
+        discard_outputs(handles, created)
+        raise InputError("could not write the report: %s" % error)
+    finally:
+        for handle in handles.values():
+            handle.close()
+
+
 def run(args: argparse.Namespace) -> int:
     if args.print_checklist:
         sys.stdout.write(CHECKLIST)
@@ -787,24 +884,9 @@ def run(args: argparse.Namespace) -> int:
 
     report = build_report(repo, args.upstream, args.fork, inventory, index_path, index_text)
     markdown = render_markdown(report)
-    if args.json_out:
-        try:
-            Path(args.json_out).write_text(
-                json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as error:
-            raise InputError(
-                "could not write the JSON report to %s (%s)" % (args.json_out, error)
-            )
-    if args.markdown_out:
-        try:
-            Path(args.markdown_out).write_text(markdown, encoding="utf-8")
-        except OSError as error:
-            raise InputError(
-                "could not write the Markdown report to %s (%s)" % (args.markdown_out, error)
-            )
-    else:
+    handles, created = open_outputs(outputs)
+    write_outputs(handles, created, args.json_out, args.markdown_out, report, markdown)
+    if not args.markdown_out:
         sys.stdout.write(markdown)
     return EXIT_FINDINGS if report["findings"] else EXIT_CLEAN
 
