@@ -1,10 +1,14 @@
 # Issue 410: can a failed probe hide the last working route?
 
-Tests and diagnostics only. No probe policy, scoring, pool default, mount guard
-(`deploy/nuri/auto-improve.sh` `running_config_mount`, owned by #373), rescue
-walk or funding rule changed. This document records what the nightly probe
-does to the pool when a model fails, and which of those effects can hide a
-route that would have answered.
+Tests and diagnostics, plus the fail-closed last-route guard (#410) in the probe
+stage: before the nightly probe may disable an enabled model, it asks
+`last_route_classes` in `deploy/nuri/auto-improve.sh` whether any other enabled
+route confirms coverage of every class the failing model serves. A refused
+disable keeps the model enabled and reports `kept_last_route`. No probe policy,
+scoring, pool default, mount guard (`deploy/nuri/auto-improve.sh`
+`running_config_mount`, owned by #373), rescue walk or funding rule changed.
+This document records what the nightly probe does to the pool when a model
+fails, and which of those effects can hide a route that would have answered.
 
 ## Reproduce
 
@@ -67,16 +71,12 @@ here duplicates them.
 | Every probe connection error, or every probe 429/503 | all bindings, none serves | nothing written; both guards fire | n/a |
 | Model absent from the router catalog (stale discovery, 404) | no binding is dispatched | counts as a model failure; model disabled on round 3 | three passes after discovery refresh; hidden for two further rounds |
 | Operator `enabled: false` without `auto_disabled` | never requested | stays disabled, no state entry | n/a |
-| Only image-capable model fails 503; a text-only model passes | both requested | image-capable model disabled; text model stays enabled | three passes |
+| Only image-capable model fails 503; a text-only model passes | both requested | image-capable model stays `enabled` with `kept_last_route: ["image"]`; text model stays enabled | three passes once a peer confirms `image` |
 | First probe answers 402 | no retry, later models not requested | nothing written; cycle aborts | n/a |
 
-In the last content case, reloading the written pool through
-`capability_table.load_capability_table` shows the image-capable model in
-`disabled` and absent from the enabled table while the text model remains. For
-an image turn the scorer therefore has no eligible candidate: the text model
-cannot take media (pinned by the existing sidecar test
-`test_media_turn_fails_closed_when_every_candidate_is_text_only`) and the
-disabled model cannot re-enter (`test_explicitly_disabled_model_cannot_reenter_as_untrained`).
+Before the guard, the image-capable model went to `disabled` and absent from the
+enabled table while the text model remained: an image turn had no eligible
+candidate. After the guard the image-capable route stays enabled instead.
 That sidecar suite needs numpy and xgboost wheels this environment cannot
 install offline, so those two tests were cited, not executed, here.
 
@@ -95,8 +95,13 @@ connection error on one binding, or the router rejecting a model that stale
 discovery still lists. Because the probe is a text-only completion, a passing
 text model elsewhere in the pool is enough to defeat the every-probe-failed
 guard, so the last route for a capability the probe never tests (media, tools)
-can be disabled on text evidence alone. Recovery is also slow: after the
-upstream recovers, the route stays hidden for two more nightly cycles.
+can be disabled on text evidence alone (the pre-#410 behavior this document
+records). After #410 the last route for a capability class cannot be
+auto-disabled on text evidence even when a passing text peer is present: the
+fail-closed guard keeps it enabled and reports `kept_last_route`. Recovery is
+also slow: after the upstream recovers, a disabled route stays hidden for two
+more nightly cycles, and a kept route re-enables through the normal three-pass
+path.
 
 ## Smallest changes, if an operator wants them
 
@@ -109,14 +114,22 @@ None are implemented here; each is a policy decision for the issue owner.
   plan and funding signal it is, owned by the credit path (#379).
 - Before disabling a model, check whether it is the last enabled route for a
   capability class; if so, report instead of disabling. **Implemented** in the
-  probe stage: the classes (`text`, `tools`, `image`) come from each pool
-  entry's own `capabilities` (or `input_capabilities`) list plus measured
-  `skills.tools`, never from a model ID. An entry that declares nothing or a
-  token the pool cannot classify is unknown and fails closed to every class,
-  so today's undeclared pool can never lose its last enabled route. Entries
-  that declare their classes get per-class protection too; declaring them in
-  `config/nuri-models.yaml` is the operator's next step. The two bullets above
-  stay open.
+  probe stage, as two fail-closed rules:
+  - the failing model's own classes come from its own `capabilities` (or
+    `input_capabilities`) list plus a positive measured `skills.tools` (never
+    from a model ID); an entry that declares nothing or a token the pool cannot
+    classify is unknown and serves every class.
+  - only an enabled peer with a well-formed declaration counts as a confirmed
+    replacement for a class; a well-formed declaration always covers `text`,
+    and a positive measured `skills.tools` adds `tools` on top. Unknown or
+    malformed peers cover nothing (not even `text`).
+  An entry with a well-formed declaration gets per-class protection from that
+  rule; on today's undeclared pool every failing model is kept with
+  `kept_last_route: ["image", "text", "tools"]` and no model is ever
+  auto-disabled until the operator declares classes in `config/nuri-models.yaml`.
+  Entries that declare their classes get per-class protection too; declaring
+  them in `config/nuri-models.yaml` is the operator's next step. The two
+  bullets above stay open.
 
 ## Limitations
 

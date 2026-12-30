@@ -193,6 +193,12 @@ class CapabilityClassTests(unittest.TestCase):
             {"text"},
         )
 
+    def test_measured_tool_skill_requires_a_positive_number(self) -> None:
+        # Key presence is not evidence: a zero, false, null or negative tool
+        # skill must never add the tools class.
+        for skills in ({"tools": 0.0}, {"tools": False}, {"tools": None}, {"tools": -1}):
+            self.assertNotIn("tools", self.classes({"capabilities": ["text"], "skills": skills}), skills)
+
     def test_unknown_or_malformed_declarations_fail_closed_to_every_class(self) -> None:
         every = {"text", "tools", "image"}
         self.assertEqual(self.classes({}), every)
@@ -223,6 +229,51 @@ class CapabilityClassTests(unittest.TestCase):
             }
         }
         self.assertEqual(self.na["last_route_classes"](config, "vision-a"), [])
+
+    def test_last_route_classes_ignores_peers_with_unknown_capabilities(self) -> None:
+        # An undeclared peer is unknown, and unknown confirms nothing: a text
+        # probe passing there says nothing about image input or tool use.
+        config = {"models": {
+            "vision-model": pool_entry(
+                "alpha_gateway", capabilities=["text", "image"], skills=TEXT_ONLY_SKILLS
+            ),
+            "u1": pool_entry("beta_forge"),
+            "u2": pool_entry("gamma_gateway"),
+            "u3": pool_entry("delta_forge"),
+        }}
+        self.assertEqual(
+            self.na["last_route_classes"](config, "vision-model"), ["image", "text"]
+        )
+
+    def test_last_route_classes_requires_confirmed_peer_coverage(self) -> None:
+        # A declared text-only peer with a zero tool skill does not cover tools.
+        config = {"models": {
+            "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
+            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.0}),
+        }}
+        self.assertEqual(self.na["last_route_classes"](config, "tool-model"), ["tools"])
+        # A malformed peer declaration covers nothing either, even with a
+        # measured tool skill.
+        config["models"]["peer"] = pool_entry("beta_forge", capabilities="text, tools")
+        self.assertEqual(
+            self.na["last_route_classes"](config, "tool-model"), ["text", "tools"]
+        )
+
+    def test_undeclared_pool_keeps_every_failing_route(self) -> None:
+        # Today's pool: every entry undeclared. Each one serves every class and
+        # no peer confirms any, so nothing is ever the redundant route.
+        config = {"models": {
+            "a": pool_entry("alpha_gateway"),
+            "b": pool_entry("beta_forge"),
+        }}
+        self.assertEqual(self.na["last_route_classes"](config, "a"), ["image", "text", "tools"])
+
+    def test_positive_measured_tool_skill_confirms_tool_coverage(self) -> None:
+        config = {"models": {
+            "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
+            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.4}),
+        }}
+        self.assertEqual(self.na["last_route_classes"](config, "tool-model"), [])
 
 
 class ProbeTests(unittest.TestCase):
@@ -370,7 +421,10 @@ class ProbeCycleTests(unittest.TestCase):
             self.assertNotIn("disabled:", trace["pool_line"])
 
     def test_partial_outage_disables_only_the_failed_model(self) -> None:
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         scenario = {
             "models": {
@@ -407,7 +461,10 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(vision["input_usd"], 1.0)
 
     def test_included_plan_429_and_quota_reset_need_three_passes_to_recover(self) -> None:
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         refused = {
             "models": {
@@ -463,7 +520,10 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(trace["state"]["models"]["text-model"]["pass_streak"], 6)
 
     def test_connection_error_with_survivor_counts_and_all_down_changes_nothing(self) -> None:
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         partial = {
             "models": {
@@ -486,7 +546,10 @@ class ProbeCycleTests(unittest.TestCase):
             )
         self.assertIn("disabled: vision-model", trace["pool_line"])
 
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         before_config = self.config_path.read_text(encoding="utf-8")
         before_state = self.state_path.read_text(encoding="utf-8")
@@ -514,7 +577,10 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(trace["state"]["models"], {})
 
     def test_stale_discovery_rejection_disables_then_recovery_waits_for_three_passes(self) -> None:
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         missing = {"models": {"text-model": routed(binding("beta_forge/text-1", 200))}}
         for round_number in (1, 2, 3):
@@ -571,7 +637,10 @@ class ProbeCycleTests(unittest.TestCase):
             sys.path.insert(0, scorer_dir)
         from capability_table import load_capability_table
 
-        self.set_pool({"vision-model": pool_entry("alpha_gateway"), "text-model": pool_entry("beta_forge")})
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
         self.set_state()
         before = load_capability_table(self.config_path)
         self.assertIn("vision-model", before)
@@ -634,6 +703,31 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertIn("vision-model", table)
         self.assertNotIn("vision-model", table.disabled)
 
+    def test_last_image_route_survives_undeclared_peers(self) -> None:
+        self.set_pool({
+            "vision-model": pool_entry("alpha_gateway", capabilities=["text", "image"]),
+            "u1": pool_entry("beta_forge"),
+            "u2": pool_entry("gamma_gateway"),
+            "u3": pool_entry("delta_forge"),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            "vision-model": routed(binding("alpha_gateway/vision-1", 503)),
+            **{name: routed(binding(f"{pool}/text-1", 200)) for name, pool in (
+                ("u1", "beta_forge"), ("u2", "gamma_gateway"), ("u3", "delta_forge"))},
+        }}
+        for round_number in (1, 2, 3):
+            trace = self.run_round(scenario)
+            self.assertTrue(trace["config"]["models"]["vision-model"]["enabled"])
+            if round_number == 3:
+                self.assertEqual(
+                    trace["state"]["models"]["vision-model"]["kept_last_route"],
+                    ["image", "text", "tools"],
+                )
+                self.assertIn("kept last route", trace["probe_line"])
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+
     def test_last_tool_capable_route_is_not_disabled_by_a_text_probe(self) -> None:
         self.set_pool({
             "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
@@ -663,6 +757,22 @@ class ProbeCycleTests(unittest.TestCase):
             self.assertNotIn("disabled:", trace["pool_line"])
             self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
         self.assertEqual(self.calls_for(trace["calls"], "tool-model")[0]["status"], 0)
+
+    def test_zero_tool_skill_peer_does_not_free_the_last_tool_route(self) -> None:
+        self.set_pool({
+            "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
+            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.0}),
+        })
+        self.set_state()
+        scenario = {"models": {
+            "tool-model": routed(binding("alpha_gateway/tools-1", 0)),
+            "peer": routed(binding("beta_forge/text-1", 200)),
+        }}
+        for _ in (1, 2, 3):
+            trace = self.run_round(scenario)
+        self.assertTrue(trace["config"]["models"]["tool-model"]["enabled"])
+        self.assertEqual(trace["state"]["models"]["tool-model"]["kept_last_route"], ["tools"])
+        self.assertNotIn("disabled:", trace["pool_line"])
 
     def test_shared_capability_classes_still_disable_and_three_passes_restore(self) -> None:
         shared = ["text", "image", "tools"]

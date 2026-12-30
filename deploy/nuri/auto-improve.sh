@@ -164,9 +164,16 @@ def load_config(path):
 # Capability classes the nightly probe can hide (#410): the probe is a text
 # completion, so a passing text probe elsewhere proves nothing about image
 # input or tool use. Classes come from the pool entry's own metadata and never
-# from a model ID. An entry that declares nothing is unknown, and unknown fails
-# closed: it is treated as serving every class, so text-only evidence can never
-# justify removing the last route for a class the pool cannot describe.
+# from a model ID. Two directions, both fail closed:
+#   - target classes (capability_classes): an entry that declares nothing, or
+#     a declaration the pool cannot classify, is unknown and serves every
+#     class, so text-only evidence can never justify removing the last route
+#     for a class the pool cannot describe.
+#   - peer coverage (confirmed_classes): only a well-formed declaration
+#     confirms a replacement (covering `text` by default, plus `image`/`tools`
+#     for the tokens it recognizes and a positive measured tool skill); an
+#     unknown or malformed peer confirms nothing at all. With every entry
+#     undeclared (today's pool) no failing model can ever be auto-disabled.
 CAPABILITY_CLASSES = ("text", "tools", "image")
 _IMAGE_CAPABILITY_TOKENS = {"image", "images", "vision", "multimodal", "omni", "video"}
 _TOOL_CAPABILITY_TOKENS = {"tool", "tools", "tooluse", "functioncalling", "functions"}
@@ -177,35 +184,56 @@ def _capability_token(value):
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
-def capability_classes(entry):
-    """The capability classes a pool entry serves, from its own metadata."""
-    every = set(CAPABILITY_CLASSES)
+def _positive_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _measured_tool_skill(entry):
+    skills = entry.get("skills")
+    return isinstance(skills, dict) and _positive_number(skills.get("tools"))
+
+
+def confirmed_classes(entry):
+    """Classes an entry explicitly declares; unknown declarations confirm none."""
     if not isinstance(entry, dict):
-        return every
+        return set()
     declared = entry.get("capabilities", entry.get("input_capabilities"))
-    if declared is None:
-        return every
     if not isinstance(declared, (list, tuple, set)) or not declared:
-        return every
+        return set()
     classes = {"text"}
     for token in declared:
         if not isinstance(token, str) or not token.strip():
-            return every
+            return set()
         compact = _capability_token(token)
         if compact in _IMAGE_CAPABILITY_TOKENS:
             classes.add("image")
         elif compact in _TOOL_CAPABILITY_TOKENS:
             classes.add("tools")
         elif compact not in _TEXT_CAPABILITY_TOKENS:
-            return every
-    skills = entry.get("skills")
-    if isinstance(skills, dict) and "tools" in skills:
+            return set()
+    if _measured_tool_skill(entry):
         classes.add("tools")
     return classes
 
 
+def capability_classes(entry):
+    """The capability classes a pool entry serves; unknown serves every class."""
+    every = set(CAPABILITY_CLASSES)
+    if not isinstance(entry, dict):
+        return every
+    declared = entry.get("capabilities", entry.get("input_capabilities"))
+    if not isinstance(declared, (list, tuple, set)) or not declared:
+        return every
+    # A well-formed declaration always confirms at least text.
+    return confirmed_classes(entry) or every
+
+
 def last_route_classes(config, model):
-    """Classes for which `model` is the only enabled route left in the pool."""
+    """Classes for which `model` is the only enabled route left in the pool.
+
+    Only peers with confirmed coverage of a class count as its replacement;
+    an unknown peer cannot stand in for a known capability.
+    """
     models = config.get("models") if isinstance(config, dict) else {}
     models = models if isinstance(models, dict) else {}
     entry = models.get(model)
@@ -214,7 +242,7 @@ def last_route_classes(config, model):
     for name, other in models.items():
         if name == model or not isinstance(other, dict) or other.get("enabled") is not True:
             continue
-        for shared in capability_classes(other) & classes:
+        for shared in confirmed_classes(other) & classes:
             counts[shared] += 1
     return sorted(name for name, count in counts.items() if count == 0)
 
