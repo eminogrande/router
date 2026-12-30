@@ -16,7 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/requestcontext"
 )
@@ -154,7 +154,7 @@ func admitExactRequest(c *gin.Context, cfg Config) ([]byte, bool) {
 func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte) (facilitatorRequest, x402Authorization, string, bool) {
 	r := c.Request
 	req, auth, err := v.parseExact(proof)
-	target := gjson.GetBytes(req.PaymentPayload, "resource.url").String()
+	target := jsonpath.GetBytes(req.PaymentPayload, "resource.url").String()
 	if err != nil || (target != "" && target != resource && target != r.URL.RequestURI()) ||
 		!auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) ||
 		!validNonceExtension(r.Header, resource, body, auth.Nonce) {
@@ -300,7 +300,7 @@ func hasExactOutput(path string, body []byte) bool {
 	if !json.Valid(body) {
 		return false
 	}
-	reply := gjson.ParseBytes(body)
+	reply := jsonpath.ParseBytes(body)
 	if !reply.IsObject() || reply.Get("error").Exists() || reply.Get("type").Str == "error" {
 		return false
 	}
@@ -315,8 +315,8 @@ func hasExactOutput(path string, body []byte) bool {
 	return false
 }
 
-func hasChatCompletionOutput(reply gjson.Result) bool {
-	nonblank := func(value gjson.Result) bool { return strings.TrimSpace(value.Str) != "" }
+func hasChatCompletionOutput(reply jsonpath.Result) bool {
+	nonblank := func(value jsonpath.Result) bool { return strings.TrimSpace(value.Str) != "" }
 	choices := reply.Get("choices")
 	if !choices.IsArray() {
 		return false
@@ -343,7 +343,7 @@ func hasChatCompletionOutput(reply gjson.Result) bool {
 	return false
 }
 
-func hasMessagesOutput(reply gjson.Result) bool {
+func hasMessagesOutput(reply jsonpath.Result) bool {
 	content := reply.Get("content")
 	if !content.IsArray() {
 		return false

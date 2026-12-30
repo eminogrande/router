@@ -3,11 +3,11 @@ package translate
 import (
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 func (e *RequestEnvelope) OverflowHistory() (*RequestEnvelope, func(string) *RequestEnvelope) {
-	raw := rawMessageList(gjson.GetBytes(e.body, "messages").Array())
+	raw := rawMessageList(jsonpath.GetBytes(e.body, "messages").Array())
 	first, start, end, ok := e.overflowRun()
 	if !ok {
 		return nil, nil
@@ -26,7 +26,7 @@ func (e *RequestEnvelope) OverflowHistory() (*RequestEnvelope, func(string) *Req
 }
 
 func (e *RequestEnvelope) overflowRun() (first, start, end int, ok bool) {
-	messages := gjson.GetBytes(e.body, "messages").Array()
+	messages := jsonpath.GetBytes(e.body, "messages").Array()
 	first, last := -1, -1
 	for i, message := range messages {
 		if isTextBearingUserMessage(message, e.format) {
@@ -56,7 +56,7 @@ func (e *RequestEnvelope) overflowRun() (first, start, end int, ok bool) {
 	return first, start, end, true
 }
 
-func rawMessageList(messages []gjson.Result) []string {
+func rawMessageList(messages []jsonpath.Result) []string {
 	raw := make([]string, len(messages))
 	for i, message := range messages {
 		raw[i] = message.Raw
@@ -72,13 +72,13 @@ func (e *RequestEnvelope) deriveWithMessages(messages []string) *RequestEnvelope
 	return out
 }
 
-func plainHistoryMessage(message gjson.Result) bool {
+func plainHistoryMessage(message jsonpath.Result) bool {
 	role := message.Get("role").Str
 	if role != "user" && role != "assistant" || message.Get("tool_calls").Exists() || message.Get("function_call").Exists() {
 		return false
 	}
 	content := message.Get("content")
-	if content.Type == gjson.String {
+	if content.Type == jsonpath.String {
 		return true
 	}
 	if !content.IsArray() {
