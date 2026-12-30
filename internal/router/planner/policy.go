@@ -60,6 +60,7 @@ const (
 	ReasonEVPositive      = "ev_positive"
 	ReasonEVNegative      = "ev_negative"
 	ReasonTierUpgrade     = "tier_upgrade"
+	ReasonRescueRecovery  = "rescue_recovery"
 )
 
 func Decide(in Inputs, cfg EVConfig) Decision {

@@ -17,9 +17,10 @@ import (
 	"weave-os/router/internal/router"
 	candidatefilter "weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/sessionpin"
 )
 
-const ReasonSiblingFailover = "sibling_failover"
+const ReasonSiblingFailover = sessionpin.ReasonRescueSiblingFailover
 
 type rescueSkipReason string
 
