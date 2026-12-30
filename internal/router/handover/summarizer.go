@@ -18,8 +18,12 @@ type Usage struct {
 	Provider        string
 }
 
+type SummarizerAccess interface {
+	SummaryContext(ctx context.Context, provider string) (summaryCtx context.Context, allowed bool)
+}
+
 type Summarizer interface {
-	Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) (summary string, usage Usage, err error)
+	Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request, access SummarizerAccess) (summary string, usage Usage, err error)
 	Provider() string
 	Admits(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) bool
 }

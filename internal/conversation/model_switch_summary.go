@@ -31,7 +31,7 @@ func (m ModelSwitchSummary) Summarize(ctx context.Context, env *translate.Reques
 		return out, ""
 	}
 	start := m.Now()
-	summary, summaryUsage, sumErr := m.Summarizer.Summarize(summaryCtx, env, scope)
+	summary, summaryUsage, sumErr := m.Summarizer.Summarize(summaryCtx, env, scope, m.Access)
 	out.LatencyMS = m.Now().Sub(start).Milliseconds()
 	switch {
 	case sumErr != nil:
@@ -54,7 +54,7 @@ func (m ModelSwitchSummary) Reduce(ctx context.Context, env *translate.RequestEn
 		return out, nil
 	}
 	start := m.Now()
-	reduction, err := (handover.Reducer{Summarizer: m.Summarizer}).Reduce(summaryCtx, env, scope)
+	reduction, err := (handover.Reducer{Summarizer: m.Summarizer, Access: m.Access}).Reduce(summaryCtx, env, scope)
 	out.LatencyMS = m.Now().Sub(start).Milliseconds()
 	for _, usage := range reduction.Usages {
 		out.RecordSummaryUsage(usage)
@@ -80,6 +80,9 @@ func (m ModelSwitchSummary) summaryContext(ctx context.Context, scope router.Req
 		return ctx, out, false
 	}
 	sumProvider := m.Summarizer.Provider()
+	if sumProvider == "" {
+		return ctx, out, true
+	}
 	summaryCtx, allowed := m.Access.SummaryContext(ctx, sumProvider)
 	if !allowed {
 		out.FallbackToFullHistory = true

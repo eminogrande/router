@@ -130,7 +130,7 @@ func TestProviderSummarizer_SuccessReturnsAssistantText(t *testing.T) {
 	}
 	s := newTestSummarizer(t, fake, "", 200*time.Millisecond)
 
-	got, _, err := s.Summarize(context.Background(), env, router.Request{})
+	got, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "Refactor in progress: step 1 done, step 2 pending.", got)
 }
@@ -194,7 +194,7 @@ func TestProviderSummarizer_TimeoutReturnsError(t *testing.T) {
 	}
 	s := newTestSummarizer(t, fake, "", 25*time.Millisecond)
 
-	got, _, err := s.Summarize(context.Background(), env, router.Request{})
+	got, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.Error(t, err)
 	assert.Empty(t, got)
 	// Either the ctx.Err() bubble or the fake's own ctx-aware return both
@@ -214,7 +214,7 @@ func TestProviderSummarizer_Non2xxReturnsError(t *testing.T) {
 	}
 	s := newTestSummarizer(t, fake, "", 200*time.Millisecond)
 
-	got, _, err := s.Summarize(context.Background(), env, router.Request{})
+	got, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.Error(t, err)
 	assert.Empty(t, got)
 	assert.Contains(t, err.Error(), "500", "error must mention upstream status 500; got %v", err)
@@ -234,7 +234,7 @@ func TestProviderSummarizer_EmptyContentReturnsErrEmptySummary(t *testing.T) {
 	}
 	s := newTestSummarizer(t, fake, "", 200*time.Millisecond)
 
-	got, _, err := s.Summarize(context.Background(), env, router.Request{})
+	got, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrEmptySummary)
 	assert.Empty(t, got)
@@ -246,7 +246,7 @@ func TestProviderSummarizer_NilEnvelopeReturnsError(t *testing.T) {
 	fake := &fakeHandoverProvider{}
 	s := newTestSummarizer(t, fake, "", 200*time.Millisecond)
 
-	_, _, err := s.Summarize(context.Background(), nil, router.Request{})
+	_, _, err := s.Summarize(context.Background(), nil, router.Request{}, nil)
 	require.Error(t, err)
 }
 
@@ -259,7 +259,7 @@ func TestProviderSummarizer_WireModelMatchesPlanTarget(t *testing.T) {
 	fake := &fakeHandoverProvider{respBody: canonicalAnthropicResponse, respStatus: http.StatusOK}
 	s := newTestSummarizer(t, fake, "", 200*time.Millisecond)
 
-	_, usage, err := s.Summarize(context.Background(), env, router.Request{})
+	_, usage, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, fake.calls)
 	assert.Equal(t, []string{policy.HandoverSummaryDefaultModel}, fake.wireModels)
@@ -286,7 +286,7 @@ func TestProviderSummarizer_ModelOutsideDeploymentFailsBeforeIO(t *testing.T) {
 	// The router names a model this deployment cannot serve.
 	s := NewProviderSummarizer(plans, executor, newHandoverTestService("claude-opus-4-7"), handoverTestStrategy, 200*time.Millisecond)
 
-	got, _, err := s.Summarize(context.Background(), env, router.Request{})
+	got, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.Error(t, err)
 	var resolution *policy.ResolutionError
 	require.ErrorAs(t, err, &resolution)
@@ -316,7 +316,7 @@ func TestProviderSummarizer_FallsToAnotherCandidateWhenTheFirstFails(t *testing.
 	require.NoError(t, err)
 	s := NewProviderSummarizer(plans, executor, newHandoverTestService(failingModel, servingModel), handoverTestStrategy, time.Second)
 
-	got, usage, err := s.Summarize(context.Background(), env, router.Request{})
+	got, usage, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "Refactor in progress: step 1 done, step 2 pending.", got)
 	assert.Equal(t, []string{failingModel, servingModel}, fake.wireModels, "a failed candidate must fall to another eligible model")
@@ -332,7 +332,7 @@ func TestProviderSummarizer_FailedCandidateIsNotRetried(t *testing.T) {
 	fake := &fakeHandoverProvider{respBody: `{"error":"busy"}`, respStatus: http.StatusServiceUnavailable}
 	s := newTestSummarizer(t, fake, "", 2*time.Second)
 
-	_, _, err = s.Summarize(context.Background(), env, router.Request{})
+	_, _, err = s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.Error(t, err)
 	assert.Equal(t, 1, fake.calls, "a failed candidate must not be retried when no other model is eligible")
 }
@@ -360,7 +360,7 @@ func TestProviderSummarizer_AttemptEventsCarryRequestID(t *testing.T) {
 	s := NewProviderSummarizer(plans, executor, newHandoverTestService(policy.HandoverSummaryDefaultModel), handoverTestStrategy, 200*time.Millisecond)
 
 	ctx := observability.WithRequestID(context.Background(), "req-handover-1")
-	_, _, err = s.Summarize(ctx, env, router.Request{})
+	_, _, err = s.Summarize(ctx, env, router.Request{}, nil)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.Equal(t, "req-handover-1", events[0].RequestID)
@@ -381,7 +381,7 @@ func TestProviderSummarizer_RequestScopeExcludesSummaryModelBeforeIO(t *testing.
 	}
 	for name, scope := range scopes {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := s.Summarize(context.Background(), env, scope)
+			got, _, err := s.Summarize(context.Background(), env, scope, nil)
 			require.Error(t, err)
 			assert.Empty(t, got)
 		})
@@ -390,7 +390,8 @@ func TestProviderSummarizer_RequestScopeExcludesSummaryModelBeforeIO(t *testing.
 
 	got, _, err := s.Summarize(context.Background(), env, router.Request{
 		EnabledProviders: map[string]struct{}{providers.ProviderAnthropic: {}},
-	})
+	}, nil)
+
 	require.NoError(t, err)
 	assert.Equal(t, "Refactor in progress: step 1 done, step 2 pending.", got)
 	assert.Equal(t, 1, fake.calls)

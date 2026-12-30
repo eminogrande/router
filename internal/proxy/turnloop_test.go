@@ -39,7 +39,7 @@ type fakeSummarizer struct {
 	creds     atomic.Pointer[requestcontext.Credentials]
 }
 
-func (f *fakeSummarizer) Summarize(ctx context.Context, env *translate.RequestEnvelope, _ router.Request) (string, handover.Usage, error) {
+func (f *fakeSummarizer) Summarize(ctx context.Context, env *translate.RequestEnvelope, _ router.Request, _ handover.SummarizerAccess) (string, handover.Usage, error) {
 	f.calls.Add(1)
 	if creds, ok := ctx.Value(requestcontext.CredentialsContextKey{}).(*requestcontext.Credentials); ok {
 		f.creds.Store(creds)

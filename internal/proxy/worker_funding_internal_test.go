@@ -193,12 +193,12 @@ func TestWorkerStrictHandoverSummaryRefusesAMeteredTargetBeforeDialing(t *testin
 	}
 	ctx := dispatch.WithAuthorization(workerStrictContext(), authorize)
 
-	_, _, err = summarizer.Summarize(ctx, env, router.Request{})
+	_, _, err = summarizer.Summarize(ctx, env, router.Request{}, nil)
 	require.Error(t, err)
 	assert.Zero(t, fake.calls, "a metered summary target is refused before the client is dialed")
 
 	relaxed := dispatch.WithAuthorization(context.Background(), authorize)
-	_, _, err = summarizer.Summarize(relaxed, env, router.Request{})
+	_, _, err = summarizer.Summarize(relaxed, env, router.Request{}, nil)
 	require.NoError(t, err, "with the guard off the same summary is served")
 	assert.Equal(t, 1, fake.calls)
 }
