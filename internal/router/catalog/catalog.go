@@ -365,10 +365,10 @@ var Models = withDiscovered(withSyntheticErgoBinding(withCodeFastPAYGClaudeBindi
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
 			Price: Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 0.600, CacheReadMultiplier: 0.03}},
 	}},
-	{ID: "deepseek/deepseek-v4.1-flash-1214", Source: SourceOpenSource, HMMTarget: true, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
-		{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+	{ID: "deepseek/deepseek-v4.1-flash-1214", Source: SourceOpenSource, HMMTarget: true, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, Providers: append(codeFastUnlimitedBindings("deepseek-v4.1-flash-1214"),
+		ProviderBinding{Provider: providers.ProviderFireworks, UpstreamID: "accounts/fireworks/models/deepseek-v4p1-flash-1214",
 			Price: Pricing{InputUSDPer1M: 0.15, OutputUSDPer1M: 0.60, CacheReadMultiplier: 0.003 / 0.15}},
-	}},
+	)},
 	{ID: "stepfun/step-5", Source: SourceOpenSource, HMMTarget: true, ContextWindow: 1_000_000, MaxOutputTokens: 64_000, Providers: []ProviderBinding{
 		{Provider: providers.ProviderTogether, UpstreamID: "stepfun-ai/Step-5",
 			Price: Pricing{InputUSDPer1M: 1.00, OutputUSDPer1M: 2.70, CacheReadMultiplier: 0.10 / 1.00}},

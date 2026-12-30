@@ -44,6 +44,7 @@ func TestFreeChatNeverFallsBackToPaidBinding(t *testing.T) {
 		{"automatic", gateway, chosen, false, 1},
 		{"busy", gateway, chosen, true, 1},
 		{"another included model", gateway, "z-ai/glm-5.4", false, 1},
+		{"exact included build", gateway, "deepseek/deepseek-v4.1-flash-1214", false, 1},
 		{"paid provider", paid, chosen, false, 0},
 		{"non-included model", gateway, "gpt-5.5", false, 0},
 	} {
@@ -73,11 +74,12 @@ func TestFreeChatNeverFallsBackToPaidBinding(t *testing.T) {
 			require.NotNil(t, fr.capturedReq)
 			require.Equal(t, "auto", fr.capturedReq.RequestedModel)
 			require.Equal(t, map[string]struct{}{gateway: {}}, fr.capturedReq.EnabledProviders)
-			require.Len(t, fr.capturedReq.Candidates.AllowedModels, 4)
+			require.Len(t, fr.capturedReq.Candidates.AllowedModels, len(catalog.CodeFastModels()))
+			require.Contains(t, fr.capturedReq.Candidates.AllowedModels, "deepseek/deepseek-v4.1-flash-1214")
 			roster := append(catalog.CodeFastModels(), "gpt-5.5")
 			resolver := policy.NewResolver(candidates.ModelSet(roster), map[string]struct{}{gateway: {}, paid: {}}, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
 			resolved := resolver.Resolve(*fr.capturedReq)
-			require.Len(t, resolved.Candidates, 4)
+			require.Len(t, resolved.Candidates, len(catalog.CodeFastModels()))
 			for _, candidate := range resolved.Candidates {
 				require.Equal(t, gateway, candidate.Provider)
 				require.Contains(t, catalog.CodeFastModels(), candidate.CatalogID)
