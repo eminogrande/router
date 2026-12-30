@@ -253,19 +253,28 @@ def promote_argv(root, holdout, baseline, collected, swap, extra=()):
     ]
 
 
-def test_promote_swaps_the_default_only_after_every_gate_passes(tmp_path):
+def test_promote_swaps_the_default_only_after_every_gate_passes(tmp_path, monkeypatch):
+    monkeypatch.setattr(continuous, "inference_p95_ms", lambda model, matrix: 1.0)
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
     continuous.main(promote_argv(root, holdout, baseline, collected, swap, ["--apply"]))
     assert 'NURI_ARTIFACT_VERSION", "v0.1.1")' in swap.read_text(encoding="utf-8")
 
 
-def test_promote_without_apply_leaves_the_default_alone(tmp_path):
+def test_promote_without_apply_leaves_the_default_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(continuous, "inference_p95_ms", lambda model, matrix: 1.0)
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
     continuous.main(promote_argv(root, holdout, baseline, collected, swap))
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
 
 
-def test_promote_measures_the_candidate_not_the_live_router(tmp_path):
+def test_promote_measures_the_candidate_not_the_live_router(tmp_path, monkeypatch, capsys):
+    measured = []
+
+    def fake_inference_p95_ms(model, matrix):
+        measured.append(matrix.shape[0])
+        return 1.0
+
+    monkeypatch.setattr(continuous, "inference_p95_ms", fake_inference_p95_ms)
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
     slow_router = write_jsonl(
         tmp_path / "slow-router.jsonl",
@@ -273,6 +282,10 @@ def test_promote_measures_the_candidate_not_the_live_router(tmp_path):
     )
     continuous.main(promote_argv(root, holdout, baseline, slow_router, swap, ["--apply"]))
     assert 'NURI_ARTIFACT_VERSION", "v0.1.1")' in swap.read_text(encoding="utf-8")
+    assert len(measured) == 1  # only the candidate; the current artifact is not timed
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["p95_candidate_ms"] == 1.0
+    assert payload["p95_route_ms"] == 700.0
 
 
 def test_promote_fails_closed_on_a_slower_candidate(tmp_path, monkeypatch):
@@ -283,7 +296,8 @@ def test_promote_fails_closed_on_a_slower_candidate(tmp_path, monkeypatch):
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
 
 
-def test_promote_fails_closed_when_the_candidate_does_not_beat_current(tmp_path):
+def test_promote_fails_closed_when_the_candidate_does_not_beat_current(tmp_path, monkeypatch):
+    monkeypatch.setattr(continuous, "inference_p95_ms", lambda model, matrix: 1.0)
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
     train_artifact(root, "v0.1.2", bootstrap_examples(24))
     argv = promote_argv(root, holdout, baseline, collected, swap, ["--apply"])
@@ -312,3 +326,94 @@ def test_promote_fails_closed_on_missing_inputs(tmp_path):
     with pytest.raises(SystemExit):
         continuous.main(promote_argv(root, short_holdout, baseline, collected, swap))
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
+
+
+class ShapeRecorder:
+    """Delegate inplace_predict to a real model and record every input shape."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.shapes = []
+
+    def inplace_predict(self, matrix):
+        self.shapes.append(tuple(matrix.shape))
+        return self.inner.inplace_predict(matrix)
+
+
+class ScriptedClock:
+    """Deterministic time.perf_counter: returns the scripted values in order."""
+
+    def __init__(self, values):
+        self.values = list(values)
+        self.calls = 0
+
+    def perf_counter(self):
+        value = self.values[self.calls]
+        self.calls += 1
+        return value
+
+
+class CountingModel:
+    """Deterministic model stand-in that counts predictions and ignores data."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def inplace_predict(self, matrix):
+        self.calls += 1
+        return [0.5] * matrix.shape[0]
+
+
+def test_inference_p95_ms_passes_one_row_2d_batches_to_real_inplace_predict(tmp_path):
+    from artifacts import load_artifact
+
+    root = tmp_path / "artifacts"
+    rows = bootstrap_examples(24)
+    train_artifact(root, "v0.1.0", rows)
+    matrix, _ = feature_matrix(rows)
+    recorder = ShapeRecorder(load_artifact(root, "v0.1.0").model)
+
+    one_row = continuous.inference_p95_ms(recorder, matrix[:1])
+    assert isinstance(one_row, float)
+    assert one_row >= 0.0
+    assert recorder.shapes == [(1, matrix.shape[1]), (1, matrix.shape[1])]
+
+    recorder.shapes.clear()
+    multi_row = continuous.inference_p95_ms(recorder, matrix)
+    assert isinstance(multi_row, float)
+    assert multi_row >= 0.0
+    assert recorder.shapes == [(1, matrix.shape[1])] * (matrix.shape[0] + 1)
+
+
+def test_inference_p95_ms_is_nearest_rank_and_excludes_the_warm_up(monkeypatch):
+    import numpy as np
+
+    clock = ScriptedClock([0.0, 0.005, 0.006, 0.021, 0.022, 0.025])
+    model = CountingModel()
+    monkeypatch.setattr(continuous, "time", clock)
+
+    matrix = np.zeros((3, 4), dtype=float)
+    assert continuous.inference_p95_ms(model, matrix) == pytest.approx(15.0)
+    # The untimed warm-up runs on the first row; only the timed rows read the clock.
+    assert model.calls == 4
+    assert clock.calls == 6
+
+    # Each row i takes i * 0.5 s (500 * i ms); the warm-up on row 0 is untimed.
+    clock = ScriptedClock(
+        [t for index in range(20) for t in (float(index), float(index) + index * 0.5)]
+    )
+    model = CountingModel()
+    monkeypatch.setattr(continuous, "time", clock)
+    matrix = np.zeros((20, 4), dtype=float)
+    # Nearest rank ceil(0.95 * 20) = 19 picks the 19th sample (500 * 18 = 9000 ms),
+    # not an interpolated 9025 ms.
+    assert continuous.inference_p95_ms(model, matrix) == pytest.approx(9000.0)
+    assert model.calls == 21
+    assert clock.calls == 40
+
+
+def test_inference_p95_ms_fails_closed_on_an_empty_matrix():
+    import numpy as np
+
+    with pytest.raises(ValueError):
+        continuous.inference_p95_ms(CountingModel(), np.zeros((0, 4), dtype=float))
