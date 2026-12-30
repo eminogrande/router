@@ -18,14 +18,16 @@ const (
 )
 
 var (
-	uuidPattern    = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	urlPattern     = regexp.MustCompile(`(?i)\b(?:https?|wss?)://\S+`)
-	emailPattern   = regexp.MustCompile(`(?i)\b[\w.+-]+@[\w-]+\.[\w.-]+\b`)
-	quotedPattern  = regexp.MustCompile(`"[^"]*"|'[^']*'|` + "`[^`]*`")
-	hexPattern     = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
-	numberPattern  = regexp.MustCompile(`\d+(?:\.\d+)?`)
-	whitespace     = regexp.MustCompile(`\s+`)
-	secretPatterns = []*regexp.Regexp{
+	uuidPattern      = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	urlPattern       = regexp.MustCompile(`(?i)\b(?:https?|wss?)://\S+`)
+	emailPattern     = regexp.MustCompile(`(?i)\b[\w.+-]+@[\w-]+\.[\w.-]+\b`)
+	quotedPattern    = regexp.MustCompile(`"[^"]*"|'[^']*'|` + "`[^`]*`")
+	hexPattern       = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
+	numberPattern    = regexp.MustCompile(`\d+(?:\.\d+)?`)
+	whitespace       = regexp.MustCompile(`\s+`)
+	jsonBlobPattern  = regexp.MustCompile(`\{[^{}]*\}|\[[^\[\]]*\]`)
+	jsonIndexPattern = regexp.MustCompile(`^\[\d{1,4}\]$`)
+	secretPatterns   = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`),
 		regexp.MustCompile(`(?i)\b(?:authorization|x-api-key|api[_-]?key|token|secret|password)\s*[:=]\s*\S+`),
 		regexp.MustCompile(`\b(?:sk|rk|pk|nuri_sk|xoxb|xoxp|ghp|gho|ghs|github_pat)[-_][A-Za-z0-9_\-]{6,}`),
@@ -178,15 +180,16 @@ func truncateRunes(value string, limit int) string {
 }
 
 func stripJSONBlobs(value string) string {
-	for _, pair := range [][2]string{{"{", "}"}, {"[", "]"}} {
-		for {
-			start := strings.Index(value, pair[0])
-			end := strings.LastIndex(value, pair[1])
-			if start < 0 || end <= start {
-				break
+	for {
+		next := jsonBlobPattern.ReplaceAllStringFunc(value, func(blob string) string {
+			if jsonIndexPattern.MatchString(blob) {
+				return blob
 			}
-			value = value[:start] + "<json>" + value[end+1:]
+			return "<json>"
+		})
+		if next == value {
+			return value
 		}
+		value = next
 	}
-	return value
 }

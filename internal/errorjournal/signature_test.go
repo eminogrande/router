@@ -69,6 +69,21 @@ func TestRedactDropsJSONPayloads(t *testing.T) {
 	}
 }
 
+func TestRedactKeepsArrayIndexPathsAndDropsBareArrays(t *testing.T) {
+	kept := Redact("Invalid value at 'messages[0].content': string expected")
+	if !strings.Contains(kept, "messages[0].content") {
+		t.Fatalf("array index path must survive redaction: %q", kept)
+	}
+	bare := Redact(`provider rejected [{"role":"user","content":"private prompt"}]`)
+	if strings.Contains(bare, "private prompt") {
+		t.Fatalf("bare json array payload must not survive redaction: %q", bare)
+	}
+	nested := Redact(`upstream rejected {"messages":[{"role":"user","content":"private prompt"}]}`)
+	if strings.Contains(nested, "private prompt") || strings.Contains(nested, "messages") {
+		t.Fatalf("nested json payload must not survive redaction: %q", nested)
+	}
+}
+
 func TestOriginTagsOurComponentsUpstreamAndExternal(t *testing.T) {
 	cases := []struct {
 		name  string

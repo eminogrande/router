@@ -4,6 +4,9 @@ Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIE
 
 ## 2026-12-30
 
+- Error journal, attempt logs and turn-complete logs now keep a short redacted upstream 4xx error text instead of only the generic `upstream returned status <code>` line: the attempt log gains an `upstream_err_body` field, the turn-complete `upstream_err_body` no longer requires capture mode, and the journal message appends the upstream text to the generic message. The text is capped at 160 bytes, and secrets, bearer tokens, credential assignments, emails, URLs and JSON blobs are stripped; bare JSON arrays and JSON objects are dropped while array-index paths such as `messages[0].content` are preserved.
+  Verified: `go test ./internal/proxy/... ./internal/errorjournal/...`, `go vet ./...`, `go run ./scripts/arch_ratchet -base origin/paymentrequired`, `go test ./internal/architecture/...`, `python3 scripts/scan_secrets.py --worktree`, `git diff --check`. UNVERIFIED: a live production excerpt; no production mutation was performed.
+
 - `docs/CODEFAST-PI.md`: replaced the retired CodeFast base URLs with the per-API bases published on
   2026-12-30 (`https://api.codefast.app/open-source-api/v1` for Open Source, `https://api.codefast.app/claude-vertex-api`
   for Claude Messages, `https://api.codefast.app/codex-api/v1`, `.../composer-api/v1`, `.../gemini-api/v1`,

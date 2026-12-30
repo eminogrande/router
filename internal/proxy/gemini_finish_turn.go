@@ -93,6 +93,7 @@ func finishGeminiTurn(ctx context.Context, s *Service, t *geminiFinishedTurn) er
 		logsafe.Attr("error_class", classifyTurnError(t.proxyErr, "", 0)),
 		logsafe.Attr("failure_owner", turnFailureOwnerFor(ctx, t.proxyErr, classifyTurnError(t.proxyErr, "", 0))),
 		logsafe.Attr("upstream_status", upstreamStatus(t.proxyErr)),
+		logsafe.Attr("upstream_err_body", redactedUpstreamErrorText(t.proxyErr)),
 		logsafe.Attr("credential_source", servedCredentialSource),
 		logsafe.Attr("client_app", requestcontext.CompletionLogClientApp(t.facts.Client)),
 		logsafe.Attr("subscription_tier", servedSubscriptionTier),

@@ -112,6 +112,7 @@ func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference
 		"failure_owner", diagnosis.FailureOwner,
 		"body_translated", diagnosis.BodyTranslated,
 		"message", sanitisedAttemptMessage(err),
+		"upstream_err_body", redactedUpstreamErrorText(err),
 	}
 	if status == http.StatusForbidden {
 		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
