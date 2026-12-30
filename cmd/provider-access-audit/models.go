@@ -55,12 +55,12 @@ func classifyAccess(model string, st *modelState, beforeEP map[string]endpoint, 
 	if len(st.before) == 0 && len(st.after) > 0 {
 		report.Models.GainedAccess = append(report.Models.GainedAccess, model)
 	}
-	if len(st.before) > 0 && len(st.after) == 0 && len(st.outage) == 0 {
+	if len(st.after) == 0 && hasNewOutage(st.outage, beforeEP) {
+		appendUniqueModel(&report.Models.UnknownDueToOutage, model)
+	}
+	if len(st.before) > 0 && len(st.after) == 0 && !hasNewOutage(st.outage, beforeEP) {
 		report.Models.LostLastRoute = append(report.Models.LostLastRoute, model)
 		report.Review = append(report.Review, "model lost its last available route: "+model)
-	}
-	if len(st.after) == 0 && hasNewOutage(st.outage, beforeEP) {
-		report.Models.UnknownDueToOutage = append(report.Models.UnknownDueToOutage, model)
 	}
 }
 
@@ -82,8 +82,8 @@ func classifyPriceTransition(model string, st *modelState, afterEP map[string]en
 		return
 	}
 	allExplicitZero := countRoutes(st.after, isExplicitZero) == len(st.after)
-	if (allExplicitZero || countRoutes(st.after, isNoIncrementalPrice) == 0) && outageHidesIncludedRoute(st.before, afterEP) {
-		report.Models.UnknownDueToOutage = append(report.Models.UnknownDueToOutage, model)
+	if (allExplicitZero || countRoutes(st.after, isNoIncrementalPrice) == 0) && outageHidesIncludedRoute(st, afterEP) {
+		appendUniqueModel(&report.Models.UnknownDueToOutage, model)
 		return
 	}
 	if beforeIncluded > 0 && allExplicitZero {
@@ -103,9 +103,14 @@ func classifyPriceTransition(model string, st *modelState, afterEP map[string]en
 		"possible plan transition: model had an included or explicit-zero route before and remaining routes are not all explicit payg plan routes: "+model)
 }
 
-func outageHidesIncludedRoute(before []routeSummary, afterEP map[string]endpoint) bool {
-	for _, r := range before {
+func outageHidesIncludedRoute(st *modelState, afterEP map[string]endpoint) bool {
+	for _, r := range st.before {
 		if isNoIncrementalPrice(r) && afterEP[r.Endpoint].Status == statusListingFailed {
+			return true
+		}
+	}
+	for _, r := range st.outage {
+		if r.Plan != planPayg || r.Provenance != provenancePayg {
 			return true
 		}
 	}
@@ -119,10 +124,23 @@ func classifyAuto(model string, st *modelState, report *auditReport) {
 		report.Models.GainedAuto = append(report.Models.GainedAuto, model)
 	}
 	if beforeAuto > 0 && afterAuto == 0 && len(st.after) > 0 {
+		if countRoutes(st.outage, isAuto) > 0 {
+			appendUniqueModel(&report.Models.UnknownDueToOutage, model)
+			return
+		}
 		report.Models.LostAutoStillForced = append(report.Models.LostAutoStillForced, model)
 		report.Review = append(report.Review,
 			"Auto eligibility lost; remaining available routes are forced-only or overflow-only: "+model)
 	}
+}
+
+func appendUniqueModel(list *[]string, model string) {
+	for _, existing := range *list {
+		if existing == model {
+			return
+		}
+	}
+	*list = append(*list, model)
 }
 
 func countRoutes(routes []routeSummary, match func(routeSummary) bool) int {

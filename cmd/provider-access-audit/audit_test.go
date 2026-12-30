@@ -612,3 +612,175 @@ func TestOutageOnFormerIncludedRouteIsNotExplicitZeroTransition(t *testing.T) {
 		t.Fatalf("outage uncertainty missing: %+v", report.Models)
 	}
 }
+
+func TestAutoLossHiddenByOutageIsUncertainty(t *testing.T) {
+	endpoints := func(aStatus string) []endpoint {
+		return []endpoint{
+			{ID: "auto-a", Provider: "p-a", Protocol: "openai", Plan: planPayg, Status: aStatus},
+			{ID: "rest-c", Provider: "p-c", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+		}
+	}
+	catalogPrice := price{Provenance: provenanceCatalog, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}
+	autoRoute := binding{Model: "m", Endpoint: "auto-a", UpstreamID: "m", Price: catalogPrice}
+	caseList := []struct {
+		name     string
+		force    bool
+		overflow bool
+	}{
+		{name: "forced-only remains", force: true},
+		{name: "overflow-only remains", overflow: true},
+	}
+	for _, tc := range caseList {
+		t.Run(tc.name, func(t *testing.T) {
+			remaining := binding{Model: "m", Endpoint: "rest-c", UpstreamID: "m",
+				ForceModelOnly: tc.force, SubscriptionOverflowOnly: tc.overflow, Price: catalogPrice}
+			before := snapshot{
+				SchemaVersion: snapshotSchema,
+				Endpoints:     endpoints(statusAvailable),
+				Bindings:      []binding{autoRoute, remaining},
+			}
+			after := snapshot{
+				SchemaVersion: snapshotSchema,
+				Endpoints:     endpoints(statusListingFailed),
+				Bindings:      []binding{remaining},
+			}
+			report := audit(before, after)
+			if contains(report.Models.LostAutoStillForced, "m") {
+				t.Fatalf("outage reported as Auto loss: %+v", report.Models)
+			}
+			if strings.Contains(strings.Join(report.Review, "\n"), "Auto eligibility lost") {
+				t.Fatalf("outage added Auto-loss review flag: %v", report.Review)
+			}
+			if !contains(report.Models.UnknownDueToOutage, "m") {
+				t.Fatalf("outage uncertainty missing: %+v", report.Models)
+			}
+		})
+	}
+
+	remaining := binding{Model: "m", Endpoint: "rest-c", UpstreamID: "m", ForceModelOnly: true, Price: catalogPrice}
+	before := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints:     endpoints(statusAvailable),
+		Bindings:      []binding{autoRoute, remaining},
+	}
+	after := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints:     endpoints(statusAvailable),
+		Bindings:      []binding{remaining},
+	}
+	report := audit(before, after)
+	if !contains(report.Models.LostAutoStillForced, "m") {
+		t.Fatalf("deliberate Auto route removal not flagged: %+v", report.Models)
+	}
+	if !contains(report.Review, "Auto eligibility lost; remaining available routes are forced-only or overflow-only: m") {
+		t.Fatalf("deliberate Auto loss review missing: %v", report.Review)
+	}
+	if contains(report.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("deliberate Auto removal reported as outage: %+v", report.Models)
+	}
+}
+
+func TestIncludedRouteHiddenByFailedNewEndpointIsOutage(t *testing.T) {
+	paygEP := endpoint{ID: "payg-p", Provider: "p-p", Protocol: "openai", Plan: planPayg, Status: statusAvailable}
+	paygBinding := binding{Model: "m", Endpoint: "payg-p", UpstreamID: "m",
+		Price: price{Provenance: provenancePayg, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}}
+	includedBinding := binding{Model: "m", Endpoint: "sub-a", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}}
+	before := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			{ID: "sub-a", Provider: "p-a", Protocol: "openai", Plan: planSubscription, Status: statusAvailable},
+			paygEP,
+		},
+		Bindings: []binding{includedBinding, paygBinding},
+	}
+	after := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			paygEP,
+			{ID: "sub-n", Provider: "p-n", Protocol: "openai", Plan: planSubscription, Status: statusListingFailed},
+		},
+		Bindings: []binding{
+			paygBinding,
+			{Model: "m", Endpoint: "sub-n", UpstreamID: "m", Price: price{Provenance: provenanceIncluded}},
+		},
+	}
+	report := audit(before, after)
+	if contains(report.Models.NewlyMeteredOnly, "m") {
+		t.Fatalf("outage hidden included route reported as metered-only: %+v", report.Models)
+	}
+	if strings.Contains(strings.Join(report.Review, "\n"), "plan transition") {
+		t.Fatalf("outage hidden included route added plan review: %v", report.Review)
+	}
+	if !contains(report.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("outage uncertainty missing: %+v", report.Models)
+	}
+
+	controlAfter := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints:     []endpoint{paygEP},
+		Bindings:      []binding{paygBinding},
+	}
+	control := audit(before, controlAfter)
+	if !contains(control.Models.NewlyMeteredOnly, "m") {
+		t.Fatalf("deliberate included removal not metered-only: %+v", control.Models)
+	}
+	if !contains(control.Review, "plan transition: model had an included or explicit-zero route before and is now available only through explicit payg plan routes: m") {
+		t.Fatalf("deliberate included removal review missing: %v", control.Review)
+	}
+	if contains(control.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("deliberate included removal reported as outage: %+v", control.Models)
+	}
+}
+
+func TestDeliberateRemovalWithPersistentOutageIsLastRouteLoss(t *testing.T) {
+	catalogPrice := price{Provenance: provenanceCatalog, InputUSDPer1M: floatPtr(1), OutputUSDPer1M: floatPtr(2)}
+	before := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			{ID: "avail-a", Provider: "p-a", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+			{ID: "flaky-b", Provider: "p-b", Protocol: "openai", Plan: planPayg, Status: statusListingFailed},
+		},
+		Bindings: []binding{
+			{Model: "m", Endpoint: "avail-a", UpstreamID: "m", Price: catalogPrice},
+			{Model: "m", Endpoint: "flaky-b", UpstreamID: "m", Price: catalogPrice},
+		},
+	}
+	after := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			{ID: "flaky-b", Provider: "p-b", Protocol: "openai", Plan: planPayg, Status: statusListingFailed},
+			{ID: "avail-a", Provider: "p-a", Protocol: "openai", Plan: planPayg, Status: statusAvailable},
+		},
+		Bindings: []binding{
+			{Model: "m", Endpoint: "flaky-b", UpstreamID: "m", Price: catalogPrice},
+		},
+	}
+	report := audit(before, after)
+	if !contains(report.Models.LostLastRoute, "m") {
+		t.Fatalf("deliberate removal with persistent outage not last-route loss: %+v", report.Models)
+	}
+	if !contains(report.Review, "model lost its last available route: m") {
+		t.Fatalf("last-route review missing: %v", report.Review)
+	}
+	if contains(report.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("persistent outage misreported as new outage: %+v", report.Models)
+	}
+
+	controlAfter := snapshot{
+		SchemaVersion: snapshotSchema,
+		Endpoints: []endpoint{
+			{ID: "avail-a", Provider: "p-a", Protocol: "openai", Plan: planPayg, Status: statusListingFailed},
+			{ID: "flaky-b", Provider: "p-b", Protocol: "openai", Plan: planPayg, Status: statusListingFailed},
+		},
+		Bindings: []binding{
+			{Model: "m", Endpoint: "flaky-b", UpstreamID: "m", Price: catalogPrice},
+		},
+	}
+	control := audit(before, controlAfter)
+	if !contains(control.Models.UnknownDueToOutage, "m") {
+		t.Fatalf("new outage uncertainty missing: %+v", control.Models)
+	}
+	if contains(control.Models.LostLastRoute, "m") {
+		t.Fatalf("new outage reported as last-route loss: %+v", control.Models)
+	}
+}
