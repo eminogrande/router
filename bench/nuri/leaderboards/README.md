@@ -78,7 +78,9 @@ ranking, and ranks are competition ranks with ties by id.
 1. Save the dated page or export under `bench/nuri/leaderboards/` as
    `<source>_<domain>_<date>.json` in the format above, recording the source
    URL and retrieval date. Keep the previous snapshot.
-2. Refresh the catalog after a catalog change or release (#384):
+2. Refresh the catalog after a catalog change or release (#384). The freeze
+   step reads the pool YAML, so it needs PyYAML (`pip install pyyaml`);
+   `report` needs only the standard library:
    ```sh
    PATH=$HOME/sdk/go/bin:$PATH NURI_CATALOG_IDENTITY_DUMP=/tmp/ids.json \
      go test ./internal/router/catalog -run TestDumpIdentityCandidates

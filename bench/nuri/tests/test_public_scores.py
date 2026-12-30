@@ -56,6 +56,10 @@ class PublicScoresTest(unittest.TestCase):
         self.assertEqual(code, 3)
         report = json.loads((self.tmp / "out" / "report.json").read_text())
         self.assertEqual(report["inputs"]["unavailable"][0]["file"], "missing.json")
+        self.assertEqual(len(report["inputs"]["snapshots"]), 1)  # the good source is retained
+        pool_ids = set(json.loads(CATALOG.read_text())["pool"])
+        for domain_report in report["domains"].values():
+            self.assertEqual({r["model_id"] for r in domain_report["rows"] if r["in_pool"]}, pool_ids, domain_report)
         self.assertTrue(report["eligible_routes"])
         self.assertTrue(all(r["eligible"] is None or r["enabled"] for r in report["domains"]["coding"]["rows"]))
 
@@ -157,10 +161,16 @@ class PublicScoresTest(unittest.TestCase):
         self.assertIsNone(row(both, "qwen/qwen4-max")["public_score"])
 
     def test_incompatible_settings_and_duplicate_benchmarks(self) -> None:
-        report = self.report(BENCHLM, FIX / "opencode_coding_2026-12-20.json")
+        snap = json.loads((FIX / "opencode_coding_2026-12-20.json").read_text())
+        for entry in snap["entries"]:  # the fixtures share settings; force one to differ
+            entry["reasoning_effort"] = "low"
+        report = self.report(BENCHLM, self._snap("opencode.json", snap["entries"], source=snap["source"], task=snap["task"]))
         cross = report["domains"]["coding"]["cross_source"]
         self.assertTrue(cross)
+        self.assertTrue(any(r.get("settings_conflict") for r in cross))
+        self.assertTrue(any("incompatible_settings" in r["flags"] for r in report["domains"]["coding"]["rows"]))
         for record in cross:
+            self.assertEqual(set(record["retrieved_at"]), set(record["sources"]))
             self.assertTrue({"swe-bench-verified", "livecodebench"} & set(record["shared_components"]))
             self.assertFalse(record["independent"])
             if record.get("settings_conflict"):
@@ -252,6 +262,37 @@ class PublicScoresTest(unittest.TestCase):
         (out / "nuri-models.yaml").write_text("models: {}\n")
         self.assertEqual(run(out, BENCHLM), 2)
         self.assertEqual([p.name for p in out.iterdir()], ["nuri-models.yaml"])
+
+    def test_malformed_snapshot_is_listed_not_fatal(self) -> None:
+        bad = self.tmp / "bad.json"
+        bad.write_text(json.dumps({**json.loads(BENCHLM.read_text()), "task": {"domain": "coding"}}))
+        self.assertEqual(run(self.tmp / "out", BENCHLM, bad), 3)
+        report = json.loads((self.tmp / "out" / "report.json").read_text())
+        self.assertIn("task.benchmark is required", report["inputs"]["unavailable"][0]["error"])
+        self.assertEqual([s["name"] for s in report["inputs"]["snapshots"]], ["benchlm"])
+        self.assertEqual(report["inputs"]["catalog"]["file"], CATALOG.name)
+
+    def test_validation_rejects_structured_junk(self) -> None:
+        snap = json.loads(BENCHLM.read_text())
+        cases = {
+            "task.components must list": {"task": {**snap["task"], "components": ["swe-bench", 7]}},
+            "must be scalar or null": {"entries": [{**snap["entries"][0], "budget": {"tokens": 1}}]},
+            "duplicate entry": {"entries": [snap["entries"][0], snap["entries"][0]]},
+        }
+        # Budget is part of the settings key: a different budget is a separate observation, not a duplicate.
+        ps.validate_snapshot({**snap, "entries": [snap["entries"][0], {**snap["entries"][0], "budget": "none"}]})
+        for message, patch in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ps.InputError, message):
+                ps.validate_snapshot({**snap, **patch})
+
+    def test_invalid_as_of_exits_2_without_traceback(self) -> None:
+        self.assertEqual(run(self.tmp / "out", BENCHLM, extra=("--as-of", "yesterday")), 2)
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_local_only_domains_are_listed(self) -> None:
+        report = self.report(BENCHLM)  # coding only
+        self.assertEqual(set(report["domains"]), {"coding", "general", "reasoning"})
+        self.assertTrue(all("missing_public_score" in r["flags"] and r["public_score"] is None for r in report["domains"]["reasoning"]["rows"] if r["in_pool"]))
 
 
 if __name__ == "__main__":

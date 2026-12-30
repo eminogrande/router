@@ -213,8 +213,10 @@ def validate_snapshot(snap: Mapping[str, Any], label: str = "snapshot") -> dict[
         _need(isinstance(source.get(key), str) and source[key], "%s: source.%s is required" % (label, key))
     _day(source["retrieved_at"])
     task = snap.get("task")
-    _need(isinstance(task, Mapping) and isinstance(task.get("domain"), str), "%s: task.domain is required" % label)
-    _need(isinstance(task.get("components"), list), "%s: task.components must list the underlying benchmarks" % label)
+    _need(isinstance(task, Mapping) and isinstance(task.get("domain"), str) and task["domain"], "%s: task.domain is required" % label)
+    _need(isinstance(task.get("benchmark"), str) and task["benchmark"], "%s: task.benchmark is required" % label)
+    components = task.get("components")
+    _need(isinstance(components, list) and all(isinstance(c, str) and c for c in components), "%s: task.components must list the underlying benchmarks by name" % label)
     metric = snap.get("metric")
     _need(isinstance(metric, Mapping), "%s: metric must be an object" % label)
     _need(metric.get("direction") in ("higher", "lower"), "%s: metric.direction must be higher or lower" % label)
@@ -233,7 +235,11 @@ def validate_snapshot(snap: Mapping[str, Any], label: str = "snapshot") -> dict[
         for key in ("openness", "revision", "citation", *SETTING_FIELDS, "coverage"):
             _need(key in entry, "%s: %s must carry %s (null when unknown)" % (label, entry["model_id"], key))
         _need(isinstance(entry.get("citation"), (str, type(None))), "%s: %s citation must be a string or null" % (label, entry["model_id"]))
-        key = (entry["model_id"], entry.get("harness"), entry.get("reasoning_effort"))
+        _need(
+            all(entry.get(field) is None or isinstance(entry[field], (str, int, float, bool)) for field in SETTING_FIELDS),
+            "%s: %s harness, reasoning_effort and budget must be scalar or null" % (label, entry["model_id"]),
+        )
+        key = (entry["model_id"], *(_settings_key(entry)))
         _need(key not in seen, "%s: duplicate entry for %s with the same settings" % (label, entry["model_id"]))
         seen.add(key)
     return snap
@@ -264,7 +270,7 @@ def load_catalog(path: Path) -> dict[str, Any]:
     _need(isinstance(pool, Mapping), "%s: pool must be an object" % path.name)
     for model_id, raw in pool.items():
         _need(isinstance(raw, Mapping) and isinstance(raw.get("skills", {}), Mapping), "%s: pool entry %s is malformed" % (path.name, model_id))
-    return catalog
+    return {**catalog, "file": path.name}
 
 
 def load_local_evidence(path: Path) -> dict[str, Any]:
@@ -485,6 +491,8 @@ def reconcile(
                 if first["source"] == second["source"] or not (shared or first["study"][3] == second["study"][3]):
                     continue
                 record = {"domain": domain, "build": key, "sources": sorted((first["source"], second["source"]))}
+                record["retrieved_at"] = {e["source"]: e["retrieved_at"] for e in (first, second)}
+                record["settings"] = {e["source"]: dict(zip(SETTING_FIELDS, _settings_key(e["entry"]))) for e in (first, second)}
                 record["shared_components"] = shared
                 # ponytail: undeclared components cannot show independence.
                 record["independent"] = None if not first["components"] or not second["components"] else not shared
@@ -624,7 +632,7 @@ def reconcile(
             ],
             "unavailable": sorted(unavailable, key=lambda u: (u["source"], u["file"])),
             "catalog": {
-                "file": "public_scores_catalog_frozen.json",
+                "file": catalog.get("file", "catalog_frozen.json"),
                 "frozen_at": catalog.get("frozen_at"),
                 "router_commit": catalog.get("router_commit"),
                 "catalog_ids": len(catalog["catalog_ids"]),
@@ -755,7 +763,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines += ["", "Settings: top rank ≤ %d, staleness > %d days, conflict margin > %s points. All %d pool models remain listed in every domain; none is hidden."
               % (report["settings"]["top_rank"], report["settings"]["max_age_days"], report["settings"]["conflict_margin"], report["eligible_routes"]["pool_models"])]
     for domain, domain_report in report["domains"].items():
-        lines += ["", "## Domain: %s" % domain, "", "| Model | Public (%s) | Rank | Local skill | Eligible | Fresh sel | Sticky | Verified | Flags |", "| --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- |"]
+        lines += ["", "## Domain: %s" % domain, "", "| Model | Public score (source) | Rank | Local skill | Eligible | Fresh sel | Sticky | Verified | Flags |", "| --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- |"]
         for row in domain_report["rows"]:
             verified = "–" if row["verified_graded"] is None else "n=%s, %s" % (row["verified_graded"], _fmt(row["verified_mean_quality"], 2))
             skill = _fmt(row["local_skill"], 3) if row["local_skill"] is not None else "default"
@@ -885,6 +893,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"frozen": args.out.name, "catalog_ids": len(frozen["catalog_ids"]), "pool_models": len(frozen["pool"])}))
         return 0
 
+    if args.command == "report":
+        try:
+            if args.as_of:
+                _day(args.as_of)
+        except InputError as exc:
+            print("--as-of: %s" % exc, file=sys.stderr)
+            return 2
     if (args.out / "nuri-models.yaml").exists():
         print("refusing --out: it holds the scorer pool config; the report never writes there", file=sys.stderr)
         return 2
