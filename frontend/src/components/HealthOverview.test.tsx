@@ -1,4 +1,4 @@
-import { api, type HealthOverview } from "@/lib/api";
+import { api, type HealthOverview, type RoutingDistributionResponse } from "@/lib/api";
 
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -105,39 +105,80 @@ function overview(): HealthOverview {
   };
 }
 
+function distribution(
+  points: RoutingDistributionResponse["points"] = [
+    {
+      quality_bias: 0,
+      models: [
+        { model: "catalog-model-a", share: 0.7 },
+        { model: "catalog-model-b", share: 0.3 },
+      ],
+      projected_cost_per_1k_input_usd: 0.002,
+    },
+    {
+      quality_bias: 1,
+      models: [
+        { model: "catalog-model-b", share: 0.55 },
+        { model: "catalog-model-a", share: 0.45 },
+      ],
+      projected_cost_per_1k_input_usd: 0.004,
+    },
+  ],
+): RoutingDistributionResponse {
+  return { points };
+}
+
+function mockLoads(
+  health: HealthOverview = overview(),
+  points: RoutingDistributionResponse = distribution(),
+) {
+  const healthRead = vi.spyOn(api.health, "overview").mockResolvedValue(health);
+  const distributionRead = vi.spyOn(api.routing, "distribution").mockResolvedValue(points);
+  return { distributionRead, healthRead };
+}
+
+/** The outcome evidence block, which carries the operation and request counts. */
+async function outcomeEvidence(): Promise<HTMLElement> {
+  return screen.findByRole("group", { name: "Outcome evidence" });
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
 
 test("shows readiness, user-facing requests, serving policy and endpoints separately", async () => {
-  vi.spyOn(api.health, "overview").mockResolvedValue(overview());
+  mockLoads();
   render(<HealthOverviewPanel />);
   expect(await screen.findByText("Ready")).toBeVisible();
-  expect(screen.getByText("75% answered")).toBeVisible();
-  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 confirmed unanswered/)).toBeVisible();
-  expect(screen.getByText("User-facing requests (24 h)")).toBeVisible();
-  expect(screen.getByText("Ancillary operations (24 h)")).toBeVisible();
-  expect(screen.getByText("Recorded operations (24 h)")).toBeVisible();
-  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
-  expect(screen.getByText(/1\/2 answered, 1 without a served attempt/)).toBeVisible();
+  const evidence = await outcomeEvidence();
+  expect(within(evidence).getByText("75% answered")).toBeVisible();
+  expect(
+    within(evidence).getByText(/3\/4 answered, 1 rescued, 1 confirmed unanswered/),
+  ).toBeVisible();
+  expect(within(evidence).getByText("User-facing requests (24 h)")).toBeVisible();
+  expect(within(evidence).getByText("Ancillary operations (24 h)")).toBeVisible();
+  expect(within(evidence).getByText("Recorded operations (24 h)")).toBeVisible();
+  expect(within(evidence).getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
+  expect(within(evidence).getByText(/1\/2 answered, 1 without a served attempt/)).toBeVisible();
   expect(screen.getByText(/serving policy rel-7/)).toBeVisible();
   expect(screen.queryByText(/pool rel-7/)).not.toBeInTheDocument();
   expect(screen.getByText("2 configured")).toBeVisible();
-  expect(screen.getByText("402-v0.3.42")).toBeVisible();
-  expect(screen.getByText("2026-12-29 08:55 UTC")).toBeVisible();
-  expect(screen.getByText(/last successful policy refresh \(historical\)/)).toBeVisible();
+  expect(within(evidence).getByText("402-v0.3.42")).toBeVisible();
+  expect(within(evidence).getByText("2026-12-29 08:55 UTC")).toBeVisible();
+  expect(within(evidence).getByText(/last successful policy refresh \(historical\)/)).toBeVisible();
 });
 
 test("an older response without request evidence still renders the operation totals", async () => {
   const data = overview();
   delete data.outcomes.user_requests;
   delete data.outcomes.ancillary_operations;
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
-  expect(await screen.findByText("Recorded operations (24 h)")).toBeVisible();
-  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
-  expect(screen.queryByText("Ancillary operations (24 h)")).not.toBeInTheDocument();
+  const evidence = await outcomeEvidence();
+  expect(within(evidence).getByText("Recorded operations (24 h)")).toBeVisible();
+  expect(within(evidence).getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
+  expect(within(evidence).queryByText("Ancillary operations (24 h)")).not.toBeInTheDocument();
 });
 
 test("unavailable outcome evidence never renders zero counts in the outcome tiles", async () => {
@@ -168,12 +209,13 @@ test("unavailable outcome evidence never renders zero counts in the outcome tile
       incomplete: 0,
     },
   };
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   expect(await screen.findByText("Ready")).toBeVisible();
-  expect(screen.getAllByText("Evidence unavailable")).toHaveLength(3);
-  expect(screen.queryByText(/\d+\/\d+ answered/)).not.toBeInTheDocument();
-  const ancillaryCell = screen.getByText("Ancillary operations (24 h)").closest("div");
+  const evidence = await outcomeEvidence();
+  expect(within(evidence).getAllByText("Evidence unavailable")).toHaveLength(3);
+  expect(within(evidence).queryByText(/\d+\/\d+ answered/)).not.toBeInTheDocument();
+  const ancillaryCell = within(evidence).getByText("Ancillary operations (24 h)").closest("div");
   expect(within(ancillaryCell!).getByText("Evidence unavailable")).toBeVisible();
   expect(within(ancillaryCell!).queryByText(/0\/0/)).not.toBeInTheDocument();
 });
@@ -206,31 +248,34 @@ test("empty outcome traffic reads as no recorded evidence, not zero counts", asy
       incomplete: 0,
     },
   };
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   expect(await screen.findByText("Ready")).toBeVisible();
-  expect(screen.getByText("No recorded operations")).toBeVisible();
-  expect(screen.getByText("No recorded user requests")).toBeVisible();
-  expect(screen.getByText("No recorded ancillary operations")).toBeVisible();
-  expect(screen.queryByText(/0\/0/)).not.toBeInTheDocument();
+  const evidence = await outcomeEvidence();
+  expect(within(evidence).getByText("No recorded operations")).toBeVisible();
+  expect(within(evidence).getByText("No recorded user requests")).toBeVisible();
+  expect(within(evidence).getByText("No recorded ancillary operations")).toBeVisible();
+  expect(within(evidence).queryByText(/0\/0/)).not.toBeInTheDocument();
 });
 
-test("checklist steps stay unknown and offer safe commands and next actions", async () => {
-  vi.spyOn(api.health, "overview").mockResolvedValue(overview());
+test("checklist steps stay unknown, explain the next action and offer no command to copy", async () => {
+  mockLoads();
   render(<HealthOverviewPanel />);
-  const rows = await screen.findAllByRole("listitem");
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  const rows = within(checklist).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
   expect(screen.getByText(/This page does not read report files/)).toBeVisible();
+  expect(screen.getByText(/deliberately not offered for copying/)).toBeVisible();
   expect(within(rows[0]).getByText("Unknown")).toBeVisible();
   expect(within(rows[0]).getByText("discover")).toBeVisible();
   expect(within(rows[0]).getByText(/Next: Run discovery/)).toBeVisible();
   expect(within(rows[1]).getByText("Unknown")).toBeVisible();
-  expect(screen.getByText(/--discover findings\.json/)).toBeVisible();
+  expect(within(checklist).queryByText(/--discover findings\.json/)).not.toBeInTheDocument();
   expect(screen.queryByText(/pay|billing|charge/i)).not.toBeInTheDocument();
 });
 
 test("binding table shows which bindings are configured; search and filters compose", async () => {
-  vi.spyOn(api.health, "overview").mockResolvedValue(overview());
+  mockLoads();
   const user = userEvent.setup();
   render(<HealthOverviewPanel />);
   await screen.findByText("model-one");
@@ -254,12 +299,14 @@ test("a failed load leaves serving untouched and offers retry without leaking th
     .spyOn(api.health, "overview")
     .mockRejectedValueOnce(new Error("private upstream body"))
     .mockResolvedValue(overview());
+  vi.spyOn(api.routing, "distribution").mockResolvedValue(distribution());
   render(<HealthOverviewPanel />);
   const alert = await screen.findByRole("alert");
   expect(alert).not.toHaveTextContent("private upstream body");
   expect(alert).toHaveTextContent("Serving is unaffected");
   await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("75% answered")).toBeVisible();
+  expect(await screen.findByRole("list", { name: "Health summary" })).toBeVisible();
+  expect(within(await outcomeEvidence()).getByText("75% answered")).toBeVisible();
   expect(load).toHaveBeenCalledTimes(2);
 });
 
@@ -270,7 +317,7 @@ test("missing evidence reads unknown, not green", async () => {
   data.endpoints = { ...data.endpoints, status: "unknown" };
   data.release.last_policy_refresh = null;
   data.release.schema_version = null;
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data, { points: [] });
   render(<HealthOverviewPanel />);
   expect(await screen.findAllByText("Unknown")).not.toHaveLength(0);
   expect(screen.getAllByText("no dated evidence").length).toBeGreaterThan(0);
@@ -280,7 +327,7 @@ test("missing evidence reads unknown, not green", async () => {
 test("an unknown build display reads Unknown, not evidence", async () => {
   const data = overview();
   data.release.display = "unknown";
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   await screen.findByText("Ready");
   const release = screen.getByText("Deployed release").closest("div");
@@ -294,7 +341,7 @@ test("a failed saved-endpoint lookup reads unknown and leaves providers unconfir
   data.catalog.configured_providers = ["alpha"];
   data.catalog.unconfigured_providers = ["beta"];
   data.catalog.models[0].bindings[0].configured = true;
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   await screen.findByText("model-one");
   expect(screen.queryByText("0 configured")).not.toBeInTheDocument();
@@ -309,7 +356,7 @@ test("no environment providers and a failed lookup leave configuration unknown",
   data.catalog.configured_providers = [];
   data.catalog.unconfigured_providers = ["alpha", "beta"];
   data.catalog.models[0].bindings[0].configured = false;
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   await screen.findByText("model-one");
   expect(screen.queryByText(/No provider is configured/)).not.toBeInTheDocument();
@@ -322,9 +369,237 @@ test("null provider lists render without crashing", async () => {
   data.catalog.catalog_providers = null as unknown as string[];
   data.catalog.configured_providers = null as unknown as string[];
   data.catalog.unconfigured_providers = null as unknown as string[];
-  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  mockLoads(data);
   render(<HealthOverviewPanel />);
   await screen.findByText("model-one");
   expect(screen.getByText("1 shown")).toBeVisible();
   expect(screen.getByLabelText("Filter by provider")).toBeVisible();
+});
+
+test("status cards keep reliability, unserved operations, rescues and refresh separate", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const cards = await screen.findByRole("list", { name: "Health summary" });
+  const items = within(cards).getAllByRole("listitem");
+  expect(items).toHaveLength(4);
+  expect(within(items[0]).getByText("Serving reliability (24 h)")).toBeVisible();
+  expect(within(items[1]).getByText("Unserved operations (24 h)")).toBeVisible();
+  expect(within(items[2]).getByText("Active rescues (24 h)")).toBeVisible();
+  expect(within(items[3]).getByText("Last policy refresh")).toBeVisible();
+  expect(within(items[0]).getByText("75% answered")).toBeVisible();
+  expect(within(items[1]).getByText("1")).toBeVisible();
+  expect(within(items[2]).getByText("1")).toBeVisible();
+  expect(within(items[3]).getByText("2026-12-29 08:55 UTC")).toBeVisible();
+});
+
+test("zero traffic renders Unknown on the traffic cards, never a green zero", async () => {
+  const data = overview();
+  data.outcomes = {
+    ...data.outcomes,
+    status: "ok",
+    recorded_operations: 0,
+    answered: 0,
+    rescued: 0,
+    unanswered: 0,
+    user_requests: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+    ancillary_operations: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+  };
+  mockLoads(data);
+  render(<HealthOverviewPanel />);
+  const cards = await screen.findByRole("list", { name: "Health summary" });
+  const items = within(cards).getAllByRole("listitem");
+  for (const item of items.slice(0, 3)) {
+    expect(within(item).getByText("No traffic")).toBeVisible();
+  }
+  expect(within(items[3]).getByText("2026-12-29 08:55 UTC")).toBeVisible();
+});
+
+test("the collapse gauge names the worst projected model and warns above the cap", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const gauge = await screen.findByRole("region", { name: "Single-model collapse gauge" });
+  expect(within(gauge).getByText("70%")).toBeVisible();
+  expect(within(gauge).getByText("catalog-model-a")).toBeVisible();
+  expect(within(gauge).getByText(/above the 60% single-model cap/)).toBeVisible();
+  expect(within(gauge).getByText("Single-model collapse")).toBeVisible();
+});
+
+test("the collapse gauge is green when no model exceeds the cap", async () => {
+  mockLoads(overview(), {
+    points: [
+      {
+        quality_bias: 0,
+        models: [
+          { model: "catalog-model-a", share: 0.5 },
+          { model: "catalog-model-b", share: 0.5 },
+        ],
+        projected_cost_per_1k_input_usd: 0.002,
+      },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const gauge = await screen.findByRole("region", { name: "Single-model collapse gauge" });
+  expect(within(gauge).getByText("50%")).toBeVisible();
+  expect(within(gauge).getByText(/at or below the 60% single-model cap/)).toBeVisible();
+  expect(within(gauge).queryByText("Single-model collapse")).not.toBeInTheDocument();
+});
+
+test("an unreadable distribution reads Unknown on the gauge, not a healthy zero", async () => {
+  const data = overview();
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  vi.spyOn(api.routing, "distribution").mockRejectedValue(new Error("distribution unavailable"));
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  const gauge = await screen.findByRole("region", { name: "Single-model collapse gauge" });
+  expect(within(gauge).getByText("Unknown")).toBeVisible();
+  expect(within(gauge).queryByText(/0% of/)).not.toBeInTheDocument();
+  expect(within(gauge).getByText(/missing evidence/)).toBeVisible();
+});
+
+test("a failed distribution read never hides the request evidence or the release", async () => {
+  vi.spyOn(api.health, "overview").mockResolvedValue(overview());
+  vi.spyOn(api.routing, "distribution").mockRejectedValue(new Error("private roster body"));
+  render(<HealthOverviewPanel />);
+  expect(await screen.findByRole("list", { name: "Health summary" })).toBeVisible();
+  expect(within(await outcomeEvidence()).getByText("75% answered")).toBeVisible();
+  expect(screen.getByText("402-v0.3.42")).toBeVisible();
+  const alert = screen.queryByRole("alert");
+  if (alert) expect(alert).not.toHaveTextContent("private roster body");
+});
+
+test("the Auto distribution lists model bars from the response, never a hardcoded id", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Auto-served model distribution" });
+  expect(within(section).getAllByText("catalog-model-a").length).toBeGreaterThan(0);
+  expect(within(section).getAllByText("catalog-model-b").length).toBeGreaterThan(0);
+  expect(within(section).queryByText(/gpt|claude|gemini|grok|qwen/i)).not.toBeInTheDocument();
+});
+
+test("the distribution shows the quality-dial range each projected mix covers", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Auto-served model distribution" });
+  const rows = within(section)
+    .getAllByRole("listitem")
+    .filter(row => /Quality \d+%/.test(row.textContent ?? ""));
+  expect(rows).toHaveLength(2);
+  expect(within(rows[0]).getByText(/Quality 0%/)).toBeVisible();
+  expect(within(rows[1]).getByText(/Quality 100%/)).toBeVisible();
+});
+
+test("catalog folding counts the deployed catalog without naming a model", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Catalog and folding" });
+  const rows = within(section).getAllByRole("listitem");
+  const rowFor = (label: string) => {
+    const found = rows.find(row => within(row).queryByText(label) !== null);
+    if (!found) throw new Error(`no row for ${label}`);
+    return found;
+  };
+  expect(within(rowFor("Canonical models")).getByText("1")).toBeVisible();
+  expect(within(rowFor("Provider bindings")).getByText("2")).toBeVisible();
+  expect(within(rowFor("Folded wire ids")).getByText("1")).toBeVisible();
+  expect(within(rowFor("Unpriced bindings")).getByText("1")).toBeVisible();
+  expect(within(rowFor("Unconfigured bindings")).getByText("1")).toBeVisible();
+});
+
+test("reliability anomalies name the exhausted request and the collapse", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Reliability anomalies" });
+  expect(within(section).getByText(/1 request\(s\) exhausted every route/)).toBeVisible();
+  expect(within(section).getByText("Single-model collapse projected")).toBeVisible();
+  expect(within(section).getByText(/1 request\(s\) needed a rescue/)).toBeVisible();
+});
+
+test("a healthy window reports no anomaly rather than inventing one", async () => {
+  const data = overview();
+  data.readiness = { status: "ready", checked_at: "2026-12-29T09:00:00Z" };
+  data.endpoints = { ...data.endpoints, status: "ok" };
+  data.catalog.unconfigured_providers = [];
+  data.outcomes.user_requests = {
+    recorded: 4,
+    answered: 4,
+    rescued: 0,
+    confirmed_exhausted: 0,
+    cancelled: 0,
+    predispatch_failed: 0,
+    incomplete: 0,
+  };
+  data.outcomes.ancillary_operations = {
+    recorded: 2,
+    answered: 2,
+    rescued: 0,
+    confirmed_exhausted: 0,
+    cancelled: 0,
+    predispatch_failed: 0,
+    incomplete: 0,
+  };
+  mockLoads(data, {
+    points: [
+      {
+        quality_bias: 0,
+        models: [
+          { model: "catalog-model-a", share: 0.5 },
+          { model: "catalog-model-b", share: 0.5 },
+        ],
+        projected_cost_per_1k_input_usd: 0.002,
+      },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Reliability anomalies" });
+  expect(within(section).getByText("No anomaly in the evidence read")).toBeVisible();
+});
+
+test("the page offers no copyable mutating refresh command", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/nuri_refresh_checklist\.py/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/model-discovery/)).not.toBeInTheDocument();
+});
+
+test("the refresh button reloads both reads with GETs and writes nothing", async () => {
+  const { distributionRead, healthRead } = mockLoads();
+  const user = userEvent.setup();
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  expect(healthRead).toHaveBeenCalledTimes(1);
+  expect(distributionRead).toHaveBeenCalledTimes(1);
+  expect(distributionRead).toHaveBeenCalledWith(21);
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText("Ready")).toBeVisible();
+  expect(healthRead).toHaveBeenCalledTimes(2);
+  expect(distributionRead).toHaveBeenCalledTimes(2);
+  // The refresh re-reads the same grid: no parameter grows and nothing is sent.
+  expect(new Set(distributionRead.mock.calls.map(([grid]) => grid))).toEqual(new Set([21]));
+});
+
+test("the page still explains that it is read-only and makes no provider call", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  expect(
+    await screen.findByText(/Read-only and admin-only\. Observed service health is separate/),
+  ).toBeVisible();
 });
