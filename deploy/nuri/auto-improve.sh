@@ -3,7 +3,8 @@
 #
 # Daily at 04:00 UTC (see /etc/cron.d/nuri-auto-improve) this script:
 #   1. probes every enabled model and auto-disables one that fails 3 probes in
-#      a row; a model this loop disabled is re-enabled after 3 passing probes;
+#      a row, never the last enabled route for a capability class it serves
+#      (#410); a model this loop disabled is re-enabled after 3 passing probes;
 #   2. re-measures the pool with bench/nuri/eval_model.py and writes measured
 #      quality, speed and cost into config/nuri-models.yaml; the scorer must
 #      mount that directory at /config (NURI_CONFIG_DIR in .env.prod) and
@@ -158,6 +159,92 @@ def load_config(path):
     if not isinstance(payload, dict) or not isinstance(payload.get("models"), dict) or not payload["models"]:
         raise ValueError("model config must contain a non-empty models mapping")
     return payload
+
+
+# Capability classes the nightly probe can hide (#410): the probe is a text
+# completion, so a passing text probe elsewhere proves nothing about image
+# input or tool use. Classes come from the pool entry's own metadata and never
+# from a model ID. Two directions, both fail closed:
+#   - target classes (capability_classes): an entry that declares nothing, or
+#     a declaration the pool cannot classify, is unknown and serves every
+#     class, so text-only evidence can never justify removing the last route
+#     for a class the pool cannot describe.
+#   - peer coverage (confirmed_classes): only a well-formed declaration
+#     confirms a replacement (covering `text` by default, plus `image`/`tools`
+#     for the tokens it recognizes and a positive measured tool skill); an
+#     unknown or malformed peer confirms nothing at all. With every entry
+#     undeclared (today's pool) no failing model can ever be auto-disabled.
+CAPABILITY_CLASSES = ("text", "tools", "image")
+_IMAGE_CAPABILITY_TOKENS = {"image", "images", "vision", "multimodal", "omni", "video"}
+_TOOL_CAPABILITY_TOKENS = {"tool", "tools", "tooluse", "functioncalling", "functions"}
+_TEXT_CAPABILITY_TOKENS = {"text", "general", "chat", "completion"}
+
+
+def _capability_token(value):
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def _positive_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _measured_tool_skill(entry):
+    skills = entry.get("skills")
+    return isinstance(skills, dict) and _positive_number(skills.get("tools"))
+
+
+def confirmed_classes(entry):
+    """Classes an entry explicitly declares; unknown declarations confirm none."""
+    if not isinstance(entry, dict):
+        return set()
+    declared = entry.get("capabilities", entry.get("input_capabilities"))
+    if not isinstance(declared, (list, tuple, set)) or not declared:
+        return set()
+    classes = {"text"}
+    for token in declared:
+        if not isinstance(token, str) or not token.strip():
+            return set()
+        compact = _capability_token(token)
+        if compact in _IMAGE_CAPABILITY_TOKENS:
+            classes.add("image")
+        elif compact in _TOOL_CAPABILITY_TOKENS:
+            classes.add("tools")
+        elif compact not in _TEXT_CAPABILITY_TOKENS:
+            return set()
+    if _measured_tool_skill(entry):
+        classes.add("tools")
+    return classes
+
+
+def capability_classes(entry):
+    """The capability classes a pool entry serves; unknown serves every class."""
+    every = set(CAPABILITY_CLASSES)
+    if not isinstance(entry, dict):
+        return every
+    declared = entry.get("capabilities", entry.get("input_capabilities"))
+    if not isinstance(declared, (list, tuple, set)) or not declared:
+        return every
+    # A well-formed declaration always confirms at least text.
+    return confirmed_classes(entry) or every
+
+
+def last_route_classes(config, model):
+    """Classes for which `model` is the only enabled route left in the pool.
+
+    Only peers with confirmed coverage of a class count as its replacement;
+    an unknown peer cannot stand in for a known capability.
+    """
+    models = config.get("models") if isinstance(config, dict) else {}
+    models = models if isinstance(models, dict) else {}
+    entry = models.get(model)
+    classes = capability_classes(entry)
+    counts = {name: 0 for name in classes}
+    for name, other in models.items():
+        if name == model or not isinstance(other, dict) or other.get("enabled") is not True:
+            continue
+        for shared in confirmed_classes(other) & classes:
+            counts[shared] += 1
+    return sorted(name for name, count in counts.items() if count == 0)
 
 
 def write_config(path, config):
@@ -962,13 +1049,14 @@ if not any(row["ok"] for row in rows):
     print(json.dumps({"line": "every probe failed; treated as infrastructure, nothing changed", "disabled": [], "reenabled": []}))
     raise SystemExit(0)
 
-disabled, reenabled = [], []
+disabled, reenabled, kept = [], [], []
 for row in rows:
     entry = state["models"].setdefault(row["model"], {})
     entry["last_probe"] = datetime.now(timezone.utc).isoformat()
     if row["ok"]:
         entry["pass_streak"] = int(entry.get("pass_streak") or 0) + 1
         entry["fail_streak"] = 0
+        entry.pop("kept_last_route", None)
     else:
         entry["fail_streak"] = int(entry.get("fail_streak") or 0) + 1
         entry["pass_streak"] = 0
@@ -976,6 +1064,17 @@ for row in rows:
     if not isinstance(model_entry, dict):
         continue
     if model_entry.get("enabled") is True and entry["fail_streak"] >= 3:
+        # Never auto-disable the last enabled route for a capability class the
+        # failing model serves (#410): a passing text probe elsewhere says
+        # nothing about image input or tool use. The streak keeps counting, so
+        # the model is disabled on a later round only once a peer covers every
+        # class it serves.
+        last_for = na.last_route_classes(config, row["model"])
+        if last_for:
+            entry["kept_last_route"] = last_for
+            kept.append({"model": row["model"], "classes": last_for})
+            continue
+        entry.pop("kept_last_route", None)
         model_entry["enabled"] = False
         entry["auto_disabled"] = True
         entry["disabled_at"] = entry["last_probe"]
@@ -997,7 +1096,9 @@ failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"
 line = "%d/%d ok" % (len(rows) - len(failed), len(rows))
 if failed:
     line += " (failing: %s)" % ", ".join(failed)
-print(json.dumps({"line": line, "disabled": disabled, "reenabled": reenabled}))
+for item in kept:
+    line += "; kept last route for %s: %s" % ("/".join(item["classes"]), item["model"])
+print(json.dumps({"line": line, "disabled": disabled, "reenabled": reenabled, "kept": kept}))
 PY
 PROBE_LINE="$(field probe.json line)"
 if [ -n "$(field probe.json disabled)$(field probe.json reenabled)" ]; then
