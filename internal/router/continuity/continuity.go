@@ -42,8 +42,12 @@ func Plan(session router.SessionView, fresh router.Decision, in PlanInputs, cfg 
 		pin = sessionpin.Pin{
 			Provider:        session.Pin.Provider,
 			Model:           session.Pin.Model,
+			Reason:          session.Pin.Reason,
 			LastTurnEndedAt: session.Pin.LastTurnEndedAt,
 		}
+	}
+	if TemporaryRescue(pin) && fresh.Model != "" && fresh.Model != pin.Model {
+		return planner.Decision{Outcome: planner.OutcomeSwitch, Reason: planner.ReasonRescueRecovery}
 	}
 	return planner.Decide(planner.Inputs{
 		Pin:                   pin,

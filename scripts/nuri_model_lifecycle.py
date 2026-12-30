@@ -91,6 +91,18 @@ report's ``sampling`` block lists the selected ids and the planned band/domain
 counts with any shortfall, and the pull request body repeats them as a plan,
 never as graded support. The default ``balanced`` sample and the latency
 baselines are unchanged.
+
+Graded evidence (#392). A model needs ``MIN_SAMPLES`` valid graded answers
+before its measured skills are published, not merely that many inference
+successes. ``graded_answers`` reads the report's ``graded`` count; only a
+legacy report with none of the graded-split counters falls back to
+``succeeded``. A present but malformed or contradictory count (negative,
+non-integer or above ``succeeded``), or a partial report with split counters
+but no ``graded``, is inconsistent evidence and counts as zero. Ungraded rows
+and judge failures are not graded answers and are never inferred as zero
+grades. Below the
+threshold the model stays out of the pool and the run reports insufficient
+evidence; re-measure once enough graded answers exist.
 ``--calibrate REPORT`` is the offline, advisory alternative: it scores an
 existing eval report against the pool and writes a comparison marked
 ``candidate``/``adopted: false`` without touching the pool or the generated
@@ -2339,11 +2351,48 @@ def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency
         return json.loads(report_path.read_text(encoding="utf-8"))
 
 
+def _nonnegative_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def graded_answers(summary: Any) -> int:
+    """Count valid graded answers in one eval-report model summary (#392).
+
+    ``succeeded`` counts inference answers, not grades: a row whose judges fail
+    is ungraded, never a zero grade and never valid evidence. Reports after the
+    graded/ungraded split carry ``graded``; only a report that predates those
+    fields (legacy, none of the split counters present) falls back to
+    ``succeeded``. A present but malformed or contradictory count (not a
+    non-negative integer, or greater than ``succeeded``), and a partial report
+    with split counters but no ``graded``, is inconsistent evidence and counts
+    as zero.
+    """
+    if not isinstance(summary, dict):
+        return 0
+    if "graded" not in summary:
+        if any(
+            key in summary
+            for key in ("ungraded", "judge_failures", "incomplete_answers", "missing_finish_metadata")
+        ):
+            return 0
+        return _nonnegative_int(summary.get("succeeded")) or 0
+    graded = _nonnegative_int(summary.get("graded"))
+    if graded is None:
+        return 0
+    if "succeeded" in summary:
+        succeeded = _nonnegative_int(summary.get("succeeded"))
+        if succeeded is None or graded > succeeded:
+            return 0
+    return graded
+
+
 def summarize(report: Dict[str, Any], model_id: str) -> Optional[Dict[str, Any]]:
     summary = (report.get("models") or {}).get(model_id)
     if not isinstance(summary, dict):
         return None
-    if int(summary.get("succeeded") or 0) < MIN_SAMPLES:
+    if graded_answers(summary) < MIN_SAMPLES:
         return None
     if float(summary.get("mean_quality") or 0.0) <= 0.0:
         return None
@@ -2432,7 +2481,7 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
         lines += [
             "### Measured and offered",
             "",
-            "| Model | Samples | Quality | Coding | Reasoning | General | Difficulty centre | p50 ms | Speed |",
+            "| Model | Graded answers | Quality | Coding | Reasoning | General | Difficulty centre | p50 ms | Speed |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for entry in measurements:
@@ -2442,7 +2491,7 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
                 "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s |"
                 % (
                     entry["model_id"],
-                    entry["summary"]["succeeded"],
+                    graded_answers(entry["summary"]),
                     number(round(float(entry["summary"]["mean_quality"]), 4)),
                     skill_cell(skills, "coding"),
                     skill_cell(skills, "reasoning"),
@@ -2470,6 +2519,14 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
         lines.append(
             "Speed is relative to the fastest model this run measured; a single-model run keeps"
             " the 0.5 default until the daily pool measurement rewrites it."
+        )
+        lines.append(
+            "A profile is published only with at least %d valid graded answers. The table counts"
+            " graded answers, not inference successes: ungraded rows and judge failures never count"
+            " and are never read as zero grades. A legacy report without a graded count falls back"
+            " to its inference successes; a malformed or contradictory count is treated as zero."
+            " A model below the threshold keeps its previous profile and stays out of the speed"
+            " reference; re-measure it after enough graded answers are available." % MIN_SAMPLES
         )
         lines += render_sampling(measurements)
         lines.append("")
@@ -2860,9 +2917,11 @@ def run(args: argparse.Namespace) -> int:
             summary = summarize(report, entry["model_id"])
             if summary is None:
                 restore_pool_row(pool, entry["model_id"], previous)
+                report_summary = (report.get("models") or {}).get(entry["model_id"])
                 notes.append(
-                    "- `%s` could not be measured yet (%s answered samples), so it stays out of the pool."
-                    % (entry["model_id"], (report.get("models") or {}).get(entry["model_id"], {}).get("succeeded", 0))
+                    "- `%s` could not be measured yet (insufficient evidence: %d graded answer(s), need %d),"
+                    " so it stays out of the pool."
+                    % (entry["model_id"], graded_answers(report_summary), MIN_SAMPLES)
                 )
                 continue
             center = difficulty_center(report, entry["model_id"], difficulties, previous_center=pool_center(previous))

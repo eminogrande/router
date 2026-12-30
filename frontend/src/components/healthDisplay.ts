@@ -1,4 +1,4 @@
-import type { HealthOverview } from "@/lib/api";
+import type { HealthOutcomeBreakdown, HealthOverview } from "@/lib/api";
 
 export type HealthStatus = "observed" | "failed" | "unknown";
 
@@ -36,12 +36,63 @@ export function readinessLabel(status: string): string {
   return "Unknown";
 }
 
+function userRequests(outcomes: HealthOverview["outcomes"]): HealthOutcomeBreakdown | null {
+  return outcomes.user_requests ?? null;
+}
+
+function ancillaryOperations(outcomes: HealthOverview["outcomes"]): HealthOutcomeBreakdown | null {
+  return outcomes.ancillary_operations ?? null;
+}
+
+export function outcomesEvidenceLabel(status: string): string {
+  return status === "unavailable" ? "Evidence unavailable" : "Unknown";
+}
+
 export function outcomesLabel(overview: HealthOverview): string {
   const { status, recorded_operations } = overview.outcomes;
-  if (status !== "ok") return status === "unavailable" ? "Evidence unavailable" : "Unknown";
+  if (status !== "ok") return outcomesEvidenceLabel(status);
+  const requests = userRequests(overview.outcomes);
+  if (requests !== null) {
+    if (requests.recorded === 0) return "No recorded user requests";
+    const answered = Math.round((requests.answered / requests.recorded) * 100);
+    return `${answered}% answered`;
+  }
   if (recorded_operations === 0) return "No recorded operations";
   const answered = Math.round((overview.outcomes.answered / recorded_operations) * 100);
   return `${answered}% answered`;
+}
+
+export function recordedOperationsSummary(overview: HealthOverview): string {
+  const outcomes = overview.outcomes;
+  if (outcomes.status !== "ok") return outcomesEvidenceLabel(outcomes.status);
+  if (outcomes.recorded_operations === 0) return "No recorded operations";
+  return `${outcomes.answered}/${outcomes.recorded_operations} answered, ${outcomes.rescued} rescued, ${outcomes.unanswered} unanswered`;
+}
+
+export function userRequestSummary(overview: HealthOverview): string {
+  const outcomes = overview.outcomes;
+  if (outcomes.status !== "ok") return outcomesEvidenceLabel(outcomes.status);
+  const requests = userRequests(outcomes);
+  if (!requests || requests.recorded === 0) return "";
+  const parts = [`${requests.answered}/${requests.recorded} answered`];
+  if (requests.rescued > 0) parts.push(`${requests.rescued} rescued`);
+  if (requests.confirmed_exhausted > 0)
+    parts.push(`${requests.confirmed_exhausted} confirmed unanswered`);
+  if (requests.cancelled > 0) parts.push(`${requests.cancelled} cancelled`);
+  if (requests.predispatch_failed > 0) parts.push(`${requests.predispatch_failed} pre-dispatch`);
+  if (requests.incomplete > 0) parts.push(`${requests.incomplete} incomplete`);
+  return parts.join(", ");
+}
+
+export function ancillaryOperationsSummary(overview: HealthOverview): string {
+  const outcomes = overview.outcomes;
+  if (outcomes.status !== "ok") return outcomesEvidenceLabel(outcomes.status);
+  const ancillary = ancillaryOperations(outcomes);
+  if (!ancillary || ancillary.recorded === 0) return "";
+  const parts = [`${ancillary.answered}/${ancillary.recorded} answered`];
+  if (ancillary.answered < ancillary.recorded)
+    parts.push(`${ancillary.recorded - ancillary.answered} without a served attempt`);
+  return parts.join(", ");
 }
 
 export function endpointsLabel(overview: HealthOverview): string {

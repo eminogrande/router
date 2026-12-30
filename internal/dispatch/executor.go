@@ -48,9 +48,10 @@ func (f AttemptSinkFunc) RecordAttempt(ctx context.Context, event inference.Atte
 var ErrProviderCooling = errors.New("provider cooling after upstream failure")
 
 const (
-	MaxSameBindingRetries  = 2
-	sameBindingBackoffBase = 250 * time.Millisecond
-	sameBindingRetryBudget = 10 * time.Second
+	MaxSameBindingRetries             = 2
+	sameBindingBackoffBase            = 250 * time.Millisecond
+	sameBindingRetryBudget            = 10 * time.Second
+	emptyCompletionSameBindingRetries = 1
 )
 
 type FailureReason string
@@ -192,6 +193,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 
 		retryDeadline := e.now().Add(sameBindingRetryBudget)
 		var attemptErr error
+		failedAttempt := attempt
 		for sb := 0; ; sb++ {
 			attempt.SameBindingRetry = sb
 			attemptCtx := ctx
@@ -206,10 +208,10 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 					record(attempt, inference.AttemptOutcomeAborted, FailureReasonPrepare, prepErr, time.Time{})
 				}
 				transport.reset()
-				if retryExpired {
-					return fail(attemptErr, failureReason(attemptErr))
+				if sb == 0 {
+					return fail(prepErr, FailureReasonPrepare)
 				}
-				return fail(prepErr, FailureReasonPrepare)
+				break
 			}
 			attemptErr = e.runAttempt(attemptCtx, attempt, client, transport, targets[position+1:])
 			if attemptErr == nil {
@@ -224,6 +226,7 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 				}
 				return result, nil
 			}
+			failedAttempt = attempt
 			lastErr = attemptErr
 			reason := failureReason(attemptErr)
 			if transport.committed() {
@@ -245,18 +248,13 @@ func (e *Executor) Run(ctx context.Context, req inference.InvocationRequest, pla
 			}
 			transport.reset()
 			ready, err := e.waitBeforeRetry(ctx, attemptCtx, delay, retryDeadline)
-			if err != nil {
+			if err != nil || !ready {
 				break
-			}
-			if !ready {
-				return fail(attemptErr, reason)
 			}
 		}
 
-		if !canFailover(transport, attempt, attemptErr) || position == len(targets)-1 {
-			transport.reset()
-			err := cmp.Or(ctx.Err(), attemptErr)
-			return fail(err, failureReason(err))
+		if stop, endReason, endErr := walkEnds(ctx, transport, failedAttempt, attemptErr, position == len(targets)-1); stop {
+			return fail(endErr, endReason)
 		}
 	}
 	if lastErr != nil {
@@ -321,7 +319,7 @@ func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, e
 	if transport.Terminal != nil && transport.Terminal(attempt, err) {
 		return 0, false
 	}
-	if !sole || attempt.SameBindingRetry >= MaxSameBindingRetries || !isRetryableDispatchFailure(err) ||
+	if attempt.SameBindingRetry >= allowedSameBindingRetries(err, sole) || !isRetryableDispatchFailure(err) ||
 		errors.Is(err, providers.ErrUpstreamIdleTimeout) || errors.Is(err, providers.ErrUpstreamOutputStall) ||
 		errors.Is(err, providers.ErrUpstreamSlowThroughput) || providers.IsResponseHeaderTimeout(err) {
 		return 0, false
@@ -339,6 +337,16 @@ func (e *Executor) sameBindingRetryDelay(transport Transport, attempt Attempt, e
 	return chosen, retry && remaining > 0 && chosen < remaining
 }
 
+func allowedSameBindingRetries(err error, sole bool) int {
+	if sole {
+		return MaxSameBindingRetries
+	}
+	if errors.Is(err, providers.ErrUpstreamEmptyCompletion) {
+		return emptyCompletionSameBindingRetries
+	}
+	return 0
+}
+
 func (e *Executor) waitBeforeRetry(ctx, attemptCtx context.Context, delay time.Duration, retryDeadline time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -351,6 +359,18 @@ func (e *Executor) waitBeforeRetry(ctx, attemptCtx context.Context, delay time.D
 	sleepErr := e.sleep(attemptCtx, delay)
 	retry.End()
 	return sleepErr == nil && e.now().Before(retryDeadline), ctx.Err()
+}
+
+func walkEnds(ctx context.Context, transport Transport, attempt Attempt, attemptErr error, last bool) (bool, string, error) {
+	if transport.committed() {
+		return true, FailureReasonCommitted, attemptErr
+	}
+	if !canFailover(transport, attempt, attemptErr) || last {
+		transport.reset()
+		err := cmp.Or(ctx.Err(), attemptErr)
+		return true, failureReason(err), err
+	}
+	return false, "", nil
 }
 
 func canFailover(transport Transport, attempt Attempt, err error) bool {

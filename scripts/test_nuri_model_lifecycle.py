@@ -1085,6 +1085,43 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 5, "mean_quality": 0.0, "overall_win_rate": 0.0}}}, "m"))
         self.assertIsNone(actor.summarize({"models": {}}, "m"))
 
+    def test_summary_counts_valid_graded_answers_not_inference_successes(self):
+        # #392: succeeded counts inference answers, not grades. Zero, one and
+        # just-under graded answers must not publish a measured skill profile.
+        base = {
+            "succeeded": 3,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.9},
+        }
+        for graded in (0, 1, 2):
+            with self.subTest(graded=graded):
+                summary = dict(base, graded=graded, ungraded=3 - graded)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        # Exactly the minimum, and a fully graded healthy report, still publish.
+        for graded in (3, 10):
+            with self.subTest(graded=graded):
+                summary = dict(base, succeeded=max(3, graded), graded=graded, ungraded=0)
+                self.assertEqual(summary, actor.summarize({"models": {"m": summary}}, "m"))
+        # True inference errors and ungraded/judge-failed rows do not pad the
+        # count, and a judge failure is never inferred as a zero grade.
+        errors = dict(base, requests=5, succeeded=3, errors=2, graded=2, ungraded=1)
+        self.assertIsNone(actor.summarize({"models": {"m": errors}}, "m"))
+        judge_failed = dict(base, graded=2, ungraded=1, judge_failures=3)
+        self.assertIsNone(actor.summarize({"models": {"m": judge_failed}}, "m"))
+        # Legacy reports without the graded field keep using succeeded.
+        legacy = dict(base)
+        self.assertEqual(legacy, actor.summarize({"models": {"m": legacy}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(legacy, succeeded=2)}}, "m"))
+        # A present but malformed or contradictory graded count fails closed,
+        # and a partial new-format report without graded is not legacy.
+        for inconsistent in (None, -1, "3", 2.5, True, 4):
+            with self.subTest(inconsistent=inconsistent):
+                summary = dict(base, graded=inconsistent, ungraded=0)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, ungraded=0)}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, judge_failures=0)}}, "m"))
+
     def test_difficulty_centre_weights_the_labelled_difficulty_by_quality(self):
         report = {
             "results": [
@@ -2980,6 +3017,85 @@ json.dump(report, open(path, "w"))
 
             self.assertEqual(0, code)
             self.assertEqual(before, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_with_insufficient_graded_evidence_keeps_the_model_out_of_the_pool(self):
+        # #392: the under-evidenced model has three inference successes but only
+        # two graded answers. It must stay out of the pool while its fully
+        # graded peer still receives its measured profile.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, sys
+args = sys.argv[1:]
+model = args[args.index('--model') + 1]
+graded = 2 if model == 'vendor/short' else 3
+latency = 100.0 if model == 'vendor/short' else 1000.0
+json.dump({
+    'models': {model: {
+        'requests': 3, 'succeeded': 3, 'errors': 0,
+        'graded': graded, 'ungraded': 3 - graded,
+        'mean_quality': 0.8, 'overall_win_rate': 0.8,
+        'skill_win_rates': {'coding': 0.9, 'general': 0.7},
+        'latency_ms': {'p50_ms': latency},
+    }},
+    'results': [
+        {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None, 'status': 200, 'selected_model': model},
+        {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None, 'status': 200, 'selected_model': model},
+    ],
+}, open(args[args.index('--output') + 1], 'w'))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-Short", (1.0, 2.0), nearest="vendor/short"),
+                                    unbound("Vendor-Good", (1.0, 2.0), nearest="vendor/good"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "minimax",
+                    "--measure",
+                    "--router-url",
+                    "https://router.invalid/v1/chat/completions",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(report_path),
+                ]
+            )
+
+            self.assertEqual(0, code)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertNotIn("vendor/short", pool.model_ids())
+            self.assertIn("vendor/good", pool.model_ids())
+            self.assertEqual("0.8", pool.field("vendor/good", "capability"))
+            # The rejected 100 ms model never enters the speed reference; with
+            # one measured model the 0.5 default stands instead of collapsing.
+            self.assertEqual("0.5", pool.field("vendor/good", "speed_score"))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("`vendor/short` could not be measured yet", body)
+            self.assertIn("insufficient evidence", body)
 
     def test_a_run_without_the_router_key_refuses_to_measure(self):
         os.environ.pop("WEAVE_ROUTER_KEY", None)

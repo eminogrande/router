@@ -6,7 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 
-export const PROVIDER_NAME = "x402-router";
+export const PROVIDER_NAME = "402-router";
 export const DISPLAY_NAME = "402 Router";
 export const DEFAULT_ROUTER_BASE_URL = "https://auto.paymentrequired.com";
 export const AUTO_MODEL_ID = "auto";
@@ -28,11 +28,55 @@ function numEnv(name: string, fallback: number): number {
 	return Number.isFinite(value) ? value : fallback;
 }
 
-/** Anthropic's SDK appends /v1/messages, so the configured URL stays at the root. */
+/**
+ * Anthropic's SDK appends /v1/messages, so the configured URL stays at the root.
+ * The pi-written 402-router provider block is the next source of truth, then the
+ * hosted default.
+ */
 export function getRouterBaseUrl(): string {
-	return (process.env.X402_ROUTER_URL?.trim() || DEFAULT_ROUTER_BASE_URL)
+	const block = readProviderBlock();
+	return (
+		process.env.X402_ROUTER_URL?.trim() ||
+		cleanUrl(block.baseUrl) ||
+		DEFAULT_ROUTER_BASE_URL
+	)
 		.replace(/\/v1\/?$/, "")
 		.replace(/\/+$/, "");
+}
+
+interface ProviderBlock {
+	baseUrl?: string;
+	apiKey?: string;
+	headers?: Record<string, string>;
+}
+
+let cachedProviderBlock: { path: string; block: ProviderBlock } | undefined;
+
+/**
+ * Read the pi-written `402-router` provider block from models.json (cached per
+ * path). The extension binds to that provider, so the block is the install-time
+ * source of truth for the router URL and key; env vars still win, and a later
+ * install is picked up because an empty read is not cached.
+ */
+function readProviderBlock(): ProviderBlock {
+	const file = path.join(getAgentDir(), "models.json");
+	if (cachedProviderBlock?.path === file) return cachedProviderBlock.block;
+	let result: ProviderBlock = {};
+	try {
+		const raw = fs.readFileSync(file, "utf-8");
+		const parsed = JSON.parse(raw) as { providers?: Record<string, ProviderBlock> };
+		result = parsed.providers?.[PROVIDER_NAME] ?? {};
+	} catch {
+		/* no models.json — fall through to env/defaults */
+	}
+	if (result.baseUrl || result.apiKey || result.headers) cachedProviderBlock = { path: file, block: result };
+	return result;
+}
+
+function cleanUrl(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const url = value.trim();
+	return url ? url : undefined;
 }
 
 export function getAgentDir(): string {
@@ -49,12 +93,19 @@ export function getLspPrefsPath(): string {
 	return path.join(getAgentDir(), ".x402_lsp.json");
 }
 
-function cleanKey(value: string | undefined): string | undefined {
-	const key = value?.trim();
+function cleanKey(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const key = value.trim();
 	return key && !/\s/.test(key) ? key : undefined;
 }
 
-/** Resolve X402_ROUTER_KEY first, then a owner-only .auto_router_key file. */
+/**
+ * Resolve X402_ROUTER_KEY, then the owner-only .auto_router_key file, then the
+ * key already in the pi-written 402-router provider block. The block carries
+ * the key both as apiKey and as X-Weave-Router-Key; either is a valid Nuri
+ * credential, and reusing it avoids a second copy of the secret on disk.
+ * Header names are matched case-insensitively, as HTTP header names are.
+ */
 export function resolveRouterKey(): string | undefined {
 	const envKey = cleanKey(process.env.X402_ROUTER_KEY);
 	if (envKey) return envKey;
@@ -63,19 +114,30 @@ export function resolveRouterKey(): string | undefined {
 		// The extension only reads this file; tightening its mode protects the key
 		// without creating directories or writing secret material.
 		fs.chmodSync(keyFile, 0o600);
-		return cleanKey(fs.readFileSync(keyFile, "utf8"));
+		const fileKey = cleanKey(fs.readFileSync(keyFile, "utf8"));
+		if (fileKey) return fileKey;
 	} catch {
-		return undefined;
+		/* no key file — fall through to the models.json provider block */
 	}
+	const block = readProviderBlock();
+	const blockHeaderKey = Object.entries(block.headers ?? {}).find(([name]) => name.toLowerCase() === "x-weave-router-key")?.[1];
+	return cleanKey(block.apiKey) ?? cleanKey(blockHeaderKey);
 }
 
-/** Non-secret static headers. Pi adds Authorization: Bearer from apiKey. */
-export function providerHeaders(role: Role): Record<string, string> {
-	return {
+/** Static headers plus the resolved router key. Pi adds Authorization: Bearer from apiKey. */
+export function providerHeaders(role: Role, key?: string): Record<string, string> {
+	const headers: Record<string, string> = {
 		"X-App": role === "subagent" ? "pi-subagent" : "pi",
 		// Inherited router wire protocol: the persistent X402 status replaces the badge.
 		"X-Weave-Routing-Marker": "off",
 	};
+	// Pin the resolved key so it overrides any stale X-Weave-Router-Key in the
+	// models.json provider block: Pi merges extension headers over that block, so
+	// the router-key header and the bearer credential stay one consistent key.
+	// Without a resolved key, emit no router-key header rather than an empty one.
+	const resolved = cleanKey(key);
+	if (resolved) headers["X-Weave-Router-Key"] = resolved;
+	return headers;
 }
 
 interface ModelSpec {

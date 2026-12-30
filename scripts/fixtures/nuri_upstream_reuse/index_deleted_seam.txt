@@ -1,0 +1,5 @@
+Synthetic drift index: a deleted upstream seam path.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 0, modified 0, deleted 1]: `internal/providers/model_list_parse.go`

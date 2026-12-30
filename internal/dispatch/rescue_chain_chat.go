@@ -303,6 +303,7 @@ func (o *ChatRescue) Finish(ctx context.Context) {
 	}
 	o.FinalProvider = o.ServedProvider(o.Decision.Provider)
 	o.Decision.Provider = o.FinalProvider
-	o.FailoverUsed = o.FinalProvider != o.PrimaryProvider || o.CodexFailoverUsed || o.ClaudeFailoverUsed || o.SiblingFailoverUsed
-	o.FailoverAttempted = o.FailoverUsed || o.CodexRetryRan || o.ClaudeRetryRan || o.SiblingRescueRan
+	rescueRoute := o.FinalProvider != o.PrimaryProvider || o.CodexFailoverUsed || o.ClaudeFailoverUsed || o.SiblingFailoverUsed
+	o.FailoverUsed = o.ProxyErr == nil && rescueRoute
+	o.FailoverAttempted = rescueRoute || o.CodexRetryRan || o.ClaudeRetryRan || o.SiblingRescueRan
 }

@@ -158,7 +158,9 @@ func TestRunTriesAnotherProviderBeforeAnotherBindingOnTheFailedProvider(t *testi
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			gateway := &fakeUpstream{name: providers.ProviderOpenAIGateway, errs: []error{upstreamErr}}
+			// Every attempt on the failed provider fails, so an in-place retry
+			// (an empty completion gets one) can never serve the turn.
+			gateway := &fakeUpstream{name: providers.ProviderOpenAIGateway, errs: []error{upstreamErr, upstreamErr, upstreamErr}}
 			openRouter := &fakeUpstream{name: providers.ProviderOpenRouter}
 			exec := newExecutor(t, map[string]providers.Client{
 				providers.ProviderOpenAIGateway: gateway,
@@ -172,7 +174,7 @@ func TestRunTriesAnotherProviderBeforeAnotherBindingOnTheFailedProvider(t *testi
 
 			require.NoError(t, err)
 			assert.Equal(t, openRouterTarget, result.Summary.ServedTarget)
-			assert.Equal(t, []string{"moonshotai/kimi-k3.1"}, gateway.models,
+			assert.NotContains(t, gateway.models, gatewaySibling.CatalogID,
 				"the failed provider's second binding must wait until every other provider failed")
 			assert.Equal(t, []string{"moonshotai/kimi-k3.1"}, openRouter.models)
 		})
@@ -338,6 +340,52 @@ func TestRunRetriesSingleTargetAfterEmptyCompletion(t *testing.T) {
 	assert.Equal(t, 2, result.Outcome.AttemptCount)
 	assert.False(t, result.Outcome.FallbackUsed)
 	assert.Len(t, fw.models, 2)
+}
+
+// An empty completion says nothing about the route that produced it, so that
+// binding is retried once even when a second binding is planned; otherwise a
+// healthy primary is abandoned for a route that may refuse terminally.
+func TestRunRetriesPrimaryBindingAfterEmptyCompletionWhenSecondBindingExists(t *testing.T) {
+	empty := &providers.UpstreamErrorResponse{Status: http.StatusBadGateway, Cause: providers.ErrUpstreamEmptyCompletion}
+	fw := &fakeUpstream{name: providers.ProviderFireworks, errs: []error{empty}}
+	or := &fakeUpstream{name: providers.ProviderOpenRouter}
+	rec := &recorder{}
+	exec := newExecutor(t, map[string]providers.Client{providers.ProviderFireworks: fw, providers.ProviderOpenRouter: or}, rec)
+
+	result, err := exec.Run(context.Background(), inference.InvocationRequest{},
+		fakePlan{selected: primary, alternatives: []inference.Target{backup}},
+		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, primary, result.Outcome.ServedTarget, "the binding that produced the empty completion must be retried before the walk leaves it")
+	assert.False(t, result.Outcome.FallbackUsed)
+	assert.Equal(t, 2, result.Outcome.AttemptCount)
+	assert.Len(t, fw.models, 2)
+	assert.Empty(t, or.models, "the second binding must stay untouched while the primary can still serve")
+	require.Len(t, rec.events, 2)
+	assert.Equal(t, inference.AttemptOutcomeFailed, rec.events[0].Outcome)
+	assert.Equal(t, primary, rec.events[0].Target)
+	assert.Equal(t, inference.AttemptOutcomeServed, rec.events[1].Outcome)
+	assert.Equal(t, primary, rec.events[1].Target)
+}
+
+func TestRunFailsOverToSecondBindingWhenEmptyCompletionRetriesStayEmpty(t *testing.T) {
+	empty := &providers.UpstreamErrorResponse{Status: http.StatusBadGateway, Cause: providers.ErrUpstreamEmptyCompletion}
+	fw := &fakeUpstream{name: providers.ProviderFireworks, errs: []error{empty, empty, empty}}
+	or := &fakeUpstream{name: providers.ProviderOpenRouter}
+	exec := newExecutor(t, map[string]providers.Client{providers.ProviderFireworks: fw, providers.ProviderOpenRouter: or}, &recorder{})
+
+	result, err := exec.Run(context.Background(), inference.InvocationRequest{},
+		fakePlan{selected: primary, alternatives: []inference.Target{backup}},
+		dispatch.Transport{Attempt: attemptWith([]byte(`{"model":"kimi-k2.5"}`))},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, backup, result.Outcome.ServedTarget, "an in-place retry must never hide the next route")
+	assert.True(t, result.Outcome.FallbackUsed)
+	assert.Len(t, fw.models, 2, "one in-place retry, then the walk moves on")
+	assert.Equal(t, []string{"kimi-k2.5"}, or.models)
 }
 
 func TestRunBudgetDoesNotBoundSameTargetRetries(t *testing.T) {
