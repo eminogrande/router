@@ -2,6 +2,14 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.45 — 2026-12-30: Upstream sync, offline task pilot and domain audit
+
+- Upstream sync (#447) includes failover on dial timeout, causal HMM history and API key cache invalidation.
+- Added an offline synthetic repository task pilot (#445).
+- Added an offline domain audit (#446).
+
+This release does not change the deployed scoring profiles, and no classifier candidate is activated.
+
 ## 402-v0.3.44 — 2026-12-30: Chat fallback and subscription routing
 
 - Auto can try another route when the first model cannot represent a Chat Completions or Responses request. The fallback keeps the request's tool history and checks the serving provider's credentials and billing rules (#438).
