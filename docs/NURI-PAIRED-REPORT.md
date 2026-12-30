@@ -20,17 +20,20 @@ defined by this tool: operators map their own offline harness runs (one row per
 task, policy and trial) into it before running the report. All example data is
 synthetic and authored for this repository.
 
-### Trial JSONL fields (all required)
+### Trial JSONL fields (required unless marked optional)
 
 | Field | Meaning |
 | --- | --- |
-| `task_id`, `policy`, `trial` | identity; `trial` is an integer >= 0, unique per (task, policy) |
+| `task_id`, `policy`, `trial` | identity; `trial` is an integer >= 0, unique per (task, policy, trial, panel) |
+| `panel` | optional, defaults to `primary`; `weave_replay` marks a matched replay trial of the same task |
+| `evidence_source` | optional; `live` or `synthetic`. Missing means unattributed. Only `live` rows count toward evidence support |
+| `prompt_sha256` | optional; when a comparison plan freezes a prompt hash for the task, the row hash must match it |
 | `status` | `success`, `failed`, `timeout`, `unserved`, `unfinished` |
 | `first_pass` | boolean; true only with `status=success` and zero corrections |
 | `failure_kind` | required when `status=failed`: `provider`, `quota`, `wrong_answer`, `measurement`; rejected on `success` rows |
 | `elapsed_ms`, `cost_usd` | `elapsed_ms` is a finite number >= 0; `cost_usd` is a finite number >= 0 or `null` when cost is unknown (never imputed to 0) |
 | `corrections` | integer >= 0 |
-| `served_model` | nonempty string; the baseline arm must serve the preselected `baseline_model`. The literal `"unknown"` preserves an unverified served identity on Auto arms and fails closed as inconclusive |
+| `served_model` | nonempty string; the baseline arm must serve the preselected `baseline_model`. The literal `"unknown"` and placeholder variants (`unknown-model`, `n/a`, `none`, `null`, `unspecified`, ...) preserve an unverified served identity on Auto arms and fail closed as inconclusive |
 | `issue_id`, `task_class`, `domain` | clustering and stratification; `task_class` is `simple` or `difficult`; identical for a task across all arms |
 | `window_id`, `judge_version`, `harness_version` | must equal the frozen plan values on every row |
 
@@ -40,10 +43,11 @@ or `quota` refusal; wrong answers are answered and never count as unanswered.
 Endpoint failures are reported separately from wrong answers and measurement
 failures. Unknown costs stay unknown: `cost_usd: null` keeps the arm's
 `unknown_cost_trials` count, `cost_usd_total` and `cost_per_success` null, and
-the decision fails closed on unverified billing. An unknown served model
-identity (`served_model: "unknown"`) is preserved and fails closed as
-inconclusive; it is never treated as a known model. Unknown costs and unknown
-identities are never imputed.
+the decision fails closed on unverified billing for every gating arm, baseline
+included. A placeholder served model identity (`served_model` `"unknown"`,
+`"unknown-model"`, `"n/a"`, `"none"`, `"null"`, `"unspecified"`, ...) is preserved
+and fails closed as inconclusive; it is never treated as a known model. Unknown
+costs and unknown identities are never imputed.
 
 ### Predeclared plan JSON
 
@@ -85,7 +89,7 @@ and free of reliability regressions:
 | `promote_candidate` | reliability holds everywhere, primary quality gain excludes zero, cheaper/faster simple-task claims pass the quality-margin gate | 0 |
 | `no_change` | no positive quality gain, or a cheaper/faster claim without demonstrably within-margin simple-task quality | 0 |
 | `insufficient_evidence` | too few pairs, one issue cluster, or missing pairs could change the decision | 2 |
-| `inconclusive` | reliability interval crosses the margin on any comparison or class, a class lacks support, or billing is unverified (unknown cost per success); current routing retained | 2 |
+| `inconclusive` | reliability interval crosses the margin on any comparison or class, a class lacks support, or billing is unverified (unknown cost per success for candidate, incumbent or baseline); current routing retained | 2 |
 | `reject_regression` | reliability regression beyond the predeclared margin on any comparison or class | 2 |
 
 A cheaper route is claimed only when both costs are known; an unknown incumbent
@@ -96,6 +100,29 @@ Three paired gates run on every comparison and class: success reliability
 (`reliability_margin`). Availability is the paired unanswered rate, gated
 separately from correctness so a success-rate gain never hides new endpoint
 failures. An absent class or a measurement failure fails closed: no promotion.
+
+## Comparison-plan evidence validation (#387)
+
+When the plan carries a `comparison_plan` block (from
+`bench/nuri/comparison_plan.py`, `docs/NURI-COMPARISON-PLAN.md`), the report also
+validates actual evidence against every predeclared floor and records it in the
+report's `evidence` block and Markdown "Evidence support" section. Legacy plans
+without a `comparison_plan` block behave exactly as before (`evidence` is null).
+
+- Counts are **distinct matched tasks per comparison** whose two arms ran the
+  identical trial index set; repeated trials and plan metadata never satisfy a
+  floor.
+- The plan must be ready to run, and **every planned task must be matched** in
+  the actual rows: a smaller executed batch, missing bands/classes or unplanned
+  matched tasks never support a conclusion.
+- Both panels are gated separately: `primary` and matched `weave_replay` (replay
+  rows use `panel: weave_replay` with the same task id and trial indices).
+- Only tasks whose rows are attributed `evidence_source: live` count; synthetic
+  or unattributed evidence is preserved but fails closed, as does missing Weave
+  replay evidence or a band below `max(min_pairs_per_band, min_replay_per_band)`.
+- Any unknown cost or placeholder serving identity in either panel, and any
+  measurement failure, fails closed. Unsupported evidence yields
+  `insufficient_evidence` (exit 2) before any promotion decision.
 
 ## Offline rerun
 
@@ -150,5 +177,8 @@ a rerun cannot overwrite its own evidence.
   running anything live.
 - Synthetic fixtures only here; no production data, live calls or billing
   verification happens in this tool. Unverified billing defers the conclusion.
+- Comparison-plan evidence counts only distinct, live, matched tasks with every
+  planned task present in both panels; underpowered batches and plans that are
+  not ready to run fail closed and never promote.
 - Public scores may prioritize exact revisions for testing but never replace
   paired held-out evidence.

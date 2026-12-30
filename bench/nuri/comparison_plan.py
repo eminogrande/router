@@ -18,11 +18,17 @@ compatibility criteria, and writes nothing except the requested plan files.
 No network call, no secret, no actual session, no live inference, no client
 install, no deploy and no serving or payment change.
 
-Smaller or incomplete batches fail closed: any truncation, missing inventory
-evidence, unverified manifest, band shortfall or replay shortfall is listed in
-``comparison_plan.uncertainty``, sets ``comparison_plan.promotion.allowed`` to
-false and exits 2 while still writing the plan so the gap stays visible.
-Promotable plans exit 0; input errors exit 1.
+Planning readiness and supported conclusions are separate. A plan is ready to
+run when the inventory manifest is verified, nothing is truncated or missing
+and prompts/budgets are frozen (exit 0); structural blockers set
+``comparison_plan.planning.ready_to_run`` false and exit 2 while still writing
+the plan. A plan is never promotable: ``conclusion.supported`` is false until
+actual live matched evidence meets every predeclared floor for primary and
+matched Weave replay comparisons, which ``paired_report.validate_evidence``
+checks from distinct matched tasks in trial rows. ``planned_support`` shows
+whether the planned panel would meet the floors if executed in full (the
+default 30-task panel with 3 replayed tasks is underpowered for a Weave
+verdict). Input errors exit 1.
 
 Run with the system interpreter:
     python3 bench/nuri/comparison_plan.py \
@@ -106,6 +112,8 @@ EVIDENCE_FIELDS = (
     "task_id",
     "policy",
     "trial",
+    "panel",
+    "evidence_source",
     "status",
     "first_pass",
     "failure_kind",
@@ -313,13 +321,13 @@ def _evidence_block() -> dict[str, Any]:
         "failure_kinds": list(FAILURE_KINDS),
         "preserve": {
             "failures": "Keep status (success, failed, timeout, unserved, unfinished) and failure_kind (provider, quota, wrong_answer, measurement) verbatim; terminal failures stay failures.",
-            "unknown_serving_identity": "Record served_model verbatim; the literal \"unknown\" is preserved and fails closed (inconclusive, no promotion).",
-            "costs": "Record cost_usd per trial; null means unknown, is never imputed to 0 and never treated as cheaper; billing stays unverified until known.",
+            "unknown_serving_identity": "Record served_model verbatim; placeholder identities (\"unknown\", \"unknown-model\", \"n/a\", \"none\", ...) are preserved and fail closed (inconclusive, no promotion).",
+            "costs": "Record cost_usd per trial; null means unknown, is never imputed to 0 and never treated as cheaper; unverified billing fails closed for every gating arm, baseline included.",
             "retries": "corrections is the correction/retry round count per trial; first_pass requires zero corrections.",
             "latency": "elapsed_ms is end-to-end trial latency including retries, excluding judge time.",
         },
         "unknown_serving_identity": "blocks_promotion",
-        "unknown_cost": "blocks_cheaper_claim",
+        "unknown_cost": "blocks_promotion",
         "retries_and_latency": "preserved_per_trial",
     }
 
@@ -445,6 +453,99 @@ def _task_entry(
     }
 
 
+def _planned_support(
+    tasks: Sequence[Mapping[str, Any]],
+    *,
+    min_pairs: int,
+    min_pairs_per_class: int,
+    min_pairs_per_band: int,
+) -> dict[str, Any]:
+    """Whether a planned panel would meet every floor if executed in full.
+
+    Counts distinct planned tasks, never trials. This is a planning projection
+    only; an actual conclusion still needs live matched evidence validated by
+    paired_report.validate_evidence.
+    """
+    band_counts = Counter(str(task["band"]) for task in tasks)
+    class_counts = Counter(str(task["task_class"]) for task in tasks)
+    shortfalls: list[str] = []
+    if len(tasks) < min_pairs:
+        shortfalls.append("too_few_distinct_tasks")
+    for band in BAND_ORDER:
+        if band_counts.get(band, 0) < min_pairs_per_band:
+            shortfalls.append(f"band_underpowered:{band}")
+    for task_class in sorted(paired_report.TASK_CLASSES):
+        if class_counts.get(task_class, 0) < min_pairs_per_class:
+            shortfalls.append(f"class_underpowered:{task_class}")
+    return {
+        "sufficient": not shortfalls,
+        "distinct_tasks": len(tasks),
+        "by_band": {band: band_counts.get(band, 0) for band in BAND_ORDER},
+        "by_class": {task_class: class_counts.get(task_class, 0) for task_class in sorted(paired_report.TASK_CLASSES)},
+        "shortfalls": shortfalls,
+    }
+
+
+def _call_plan(
+    arms: Mapping[str, str],
+    primary_tasks: Sequence[Mapping[str, Any]],
+    replay_tasks: Sequence[Mapping[str, Any]],
+    trials: int,
+    baseline_model: str,
+    auto_share: float,
+    pinned_share: float,
+) -> dict[str, Any]:
+    """Separate actual planned live calls per route from offline combinations."""
+    arm_names = [arms["candidate"], arms["incumbent"], arms["baseline"]]
+    primary_tasks_n = len(primary_tasks)
+    replay_tasks_n = len(replay_tasks)
+    primary_per_arm = {arm: primary_tasks_n * trials for arm in arm_names}
+    replay_per_arm = {arm: replay_tasks_n * trials for arm in arm_names}
+    live_auto_tasks = sum(1 for task in primary_tasks if task.get("live_arm") == "auto")
+    live_pinned_tasks = sum(1 for task in primary_tasks if task.get("live_arm") == "pinned_included_open")
+    primary_live = (live_auto_tasks + live_pinned_tasks) * trials
+    replay_live = replay_tasks_n * trials * 2
+    return {
+        "offline_combinations": {
+            "definition": "planned paired control cells (distinct task x trial x declared arm); offline evaluation only, not live calls",
+            "primary": {"per_arm": primary_per_arm, "total": sum(primary_per_arm.values())},
+            "weave_replay": {"per_arm": replay_per_arm, "total": sum(replay_per_arm.values())},
+            "total": sum(primary_per_arm.values()) + sum(replay_per_arm.values()),
+        },
+        "planned_live_calls": {
+            "definition": "calls the later controlled live run would issue under the frozen 90/10 allocation and matched replay",
+            "primary": {
+                "auto": {
+                    "share": auto_share,
+                    "tasks": live_auto_tasks,
+                    "trials_per_task": trials,
+                    "calls": live_auto_tasks * trials,
+                },
+                "pinned_included_open": {
+                    "share": pinned_share,
+                    "model": baseline_model,
+                    "tasks": live_pinned_tasks,
+                    "trials_per_task": trials,
+                    "calls": live_pinned_tasks * trials,
+                },
+                "total": primary_live,
+            },
+            "weave_replay": {
+                "matched": True,
+                "tasks": replay_tasks_n,
+                "trials_per_task": trials,
+                "per_arm": {
+                    "auto": replay_tasks_n * trials,
+                    "pinned_included_open": replay_tasks_n * trials,
+                },
+                "total": replay_live,
+            },
+            "total": primary_live + replay_live,
+            "note": "Matched replay issues each replay task under both Auto and pinned included open; offline combinations count every declared policy arm per task/trial and are never live calls.",
+        },
+    }
+
+
 def build_plan(
     *,
     tasks: Path,
@@ -567,31 +668,34 @@ def build_plan(
     replay_band_counts = Counter(entry["band"] for entry in replay_tasks)
     live_counts = Counter(entry["live_arm"] for entry in primary_tasks)
 
-    uncertainty: list[str] = []
+    planning_blocking: list[str] = []
     if manifest_block.get("verified") is not True:
-        uncertainty.append("inventory_manifest_unverified")
+        planning_blocking.append("inventory_manifest_unverified")
     if inventory_truncated:
-        uncertainty.append("inventory_rows_truncated")
+        planning_blocking.append("inventory_rows_truncated")
     if truncated:
-        uncertainty.append("panel_truncated")
+        planning_blocking.append("panel_truncated")
     if excluded_reasons:
-        uncertainty.append("missing_inventory_evidence")
-    if selected_total < min_pairs:
-        uncertainty.append("too_few_pairs")
-    for band in BAND_ORDER:
-        if band_counts.get(band, 0) < min_pairs_per_band:
-            uncertainty.append(f"band_unsupported:{band}")
-    for task_class in paired_report.TASK_CLASSES:
-        if class_counts.get(task_class, 0) < min_pairs_per_class:
-            uncertainty.append(f"class_unsupported:{task_class}")
-    if selected_total and replay_share > 0 and not replay_tasks:
-        uncertainty.append("replay_missing")
-    for band in BAND_ORDER:
-        if band_counts.get(band, 0) > 0 and replay_band_counts.get(band, 0) < MIN_REPLAY_PER_BAND:
-            uncertainty.append(f"replay_band_shortfall:{band}")
+        planning_blocking.append("missing_inventory_evidence")
+    if selected_total == 0:
+        planning_blocking.append("no_tasks_selected")
     if selected_total > 1 and pinned_share > 0 and live_counts.get("pinned_included_open", 0) == 0:
-        uncertainty.append("pinned_assignment_shortfall")
-    promotion_allowed = not uncertainty
+        planning_blocking.append("pinned_assignment_shortfall")
+    ready_to_run = not planning_blocking
+    planned_support = {
+        "primary": _planned_support(
+            primary_tasks,
+            min_pairs=min_pairs,
+            min_pairs_per_class=min_pairs_per_class,
+            min_pairs_per_band=min_pairs_per_band,
+        ),
+        "weave_replay": _planned_support(
+            replay_tasks,
+            min_pairs=min_pairs,
+            min_pairs_per_class=min_pairs_per_class,
+            min_pairs_per_band=max(min_pairs_per_band, MIN_REPLAY_PER_BAND),
+        ),
+    }
 
     prompt_set_sha256 = hashlib.sha256(
         "\n".join(
@@ -665,8 +769,21 @@ def build_plan(
         },
         "evidence": _evidence_block(),
         "public_benchmark_compatibility": _public_benchmark_compatibility(),
+        "planning": {
+            "ready_to_run": ready_to_run,
+            "blocking": planning_blocking,
+            "note": "A ready-to-run plan has a verified inventory, an untruncated panel and frozen prompts/budgets. Readiness is not evidence and never promotes.",
+        },
+        "conclusion": {
+            "supported": False,
+            "reason": "Offline plan only: no actual matched evidence has been recorded. paired_report validates distinct live matched tasks per comparison against every predeclared floor for primary and matched Weave replay evidence, and requires every planned task to be matched in the actual rows.",
+            "planned_support": planned_support,
+        },
+        "call_plan": _call_plan(
+            arms, primary_tasks, replay_tasks, trials, baseline_model, auto_share, pinned_share
+        ),
         "promotion": {
-            "allowed": promotion_allowed,
+            "allowed": False,
             "required": {
                 "min_pairs": min_pairs,
                 "min_pairs_per_class": min_pairs_per_class,
@@ -676,9 +793,10 @@ def build_plan(
                 "requires_known_serving_identity": True,
                 "requires_verified_costs": True,
                 "requires_verified_manifest": True,
+                "requires_live_distinct_matched_tasks": True,
+                "requires_live_weave_replay": True,
             },
-            "uncertainty": uncertainty,
-            "note": "A smaller, truncated or incomplete batch flags uncertainty and cannot promote; paired_report fails closed when these floors are unmet.",
+            "note": "A plan itself never promotes; promotion needs live, distinct matched tasks per comparison meeting every floor for primary and matched Weave replay evidence, with every planned task matched in the actual rows. Missing, synthetic-only or underpowered Weave evidence never promotes.",
         },
         "live_run": {
             "approval_required": True,
@@ -715,7 +833,7 @@ def build_plan(
         "comparison_plan": comparison_plan,
     }
     paired_report.validate_plan(plan)
-    return plan, 0 if promotion_allowed else 2
+    return plan, 0 if ready_to_run else 2
 
 
 def render_markdown(plan: Mapping[str, Any]) -> str:
@@ -725,7 +843,10 @@ def render_markdown(plan: Mapping[str, Any]) -> str:
         "",
         f"Window: `{plan['window_id']}` — judge `{plan['judge_version']}`, harness `{plan['harness_version']}`, seed `{plan['seed']}`",
         f"Pinned open baseline: `{plan['baseline_model']}`",
-        f"Promotion allowed: **{'yes' if cp['promotion']['allowed'] else 'no'}**",
+        f"Planning ready to run: **{'yes' if cp['planning']['ready_to_run'] else 'no'}**"
+        + (f" (blocking: {', '.join(cp['planning']['blocking'])})" if cp["planning"]["blocking"] else ""),
+        "Conclusion supported: **no** (plan only; actual live matched evidence is required)",
+        "Promotable: **no** (a plan never promotes)",
         "",
         "## Allocation",
         "",
@@ -752,14 +873,30 @@ def render_markdown(plan: Mapping[str, Any]) -> str:
         f"Matched Weave replay: {cp['weave_replay']['selected']} task(s) "
         f"(target {cp['weave_replay']['target']}, share {cp['weave_replay']['share']:.0%}), stratified by band, paired across arms.",
         "",
-        "## Uncertainty",
+        "## Planned support vs floors",
         "",
+        "Distinct planned tasks per scope (trials are not counted); actual evidence is validated separately by paired_report.",
+        "",
+        "| scope | distinct tasks | sufficient | shortfalls |",
+        "|---|---:|---|---|",
     ]
-    if cp["promotion"]["uncertainty"]:
-        lines += [f"- {flag}" for flag in cp["promotion"]["uncertainty"]]
-    else:
-        lines.append("- none")
+    for scope in ("primary", "weave_replay"):
+        support = cp["conclusion"]["planned_support"][scope]
+        lines.append(
+            f"| {scope} | {support['distinct_tasks']} | {'yes' if support['sufficient'] else 'no'} "
+            f"| {', '.join(support['shortfalls']) or '—'} |"
+        )
+    calls = cp["call_plan"]
     lines += [
+        "",
+        "## Calls",
+        "",
+        f"Offline paired combinations: {calls['offline_combinations']['total']} "
+        f"(primary {calls['offline_combinations']['primary']['total']}, replay {calls['offline_combinations']['weave_replay']['total']}); not live calls.",
+        f"Planned live calls: {calls['planned_live_calls']['total']} "
+        f"(primary auto {calls['planned_live_calls']['primary']['auto']['calls']}, "
+        f"pinned {calls['planned_live_calls']['primary']['pinned_included_open']['calls']}, "
+        f"matched replay {calls['planned_live_calls']['weave_replay']['total']}).",
         "",
         "## Fidelity and compatibility",
         "",

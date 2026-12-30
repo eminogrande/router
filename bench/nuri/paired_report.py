@@ -37,6 +37,9 @@ missing task could overturn a class conclusion. Measurement failures leave
 grading unknown and fail closed. Global promotion requires paired evidence
 in every task class. Unknown costs stay unknown and are never treated as
 expensive.
+Placeholder served-model identities ("unknown", "unknown-model", "n/a",
+"none", ...) fail closed, and every gating arm — candidate, incumbent and
+baseline — needs verified billing before promotion.
 Insufficient support, inconclusive gates and unverified billing fail closed
 and retain current routing. The report recommends; it never activates, deploys or
 schedules anything, makes no network call and writes nothing but its two
@@ -73,6 +76,8 @@ STATUSES = {"success", "failed", "timeout", "unserved", "unfinished"}
 FAILURE_KINDS = {"provider", "quota", "wrong_answer", "measurement"}
 TASK_CLASSES = {"simple", "difficult"}
 COMPARISONS = ("candidate_vs_incumbent", "candidate_vs_baseline")
+PANELS = {"primary", "weave_replay"}
+EVIDENCE_SOURCES = {"live", "synthetic"}
 EPS = 1e-9
 MAX_REPLICATES = 10000
 MAX_TRIALS = 100000
@@ -143,9 +148,21 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Parse worker trial JSONL and validate every row against the plan."""
     arms = plan["arms"]
     policies = {arms[role] for role in ("candidate", "incumbent", "baseline", "upstream") if arms.get(role)}
+    # Optional freeze verification: when a comparison plan freezes prompt
+    # hashes, any row carrying prompt_sha256 must match the planned prompt.
+    planned_hashes: dict[str, str] = {}
+    cp = plan.get("comparison_plan")
+    if isinstance(cp, Mapping):
+        for scope in ("primary", "weave_replay"):
+            block = cp.get(scope)
+            tasks = block.get("tasks") if isinstance(block, Mapping) else None
+            if isinstance(tasks, list):
+                for task in tasks:
+                    if isinstance(task, Mapping) and _nonempty_str(task.get("task_id")) and _nonempty_str(task.get("prompt_sha256")):
+                        planned_hashes[str(task["task_id"])] = str(task["prompt_sha256"])
     trials: list[dict[str, Any]] = []
     errors: list[str] = []
-    seen: set[tuple[str, str, int]] = set()
+    seen: set[tuple[str, str, int, str]] = set()
     meta: dict[str, tuple[str, str, str]] = {}
     for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
@@ -172,7 +189,14 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
         if isinstance(trial, bool) or not isinstance(trial, int) or trial < 0:
             errors.append(f"{where}: trial must be an integer >= 0")
             continue
-        key = (task_id, policy, trial)
+        panel = row.get("panel", "primary")
+        if panel not in PANELS:
+            errors.append(f"{where}: panel must be one of {sorted(PANELS)}")
+        # Optional evidence provenance: absent stays unattributed and can never
+        # count toward support; synthetic rows are preserved but never promote.
+        if "evidence_source" in row and row.get("evidence_source") not in EVIDENCE_SOURCES:
+            errors.append(f"{where}: evidence_source must be one of {sorted(EVIDENCE_SOURCES)}")
+        key = (task_id, policy, trial, str(panel))
         if key in seen:
             errors.append(f"{where}: duplicate trial {key}")
         seen.add(key)
@@ -198,6 +222,12 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
                 errors.append(f"{where}: cost_usd must be a finite number >= 0 or null when unknown")
         if not _nonempty_str(row.get("served_model")):
             errors.append(f"{where}: served_model must be a nonempty string")
+        if "prompt_sha256" in row:
+            digest = row.get("prompt_sha256")
+            if not _nonempty_str(digest):
+                errors.append(f"{where}: prompt_sha256 must be a nonempty string when present")
+            elif task_id in planned_hashes and digest != planned_hashes[task_id]:
+                errors.append(f"{where}: prompt_sha256 does not match the frozen plan prompt for task {task_id}")
         for key_name in ("issue_id", "domain"):
             if not _nonempty_str(row.get(key_name)):
                 errors.append(f"{where}: {key_name} must be a nonempty string")
@@ -239,10 +269,24 @@ def _unanswered(row: Mapping[str, Any]) -> bool:
     )
 
 
+_IDENTITY_PLACEHOLDERS = {
+    "n/a", "na", "none", "null", "unspecified", "unidentified", "missing",
+    "not-reported", "not_reported", "not reported", "?", "-", "tbd",
+}
+
+
 def _unknown_identity(row: Mapping[str, Any]) -> bool:
-    """A trial whose served model is the literal placeholder "unknown"."""
+    """A trial whose served model is an identity placeholder.
+
+    The literal "unknown" and variants such as "unknown-model" or "n/a" all
+    mean the serving identity was not recorded; they are preserved and fail
+    closed rather than being treated as a real model name.
+    """
     served = row.get("served_model")
-    return isinstance(served, str) and served.strip().lower() == "unknown"
+    if not isinstance(served, str):
+        return False
+    normalized = served.strip().lower()
+    return normalized in _IDENTITY_PLACEHOLDERS or normalized.startswith("unknown")
 
 
 @dataclass
@@ -501,6 +545,215 @@ def compare(
     )
 
 
+def _matched_distinct_tasks(rows_a: Sequence[Mapping[str, Any]], rows_b: Sequence[Mapping[str, Any]]) -> tuple[list[str], dict[str, list[Mapping[str, Any]]], dict[str, list[Mapping[str, Any]]]]:
+    """Distinct task ids whose two arms ran the identical trial index set."""
+    a_by: dict[str, list[Mapping[str, Any]]] = {}
+    b_by: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows_a:
+        a_by.setdefault(row["task_id"], []).append(row)
+    for row in rows_b:
+        b_by.setdefault(row["task_id"], []).append(row)
+    matched = []
+    for task_id in sorted(set(a_by) & set(b_by)):
+        ids_a = sorted(r["trial"] for r in a_by[task_id])
+        ids_b = sorted(r["trial"] for r in b_by[task_id])
+        if ids_a == ids_b:
+            matched.append(task_id)
+    return matched, a_by, b_by
+
+
+def validate_evidence(plan: Mapping[str, Any], trials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Validate actual evidence against every predeclared floor.
+
+    Counts distinct matched tasks per comparison from actual trial rows, never
+    repeated trials or plan metadata. For #387 plans it validates both the
+    primary and matched Weave replay panels, per class and per band, and counts
+    only tasks whose rows are attributed live evidence; missing, synthetic-only
+    or unattributed evidence never counts toward support. Every planned task
+    must be matched: smaller executed batches, unplanned tasks, unknown costs
+    or serving identities in a panel, and plans that are not ready to run all
+    fail closed.
+    """
+    cp = plan.get("comparison_plan")
+    if not isinstance(cp, Mapping):
+        raise ValueError("plan has no comparison_plan block to validate evidence against")
+    required_raw = cp.get("promotion", {}).get("required", {}) if isinstance(cp.get("promotion"), Mapping) else {}
+    min_pairs = plan["min_pairs"]
+    min_pairs_per_class = plan["min_pairs_per_class"]
+    min_pairs_per_band = required_raw.get("min_pairs_per_band", 2)
+    if isinstance(min_pairs_per_band, bool) or not isinstance(min_pairs_per_band, int) or min_pairs_per_band < 1:
+        raise ValueError("comparison_plan.promotion.required.min_pairs_per_band must be an integer >= 1")
+    min_replay_per_band = required_raw.get("min_replay_per_band", 1)
+    if isinstance(min_replay_per_band, bool) or not isinstance(min_replay_per_band, int) or min_replay_per_band < 1:
+        raise ValueError("comparison_plan.promotion.required.min_replay_per_band must be an integer >= 1")
+    required = {
+        "min_pairs": min_pairs,
+        "min_pairs_per_class": min_pairs_per_class,
+        "min_pairs_per_band": min_pairs_per_band,
+        "min_replay_per_band": min_replay_per_band,
+    }
+    arms = plan["arms"]
+    arms_by_role = {role: arms[role] for role in ("candidate", "incumbent", "baseline") if arms.get(role)}
+
+    def planned_meta(scope: str) -> dict[str, Mapping[str, Any]]:
+        block = cp.get(scope if scope == "primary" else "weave_replay")
+        tasks = block.get("tasks") if isinstance(block, Mapping) else None
+        if not isinstance(tasks, list):
+            return {}
+        return {str(task["task_id"]): task for task in tasks if isinstance(task, Mapping) and _nonempty_str(task.get("task_id"))}
+
+    bands_block = cp.get("bands") if isinstance(cp.get("bands"), Mapping) else {}
+    band_order = [
+        str(name)
+        for name, _ in sorted(
+            ((name, (value or [0.0])[0]) for name, value in bands_block.items()),
+            key=lambda item: (item[1], item[0]),
+        )
+    ]
+    if not band_order:
+        band_order = ["easy", "medium", "hard"]
+
+    panel_rows: dict[str, dict[str, list[Mapping[str, Any]]]] = {}
+    for row in trials:
+        panel = str(row.get("panel", "primary"))
+        panel_rows.setdefault(panel, {}).setdefault(row["policy"], []).append(row)
+
+    shortfalls: list[str] = []
+    planning = cp.get("planning")
+    if not (isinstance(planning, Mapping) and planning.get("ready_to_run") is True):
+        shortfalls.append("plan_not_ready_to_run")
+    scopes: dict[str, Any] = {}
+    for scope, panel in (("primary", "primary"), ("weave_replay", "weave_replay")):
+        meta = planned_meta(scope)
+        rows_by_policy = panel_rows.get(panel, {})
+        scope_comparisons: dict[str, Any] = {}
+        scope_shortfalls: list[str] = []
+        gating_policies = set(arms_by_role.values())
+        scope_rows = [row for policy, rows in rows_by_policy.items() if policy in gating_policies for row in rows]
+        unknown_costs = sum(1 for row in scope_rows if row.get("cost_usd") is None)
+        if unknown_costs:
+            scope_shortfalls.append(f"unknown_cost_trials:{unknown_costs}")
+        unknown_identity = sum(1 for row in scope_rows if _unknown_identity(row))
+        if unknown_identity:
+            scope_shortfalls.append(f"unknown_serving_identity:{unknown_identity}")
+        measurement_failures = sum(
+            1
+            for row in scope_rows
+            if row.get("status") == "failed" and row.get("failure_kind") == "measurement"
+        )
+        if measurement_failures:
+            scope_shortfalls.append(f"measurement_failures:{measurement_failures}")
+        if scope == "weave_replay" and not meta:
+            scope_shortfalls.append("replay_not_planned")
+        for comp_name, a_role, b_role in (
+            ("candidate_vs_incumbent", "candidate", "incumbent"),
+            ("candidate_vs_baseline", "candidate", "baseline"),
+        ):
+            if a_role not in arms_by_role or b_role not in arms_by_role:
+                continue
+            rows_a = rows_by_policy.get(arms_by_role[a_role], [])
+            rows_b = rows_by_policy.get(arms_by_role[b_role], [])
+            matched_all, a_by, b_by = _matched_distinct_tasks(rows_a, rows_b)
+            if meta:
+                matched = [task_id for task_id in matched_all if task_id in meta]
+                unplanned = len(matched_all) - len(matched)
+            else:
+                matched = matched_all
+                unplanned = 0
+            live_tasks: list[str] = []
+            synthetic_only_tasks = 0
+            unattributed_tasks = 0
+            for task_id in matched:
+                sources = [row.get("evidence_source") for row in a_by[task_id] + b_by[task_id]]
+                if sources and all(source == "live" for source in sources):
+                    live_tasks.append(task_id)
+                elif sources and all(source == "synthetic" for source in sources):
+                    synthetic_only_tasks += 1
+                else:
+                    unattributed_tasks += 1
+
+            def band_of(task_id: str) -> str | None:
+                task = meta.get(task_id) or {}
+                band = task.get("band")
+                return str(band) if _nonempty_str(band) else None
+
+            def class_of(task_id: str) -> str:
+                task = meta.get(task_id) or {}
+                task_class = task.get("task_class")
+                if task_class in TASK_CLASSES:
+                    return str(task_class)
+                return "simple" if band_of(task_id) in {"easy", "medium"} else "difficult"
+
+            by_band = {band: sum(1 for t in matched if band_of(t) == band) for band in band_order}
+            by_class = {task_class: sum(1 for t in matched if class_of(t) == task_class) for task_class in sorted(TASK_CLASSES)}
+            live_by_band = {band: sum(1 for t in live_tasks if band_of(t) == band) for band in band_order}
+            live_by_class = {
+                task_class: sum(1 for t in live_tasks if class_of(t) == task_class) for task_class in sorted(TASK_CLASSES)
+            }
+            flags: list[str] = []
+            distinct = len(matched)
+            live = len(live_tasks)
+            # A smaller executed batch than the frozen plan never supports a
+            # conclusion: every planned task must be matched in actual evidence.
+            missing_planned = sorted(set(meta) - set(matched)) if meta else []
+            if missing_planned:
+                flags.append(f"planned_tasks_not_matched:{len(missing_planned)}")
+            if unplanned:
+                flags.append(f"unplanned_matched_tasks:{unplanned}")
+            band_floor = min_pairs_per_band if scope == "primary" else max(min_pairs_per_band, min_replay_per_band)
+            if distinct == 0:
+                flags.append("no_matched_distinct_tasks")
+                if scope == "weave_replay":
+                    flags.append("weave_replay_missing")
+            if distinct < min_pairs:
+                flags.append(f"distinct_tasks_below_min_pairs:{distinct}<{min_pairs}")
+            for band in band_order:
+                if by_band[band] < band_floor:
+                    flags.append(f"band_underpowered:{band}:{by_band[band]}<{band_floor}")
+            for task_class in sorted(TASK_CLASSES):
+                if by_class[task_class] < min_pairs_per_class:
+                    flags.append(f"class_underpowered:{task_class}:{by_class[task_class]}<{min_pairs_per_class}")
+            if distinct and live == 0:
+                if synthetic_only_tasks == distinct:
+                    flags.append("synthetic_only_evidence")
+                else:
+                    flags.append("unattributed_evidence")
+            if live != distinct:
+                if live < min_pairs:
+                    flags.append(f"live_distinct_tasks_below_min_pairs:{live}<{min_pairs}")
+                for band in band_order:
+                    if live_by_band[band] < band_floor:
+                        flags.append(f"live_band_underpowered:{band}:{live_by_band[band]}<{band_floor}")
+                for task_class in sorted(TASK_CLASSES):
+                    if live_by_class[task_class] < min_pairs_per_class:
+                        flags.append(
+                            f"live_class_underpowered:{task_class}:{live_by_class[task_class]}<{min_pairs_per_class}"
+                        )
+            scope_comparisons[comp_name] = {
+                "distinct_matched_tasks": distinct,
+                "live_matched_tasks": live,
+                "synthetic_only_tasks": synthetic_only_tasks,
+                "unattributed_tasks": unattributed_tasks,
+                "unplanned_matched_tasks": unplanned,
+                "missing_planned_tasks": len(missing_planned),
+                "by_band": by_band,
+                "by_class": by_class,
+                "live_by_band": live_by_band,
+                "live_by_class": live_by_class,
+                "shortfalls": flags,
+            }
+            scope_shortfalls.extend(f"{comp_name}: {flag}" for flag in flags)
+        scopes[scope] = {"comparisons": scope_comparisons, "shortfalls": scope_shortfalls}
+        shortfalls.extend(f"{scope}: {flag}" for flag in scope_shortfalls)
+    return {
+        "required": required,
+        "counts_rule": "distinct matched tasks per comparison from actual trial rows; repeated trials and plan metadata are not counted",
+        "scopes": scopes,
+        "shortfalls": shortfalls,
+        "supported": not shortfalls,
+    }
+
+
 def _class_cost_elapsed(rows: Sequence[Mapping[str, Any]], task_class: str) -> tuple[float | None, float]:
     class_rows = [r for r in rows if r["task_class"] == task_class]
     if not class_rows:
@@ -521,6 +774,7 @@ def decide(
     base_summary: ArmSummary,
     candidate_rows: Sequence[Mapping[str, Any]],
     incumbent_rows: Sequence[Mapping[str, Any]],
+    evidence: Mapping[str, Any] | None = None,
 ) -> tuple[str, list[str]]:
     """Reliability first, then quality, then price/speed. Never activates.
 
@@ -545,6 +799,10 @@ def decide(
                 f"{role} arm has {summary.unknown_serving_identity} trials with unknown served model identity; fail closed"
             )
             return "inconclusive", reasons
+    if evidence is not None and not evidence.get("supported", False):
+        for shortfall in evidence.get("shortfalls") or ["unsupported evidence"]:
+            reasons.append(f"evidence validation: {shortfall}")
+        return "insufficient_evidence", reasons
     if any(c.verdict == "insufficient" for c in comparisons.values()):
         return "insufficient_evidence", reasons
     if any(c.verdict == "reject_regression" for c in comparisons.values()):
@@ -568,8 +826,12 @@ def decide(
                 if class_verdict == "inconclusive":
                     reasons.append(f"{where} have inconclusive {label}; retaining current routing")
                     return "inconclusive", reasons
-    if cand_summary.cost_per_success is None or inc_summary.cost_per_success is None:
-        reasons.append("cost per success unknown for candidate or incumbent; billing unverified")
+    if (
+        cand_summary.cost_per_success is None
+        or inc_summary.cost_per_success is None
+        or base_summary.cost_per_success is None
+    ):
+        reasons.append("cost per success unknown for candidate, incumbent or baseline; billing unverified")
         return "inconclusive", reasons
     primary = comparisons[plan["primary_comparison"]]
     if primary.ci95[0] <= 0.0:
@@ -630,7 +892,8 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
     arms = plan["arms"]
     rows_by_policy: dict[str, list[dict[str, Any]]] = {}
     for row in trials:
-        rows_by_policy.setdefault(row["policy"], []).append(row)
+        if row.get("panel", "primary") == "primary":
+            rows_by_policy.setdefault(row["policy"], []).append(row)
     summaries: dict[str, ArmSummary] = {}
     for role in ("candidate", "incumbent", "baseline", "upstream"):
         policy = arms.get(role)
@@ -638,11 +901,28 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
             summaries[role] = summarize_arm(policy, rows_by_policy.get(policy, []))
     for role in ("candidate", "incumbent", "baseline"):
         if summaries[role].tasks == 0:
-            raise ValueError(f"arm {role} ({arms[role]}) has no trials")
+            raise ValueError(f"arm {role} ({arms[role]}) has no primary trials")
     comparisons = {
         "candidate_vs_incumbent": compare("candidate_vs_incumbent", summaries["candidate"], summaries["incumbent"], plan),
         "candidate_vs_baseline": compare("candidate_vs_baseline", summaries["candidate"], summaries["baseline"], plan),
     }
+    comparison_plan = plan.get("comparison_plan")
+    evidence: dict[str, Any] | None = None
+    if isinstance(comparison_plan, Mapping):
+        evidence = validate_evidence(plan, trials)
+        replay_rows_by_policy: dict[str, list[dict[str, Any]]] = {}
+        for row in trials:
+            if row.get("panel") == "weave_replay":
+                replay_rows_by_policy.setdefault(row["policy"], []).append(row)
+        replay_summaries = {
+            role: summarize_arm(arms[role], replay_rows_by_policy.get(arms[role], []))
+            for role in ("candidate", "incumbent", "baseline")
+        }
+        for name, a_role, b_role in (
+            ("weave_replay_candidate_vs_incumbent", "candidate", "incumbent"),
+            ("weave_replay_candidate_vs_baseline", "candidate", "baseline"),
+        ):
+            comparisons[name] = compare(name, replay_summaries[a_role], replay_summaries[b_role], plan)
     decision, reasons = decide(
         comparisons,
         plan,
@@ -651,6 +931,7 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
         summaries["baseline"],
         rows_by_policy.get(arms["candidate"], []),
         rows_by_policy.get(arms["incumbent"], []),
+        evidence,
     )
     report = {
         "schema": REPORT_SCHEMA,
@@ -703,14 +984,18 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
         },
         "decision": decision,
         "reasons": reasons,
+        "evidence": evidence,
         "route_changes": _route_changes(summaries["candidate"], summaries["incumbent"]),
         "limitations": [
             "Offline paired evidence only; a replay of selection cannot establish the quality of unseen answers.",
             "The upstream arm is descriptive and never gates the decision.",
             "A recommendation is not a promotion: weekly review, holdout checks, a bounded rollout plan and rollback are still required.",
             "Trial rows are operator-assembled; the #385 pilot (repo_tasks.py) emits aggregate reports, not this JSONL.",
-            "Unknown costs (cost_usd null) stay unknown and fail closed; no cheaper-route claim is made without verified billing.",
-            "A served_model of \"unknown\" is preserved and fails closed as unknown serving identity.",
+            "Unknown costs (cost_usd null) stay unknown and fail closed for every gating arm, baseline included; no cheaper-route claim is made without verified billing.",
+            "Placeholder served_model values (\"unknown\", \"unknown-model\", \"n/a\", \"none\", ...) are preserved and fail closed as unknown serving identity.",
+            "Evidence support counts distinct matched tasks per comparison from actual trial rows; repeated trials and plan metadata never satisfy a floor.",
+            "For #387 plans, every planned task must be matched in actual evidence; smaller executed batches, unplanned tasks and plans that are not ready to run never support a conclusion.",
+            "For #387 plans, missing, synthetic-only, unattributed or underpowered matched Weave replay evidence never promotes.",
             "Route changes list which paired tasks changed served model; the why needs routing decision traces this input does not carry.",
         ],
     }
@@ -749,6 +1034,19 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         )
     lines += ["", "Reasons:"]
     lines += [f"- {reason}" for reason in report["reasons"]]
+    evidence = report.get("evidence")
+    if evidence:
+        lines += ["", "Evidence support (distinct matched tasks per comparison):"]
+        for scope, scope_data in evidence.get("scopes", {}).items():
+            for name, stats in scope_data.get("comparisons", {}).items():
+                lines.append(
+                    f"- {scope}/{name}: distinct {stats['distinct_matched_tasks']}, live {stats['live_matched_tasks']} "
+                    f"(required >= {evidence['required']['min_pairs']}, per band >= {evidence['required']['min_pairs_per_band']}, "
+                    f"per class >= {evidence['required']['min_pairs_per_class']})"
+                )
+        if evidence.get("shortfalls"):
+            lines += [f"- shortfall: {shortfall}" for shortfall in evidence["shortfalls"]]
+        lines.append(f"- supported: {'yes' if evidence.get('supported') else 'no'}")
     if report.get("route_changes"):
         lines += ["", "Route changes (candidate vs incumbent):"]
         lines += [

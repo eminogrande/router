@@ -193,6 +193,48 @@ class PairedReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(base_rows)
 
+    def test_placeholder_served_identities_fail_closed(self):
+        for placeholder in ("unknown-model", "unknown_model", "n/a", "N/A", "none", "null", "unspecified", "UNKNOWN-xyz"):
+            with self.subTest(placeholder=placeholder):
+                rows = make_rows(specs())
+                next(r for r in rows if r["policy"] == CAND)["served_model"] = placeholder
+                report, code = build(rows)
+                self.assertEqual(report["decision"], "inconclusive")
+                self.assertEqual(code, 2)
+                self.assertEqual(report["arms"]["candidate"]["unknown_serving_identity"], 1)
+                self.assertIn("unknown served model identity", " ".join(report["reasons"]))
+
+    def test_baseline_null_cost_fails_closed(self):
+        inc = {t: "failed" for t, _, _ in specs() if t != "s1"}
+        rows = make_rows(specs(), inc=inc)
+        next(r for r in rows if r["policy"] == BASE)["cost_usd"] = None
+        report, code = build(rows)
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+        self.assertIsNone(report["arms"]["baseline"]["cost_per_success"])
+        self.assertEqual(report["arms"]["baseline"]["unknown_cost_trials"], 1)
+        self.assertIn("billing unverified", " ".join(report["reasons"]))
+
+    def test_panel_and_evidence_source_validation(self):
+        rows = make_rows(specs())
+        bad_panel = [dict(r) for r in rows]
+        bad_panel[0]["panel"] = "other"
+        with self.assertRaises(ValueError):
+            build(bad_panel)
+        bad_source = [dict(r) for r in rows]
+        bad_source[0]["evidence_source"] = "vendor"
+        with self.assertRaises(ValueError):
+            build(bad_source)
+        # The same task/policy/trial on a different panel is not a duplicate;
+        # legacy plans without a comparison_plan ignore the replay panel.
+        replay_row = dict(rows[0])
+        replay_row["panel"] = "weave_replay"
+        replay_row["evidence_source"] = "live"
+        report, code = build(rows + [replay_row])
+        self.assertEqual(code, 0)
+        self.assertEqual(report["decision"], "no_change")
+        self.assertIsNone(report["evidence"])
+
     def test_mismatched_trial_sets_are_excluded(self):
         spec = specs()
         inc = {t: "failed" for t, _, _ in spec if t != "s1"}
