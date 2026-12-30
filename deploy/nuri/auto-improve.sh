@@ -164,6 +164,43 @@ def write_config(path, config):
     write_atomic_text(path, yaml.safe_dump(config, sort_keys=False, allow_unicode=True), mode)
 
 
+def _nonnegative_int(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def graded_answers(summary):
+    """Count valid graded answers in one eval-report model summary (#392).
+
+    ``succeeded`` counts inference answers, not grades: a row whose judges fail
+    is ungraded, never a zero grade and never valid evidence. Reports after the
+    graded/ungraded split carry ``graded``; only a report that predates those
+    fields (legacy, none of the split counters present) falls back to
+    ``succeeded``. A present but malformed or contradictory count (not a
+    non-negative integer, or greater than ``succeeded``), and a partial report
+    with split counters but no ``graded``, is inconsistent evidence and counts
+    as zero.
+    """
+    if not isinstance(summary, dict):
+        return 0
+    if "graded" not in summary:
+        if any(
+            key in summary
+            for key in ("ungraded", "judge_failures", "incomplete_answers", "missing_finish_metadata")
+        ):
+            return 0
+        return _nonnegative_int(summary.get("succeeded")) or 0
+    graded = _nonnegative_int(summary.get("graded"))
+    if graded is None:
+        return 0
+    if "succeeded" in summary:
+        succeeded = _nonnegative_int(summary.get("succeeded"))
+        if succeeded is None or graded > succeeded:
+            return 0
+    return graded
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with pathlib.Path(path).open("rb") as handle:
@@ -721,23 +758,28 @@ except (OSError, ValueError) as exc:
     raise SystemExit(0)
 
 summaries = report.get("models") or {}
-accepted, reverted, measured_rows = [], [], []
+accepted, reverted, insufficient, measured_rows = [], [], [], []
 for model, entry in measured["models"].items():
     summary = summaries.get(model) if isinstance(summaries.get(model), dict) else {}
     before_entry = before["models"].get(model)
+    graded = na.graded_answers(summary)
     # A refusal-only model answers generic holdout prompts with a refusal, and a
     # model measured at zero quality is dropped from the pool by the scorer, so
-    # both keep their previous entry instead of a misleading measurement.
+    # both keep their previous entry instead of a misleading measurement. A
+    # model with fewer graded answers than `min_samples` is insufficient
+    # evidence (#392), regardless of how many inference calls succeeded.
     unmeasurable = (
         not isinstance(before_entry, dict)
         or before_entry.get("refusal_only") is True
-        or int(summary.get("succeeded") or 0) < min_samples
+        or graded < min_samples
         or float(summary.get("mean_quality") or 0.0) <= 0.0
     )
     if unmeasurable:
         if isinstance(before_entry, dict):
             measured["models"][model] = before_entry
             reverted.append(model)
+            if graded < min_samples:
+                insufficient.append(model)
         continue
     measured_rows.append((model, entry, summary))
     accepted.append(model)
@@ -762,12 +804,15 @@ for model, entry, summary in measured_rows:
         "quality": round(float(summary.get("mean_quality") or 0.0), 4),
         "p50_ms": round(p50.get(model) or 0.0, 1),
         "cost_usd": round(float(summary.get("total_cost_usd") or 0.0), 6),
-        "samples": int(summary.get("succeeded") or 0),
+        "samples": na.graded_answers(summary),
         "at": datetime.now(timezone.utc).isoformat(),
     }
 
 if not accepted:
-    print(json.dumps({"line": "no model reached %d samples; pool config unchanged" % min_samples, "applied": False}))
+    print(json.dumps({
+        "line": "insufficient evidence: no model reached %d graded answers; pool config unchanged" % min_samples,
+        "applied": False,
+    }))
     raise SystemExit(0)
 
 candidate = work / "measure-validated.yaml"
@@ -788,11 +833,19 @@ na.write_config(config_path, measured)
 line = "updated %d model(s)" % len(accepted)
 if reverted:
     line += "; kept %d unmeasured model(s)" % len(reverted)
+if insufficient:
+    line += "; insufficient evidence for %d model(s)" % len(insufficient)
 if low_coverage:
     line += "; speed kept, coverage too low"
 if exit_code != 0:
     line += "; partial run"
-print(json.dumps({"line": line, "applied": True, "accepted": accepted, "reverted": reverted}))
+print(json.dumps({
+    "line": line,
+    "applied": True,
+    "accepted": accepted,
+    "reverted": reverted,
+    "insufficient": insufficient,
+}))
 PY
 MEASURE_LINE="$(field measure_result.json line)"
 [ -f "$WORK/measure.json" ] && cp -p "$WORK/measure.json" "$REPORTS/measure-$DATE.json"
