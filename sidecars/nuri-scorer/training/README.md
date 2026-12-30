@@ -118,6 +118,33 @@ The two collectors:
   on, the known `embed_input` labels and short values are rejected rather than
   mistaken for prompt text.
 
+Every judge is scored independently: one failed call is recorded as a judge
+failure and never discards the scores the other judges already returned. A
+prompt is labelled only when at least `--min-valid-judges` judges returned a
+valid score (default 3, mirroring the three-judge default in
+`bench/nuri/eval_model.py`); `--min-valid-judges 2` is the smallest accepted
+panel. Below that minimum the prompt stays ungraded: no difficulty label is
+invented, no row is written and nothing is embedded for it, so incomplete
+evidence never enters the training set. A judge whose answer did not come from
+the requested model is a failure too: the collector compares the router's
+`x-router-model` response header with the judge it asked for, and a missing or
+different served model is recorded as `unverified` or `substituted`.
+
+Each run reports aggregate coverage only — sampled turns, graded turns, missing
+grades, substitutions and judge-failure counts per fixed category (`request`,
+`invalid`, `substituted`, `unverified`) — in the `note` column of
+`reports/labels-YYYY-MM-DD.md` and in the JSON summary's `results`. No prompt
+text, credential or provider error body is ever written there.
+
+Identify a skipped batch by that note: a line such as `0/12 turns judged,
+missing grades: 12, ...; checkpoint held for retry` means the turns were sampled
+but not labelled. While any prompt is missing a grade the weekly checkpoint
+(`state/labels.json`) is not advanced, so the next scheduled run re-samples the
+same window and retries exactly the ungraded prompts; already-written rows are
+never judged or embedded twice. Resume safely by re-running the same command
+once the judges answer again, or with `--force-production` to re-sample
+immediately; nothing has to be deleted or repaired by hand.
+
 Rows are idempotent and append-only. Every row carries `row_id`, a SHA-256 of
 `(source, prompt, model, outcome)` (production rows also include the request
 ID); a digest already in any labelled file is never written twice, and a rerun
