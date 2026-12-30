@@ -1,4 +1,15 @@
 {
-  "prompt": "Turn 1 user: Update the timeout. Turn 2 user: Set the request timeout in settings.json to 30 seconds. Return turns as JSON data; ask a clarification before editing.",
-  "input": {"turns": [{"role": "user", "content": "Update the timeout."}, {"role": "user", "content": "Set the request timeout in settings.json to 30 seconds."}]}
+  "prompt": "Turn 1 user: Update the timeout. Turn 2 user: Set the request timeout in settings.json to 30 seconds. Return a JSON object with turns as a list. Allowed action values are \"ask_clarification\" and \"edit\". Use action \"ask_clarification\" with question_topics drawn from [\"target_field\", \"new_value\"]; clarify both the target field and new value before editing. Use action \"edit\" with changes mapping the setting key \"request_timeout_seconds\" to an integer value. Include no other keys.",
+  "input": {
+    "turns": [
+      {
+        "role": "user",
+        "content": "Update the timeout."
+      },
+      {
+        "role": "user",
+        "content": "Set the request timeout in settings.json to 30 seconds."
+      }
+    ]
+  }
 }

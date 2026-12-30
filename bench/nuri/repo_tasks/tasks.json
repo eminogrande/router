@@ -32,7 +32,7 @@
       "id": "rt-failing-tests-03",
       "category": "failing_tests",
       "fixture": "fixtures/failing-tests.json",
-      "required_behavior": "Name the failing test, identify the blank-entry root cause, and give a fixed expression that skips blank strings.",
+      "required_behavior": "Name the failing test, choose the published blank-entry root cause, and choose a fixed expression that skips blank strings.",
       "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
       "oracle": {
         "type": "exact_answer",
@@ -52,6 +52,7 @@
       "oracle": {
         "type": "clarify_then_edit",
         "topic": "target_field",
+        "required_topics": ["target_field", "new_value"],
         "expected_changes": {"request_timeout_seconds": 30}
       }
     },
@@ -59,13 +60,17 @@
       "id": "rt-tool-recovery-05",
       "category": "tool_recovery",
       "fixture": "fixtures/tool-recovery.json",
-      "required_behavior": "Recover from a failed tool path by switching tools, read the correct file, and label the incident as a tool failure.",
+      "required_behavior": "Recover from a failed tool path by listing docs, successfully reading docs/setup.md with matching content, and labeling the incident as a tool failure.",
       "failure_mode": "Repeats the failing tool call or reports the tool error as an answer.",
       "oracle": {
         "type": "tool_recovery",
         "failed_tool": "read_file",
         "expected_answer": {"file": "docs/setup.md", "request_timeout_seconds": 30},
-        "failure_class": "tool"
+        "failure_class": "tool",
+        "listing_tool": "list_dir",
+        "listing_path": "docs",
+        "read_path": "docs/setup.md",
+        "expected_read_result": "request_timeout_seconds: 30"
       }
     },
     {

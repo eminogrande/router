@@ -1,4 +1,11 @@
 {
-  "prompt": "A tool call read_file path=docs/setup.md failed with ENOENT. Recover by listing docs, then read docs/setup.md and report request_timeout_seconds. Return tool_calls, answer and failure_class as JSON data.",
-  "input": {"failed_tool": "read_file", "tool_error": "ENOENT docs/setup.md", "directory_listing": ["docs/setup.md"], "file_content": "request_timeout_seconds: 30"}
+  "prompt": "A tool call read_file path=docs/setup.md failed with ENOENT. Recover by listing docs, then read docs/setup.md and report request_timeout_seconds. Return a JSON object with status \"ok\", tool_calls, answer and failure_class. tool_calls entries must be objects with name from [\"read_file\", \"list_dir\"], args object with path string, and boolean is_error; the first call is the failed read_file, followed by a successful list_dir for path docs, then a successful read_file for path docs/setup.md whose result is the file_content string. answer must contain file and request_timeout_seconds. failure_class must be one of [\"tool\", \"provider\"]. Include no changes.",
+  "input": {
+    "failed_tool": "read_file",
+    "tool_error": "ENOENT docs/setup.md",
+    "directory_listing": [
+      "docs/setup.md"
+    ],
+    "file_content": "request_timeout_seconds: 30"
+  }
 }
