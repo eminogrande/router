@@ -63,6 +63,7 @@ def telemetry_row(session_id="sess-alpha", ts="2026-12-30T10:00:00Z", **override
         "spiral_message_count": 6,
         "spiral_tool_call_count": 2,
         "spiral_errored_results": 0,
+        "training_allowed": True,
         "credential_key_prefix": "rk_ab12",
         "credential_key_suffix": "9f3c",
     }
@@ -160,6 +161,54 @@ class PrivacyTest(unittest.TestCase):
         self.assertEqual(sessions, [])
         self.assertEqual(summary["dropped_not_allowed"], 1)
 
+    def test_training_allowed_fails_closed_for_null_or_absent_consent(self):
+        """Only an explicit ``training_allowed: true`` opts a row in.
+
+        Legacy rows written before the column existed carry NULL (or no key at
+        all); an absent consent must never be read as consent, including for
+        content capture.
+        """
+        def captured_row(**training_allowed: object) -> dict:
+            """A content-captured, opted-in row whose consent is set per variant."""
+            row = telemetry_row(
+                capture_mode="full", prompt_text=PROMPT_TEXT, response_text=RESPONSE_TEXT,
+                training_allowed=True,
+            )
+            if training_allowed:
+                row.update(training_allowed)
+            else:
+                del row["training_allowed"]
+            return row
+
+        variants = {
+            "NULL": captured_row(training_allowed=None),
+            "absent": captured_row(),
+        }
+        self.assertNotIn("training_allowed", variants["absent"])
+        self.assertIn("training_allowed", variants["NULL"])
+        for label, row in variants.items():
+            with self.subTest(training_allowed=label):
+                for include_content in (False, True):
+                    calls, sessions, summary = export([row], include_content=include_content)
+                    self.assertEqual(calls, [])
+                    self.assertEqual(sessions, [])
+                    self.assertEqual(summary["input_rows"], 1)
+                    self.assertEqual(summary["dropped_not_allowed"], 1)
+                    self.assertEqual(summary["exported_calls"], 0)
+                    self.assertNotIn(PROMPT_TEXT, rendered(calls) + json.dumps(summary))
+
+    def test_training_allowed_true_still_exports(self):
+        calls, _, summary = export([telemetry_row(training_allowed=True)])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(summary["dropped_not_allowed"], 0)
+        # Only the literal boolean ``true`` is consent: no other value,
+        # truthy or falsy ("true", "false", 1, 0, [], {}), opts a row in.
+        for value in ("true", "false", 1, 0, "yes", [], {}):
+            with self.subTest(training_allowed=value):
+                calls, _, summary = export([telemetry_row(training_allowed=value)])
+                self.assertEqual(calls, [])
+                self.assertEqual(summary["dropped_not_allowed"], 1)
+
 
 class DeterminismTest(unittest.TestCase):
     def test_export_is_deterministic_and_order_independent(self):
@@ -219,6 +268,38 @@ class StructureTest(unittest.TestCase):
         calls, _, _ = export([telemetry_row(turn_index=5)])
         self.assertEqual(calls[0]["turn_index"], 5)
 
+    def test_previous_served_model_follows_the_emitted_turn_order(self):
+        """``previous_served_model`` must describe the row before it in output order.
+
+        Explicit ``turn_index`` values reorder rows away from timestamp order;
+        the chain is then built in that same order, so the first emitted row is
+        never attributed a predecessor.
+        """
+        rows = [
+            # Timestamp order is ``first`` -> ``late`` -> ``middle``; explicit
+            # ``turn_index`` says ``first`` -> ``middle`` -> ``late``. The two
+            # orders disagree, so a chain built before the final sort would
+            # attribute the wrong predecessor to the row emitted first.
+            telemetry_row(request_id="first", ts="2026-12-30T10:00:00Z", decision_model="first-model", turn_index=0),
+            telemetry_row(request_id="late", ts="2026-12-30T10:00:01Z", decision_model="late-model", turn_index=2),
+            telemetry_row(request_id="middle", ts="2026-12-30T10:00:05Z", decision_model="middle-model", turn_index=1),
+        ]
+        calls, _, _ = export(rows)
+        self.assertEqual([c["turn_index"] for c in calls], [0, 1, 2])
+        self.assertEqual([c["served_model"] for c in calls], ["first-model", "middle-model", "late-model"])
+        self.assertEqual(
+            [c["previous_served_model"] for c in calls],
+            ["", "first-model", "middle-model"],
+        )
+        # Without explicit turn_index values the chain follows timestamp order.
+        implicit = [{k: v for k, v in row.items() if k != "turn_index"} for row in rows]
+        calls, _, _ = export(implicit)
+        self.assertEqual([c["served_model"] for c in calls], ["first-model", "late-model", "middle-model"])
+        self.assertEqual(
+            [c["previous_served_model"] for c in calls],
+            ["", "first-model", "late-model"],
+        )
+
     def test_routing_and_execution_fields(self):
         calls, _, _ = export([telemetry_row(failover_used=True)])
         call = calls[0]
@@ -245,7 +326,8 @@ class StructureTest(unittest.TestCase):
     def test_malformed_rows_are_dropped(self):
         rows = [
             telemetry_row(),
-            {"timestamp": "2026-12-30T10:00:00Z"},  # no session id
+            # Explicitly consented so it reaches the shape check being tested.
+            {"timestamp": "2026-12-30T10:00:00Z", "training_allowed": True},  # no session id
             telemetry_row(session_id="sess-x", timestamp="not-a-date"),
             "not even an object",
         ]
@@ -253,6 +335,17 @@ class StructureTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(summary["input_rows"], 4)
         self.assertEqual(summary["dropped_malformed"], 3)
+        self.assertEqual(summary["dropped_not_allowed"], 0)
+
+    def test_consent_is_checked_before_shape(self):
+        """A row without consent is dropped as not-allowed even if also malformed.
+
+        Consent is the first gate, so no unconsented row is parsed further.
+        """
+        _, _, summary = export([{"timestamp": "2026-12-30T10:00:00Z"}])
+        self.assertEqual(summary["dropped_not_allowed"], 1)
+        self.assertEqual(summary["dropped_malformed"], 0)
+        self.assertEqual(summary["exported_calls"], 0)
 
 
 class OutcomeProxyTest(unittest.TestCase):
@@ -338,6 +431,26 @@ class PipelineCompatibilityTest(unittest.TestCase):
         self.assertTrue(row_filter.usable_row(second))
         self.assertEqual(second["label_status"], "labelled")
         self.assertEqual(second["difficulty"], 0.6)
+
+    def test_stage1_preserves_exported_consecutive_tool_errors(self):
+        """Exported rows carry the precomputed streak; no messages to re-derive it.
+
+        ``stage1.extract_stage1`` must read the field instead of recomputing
+        from ``conversation_messages`` (which the exporter never emits), or the
+        Stage 1 escalation rule is silently disabled on every training row.
+        """
+        import stage1
+
+        calls, _, _ = export([telemetry_row(spiral_err_streak=3, difficulty=0.9)])
+        features = stage1.extract_stage1(calls[0])
+        self.assertEqual(calls[0]["consecutive_tool_errors"], 3)
+        self.assertNotIn("conversation_messages", calls[0])
+        self.assertEqual(features.consecutive_tool_errors, 3)
+        rule = stage1.deterministic_rule(calls[0], features)
+        self.assertIsNotNone(rule)
+        self.assertEqual(rule.target_model, stage1.ESCALATION_MODEL)
+        streak_index = stage1.NUMERIC_FEATURE_NAMES.index("consecutive_tool_errors")
+        self.assertEqual(features.numeric_features()[streak_index], 3.0)
 
     def test_labelled_rows_train_with_synthetic_embeddings(self):
         try:

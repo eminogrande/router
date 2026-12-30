@@ -11,7 +11,9 @@ a judged ``difficulty`` are marked ``unlabelled_needs_judge`` and skipped by
 
 Privacy is structural: output rows are built from a fixed allowlist of metadata
 fields, never copied from the input. Raw session/request/installation IDs are
-replaced by a salted SHA-256 session hash. Prompt/response text is emitted only
+replaced by a salted SHA-256 session hash. Consent fails closed: only rows with
+an explicit ``training_allowed: true`` are exported (``false``, ``NULL``, a
+missing key or any non-boolean value is dropped). Prompt/response text is emitted only
 with ``--include-captured-content`` AND an explicit per-row opt-in
 (``content_capture: true`` or ``capture_mode: "full"``), and only after secret
 scrubbing; anything still credential-shaped is dropped, never written.
@@ -246,7 +248,10 @@ def export_rows(
         if not isinstance(row, Mapping):
             tally["dropped_malformed"] += 1
             continue
-        if row.get("training_allowed") is False:
+        # Fail closed: only an explicit ``true`` is consent. Legacy rows carry
+        # NULL (or no key) from before the column existed; a missing, falsy or
+        # non-boolean value must never be read as permission to train.
+        if row.get("training_allowed") is not True:
             tally["dropped_not_allowed"] += 1
             continue
         built = _build_call(row, salt, tally, include_content)
@@ -262,18 +267,21 @@ def export_rows(
     sessions: list[dict[str, Any]] = []
     for hashed in sorted(groups):
         items = sorted(groups[hashed], key=lambda item: (item[1], item[0]["_request_id"] or ""))
-        previous = ""
         session_calls: list[dict[str, Any]] = []
         for position, (call, moment) in enumerate(items):
             explicit = call.pop("_explicit_turn")
             call["turn_index"] = explicit if explicit is not None and explicit >= 0 else position
-            call["previous_served_model"] = previous
-            previous = call["served_model"] or ""
             request_id = call.pop("_request_id")
             identity = request_id or "%d|%s" % (call["turn_index"], _iso(moment))
             call["row_id"] = hashlib.sha256((hashed + "|" + identity).encode("utf-8")).hexdigest()
             session_calls.append(call)
         session_calls.sort(key=lambda c: (c["turn_index"], c["timestamp"], c["row_id"]))
+        # The previous-model chain describes the emitted order, so it is built
+        # only after the explicit turn_index sort, not in timestamp order.
+        previous = ""
+        for call in session_calls:
+            call["previous_served_model"] = previous
+            previous = call["served_model"] or ""
         calls.extend(session_calls)
         sessions.append(_session_row(hashed, session_calls))
     total = len(calls)

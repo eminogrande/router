@@ -226,9 +226,13 @@ itself opted in (`content_capture: true` or `capture_mode: "full"`), and even
 then the text is scrubbed and dropped if it still looks credential-shaped. Raw
 API keys, bearer tokens, `rk_*`/`sk-*` secrets, credential prefixes/suffixes,
 request and installation IDs are never written. `--max-age-days` bounds
-retention, rows with `training_allowed: false` are dropped, and the printed
+retention, and the export fails closed on consent: only rows carrying an
+explicit `training_allowed: true` are exported, while `false`, `NULL` (legacy
+rows written before the column existed), a missing key and any non-boolean
+value are all dropped. The printed
 summary JSON (also written by `--summary`) reports exported row and session
-counts, dropped/redacted content fields, and empty/truncated/error-in-200/
+counts, dropped (`dropped_not_allowed`, malformed, expired) rows,
+dropped/redacted content fields, and empty/truncated/error-in-200/
 fallback rates without any content.
 
 ## Operator session corpus

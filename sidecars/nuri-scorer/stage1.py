@@ -129,7 +129,9 @@ def extract_stage1(request: Mapping[str, Any]) -> Stage1Features:
     return Stage1Features(
         estimated_input_tokens=estimated,
         has_tools=bool(request.get("has_tools")) or bool(tools) or bool(available) or bool(invoked) or tool_call_count > 0,
-        consecutive_tool_errors=consecutive_tool_errors(messages),
+        # Live requests carry the conversation; exported training rows carry
+        # only the precomputed streak and must not have it silently zeroed.
+        consecutive_tool_errors=consecutive_tool_errors(messages) if messages else _nonnegative_int(request.get("consecutive_tool_errors")),
         turn_index=_nonnegative_int(request.get("turn_index")),
         has_images=bool(request.get("has_images")),
         session_pinned=bool(str(request.get("previous_served_model") or "").strip()),
