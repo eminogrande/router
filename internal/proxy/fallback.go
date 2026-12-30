@@ -58,15 +58,16 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 			return nil
 		}
 		binding, _ := catalog.BindingFor(decision.Model, decision.Provider)
-		return []catalog.ProviderBinding{binding}
+		return workerIncludedBindings(ctx, decision.Model, []catalog.ProviderBinding{binding})
 	}
 	req := dispatch.BindingRequest{
-		Decision:          decision,
-		ImageCount:        requestcontext.RequestImageCountFromContext(ctx),
-		UserForced:        routingpolicy.IsUserForcedReason(decision.Reason),
-		ForceModel:        decision.UserForcedModel(),
-		PreferredProvider: preferredProviderForRequest(ctx),
-		PlanProviders:     planProvidersForRequest(ctx, s, nil),
+		Decision:           decision,
+		ImageCount:         requestcontext.RequestImageCountFromContext(ctx),
+		UserForced:         routingpolicy.IsUserForcedReason(decision.Reason),
+		ForceModel:         decision.UserForcedModel(),
+		PreferredProvider:  preferredProviderForRequest(ctx),
+		PlanProviders:      planProvidersForRequest(ctx, s, nil),
+		WorkerIncludedOnly: workerIncludedOnly(ctx),
 	}
 	if s.shouldFailover(ctx) && s.credentials.KeyedProviders != nil {
 		req.DeploymentKeyedProviders = s.credentials.KeyedProviders

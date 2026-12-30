@@ -40,6 +40,12 @@ func requestEligibility(ctx context.Context, s *Service, surface string, headers
 	if err != nil {
 		return credentials.Eligibility{}, err
 	}
+	if workerIncludedOnly(ctx) {
+		enabled = workerIncludedProviders(s, enabled)
+		if len(enabled) == 0 {
+			return credentials.Eligibility{}, policy.ErrNoRoutableModels
+		}
+	}
 	if sponsor := requestcontext.ChatSponsor(ctx); sponsor != nil {
 		gateway := sponsor.Provider()
 		_, keyed := s.credentials.KeyedProviders[gateway]

@@ -20,9 +20,59 @@ type BindingRequest struct {
 	ForceModel               bool
 	PreferredProvider        string
 	PlanProviders            map[string]struct{}
+	WorkerIncludedOnly       bool
 }
 
 func OrderedBindings(req BindingRequest) []catalog.ProviderBinding {
+	if !req.WorkerIncludedOnly {
+		return orderedBindings(req)
+	}
+	return IncludedOnlyBindings(req.Decision.Model, workerIncludedBindings(req))
+}
+
+func workerIncludedBindings(req BindingRequest) []catalog.ProviderBinding {
+	if catalog.BindingIsVerifiedIncluded(req.Decision.Model, req.Decision.Provider) {
+		return orderedBindings(req)
+	}
+	if req.DeploymentKeyedProviders == nil {
+		return nil
+	}
+	available := make(map[string]struct{})
+	for provider := range catalog.VerifiedIncludedProviders() {
+		if _, keyed := req.DeploymentKeyedProviders[provider]; !keyed {
+			continue
+		}
+		if _, excluded := req.Excluded[provider]; excluded {
+			continue
+		}
+		available[provider] = struct{}{}
+	}
+	indexed, _, ok := imageCapableBindings(catalog.EnumerateBindingsForTurn(req.Decision.Model, available, req.UserForced || req.ForceModel, catalog.PreferredProviderFor(req.Decision.Model, req.PreferredProvider, req.PlanProviders)), req)
+	if !ok {
+		return nil
+	}
+	out := make([]catalog.ProviderBinding, 0, len(indexed))
+	for _, binding := range indexed {
+		out = append(out, binding.ProviderBinding)
+	}
+	return out
+}
+
+func IncludedOnlyBindings(model string, bindings []catalog.ProviderBinding) []catalog.ProviderBinding {
+	source, known := catalog.SourceFor(model)
+	if !known || source != catalog.SourceOpenSource {
+		return nil
+	}
+	out := make([]catalog.ProviderBinding, 0, len(bindings))
+	for _, binding := range bindings {
+		if catalog.EndpointPlanForBinding(binding) == catalog.EndpointPlanIncluded {
+			out = append(out, binding)
+		}
+	}
+	return out
+}
+
+func orderedBindings(req BindingRequest) []catalog.ProviderBinding {
 	decision := req.Decision
 	primary := catalog.ProviderBinding{Provider: decision.Provider}
 	if binding, known := catalog.BindingFor(decision.Model, decision.Provider); known && binding.ForceModelOnly && !req.UserForced && !req.ForceModel {

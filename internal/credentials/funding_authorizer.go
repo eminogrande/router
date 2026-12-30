@@ -19,6 +19,10 @@ func (b *Brokerage) AuthorizeFunding(ctx, admissionCtx context.Context, attemptC
 	defer stage.End()
 	pool, compatible := SubscriptionPoolForModel(target)
 	provider, model := target.Provider, target.CatalogID
+	if err := AuthorizeWorkerIncludedAttempt(ctx, target); err != nil {
+		observability.FromContext(ctx).Warn("Refused an attempt outside the worker's verified included endpoints", "provider", provider, "model", model)
+		return err
+	}
 	if billing.WeaveCreditsDeniedFromContext(ctx) && !CustomerFunded(attemptCreds) {
 		return WeaveCreditsRefusal(ctx)
 	}
