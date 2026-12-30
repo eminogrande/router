@@ -2,6 +2,24 @@
 
 Offline, read-only report that accounts for every advertised model offer in a discovery snapshot (#375). It reconciles the findings snapshot, catalog, pool and lifecycle plan before anyone binds, enables or retires a model. It never writes the catalog or pool and never makes a network call.
 
+## Incremental domain review
+
+The daily lifecycle job and the post-release check summarize refresh candidates from two listings. The summary uses the first listing as its scope. It cannot detect a provider absent from both snapshots. Compare against an independently maintained endpoint list for release review. The summary has no evaluation reports, so its counts include previously tested models awaiting fresh evidence. It does not send inference requests. The existing scheduled measurement step has separate credentials and can spend.
+
+Each week and on changes, run the command below with the current catalog, findings, independent endpoint list and one `--evaluation-report` per disjoint panel. Use a single frozen inventory and prompt revision. Keep local evidence private. Inspect the JSON with, for example,
+
+```sh
+jq '[.offers[] | select(.listed and .domain_evidence) | {canonical_id, domain_evidence}] | unique' /tmp/coverage.json
+```
+
+A measured offer can carry `domain_evidence` with a count and mean for each complete domain. Each domain needs at least three distinct graded prompts in one report. A failed row in that domain, duplicate prompt, mismatched model, non-median grade, explicit truncation, self-judging by ID or overlapping reports for that domain withhold the mean. Older reports can lack finish metadata. Verify termination, the expected prompt set, independent judges and the actual binding against source evidence before using a mean. A report alone never authorizes promotion. Preserve disabled and refusal-only entries, missing domains, overall capability, difficulty and speed. Repeat matched replay and review funding and last-route coverage before release.
+
+### 2026-12-30 pool change
+
+The bounded sample covered 16 open models. Of 192 cases, 111 had three grades. Only the complete general and coding groups on ordinary routes were used, 17 groups with three distinct prompts each. One coding group lacked enough answers. Seven refusal-only profiles stayed unchanged. The three newly listed profiles retain the existing scorer cold-start values for their catalog tier. Four price pairs were aligned with their catalog bindings.
+
+For this first small update each complete group contributed half the estimate. The other half came from the pre-run domain skill or, if absent, its capability prior. The calculation was `round((prior + round(mean, 6)) / 2, 6)`. Reproduce from the pre-run pool and the same reports. Never apply the same evidence twice. The small sample supports only provisional estimates. It cannot establish hard-task strength, model identity across endpoints, or an overall improvement. Keep public rankings separate when prioritizing the next matched tests. To roll back, revert the pool diff and publish through the signed release process.
+
 ## Command
 
 ```sh

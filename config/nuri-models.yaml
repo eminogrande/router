@@ -53,6 +53,11 @@ routing:
     penalty: 0.50
 
 models:
+  # Incremental calibration (2026-12-30). New MiniMax profiles retain the
+  # scorer's high-tier cold start. Their coding/general skills and those in
+  # the Synthetic section blend three graded cases per complete domain with
+  # the prior. No new reasoning, tools, overall, difficulty or speed estimates.
+  # See docs/NURI-MODEL-COVERAGE.md for evidence, exclusions and repeat steps.
   minimax/minimax-m4:
     enabled: true
     provider: minimax
@@ -117,6 +122,42 @@ models:
     # Unverified: copied from the minimax/minimax-m2.7 binding, not a MiniMax list price.
     input_usd: 0.30
     output_usd: 1.20
+
+  minimax/minimax-m2.7:
+    enabled: true
+    provider: minimax
+    tier: high
+    capability: 0.62
+    difficulty_center: 0.20
+    skills:
+      coding: 0.81
+      general: 0.81
+    input_usd: 0.3
+    output_usd: 1.2
+
+  minimax/minimax-m3:
+    enabled: true
+    provider: minimax
+    tier: high
+    capability: 0.62
+    difficulty_center: 0.20
+    skills:
+      coding: 0.81
+      general: 0.81
+    input_usd: 0.3
+    output_usd: 1.2
+
+  minimax/minimax-m3.1-flash:
+    enabled: true
+    provider: minimax
+    tier: high
+    capability: 0.62
+    difficulty_center: 0.20
+    skills:
+      coding: 0.81
+      general: 0.81
+    input_usd: 0.15
+    output_usd: 0.6
 
   deepseek/deepseek-flash:
     enabled: true
@@ -258,10 +299,8 @@ models:
     output_usd: 0.90
 
   # --- Synthetic (second provider) -------------------------------------------
-  # Prices mirror the catalog binding of the same model. Quality fields are
-  # uncalibrated priors copied from the closest existing entry of the same
-  # model, so rerun bench/nuri/eval_model.py --update-config before relying on
-  # them to win a turn.
+  # Prices follow the catalog. Incomplete domains and overall estimates stay
+  # provisional. See the incremental calibration note above.
 
   synthetic/glm-5.3:
     enabled: true
@@ -269,6 +308,8 @@ models:
     tier: high
     capability: 0.48
     difficulty_center: 0.55
+    skills:
+      general: 0.656666
     input_usd: 1.40
     output_usd: 4.40
 
@@ -280,12 +321,12 @@ models:
     difficulty_center: 0.15
     speed_score: 0.8849
     skills:
-      coding: 0.9966666666666667
+      coding: 0.993333
       reasoning: 0.3875
-      general: 0.985
+      general: 0.9925
       overall_win_rate: 0.7916666666666666
-    input_usd: 0.15
-    output_usd: 0.60
+    input_usd: 0.6
+    output_usd: 1.2
 
   synthetic/kimi-k3.1-pro:
     enabled: true
@@ -295,7 +336,7 @@ models:
     difficulty_center: 0.85
     speed_score: 0.4835
     skills:
-      coding: 0.8666666666666667
+      coding: 0.933333
       reasoning: 0.33
       general: 1.0
       overall_win_rate: 0.71
@@ -308,7 +349,10 @@ models:
     tier: fast
     capability: 0.50
     difficulty_center: 0.20
-    input_usd: 0.15
+    skills:
+      coding: 0.658334
+      general: 0.666666
+    input_usd: 0.1
     output_usd: 0.50
 
   synthetic/qwen3.8-27b:
@@ -317,8 +361,11 @@ models:
     tier: mid
     capability: 0.50
     difficulty_center: 0.42
-    input_usd: 0.20
-    output_usd: 2.50
+    skills:
+      coding: 0.75
+      general: 0.75
+    input_usd: 0.45
+    output_usd: 2.2
 
   synthetic/inkling-2-mini:
     enabled: true
@@ -332,8 +379,8 @@ models:
       reasoning: 0.0
       general: 1.0
       overall_win_rate: 0.67
-    input_usd: 0.30
-    output_usd: 0.90
+    input_usd: 0.08
+    output_usd: 0.4
 
 
   # --- Abliterated / uncensored models (refusal turns only) -------------------

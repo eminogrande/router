@@ -2,6 +2,13 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.43 — 2026-12-30: Incremental open-model calibration
+
+- Added three open-model profiles for existing bindings and refreshed six profiles from complete general and coding samples. Aligned four fallback price pairs with the catalog. Reasoning, tool and refusal-only measurements remain pending.
+- The [coverage report](NURI-MODEL-COVERAGE.md) distinguishes provisional profiles and reports graded domain means separately. The lifecycle workflow summarizes candidates from its existing listings without extra inference.
+
+The profile update preserves routing preferences, rescue, credentials and billing rules. No migration or difficulty retraining is required.
+
 ## 402-v0.3.42 — 2026-12-29: Model inventory and refresh checks
 
 - The refresh tools account for advertised provider IDs, group aliases deterministically and keep distinct builds and capability variants separate (#374, #403, #407).
