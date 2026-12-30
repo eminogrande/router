@@ -17,11 +17,15 @@ estimated: a missing mode has no numbers.
 
 Safety guard applied to every mode (identical policy, so the comparison is
 fair): the original is kept when the transform raises, refuses the input shape,
-exceeds the timeout, expands the output, or changes whether the output is valid
-JSON.
+exceeds the timeout, expands the output, empties a nonempty input, or changes
+valid JSON in any way (the original bytes must survive byte-exact).
+
+A missing dependency raises ``Blocked`` through the guard: the row is reported
+as ``blocked`` with a reason and no numbers, never as a 0-token saving.
 
 Token counts use tiktoken ``o200k_base`` when importable, otherwise only bytes
-are reported and the ``tokenizer`` field says ``none``.
+are reported and the ``tokenizer`` field says ``none``. ``Tokenizer(offline=True)``
+never imports tiktoken and never downloads; the tests use it.
 """
 
 from __future__ import annotations
@@ -67,11 +71,16 @@ def is_json(text: str) -> bool:
 
 
 class Tokenizer:
-    """tiktoken o200k_base, or ``None`` tokens when tiktoken is absent."""
+    """tiktoken o200k_base, or ``None`` tokens when tiktoken is absent.
 
-    def __init__(self) -> None:
+    ``offline=True`` skips tiktoken entirely: no import, no vocabulary download.
+    """
+
+    def __init__(self, offline: bool = False) -> None:
         self.name: Optional[str] = None
         self._enc = None
+        if offline:
+            return
         try:
             import tiktoken  # noqa: PLC0415
         except ImportError:
@@ -92,6 +101,8 @@ def guard(original: str, transform: Callable[[], str], timeout_s: float = TIMEOU
     started = time.perf_counter()
     try:
         out = transform()
+    except Blocked:
+        raise  # a missing dependency is a blocked row, not a fallback with numbers
     except UnsupportedInput as exc:
         return {"output": original, "fallback": f"unsupported-input: {exc}", "elapsed_ms": _ms(started)}
     except Exception as exc:  # noqa: BLE001 - any failure keeps the original
@@ -99,10 +110,16 @@ def guard(original: str, transform: Callable[[], str], timeout_s: float = TIMEOU
     elapsed = _ms(started)
     if (time.perf_counter() - started) > timeout_s:
         return {"output": original, "fallback": "timeout", "elapsed_ms": elapsed}
+    if original.strip() and not out.strip():
+        return {"output": original, "fallback": "empty", "elapsed_ms": elapsed}
     if len(out.encode("utf-8")) > len(original.encode("utf-8")):
         return {"output": original, "fallback": "expansion", "elapsed_ms": elapsed}
-    if is_json(original) and not is_json(out):
-        return {"output": original, "fallback": "json-invalid", "elapsed_ms": elapsed}
+    if is_json(original):
+        if not is_json(out):
+            return {"output": original, "fallback": "json-invalid", "elapsed_ms": elapsed}
+        if out != original:
+            # Exact JSON must survive byte-exact: any value or formatting change keeps the original.
+            return {"output": original, "fallback": "json-changed", "elapsed_ms": elapsed}
     return {"output": out, "fallback": None, "elapsed_ms": elapsed}
 
 
@@ -123,7 +140,9 @@ def rtk_mode(subcommand: List[str], uses_file: bool, suffix: str = ".txt") -> Mo
         path = workdir / f"fixture{suffix}"
         path.write_text(content, encoding="utf-8")
         argv = [bin_, *subcommand]
-        argv += [str(path)] if uses_file else ["--shell", "sh", f"cat {path}"]
+        # Direct argv (no shell): the fixture path stays one intact element even
+        # when the temporary directory contains spaces.
+        argv += [str(path)] if uses_file else ["cat", str(path)]
         env = {
             **os.environ,
             "HOME": str(workdir / "home"),
@@ -133,11 +152,14 @@ def rtk_mode(subcommand: List[str], uses_file: bool, suffix: str = ".txt") -> Mo
         }
         (workdir / "home").mkdir(exist_ok=True)
         proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=workdir, timeout=TIMEOUT_S, check=False)
-        if proc.returncode == 1 and not proc.stdout:
-            # RTK refused this input shape (e.g. `rtk json` on non-JSON): keep the original.
-            raise UnsupportedInput((proc.stderr.strip().replace(str(path), "fixture") or "rtk rejected the input")[:200])
-        if proc.returncode not in (0, 3) and not proc.stdout:
-            raise RuntimeError(f"rtk exit {proc.returncode}: {proc.stderr.strip()[:200]}")
+        if proc.returncode != 0:
+            # RTK propagates the child command's exit code. Any nonzero exit is a
+            # failure even when stdout is nonempty; its text must not count as a saving.
+            stderr = proc.stderr.strip().replace(str(path), "fixture")
+            if proc.returncode == 1 and not proc.stdout.strip() and ("not a JSON file" in stderr or "Failed to parse JSON" in stderr):
+                # RTK refused this input shape (e.g. `rtk json` on non-JSON): keep the original.
+                raise UnsupportedInput((stderr or "rtk rejected the input")[:200])
+            raise RuntimeError(f"rtk exit {proc.returncode}: {(stderr or proc.stdout.strip())[:200]}")
         return proc.stdout
 
     run.__name__ = "rtk-" + subcommand[0]
@@ -290,8 +312,9 @@ def run_fixture(name: str, spec: Dict[str, object], mode_name: str, tok: Tokeniz
         "json_valid_after": is_json(out),
     }
     if mode_name == "headroom":
+        # elapsed_ms stays the subprocess wall clock (comparable across modes);
+        # Headroom's internal compress() time is kept separately, never substituted.
         row["headroom_reported"] = dict(HEADROOM_REPORT)
-        row["elapsed_ms"] = HEADROOM_REPORT.get("compress_ms", row["elapsed_ms"])
     if mode_name == "9router-rtk-port":
         row["ninerouter_stats"] = dict(NINEROUTER_REPORT)
     return row
@@ -338,10 +361,19 @@ def _reduction(before: Optional[int], after: Optional[int]) -> str:
     return f"{100 * (1 - after / before):.1f}%"
 
 
+def _tokens(value: Optional[int]) -> str:
+    return "-" if value is None else str(value)
+
+
 def markdown(report: Dict[str, object]) -> str:
-    """Render the aggregate table (paired against the unmodified baseline)."""
+    """Render the aggregate table (paired against the unmodified baseline).
+
+    Blocked rows carry a reason and no numbers; they are excluded from every
+    total. Without a tokenizer the token columns are ``-`` (bytes only), never 0.
+    """
     rows = report["rows"]
     modes = [m for m in MODES if any(r["mode"] == m for r in rows)]
+    has_tokens = report["tokenizer"] != "none (bytes only)"
     out = [
         "# Offline tool-output compression benchmark — results",
         "",
@@ -349,8 +381,15 @@ def markdown(report: Dict[str, object]) -> str:
         "",
         f"Versions: {json.dumps(report['versions'], sort_keys=True)}",
         "",
-        "Tokens are `tiktoken o200k_base` counts of the tool-result text only.",
+    ]
+    if has_tokens:
+        out.append("Tokens are `tiktoken o200k_base` counts of the tool-result text only.")
+    else:
+        out.append("Tokenizer unavailable: bytes only. Token columns are `-`; see `bytes_before`/`bytes_after` in results.json.")
+    out += [
         "A fallback keeps the unmodified original (see the `fallback` column).",
+        "A blocked dependency has no numbers and is excluded from the totals.",
+        "`elapsed ms` is subprocess wall time for every mode; Headroom's internal `compress_ms` is recorded separately in results.json (`headroom_reported`).",
         "",
         "| fixture | mode | tokens before | tokens after | reduction | elapsed ms | fallback | markers lost |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -358,26 +397,35 @@ def markdown(report: Dict[str, object]) -> str:
     for row in rows:
         if row["mode"] == "baseline":
             continue
+        if row["status"] == "blocked":
+            out.append(f"| {row['fixture']} | {row['mode']} | - | - | - | - | blocked: {row['reason']} | - |")
+            continue
         before, after = row["tokens_before"], row["tokens_after"]
         reduction = _reduction(before, after)
         lost = ", ".join(m[:40] for m in row["markers_missing"]) or "-"
         out.append(
-            f"| {row['fixture']} | {row['mode']} | {before} | {after} | {reduction} | "
+            f"| {row['fixture']} | {row['mode']} | {_tokens(before)} | {_tokens(after)} | {reduction} | "
             f"{row['elapsed_ms']} | {row.get('fallback') or '-'} | {lost} |"
         )
-    out += ["", "## Aggregate (sum over all fixtures, after fallback)", "",
-            "| mode | tokens before | tokens after | reduction | fixtures with marker loss | fallbacks |",
-            "| --- | --- | --- | --- | --- | --- |"]
+    out += ["", "## Aggregate (sum over all fixtures, after fallback; blocked modes excluded)", "",
+            "| mode | status | tokens before | tokens after | reduction | fixtures with marker loss | fallbacks |",
+            "| --- | --- | --- | --- | --- | --- | --- |"]
+    blocked_reasons: Dict[str, str] = {}
     for mode in modes:
         sel = [r for r in rows if r["mode"] == mode and r["status"] == "ok"]
         if not sel:
-            out.append(f"| {mode} | - | - | - | - | - |")
+            reason = next((r["reason"] for r in rows if r["mode"] == mode and r["status"] == "blocked"), "no rows")
+            blocked_reasons[mode] = reason
+            out.append(f"| {mode} | blocked | - | - | - | - | - |")
             continue
-        b = sum(r["tokens_before"] or 0 for r in sel)
-        a = sum(r["tokens_after"] or 0 for r in sel)
+        b = sum(r["tokens_before"] for r in sel) if has_tokens and all(r["tokens_before"] is not None for r in sel) else None
+        a = sum(r["tokens_after"] for r in sel) if has_tokens and all(r["tokens_after"] is not None for r in sel) else None
         loss = sum(1 for r in sel if r["markers_missing"])
         fb = sum(1 for r in sel if r.get("fallback"))
-        out.append(f"| {mode} | {b} | {a} | {_reduction(b, a)} | {loss}/{len(sel)} | {fb}/{len(sel)} |")
+        out.append(f"| {mode} | ok | {_tokens(b)} | {_tokens(a)} | {_reduction(b, a)} | {loss}/{len(sel)} | {fb}/{len(sel)} |")
+    if blocked_reasons:
+        out += ["", "Blocked modes (excluded from every total):"]
+        out += [f"- `{mode}`: {reason}" for mode, reason in blocked_reasons.items()]
     out.append("")
     return "\n".join(out)
 

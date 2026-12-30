@@ -13,7 +13,7 @@ integration stays a separate, later change.
 
 | Label in the results | What it is | How it was invoked |
 | --- | --- | --- |
-| `rtk-log`, `rtk-err`, `rtk-read-minimal`, `rtk-json` | **Official RTK CLI**, Apache-2.0 `oss` edition, release `v1.4.0` (`rtk-ai/rtk`) | `rtk log FILE`, `rtk err --shell sh "cat FILE"`, `rtk read --level minimal FILE`, `rtk json FILE` as a subprocess |
+| `rtk-log`, `rtk-err`, `rtk-read-minimal`, `rtk-json` | **Official RTK CLI**, Apache-2.0 `oss` edition, release `v1.4.0` (`rtk-ai/rtk`) | `rtk log FILE`, `rtk err cat FILE` (direct argv, no shell), `rtk read --level minimal FILE`, `rtk json FILE` as a subprocess |
 | `headroom` | **Official Headroom**, PyPI `headroom-ai` (import name `headroom`, Apache-2.0) | `compress(messages, model="gpt-4o")` on a tool message, in a subprocess with `HEADROOM_OFFLINE=1` |
 | `9router-rtk-port` | **9Router's own RTK implementation**: the JavaScript port in `open-sse/rtk/` of `decolua/9router` (MIT) — *not* the official Rust binary | `compressMessages(body, true)` imported from an external checkout with Node, on the same fixture |
 | `baseline` | The unmodified fixture | none |
@@ -22,6 +22,10 @@ The two RTK implementations are different code. The official one is a Rust CLI
 whose filters run over command output; 9Router's is a hand-written JavaScript
 port of upstream's `pipe_cmd.rs` filters, applied in-process to request
 bodies. They are reported separately and never mixed.
+
+RTK is invoked with direct argv (no shell), so a fixture path containing spaces
+stays one intact argument; `rtk err cat FILE` produces the same filtered output
+as the earlier `--shell sh "cat FILE"` form.
 
 ## Versions tested
 
@@ -39,13 +43,16 @@ The benchmark is stdlib-only. RTK, Headroom, Node and 9Router are optional; a
 missing one is reported as `blocked` with the reason and no numbers.
 
 ```bash
-# offline unit tests, no optional dependency, no network
+# offline unit tests: no optional dependency, no network, no tokenizer download
+# (the tests use Tokenizer(offline=True), which never imports tiktoken)
 python3 -m unittest discover -s bench/nuri/tool_output_compress/tests
 
-# full run: disposable venv for Headroom, RTK binary on PATH or in RTK_BIN
+# full run: disposable venv for Headroom, RTK binary on PATH or in RTK_BIN,
+# tokenizer vocabulary pre-seeded so nothing is downloaded
 python3 -m venv /tmp/hr-venv
-/tmp/hr-venv/bin/pip install "headroom-ai==0.46.0"
+/tmp/hr-venv/bin/pip install "headroom-ai==0.46.0" "tiktoken==0.14.0"
 RTK_BIN=/path/to/rtk NINEROUTER_RTK_DIR=/path/to/9router \
+  TIKTOKEN_DATA_DIR=/path/to/tiktoken-cache \
   /tmp/hr-venv/bin/python bench/nuri/tool_output_compress/run.py
 ```
 
@@ -60,17 +67,36 @@ sha256sum rtk-oss-x86_64-unknown-linux-musl.tar.gz
 tar xzf rtk-oss-x86_64-unknown-linux-musl.tar.gz   # ./rtk
 ```
 
-To run the 9Router port:
+To run the 9Router port at the **pinned commit** (a shallow clone of the default
+branch is not the tested code):
 
 ```bash
-git clone --depth 1 --filter=blob:none --sparse https://github.com/decolua/9router.git
-cd 9router && git sparse-checkout set open-sse/rtk
+git clone --filter=blob:none --sparse https://github.com/decolua/9router.git
+cd 9router
+git fetch --depth 1 origin e6214d74f5830fb8f2301cdf449d471031f0e154
+git checkout e6214d74f5830fb8f2301cdf449d471031f0e154
+git sparse-checkout set open-sse/rtk
+test "$(git rev-parse HEAD)" = e6214d74f5830fb8f2301cdf449d471031f0e154
+```
+
+To pre-seed the tokenizer cache for a fully offline run (the only file tiktoken
+would otherwise download; it is a tokenizer vocabulary, not a model):
+
+```bash
+mkdir -p /tmp/tiktoken-cache
+curl -fsSL -o /tmp/tiktoken-cache/fb374d419588a4632f3f557e76b4b70aebbca790 \
+  https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken
+# cache file name = sha1 of the URL; verify the bytes:
+echo "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d  /tmp/tiktoken-cache/fb374d419588a4632f3f557e76b4b70aebbca790" | sha256sum --check
+export TIKTOKEN_DATA_DIR=/tmp/tiktoken-cache
 ```
 
 ## Aggregate results
 
 Paired against the unmodified baseline on the same nine fixtures, after the
 fallback policy below. Tokens are `o200k_base` counts of the tool-result text.
+A mode whose dependency is missing is reported as `blocked` with a reason and
+is excluded from every total; it never contributes numbers.
 
 | mode | tokens before | tokens after | reduction | fixtures losing a marker | fallbacks |
 | --- | --- | --- | --- | --- | --- |
@@ -78,8 +104,15 @@ fallback policy below. Tokens are `o200k_base` counts of the tool-result text.
 | `rtk-err` | 39722 | 20136 | **49.3%** | 4 / 9 | 3 / 9 |
 | `headroom` | 39722 | 17777 | **55.2%** | 2 / 9 | 1 / 9 |
 | `9router-rtk-port` | 39722 | 37374 | **5.9%** | 1 / 9 | 0 / 9 |
-| `rtk-read-minimal` | 39722 | 39716 | 0.0% | 0 / 9 | 0 / 9 |
+| `rtk-read-minimal` | 39722 | 39716 | 0.0% | 0 / 9 | 2 / 9 |
 | `rtk-json` | 39722 | 39722 | 0.0% | 0 / 9 | 9 / 9 |
+
+These totals were re-measured with the corrected guard (byte-exact JSON,
+empty-output and nonzero-exit fallbacks, blocked dependencies excluded). The
+only totals that moved are `rtk-read-minimal`'s fallbacks: its trailing-newline
+strip on the two JSON fixtures is now a `json-changed` fallback (2/9) instead of
+an accepted no-op. Token totals are unchanged because those rows already kept
+the original bytes.
 
 Per-fixture rows, timings and the exact marker lists are in
 [`evidence/RESULTS.md`](evidence/RESULTS.md).
@@ -89,18 +122,26 @@ Per-fixture rows, timings and the exact marker lists are in
 Only unique values are checked: an error string, a path with its line number,
 an exact JSON value, a tool id, a model switch.
 
-- **`rtk-log`** keeps both errors of the failing log (8010 → 90 tokens) but
+- **`rtk-log`** has the highest aggregate reduction (61.3%). It keeps both
+  errors of the failing log (8010 → 90 tokens) but
   collapses a *successful* log to its summary (7999 → 34), dropping both unique
   `INFO` markers. It also drops the mid-file grep error
   (`src/pkg6/file150.go:250:` and its `Err_…` marker) and every pytest failure
   name. Its output on JSON is not valid JSON, so the fallback keeps the original.
 - **`rtk-err`** shows only errors: on a successful log it returns
   `[ok] Command completed successfully (no errors)` (7999 → 10 tokens) and
-  drops everything. On the failing log it keeps the `ERROR` line but drops the
-  trailing `FATAL`; on the repeated block it drops `user:profile:0001`.
-  Highest reduction, lowest fidelity.
-- **`rtk-read-minimal`** is a no-op on these fixtures (0.0%). It is the safe
-  default candidate: it changes nothing it does not understand.
+  drops everything — a content-destroying "saving", not a usable one. On the
+  failing log it keeps the `ERROR` line but drops the trailing `FATAL`; on the
+  repeated block it drops `user:profile:0001`. It loses markers on more fixtures
+  than any other mode (4/9). RTK propagates the child command's exit code; any
+  nonzero exit is treated as a failure and keeps the original, even when RTK
+  printed a `[FAIL] …` banner on stdout.
+- **`rtk-read-minimal`** is *not* a byte-exact no-op: it strips the trailing
+  newline (7999 → 7998, 976 → 975, …), and on `small_output` (`ok\n` → `ok`)
+  that one newline is reported as a 50% "reduction" — a formatting artifact, not
+  compression. On the two JSON fixtures the strip now triggers the `json-changed`
+  fallback. It is the least destructive mode measured, but "safe" only behind a
+  byte-exact guard; it must not be trusted to preserve exact bytes on its own.
 - **`rtk-json`** refuses non-JSON input, and on JSON it emits a schema summary
   with elided values (`[0, ... +5 more]`) that is not valid JSON — 9 of 9
   fixtures fall back to the original.
@@ -123,7 +164,15 @@ The original tool output is kept — the compressor's output is discarded — wh
 - the input shape is refused (`unsupported-input`, e.g. `rtk json` on non-JSON),
 - the output is larger than the input (`expansion`),
 - the transform exceeds the timeout (30 s, `timeout`),
-- the input was valid JSON and the output is not (`json-invalid`).
+- a nonempty input is emptied or reduced to whitespace (`empty`) — an empty
+  output is never counted as a saving,
+- the input was valid JSON and the output is not (`json-invalid`),
+- the input was valid JSON and the output differs in any byte, value or
+  formatting (`json-changed`) — exact JSON must survive byte-exact.
+
+A missing dependency is not a fallback: it raises `Blocked` through the guard
+and the row is reported as `blocked` with a reason and no numbers, excluded from
+every total.
 
 A no-op is also a no-op: a mode that changes nothing is reported as `changed:
 false` with 0% reduction, never as a saving.
@@ -131,19 +180,25 @@ false` with 0% reduction, never as a saving.
 ## Caveats
 
 - These are **input** savings on synthetic fixtures. They are not shorter
-  replies and not a quality result; issue #456 covers reply length.
-- The first `tiktoken` call downloads the `o200k_base` vocabulary file
-  (3.6 MB, cached in `/tmp/data-gym-cache`). It is a tokenizer, not a model.
-  Pre-seed `TIKTOKEN_DATA_DIR` for a fully offline run.
+  replies and not a quality result; issue #456 covers reply length. A high
+  reduction that deletes the content (e.g. `rtk-err`'s `[ok] … (no errors)` on a
+  clean log) is not a usable saving; read the marker-loss column with it.
+- The first `tiktoken` call would download the `o200k_base` vocabulary file
+  (3.6 MB). It is a tokenizer, not a model. Pre-seed `TIKTOKEN_DATA_DIR` with the
+  pinned file (URL and sha256 above) for a fully offline run. The unit tests use
+  `Tokenizer(offline=True)` and never import tiktoken or download anything.
 - Headroom and RTK write caches under `$HOME`. The runner points `HOME` at a
   disposable directory, sets `HEADROOM_OFFLINE=1`, `HEADROOM_BEACON=off`,
   `RTK_TELEMETRY_DISABLED=1` and `RTK_RECALL=0`.
 - Headroom's own counters count the whole message, not only the tool text
   (8045 → 340 against tiktoken's 8010 → 305 on the same fixture). The tables
   use the tiktoken numbers only.
-- Timings are single wall-clock runs on one laptop; RTK is 2–9 ms per
-  fixture, Headroom 390–580 ms (each in a fresh process, tokenizer included),
-  the 9Router port 51–55 ms per fixture (Node startup included).
+- Timings are single wall-clock runs on one laptop. The `elapsed_ms` column is
+  subprocess wall time for every mode: RTK 2–15 ms per fixture, Headroom
+  569–768 ms (fresh process, import and tokenizer included), the 9Router port
+  50–68 ms (Node startup included). Headroom's internal `compress()` time is
+  recorded separately as `headroom_reported.compress_ms` (393–559 ms here) and
+  is never substituted for the wall clock.
 - Headroom's install pulls `litellm` and `ast-grep-cli`; no model weights and
   no GPU are involved. Nothing here talks to a provider API.
 - The 9Router port was exercised as the isolated `open-sse/rtk` module, not as
