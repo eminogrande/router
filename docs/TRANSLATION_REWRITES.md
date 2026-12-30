@@ -59,9 +59,24 @@ content channel, so every translated response path applies it for every model,
 streaming and non-streaming, on the Anthropic Messages, OpenAI Chat and OpenAI
 Responses client formats. Leading whitespace before an open tag is dropped; when
 no open tag follows it is answer text and survives. A fenced code block that
-quotes the tag does not lead the content, so it stays text. Same-format raw
-passthrough (chat→chat, messages→messages, responses→responses) forwards upstream
-bytes unchanged and is not split.
+quotes the tag does not lead the content, so it stays text.
+
+Scope of the split:
+
+- Streaming splits only the initial tagged block of the answer. Once the close
+  tag is seen, or the first text proves not to be a tag, the rest of the stream
+  passes through as answer text. A buffered response runs the split per text
+  block or content part, so a tag that leads a later block is split too.
+- A reasoning-only turn stays out of the visible answer on every client format,
+  and each client keeps its own terminal shape. OpenAI Responses turns it into a
+  retryable empty completion. Anthropic Messages emits a thinking-only block with
+  `stop_reason: "end_turn"`. OpenAI Chat emits HTTP 200 with no answer text
+  (`content: null` when buffered, no content delta when streaming), the thinking
+  in `reasoning_content` and `finish_reason: "stop"`.
+- Same-format raw passthrough (chat→chat, messages→messages,
+  responses→responses) forwards upstream bytes unchanged and is not split. That
+  includes the Seed-style tool-call rewrite below: `SeedToolCallChatWriter`
+  rewrites only the tool markup and releases any `<think>` text verbatim.
 
 Some OpenAI-compatible upstreams stream a tool call as Seed-style
 `<seed:tool_call>` text and end with `finish_reason: "stop"`.
