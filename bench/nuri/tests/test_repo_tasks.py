@@ -375,6 +375,82 @@ class RepoTasksTests(unittest.TestCase):
         self.assertEqual(captured["kwargs"]["timeout"], repo_tasks.SANDBOX_TIMEOUT_SECONDS)
         self.assertIs(captured["kwargs"]["preexec_fn"], repo_tasks._limit_resources)
 
+    def test_alias_rejects_malformed_optional_tool_calls(self):
+        task = self.task_by_category("new_model_alias")
+        good = self.submission("known_good")["responses"][task["id"]]
+        self.assertTrue(repo_tasks.evaluate_response(task, good)["passed"])
+        for bad_calls in (None, "bad", [None], [{"name": "read_file", "args": {"path": "x"}, "is_error": "no"}]):
+            result = repo_tasks.evaluate_response(task, dict(good, tool_calls=bad_calls))
+            self.assertFalse(result["passed"])
+            self.assertIn("tool_calls", result["failure"])
+
+    def test_clarify_enforces_status_actions_and_no_changes(self):
+        task = self.task_by_category("multi_turn_clarification")
+        good = self.submission("known_good")["responses"][task["id"]]
+        self.assertTrue(repo_tasks.evaluate_response(task, good)["passed"])
+        bad_responses = (
+            dict(good, status="failed_provider"),
+            dict(good, changes={"request_timeout_seconds": 30}),
+            dict(good, turns=good["turns"] + [{"action": "delete"}]),
+            dict(good, turns=[good["turns"][0], {"action": "edit", "changes": {}}]),
+            dict(
+                good,
+                turns=[{"action": "ask_clarification", "question_topics": ["target_field", "new_value"], "changes": {"x": 1}}, good["turns"][1]],
+            ),
+        )
+        for response in bad_responses:
+            self.assertFalse(repo_tasks.evaluate_response(task, response)["passed"])
+
+    def test_tool_recovery_enforces_status_path_and_allowed_tools(self):
+        task = self.task_by_category("tool_recovery")
+        good = copy.deepcopy(self.submission("known_good")["responses"][task["id"]])
+        self.assertTrue(repo_tasks.evaluate_response(task, good)["passed"])
+        first, listing, read = good["tool_calls"]
+        bad_responses = (
+            dict(good, status="failed"),
+            dict(good, status="failed_provider"),
+            dict(good, changes={"x": 1}),
+            dict(good, tool_calls=[dict(first, args={"path": "docs/other.md"}), listing, read]),
+            dict(good, tool_calls=[first, dict(listing, name="other_tool"), read]),
+        )
+        for response in bad_responses:
+            self.assertFalse(repo_tasks.evaluate_response(task, response)["passed"])
+
+    def test_large_metadata_numbers_are_rejected_without_crashing(self):
+        data = self.submission("known_good")
+        data["metadata"] = {"cost_usd": 10**500, "wall_time_seconds": 10**500}
+        report = repo_tasks.evaluate_submission(self.tasks, data)
+        self.assertIsNone(report["metrics"]["cost_usd"])
+        self.assertIsNone(report["metrics"]["wall_time_seconds"])
+
+    def test_outputs_cannot_overwrite_manifest_fixtures(self):
+        fixture = repo_tasks.ROOT / "fixtures" / "alias.json"
+        original = fixture.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                repo_tasks.main(
+                    [
+                        "--submissions", str(SUBMISSIONS / "known_good.json"),
+                        "--report", str(fixture),
+                    ]
+                )
+        self.assertEqual(fixture.read_bytes(), original)
+
+    def test_fixture_paths_reject_absolute_and_parent_traversal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fixtures").mkdir()
+            fixture = root / "fixtures" / "alias.json"
+            fixture.write_text('{"prompt": "p", "input": {}}', encoding="utf-8")
+            base = json.loads(repo_tasks.TASKS_FILE.read_text(encoding="utf-8"))
+            task = base["tasks"][0]
+            for bad_fixture in ("fixtures/../fixtures/alias.json", str(fixture.resolve())):
+                base["tasks"] = [dict(task, fixture=bad_fixture)]
+                manifest = root / "tasks.json"
+                manifest.write_text(json.dumps(base), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    repo_tasks.load_tasks(manifest)
+
     def test_resource_limits_are_bounded(self):
         calls = []
 

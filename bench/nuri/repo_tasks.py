@@ -95,6 +95,9 @@ def load_tasks(path: Path = TASKS_FILE, root: Path | None = None) -> list[dict]:
         fixture_rel = task.get("fixture")
         if not isinstance(fixture_rel, str) or not fixture_rel:
             raise ValueError(f"incomplete task: {task_id}")
+        fixture_path = Path(fixture_rel)
+        if fixture_path.is_absolute() or ".." in fixture_path.parts:
+            raise ValueError(f"invalid fixture path: {task_id}")
         fixture = (Path(root) / fixture_rel).resolve()
         if not fixture.is_relative_to(root_resolved) or not fixture.is_file():
             raise ValueError(f"missing fixture: {fixture}")
@@ -188,6 +191,10 @@ def _exact_answer(response: dict, oracle: dict) -> tuple[bool, str | None]:
 
 
 def _clarify(response: dict, oracle: dict) -> tuple[bool, str | None]:
+    if response.get("status") != "ok":
+        return False, "status is not ok"
+    if not _has_no_changes(response):
+        return False, "unexpected changes"
     turns = response.get("turns")
     if not isinstance(turns, list) or not turns or len(turns) > MAX_ITEMS:
         return False, "missing turns"
@@ -209,10 +216,18 @@ def _clarify(response: dict, oracle: dict) -> tuple[bool, str | None]:
         action = turn.get("action")
         if not isinstance(action, str):
             return False, "malformed turn action"
-        if action == "edit":
+        if action == "ask_clarification":
+            topics = turn.get("question_topics")
+            if not isinstance(topics, list) or not all(isinstance(topic, str) for topic in topics):
+                return False, "malformed clarification topics"
+            if not _has_no_changes(turn):
+                return False, "clarification must not change files"
+        elif action == "edit":
             if not isinstance(turn.get("changes"), dict):
                 return False, "malformed edit changes"
             edits.append(turn)
+        else:
+            return False, "unsupported turn action"
     if not edits:
         return False, "never applied clarified change"
     expected = oracle.get("expected_changes")
@@ -223,11 +238,20 @@ def _clarify(response: dict, oracle: dict) -> tuple[bool, str | None]:
 
 
 def _valid_tool_call(call) -> bool:
+    args = call.get("args") if isinstance(call, dict) else None
     return (
         isinstance(call, dict)
         and isinstance(call.get("name"), str)
         and bool(call.get("name"))
         and isinstance(call.get("is_error"), bool)
+        and isinstance(args, dict)
+        and isinstance(args.get("path"), str)
+    )
+
+
+def _valid_tool_calls(calls) -> bool:
+    return isinstance(calls, list) and len(calls) <= MAX_ITEMS and all(
+        _valid_tool_call(call) for call in calls
     )
 
 
@@ -237,16 +261,23 @@ def _call_path(call: dict):
 
 
 def _tool_recovery(response: dict, oracle: dict) -> tuple[bool, str | None]:
-    if response.get("status") == "failed_provider":
-        return False, "provider failure cannot pass tool recovery"
+    if response.get("status") != "ok":
+        return False, "status is not ok"
+    if not _has_no_changes(response):
+        return False, "unexpected changes"
     calls = response.get("tool_calls")
     if not isinstance(calls, list) or len(calls) < 2 or len(calls) > MAX_ITEMS:
         return False, "missing tool recovery sequence"
     if not all(_valid_tool_call(call) for call in calls):
         return False, "malformed tool calls"
+    allowed_tools = {oracle.get("failed_tool"), oracle.get("listing_tool")}
+    if any(call["name"] not in allowed_tools for call in calls):
+        return False, "unsupported tool name"
     first = calls[0]
     if first["name"] != oracle.get("failed_tool") or first["is_error"] is not True:
         return False, "first tool call is not the expected failure"
+    if _call_path(first) != oracle.get("read_path"):
+        return False, "first tool call used the wrong path"
     listing_index = None
     for index, call in enumerate(calls[1:], 1):
         if (
@@ -300,6 +331,8 @@ def evaluate_response(task: dict, response: dict | None) -> dict:
     if "task_id" in response and response.get("task_id") != task["id"]:
         return _result(task, checks + [{"name": "task_id", "passed": False}], False, "task_id does not match")
     oracle = task["oracle"]
+    if "tool_calls" in response and not _valid_tool_calls(response.get("tool_calls")):
+        return _result(task, checks + [{"name": oracle["type"], "passed": False}], False, "malformed tool_calls")
     handlers = {
         "exact_answer": _exact_answer,
         "clarify_then_edit": _clarify,
@@ -314,7 +347,12 @@ def evaluate_response(task: dict, response: dict | None) -> dict:
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _sanitize_metadata(metadata) -> dict:
@@ -701,18 +739,29 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _validate_paths(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    inputs: list[tuple[Path, str]] = []
+    for input_flag in ("tasks", "submissions", "blind_reviews"):
+        input_value = getattr(args, input_flag)
+        if input_value:
+            inputs.append((Path(input_value).resolve(), f"--{input_flag.replace('_', '-')}"))
+    if args.tasks:
+        tasks_path = Path(args.tasks).resolve()
+        try:
+            tasks = load_tasks(tasks_path, tasks_path.parent)
+        except (InvalidSubmission, ValueError, OSError, RecursionError):
+            tasks = []
+        for task in tasks:
+            fixture = (tasks_path.parent / task["fixture"]).resolve()
+            inputs.append((fixture, "fixture"))
     outputs: list[tuple[Path, str]] = []
     for flag in ("report", "blind_packet"):
         value = getattr(args, flag)
         if not value:
             continue
         output = Path(value).resolve()
-        for input_flag in ("tasks", "submissions", "blind_reviews"):
-            input_value = getattr(args, input_flag)
-            if input_value and _same_file(Path(input_value).resolve(), output):
-                parser.error(
-                    f"--{flag.replace('_', '-')} must not overwrite --{input_flag.replace('_', '-')}"
-                )
+        for input_path, input_label in inputs:
+            if _same_file(input_path, output):
+                parser.error(f"--{flag.replace('_', '-')} must not overwrite {input_label}")
         for other, other_flag in outputs:
             if _same_file(other, output):
                 parser.error(f"--{flag.replace('_', '-')} must not overwrite --{other_flag}")
