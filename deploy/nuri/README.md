@@ -41,9 +41,11 @@ that file, and the router reads them at boot. The timer applies an environment-f
 arrives, and a container still on the old value makes that release refuse ("running settings differ from the
 release"), so every edit ends with one recreate of `server` alone.
 
-1. Pause the timer (`systemctl stop nuri-router-release.timer`) and reconcile any
-   `/var/lib/nuri-router-release/pending.json` first. Create the replacement key at the provider before touching the
-   host.
+1. Pause the timer (`systemctl stop nuri-router-release.timer`) and wait for any release it already started to
+   finish (`systemctl is-active nuri-router-release.service` prints `inactive`; stopping the timer does not stop a
+   running unit). Keep the timer stopped through step 4, so the edit and the recreate never overlap a rollout.
+   Reconcile any `/var/lib/nuri-router-release/pending.json` first, then create the replacement key at the provider
+   before touching the host.
 2. Edit the environment file the running server was created with — the path in `NURI_ENV_FILE` of
    `/etc/nuri-router-release.conf` (`/opt/nuri-router/.env.prod` on a host activated with that name, else
    `.env.production`; activation records it from the container's `com.docker.compose.project.environment_file`
