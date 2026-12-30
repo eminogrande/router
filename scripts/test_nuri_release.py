@@ -97,7 +97,12 @@ def release_settings(source: str, name: str) -> set[str]:
 
 
 def server_settings(compose: str) -> set[str]:
-    """Environment settings the Compose file declares for the server service."""
+    """Environment settings the Compose file declares for the server service.
+
+    Only the direct children of top-level ``services:`` and of
+    ``services.server:`` count: a ``server:`` nested in a top-level extension
+    or an ``environment:`` nested in a service extension is not the server's.
+    """
     lines = compose.splitlines()
 
     def indentation(line: str) -> int:
@@ -106,39 +111,59 @@ def server_settings(compose: str) -> set[str]:
     def ignored(line: str) -> bool:
         return not line.strip() or line.lstrip().startswith("#")
 
-    server_start = None
-    server_indent = 0
+    def block_end(start: int, indent: int) -> int:
+        """Index of the first non-ignored line at or left of ``indent``."""
+        for index in range(start + 1, len(lines)):
+            line = lines[index]
+            if ignored(line):
+                continue
+            if indentation(line) <= indent:
+                return index
+        return len(lines)
+
+    def direct_child(start: int, end: int, indent: int, key: str) -> int | None:
+        """Line index of the direct ``key:`` child at exactly ``indent``."""
+        pattern = re.compile(rf"^({' ' * indent}){key}:\s*(?:#.*)?$")
+        for index in range(start, end):
+            if pattern.match(lines[index]):
+                return index
+        return None
+
+    services_start = None
     for index, line in enumerate(lines):
         if ignored(line):
             continue
-        match = re.match(r"^(\s*)server:\s*(?:#.*)?$", line)
-        if match:
-            server_start = index
-            server_indent = len(match.group(1))
+        if re.match(r"^services:\s*(?:#.*)?$", line):
+            services_start = index
             break
-    if server_start is None:
+    if services_start is None:
+        raise ValueError("compose file does not declare services")
+
+    # Direct children of `services:` sit at the indentation of its first
+    # non-blank, non-comment line; anything shallower ends the mapping.
+    services_end = block_end(services_start, 0)
+    service_indent = None
+    for index in range(services_start + 1, services_end):
+        if not ignored(lines[index]):
+            service_indent = indentation(lines[index])
+            break
+    if service_indent is None:
         raise ValueError("compose file does not declare a server service")
 
-    server_end = len(lines)
-    for index in range(server_start + 1, len(lines)):
-        line = lines[index]
-        if ignored(line):
-            continue
-        if indentation(line) <= server_indent:
-            server_end = index
-            break
+    server_start = direct_child(services_start + 1, services_end, service_indent, "server")
+    if server_start is None:
+        raise ValueError("compose file does not declare a server service")
+    server_end = block_end(server_start, service_indent)
 
-    environment_start = None
-    environment_indent = 0
+    child_indent = None
     for index in range(server_start + 1, server_end):
-        line = lines[index]
-        if ignored(line):
-            continue
-        match = re.match(r"^(\s*)environment:\s*(?:#.*)?$", line)
-        if match:
-            environment_start = index
-            environment_indent = len(match.group(1))
+        if not ignored(lines[index]):
+            child_indent = indentation(lines[index])
             break
+    if child_indent is None:
+        raise ValueError("compose server service does not declare an environment mapping")
+
+    environment_start = direct_child(server_start + 1, server_end, child_indent, "environment")
     if environment_start is None:
         raise ValueError("compose server service does not declare an environment mapping")
 
@@ -146,7 +171,7 @@ def server_settings(compose: str) -> set[str]:
     for line in lines[environment_start + 1:]:
         if ignored(line):
             continue
-        if indentation(line) <= environment_indent:
+        if indentation(line) <= child_indent:
             break
         match = re.match(r"^\s+([A-Z][A-Z0-9_]+):(?:\s.*)?$", line)
         if not match:
@@ -367,6 +392,57 @@ class SettingsParserTests(unittest.TestCase):
                     unallowed_new_settings(modified, updater),
                     {self.UNALLOWED},
                 )
+
+    def test_nested_server_keys_outside_services_do_not_hide_settings(self) -> None:
+        # A `server:` mapping nested in a top-level extension before `services:`
+        # is not the server service; the guard must still read the real one.
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        self.assertEqual(compose.count("services:\n"), 1)
+        decoy = "x-metadata:\n  server:\n    environment:\n      PORT: \"8080\"\n"
+        trailing = "x-metadata:\n  server:\n    environment:\n      PORT: \"8080\"\n"
+        for label, head, tail in (
+            ("before services", decoy, ""),
+            ("before and after services", decoy, trailing),
+            ("after services only", "", trailing),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(compose.count("services:\n"), 1)
+                self.assertEqual(compose.count("\nvolumes:\n"), 1)
+                modified = compose.replace("services:\n", head + "services:\n", 1)
+                modified = modified.replace("\nvolumes:\n", "\n" + tail + "volumes:\n", 1)
+                modified = modified.replace(
+                    '      ALLMODELS_API_KEY: ${ALLMODELS_API_KEY:-}\n',
+                    '      ALLMODELS_API_KEY: ${ALLMODELS_API_KEY:-}\n'
+                    f"      {self.UNALLOWED}: synthetic\n",
+                )
+                self.assertEqual(
+                    unallowed_new_settings(modified, updater),
+                    {self.UNALLOWED},
+                )
+
+    def test_nested_environment_keys_inside_server_do_not_hide_settings(self) -> None:
+        # An `environment:` mapping nested in a service extension is not the
+        # server environment; the guard must still read the direct child.
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        self.assertEqual(compose.count("  server:\n"), 1)
+        decoy = (
+            "  server:\n"
+            "    x-metadata:\n"
+            "      environment:\n"
+            '        PORT: "8080"\n'
+        )
+        modified = compose.replace("  server:\n", decoy, 1)
+        modified = modified.replace(
+            '      ALLMODELS_API_KEY: ${ALLMODELS_API_KEY:-}\n',
+            '      ALLMODELS_API_KEY: ${ALLMODELS_API_KEY:-}\n'
+            f"      {self.UNALLOWED}: synthetic\n",
+        )
+        self.assertEqual(
+            unallowed_new_settings(modified, updater),
+            {self.UNALLOWED},
+        )
 
     def test_malformed_environment_shapes_raise(self) -> None:
         for label, body in (
