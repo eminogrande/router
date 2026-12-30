@@ -165,7 +165,9 @@ as `NURI_ARTIFACTS_DIR=/opt/nuri-router/sidecars/nuri-scorer/artifacts`. Without
 copy of the pool, so the probe disables and measured profiles the loop writes under `/opt/nuri-router/config` never
 reach the scorer, and the loop refuses to change the pool (#297); without the second the release mounts its own copy
 of the artifacts, which never holds a version trained on the host, and the loop refuses to promote. Each refusal
-leaves what it was about to write unchanged and still writes the day's report. The scorer hot-reloads the
+leaves what it was about to write unchanged and still writes the day's report. When Compose itself cannot resolve
+the scorer service the report says the pool mount is unknown, not missing, and names the Compose and environment
+files to check: setting a directory would not repair a resolution failure (#319). The scorer hot-reloads the
 mounted pool when the file changes and keeps the last valid pool after a malformed edit, so no recreate is needed
 for a pool update. The loop's snapshots keep the pool config and the served version, never the environment file,
 so they never include secrets.
