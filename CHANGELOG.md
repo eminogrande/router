@@ -2,6 +2,44 @@
 
 Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIED` marks untested claims.
 
+## 2026-12-30
+
+- `docs/CODEFAST-PI.md`: replaced the retired CodeFast base URLs with the per-API bases published on
+  2026-12-30 (`https://api.codefast.app/open-source-api/v1` for Open Source, `https://api.codefast.app/claude-vertex-api`
+  for Claude Messages, `https://api.codefast.app/codex-api/v1`, `.../composer-api/v1`, `.../gemini-api/v1`,
+  `.../grok-api/v1`), and separated package access (daily quota, monthly fixed-request, per-API balance, Unlimited
+  Plan) from metered PAYG, which the published FAQ excludes account-delivery and monthly fixed-request packages from.
+  The guide no longer pins a model list; it points at live discovery (`<base>/models`, and the public aggregate
+  `GET https://api.codefast.app/v1/models`, whose entries carry the serving `codefast_api_slug`). The
+  `https://api.codefast.app/core/packages/unlimited*` paths the router uses are marked unpublished and unverified,
+  and the Unlimited Plan is described as a day or week of access with no daily or weekly request or token quota, only
+  rate limits. A `403` quarantine is limited to the confirmed `NO_ACTIVE_PACKAGE` / `payg_excluded` case on that
+  exact account and route, with a re-check after an entitlement change; a generic `403`, `401` or transport failure is
+  not a permanent exclusion.
+  Verified: public unauthenticated probes on 2026-12-30 (`/v1/models` 200 with 91 catalog entries; the published
+  per-API bases 401 `API_KEY_REQUIRED`; the bare host 401 `TURNSTILE_REQUIRED`) and the published docs pages listed
+  in the guide. UNVERIFIED: account entitlement, per-mode model lists, live requests, CI.
+- `.agents/skills/codefast-pi/SKILL.md`: new agent skill matching the runbook, with the same base URLs, the
+  package-vs-metered rule, discovery over a fixed model list, the no-secrets rule and the "a client guide does not
+  move router constants" boundary. The matching skill did not exist at `origin/paymentrequired`; the router-side
+  constants in `internal/providers/codefast.go` still name `https://api.codefast.app/v1` and `https://api.codefast.app`
+  and are left unchanged here on purpose.
+
+## 2026-12-29
+
+- Added the read-only Health tab to the self-hosted dashboard (`/ui/health`) backed by
+  `GET /admin/v1/health`. It shows the deployed release, serving policy release, readiness,
+  and answered, rescued and unanswered operations recorded over the last 24 hours. The last
+  successful policy refresh is historical. The page does not judge its age. Catalog coverage
+  includes wire ids, alias and price flags, saved endpoint counts without key material and
+  search and provider filters. The eight catalog refresh steps stay `unknown` because the
+  page reads no report files. The page makes no provider calls and cannot change routing.
+  Verified: `go test ./internal/api/admin/ ./internal/server/
+  ./internal/postgres/ ./internal/telemetry/... ./internal/architecture/...`, `make arch-ratchet
+  BASE=origin/paymentrequired`, frontend `npm test`, `npm run typecheck`, `npm run lint`,
+  `npm run build` (static export includes `/health`), `sqlc generate` clean (Debian, Go 1.26.12,
+  Node v22.24.0). UNVERIFIED: CI, live deployment.
+
 ## 2026-12-22
 
 - Context-overflow 400s now carry structured detail beside the unchanged "prompt is too long"

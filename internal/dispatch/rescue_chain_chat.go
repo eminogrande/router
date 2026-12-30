@@ -21,6 +21,7 @@ type ChatRescue struct {
 	CyberRetryArmed      *bool
 	PreOutputRescueArmed *bool
 
+	AttemptBuildErr   error
 	CyberRetryTarget  router.Decision
 	CyberRetryViable  bool
 	CodexRetryViable  bool
@@ -40,7 +41,11 @@ func (o *ChatRescue) ArmRescues(ctx context.Context) context.Context {
 }
 
 func (o *ChatRescue) DispatchPrimary(ctx context.Context) {
-	o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueArmed)
+	if o.AttemptBuildErr != nil {
+		o.WinnerIdx, o.ProxyErr = -1, o.AttemptBuildErr
+	} else {
+		o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueArmed)
+	}
 	if o.SubscriptionStatePaidTargetAttempted {
 		o.CodexRetryViable = false
 		o.ClaudeRetryViable = false

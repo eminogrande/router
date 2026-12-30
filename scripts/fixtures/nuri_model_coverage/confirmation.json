@@ -1,0 +1,38 @@
+{
+  "schema_version": "nuri-model-discovery-findings-v1",
+  "generated_at": "2026-12-29T06:30:00Z",
+  "providers": [
+    {
+      "provider": "alpha_gateway",
+      "status": "listed"
+    },
+    {
+      "provider": "beta_forge",
+      "status": "listed",
+      "dropped": [
+        {
+          "model_id": "sunder-1",
+          "upstream_id": "sunder-1",
+          "tier": "balanced",
+          "other_providers": [
+            "delta_relay"
+          ]
+        }
+      ]
+    },
+    {
+      "provider": "delta_relay",
+      "status": "unauthorized",
+      "error_class": "auth",
+      "status_code": 401
+    },
+    {
+      "provider": "gamma_curated",
+      "status": "listed"
+    },
+    {
+      "provider": "openrouter",
+      "status": "listed"
+    }
+  ]
+}

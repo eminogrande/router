@@ -9,12 +9,14 @@ import (
 )
 
 func (r *Resolver) modelIDs(req router.Request) []string {
-	ids := r.deployed
-	if len(req.CustomBindings) > 0 && len(req.GatewayProviders) == 0 {
-		ids = make(map[string]struct{}, len(r.deployed)+len(req.CustomBindings))
-		maps.Copy(ids, r.deployed)
-		catalog.AddEndpointModels(ids, req.EnabledProviders, req.CustomBindings)
+	if len(req.CustomBindings) == 0 || len(req.GatewayProviders) > 0 {
+		return r.deployedIDs
 	}
+	ids := make(map[string]struct{}, len(r.deployedIDs)+len(req.CustomBindings))
+	for _, id := range r.deployedIDs {
+		ids[id] = struct{}{}
+	}
+	catalog.AddEndpointModels(ids, req.EnabledProviders, req.CustomBindings)
 	return slices.Sorted(maps.Keys(ids))
 }
 

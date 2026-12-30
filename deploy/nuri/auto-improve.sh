@@ -443,19 +443,34 @@ fi
 # serves is a silent no-op (#297), so refuse before anything is changed.
 # Before a release the checkout's Compose file resolves its default to the same
 # directory, so that path keeps working unchanged.
+# A Compose resolution failure is not a missing mount: the mount is unknown, so
+# the report says so instead of sending the operator after NURI_CONFIG_DIR (#319).
 if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" <<'PY'
+import json
 import pathlib
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
+work = pathlib.Path(sys.argv[1])
 compose, env_file, config = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
+
+
+def reason(value):
+    """Why the guard refused, as a fixed token: never Compose output or settings."""
+    (work / "pool_guard.json").write_text(json.dumps({"reason": value}), encoding="utf-8")
+
+
 try:
     mount = na.config_mount(compose, env_file)
-except (OSError, ValueError) as exc:
-    raise SystemExit("%s; nothing changed" % exc)
+except (OSError, ValueError, KeyError) as exc:
+    reason("unresolved")
+    raise SystemExit(
+        "compose did not resolve the scorer service (%s); nothing changed" % type(exc).__name__
+    )
 if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
+    reason("mismatch")
     raise SystemExit(
         "compose file mounts %s, not %s, into the scorer; set NURI_CONFIG_DIR=%s in %s"
         % (mount or "nothing", config.parent, config.parent, env_file)
@@ -463,7 +478,13 @@ if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
 PY
 then
   STATUS="aborted"
-  POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
+  # Only a resolved-and-compared mount may be called missing; anything else left
+  # the mount unknown, and setting a directory would not fix it.
+  if [ "$(field pool_guard.json reason)" = "mismatch" ]; then
+    POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
+  else
+    POOL_LINE="compose did not resolve the scorer service; the pool mount is unknown, not missing; check $COMPOSE and $ENV_FILE; nothing changed"
+  fi
   report
   exit 0
 fi

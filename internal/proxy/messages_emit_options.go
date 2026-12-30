@@ -9,7 +9,7 @@ import (
 	"weave-os/router/internal/translate"
 )
 
-func messagesEmitOptions(ctx context.Context, s *Service, body []byte, env *translate.RequestEnvelope, routeRes routingpolicy.TurnRoute, outputReserve int) translate.EmitOptions {
+func messagesEmitOptions(ctx context.Context, s *Service, body []byte, env *translate.RequestEnvelope, routeRes routingpolicy.TurnRoute, outputReserve int, requestedModel string) translate.EmitOptions {
 	return translate.EmitOptions{
 		TargetModel:                       routeRes.Decision.Model,
 		TargetProvider:                    routeRes.Decision.Provider,
@@ -24,5 +24,6 @@ func messagesEmitOptions(ctx context.Context, s *Service, body []byte, env *tran
 		KeepCrossVendorTaskTools:          s.ingress.TaskToolsCrossVendor(ctx),
 		AppendAutonomySystem:              s.autonomySystemAppendApplies(ctx, body, env, routeRes.TurnType),
 		AppendWorkspaceSystem:             s.workspaceSystemAppendApplies(ctx, body, env, routeRes.TurnType),
+		ReplyGuidance:                     replyGuidance(ctx, s.ingress, env, requestedModel, routeRes.TurnType),
 	}
 }

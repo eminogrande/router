@@ -10,7 +10,7 @@ import (
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 var errBlankChatCompletion = fmt.Errorf("blank chat reply: %w", providers.ErrUpstreamEmptyCompletion)
@@ -22,7 +22,7 @@ func RequireChatOutput(attempt UpstreamAttempt) UpstreamAttempt {
 	}
 }
 
-func chatProviderError(frame gjson.Result, headers http.Header) error {
+func chatProviderError(frame jsonpath.Result, headers http.Header) error {
 	e := frame.Get("error")
 	if !e.IsObject() || frame.Get("choices.0").Exists() {
 		return nil
@@ -65,10 +65,10 @@ func chatFailureStatus(code string) int {
 }
 
 func chatCompletionFailure(body []byte, headers http.Header) error {
-	if !gjson.ValidBytes(body) {
+	if !jsonpath.ValidBytes(body) {
 		return errBlankChatCompletion
 	}
-	root := gjson.ParseBytes(body)
+	root := jsonpath.ParseBytes(body)
 	if err := chatProviderError(root, headers); err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func chatCompletionFailure(body []byte, headers http.Header) error {
 	return nil
 }
 
-func blankChatCompletion(root gjson.Result) bool {
+func blankChatCompletion(root jsonpath.Result) bool {
 	choices := root.Get("choices")
 	if root.Get("error").Exists() || !choices.IsArray() {
 		return false
@@ -93,13 +93,13 @@ func blankChatCompletion(root gjson.Result) bool {
 		return false
 	}
 	blank := true
-	message.ForEach(func(key, value gjson.Result) bool {
+	message.ForEach(func(key, value jsonpath.Result) bool {
 		switch key.Str {
 		case "role", "reasoning", "reasoning_content", "reasoning_details":
 			return true
 		}
-		blank = value.Type == gjson.Null ||
-			value.Type == gjson.String && strings.TrimSpace(value.Str) == "" ||
+		blank = value.Type == jsonpath.Null ||
+			value.Type == jsonpath.String && strings.TrimSpace(value.Str) == "" ||
 			value.IsArray() && value.Get("#").Int() == 0
 		return blank
 	})
