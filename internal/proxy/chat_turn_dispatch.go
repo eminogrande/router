@@ -253,7 +253,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.buildAttempt = t.responseSwitch.wrapBuilder(buildProviderAttempt)
 	var attemptBuildErr error
 	t.attempt, attemptBuildErr = t.buildAttempt(t.decision, t.opts, t.marker, fundingCtx)
-	if attemptBuildErr != nil {
+	if attemptBuildErr != nil && !translate.IsIntrinsicallyIncompatible(attemptBuildErr) {
 		spans.FinishInferenceSpan(t.inferenceSpan, t.decision, t.decision.Provider, -1, attemptBuildErr)
 		return ctx, attemptBuildErr
 	}
@@ -288,6 +288,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		},
 		IsResponses:          t.isResponses,
 		ResponsesPreludeBuf:  t.responsesPreludeBuf,
+		AttemptBuildErr:      attemptBuildErr,
 		CyberRefusalSeen:     &t.cyberRefusalSeen,
 		CyberRetryArmed:      &t.cyberRetryArmed,
 		PreOutputRescueArmed: &t.preOutputRescueArmed,
