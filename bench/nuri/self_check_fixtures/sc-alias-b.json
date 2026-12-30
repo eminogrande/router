@@ -1,0 +1,11 @@
+{
+  "prompt": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+  "input": {
+    "alias_map": {
+      "router-fast": "model-fast-v1",
+      "router-smart": "model-smart-v1"
+    },
+    "canonical_target": "model-extra-v3"
+  }
+}
