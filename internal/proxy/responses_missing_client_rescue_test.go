@@ -105,7 +105,7 @@ func newMissingClientSetup(t *testing.T, opts missingClientOptions) *missingClie
 	return &missingClientSetup{choices: choices, stubs: stubs, svc: svc, repo: repo, ctx: ctx}
 }
 
-func (s *missingClientSetup) call(t *testing.T, surface string, stream bool, body string, decorate func(context.Context) context.Context) (error, *httptest.ResponseRecorder) {
+func (s *missingClientSetup) call(t *testing.T, surface string, stream bool, body string, decorate func(context.Context) context.Context) (*httptest.ResponseRecorder, error) {
 	t.Helper()
 	ctx := s.ctx
 	if decorate != nil {
@@ -124,11 +124,11 @@ func (s *missingClientSetup) call(t *testing.T, surface string, stream bool, bod
 	default:
 		t.Fatalf("unknown surface %q", surface)
 	}
-	return err, rec
+	return rec, err
 }
 
-func missingClientResponsesBody(stream bool, extra string) string {
-	return `{"model":"auto","stream":` + map[bool]string{true: "true", false: "false"}[stream] + `,"input":"Explain a tree."` + extra + `}`
+func missingClientResponsesBody(stream bool) string {
+	return `{"model":"auto","stream":` + map[bool]string{true: "true", false: "false"}[stream] + `,"input":"Explain a tree."}`
 }
 
 func responsesCompletedModel(t *testing.T, body string, stream bool) string {
@@ -165,7 +165,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 			// Only the last sibling candidate has a client.
 			s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(stream) }}})
 			served := s.choices[2]
-			err, rec := s.call(t, "responses", stream, missingClientResponsesBody(stream, ""), nil)
+			rec, err := s.call(t, "responses", stream, missingClientResponsesBody(stream), nil)
 			require.NoError(t, err)
 			require.Equal(t, served.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
 			require.Equal(t, served.Model, rec.Header().Get(requestcontext.HeaderRouterModel))
@@ -183,12 +183,12 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 			}{
 				{"chat", `{"model":"auto","stream":` + map[bool]string{true: "true", false: "false"}[stream] + `,"messages":[{"role":"user","content":"Explain a tree."}]}`},
 				{"messages", `{"model":"auto","stream":` + map[bool]string{true: "true", false: "false"}[stream] + `,"max_tokens":64,"messages":[{"role":"user","content":"Explain a tree."}]}`},
-				{"responses", missingClientResponsesBody(stream, "")},
+				{"responses", missingClientResponsesBody(stream)},
 			} {
 				t.Run(tc.surface, func(t *testing.T) {
 					s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(stream) }}})
 					served := s.choices[2]
-					err, rec := s.call(t, tc.surface, stream, tc.body, nil)
+					rec, err := s.call(t, tc.surface, stream, tc.body, nil)
 					require.NoError(t, err)
 					require.Equal(t, served.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
 					require.Equal(t, served.Model, rec.Header().Get(requestcontext.HeaderRouterModel))
@@ -208,7 +208,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 		s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(false) }}})
 		served := s.choices[2]
 		body := `{"model":"auto","stream":false,"input":"Read the file.","tools":[{"type":"function","name":"read_file","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]}`
-		err, rec := s.call(t, "responses", false, body, nil)
+		rec, err := s.call(t, "responses", false, body, nil)
 		require.NoError(t, err)
 		require.Equal(t, served.Model, responsesCompletedModel(t, rec.Body.String(), false))
 		require.Len(t, s.stubs[served.Provider].proxyBodies, 1)
@@ -224,20 +224,22 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 		codex := func(ctx context.Context) context.Context {
 			return context.WithValue(ctx, proxy.ClientIdentityContextKey{}, requestcontext.ClientIdentity{ClientApp: requestcontext.ClientAppCodex})
 		}
-		err, rec := s.call(t, "responses", false, body, codex)
+		rec, err := s.call(t, "responses", false, body, codex)
 		require.NoError(t, err)
 		require.Equal(t, served.Model, responsesCompletedModel(t, rec.Body.String(), false))
 		require.Len(t, s.stubs[served.Provider].proxyBodies, 1)
 		require.Contains(t, string(s.stubs[served.Provider].proxyBodies[0]), "image_url", "the upstream request must keep the caller's media part")
 	})
+}
 
+func TestResponsesMissingClientRescueBoundaries(t *testing.T) {
 	t.Run("credential_scope_preserved", func(t *testing.T) {
 		s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(false) }}})
 		served := s.choices[2]
 		primary := s.choices[0]
 		key := &auth.ExternalAPIKey{ID: "missing-client-primary-key", InstallationID: uuid.NewString(), Provider: primary.Provider, Plaintext: []byte("synthetic-primary-secret")}
 		ctx := credentials.WithExternalKeys(s.ctx, []*auth.ExternalAPIKey{key}, nil)
-		err, rec := s.call(t, "responses", false, missingClientResponsesBody(false, ""), func(context.Context) context.Context { return ctx })
+		rec, err := s.call(t, "responses", false, missingClientResponsesBody(false), func(context.Context) context.Context { return ctx })
 		require.NoError(t, err)
 		require.Equal(t, served.Model, responsesCompletedModel(t, rec.Body.String(), false))
 		for _, creds := range s.stubs[served.Provider].proxyCreds {
@@ -253,7 +255,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 		s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(false) }}})
 		primary := s.choices[0]
 		body := `{"model":"` + primary.Model + `","stream":false,"input":"Explain a tree."}`
-		err, _ := s.call(t, "responses", false, body, nil)
+		_, err := s.call(t, "responses", false, body, nil)
 		require.Error(t, err, "an explicit model choice is never rescued")
 		require.Empty(t, s.repo.recordedDebits())
 		require.Empty(t, s.stubs[s.choices[2].Provider].proxyBodies)
@@ -261,7 +263,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 
 	t.Run("credits_denied_never_dispatches", func(t *testing.T) {
 		s := newMissingClientSetup(t, missingClientOptions{callable: map[int]func() *fakeProvider{2: func() *fakeProvider { return missingClientChatWire(false) }}})
-		err, _ := s.call(t, "responses", false, missingClientResponsesBody(false, ""), billing.WithWeaveCreditsDenied)
+		_, err := s.call(t, "responses", false, missingClientResponsesBody(false), billing.WithWeaveCreditsDenied)
 		require.Error(t, err)
 		require.Empty(t, s.repo.recordedDebits())
 		require.Empty(t, s.stubs[s.choices[2].Provider].proxyBodies)
@@ -270,7 +272,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 	t.Run("all_down_refused_without_debit", func(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			s := newMissingClientSetup(t, missingClientOptions{})
-			err, rec := s.call(t, "responses", stream, missingClientResponsesBody(stream, ""), nil)
+			rec, err := s.call(t, "responses", stream, missingClientResponsesBody(stream), nil)
 			require.Error(t, err)
 			require.Empty(t, s.repo.recordedDebits())
 			require.NotContains(t, rec.Body.String(), "response.completed")
@@ -305,7 +307,7 @@ func TestResponsesAutoMissingPrimaryClientReachesAlternate(t *testing.T) {
 		}})
 		first := s.stubs[s.choices[1].Provider]
 		second := s.stubs[s.choices[2].Provider]
-		err, rec := s.call(t, "responses", true, missingClientResponsesBody(true, ""), nil)
+		rec, err := s.call(t, "responses", true, missingClientResponsesBody(true), nil)
 		require.Error(t, err)
 		require.Len(t, first.proxyBodies, 1)
 		require.Empty(t, second.proxyBodies, "no second route may run after answer bytes are committed")

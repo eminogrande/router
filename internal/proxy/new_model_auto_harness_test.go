@@ -406,6 +406,9 @@ func (h *newModelAutoHarness) serveSurface(t *testing.T, model, prompt string, k
 	} else {
 		serveErr = h.svc.ProxyOpenAIChatCompletion(ctx, body, writer, request)
 	}
+	if responsesWriter && serveErr == nil {
+		serveErr = writer.(*translate.ResponsesWriter).Finalize()
+	}
 	if serveErr == nil {
 		h.awaitTelemetry(t, telemetryAt)
 	}
