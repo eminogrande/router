@@ -96,6 +96,24 @@ func (r *Resolver) windowExclusionReason(req router.Request, id string, imageLim
 	return ExclusionContextWindow
 }
 
+func (r *Resolver) appendWindowExclusionDiagnostics(diagnostics []Diagnostic, req router.Request, id, rosterID string, imageLimitExcluded bool, providerSet, gateways map[string]struct{}) []Diagnostic {
+	reason := r.windowExclusionReason(req, id, imageLimitExcluded, providerSet, gateways)
+	diagnostics = append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: reason})
+	if reason != ExclusionContextWindow {
+		return diagnostics
+	}
+	if len(gateways) > 0 {
+		if len(gatewayBindings(id, gateways, req.CustomBindings)) == 0 {
+			return append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: ExclusionGatewayNotServed})
+		}
+		return diagnostics
+	}
+	if _, bindingReason := r.providerBindings(id, providerSet, r.policyAllowedFor(providerSet, gateways), req); bindingReason != "" {
+		return append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: bindingReason})
+	}
+	return diagnostics
+}
+
 func (r *Resolver) windowDecisive(req router.Request, diagnostics []Diagnostic, providerSet, gateways map[string]struct{}) bool {
 	for _, diagnostic := range diagnostics {
 		if diagnostic.Reason == ExclusionContextWindow && r.hasBinding(req, diagnostic.CatalogID, providerSet, gateways) {
