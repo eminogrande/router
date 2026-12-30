@@ -1,0 +1,3080 @@
+{
+  "schema_version": "nuri-model-catalog-v1",
+  "audit": {
+    "release": "402-v0.3.44",
+    "binding_provider": "codefast_unlimited_openai",
+    "candidate_catalog_ids": [
+      "deepseek/deepseek-v4.1-flash",
+      "deepseek/deepseek-v4.1-flash-1214",
+      "moonshotai/kimi-k3.1",
+      "qwen/qwen4-max",
+      "z-ai/glm-5.4"
+    ],
+    "sensitivity_catalog_id": "deepseek/deepseek-v4.1-flash-1214",
+    "sensitivity_domain": "coding",
+    "sensitivity_value": 1.0,
+    "evidence_as_of": "2026-12-30T10:57:54+03:00"
+  },
+  "models": [
+    {
+      "id": "amazon/ergo-1.0",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:Amazon-FMR/Ergo",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 3
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "amazon/ergo-1.0",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 1.5
+        }
+      ]
+    },
+    {
+      "id": "amazon/ergo-abliterated",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "amazon/ergo-abliterated",
+          "input_usd_per_1m": 1.1605,
+          "output_usd_per_1m": 3.51315
+        }
+      ]
+    },
+    {
+      "id": "claude-fable-5",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-fable-5",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-fable-5",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-fable-5",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-fable-5",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-fable-5",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        }
+      ]
+    },
+    {
+      "id": "claude-fable-5-2",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-fable-5-2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "codefast_nova",
+          "upstream_id": "claude-fable-5-2",
+          "input_usd_per_1m": 0.524139,
+          "output_usd_per_1m": 0.524139
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-fable-5-2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-fable-5-2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-fable-5-2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-fable-5.2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        }
+      ]
+    },
+    {
+      "id": "claude-haiku-4-5",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-haiku-4-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-haiku-4-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-haiku-4-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-haiku-4-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-haiku-4-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-haiku-4.5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        }
+      ]
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-haiku-5-5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-haiku-5-5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-haiku-5-5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-haiku-5-5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-haiku-5-5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-haiku-5.5",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        }
+      ]
+    },
+    {
+      "id": "claude-mythos-5-2",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-mythos-5-2",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-0",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-0",
+          "input_usd_per_1m": 15,
+          "output_usd_per_1m": 75
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-1",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-1",
+          "input_usd_per_1m": 15,
+          "output_usd_per_1m": 75
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-4-1",
+          "input_usd_per_1m": 15,
+          "output_usd_per_1m": 75
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-4-1",
+          "input_usd_per_1m": 15,
+          "output_usd_per_1m": 75
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-4.1",
+          "input_usd_per_1m": 15,
+          "output_usd_per_1m": 75
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-5",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-4-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-4-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-4-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-4.5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-6",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-4-6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-4-6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-4-6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-opus-4-6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-4.6",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-7",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-4-7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-4-7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-4-7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-opus-4-7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-4.7",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-4-8",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-4-8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-4-8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-4-8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-4-8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-opus-4-8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-4.8",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 25
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-5-5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-5-5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-5-5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-opus-5-5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-opus-5-5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-opus-5-5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-opus-5.5",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "claude-opus-5-6",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-opus-5-6",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-opus-5-6",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "claude-sonnet-4-5",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-sonnet-4-5",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-sonnet-4-5",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-sonnet-4-5",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-sonnet-4-5",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-sonnet-4.5",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        }
+      ]
+    },
+    {
+      "id": "claude-sonnet-4-6",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-sonnet-4-6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-sonnet-4-6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-sonnet-4-6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-sonnet-4-6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-sonnet-4-6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-sonnet-4.6",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        }
+      ]
+    },
+    {
+      "id": "claude-sonnet-5",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-sonnet-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-sonnet-5-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-sonnet-5-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate_anthropic",
+          "upstream_id": "claude-sonnet-5-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "claude-sonnet-5-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "codefast_payg_anthropic",
+          "upstream_id": "claude-sonnet-5-5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "anthropic/claude-sonnet-5.5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "anthropic",
+          "upstream_id": "claude-sonnet-5-6",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "anthropic_gateway",
+          "upstream_id": "claude-sonnet-5-6",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-flash",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "minimax",
+          "upstream_id": "DeepSeek-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "deepseek/deepseek-v4-flash",
+          "input_usd_per_1m": 0.14,
+          "output_usd_per_1m": 0.28
+        },
+        {
+          "provider": "wafer",
+          "upstream_id": "DeepSeek-V4-Flash-0731-Fast",
+          "input_usd_per_1m": 0.28,
+          "output_usd_per_1m": 0.56
+        },
+        {
+          "provider": "wafer_anthropic",
+          "upstream_id": "DeepSeek-V4-Flash-0731-Fast",
+          "input_usd_per_1m": 0.28,
+          "output_usd_per_1m": 0.56
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "deepseek-v4-flash-0731",
+          "input_usd_per_1m": 0.44,
+          "output_usd_per_1m": 1.32
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-0731",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "deepseek-ai/DeepSeek-V4-Flash-0731",
+          "input_usd_per_1m": 0.06,
+          "output_usd_per_1m": 0.18
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-flash-vision-exp",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+          "input_usd_per_1m": 0.44,
+          "output_usd_per_1m": 1.32
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/deepseek-v4-pro",
+          "input_usd_per_1m": 1.74,
+          "output_usd_per_1m": 3.48
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "deepseek/deepseek-v4-pro",
+          "input_usd_per_1m": 0.435,
+          "output_usd_per_1m": 0.87
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "deepseek-v4-pro",
+          "input_usd_per_1m": 1.65,
+          "output_usd_per_1m": 3.301
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4-pro-0813",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/deepseek-v4-pro",
+          "input_usd_per_1m": 1.74,
+          "output_usd_per_1m": 3.48
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "deepseek/deepseek-v4-pro-0813",
+          "input_usd_per_1m": 0.66,
+          "output_usd_per_1m": 1.98
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "deepseek-v4-pro-0813",
+          "input_usd_per_1m": 1.32,
+          "output_usd_per_1m": 3.96
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "codefast_unlimited_openai",
+          "upstream_id": "deepseek-v4.1-flash-1017",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "codefast_unlimited_anthropic",
+          "upstream_id": "deepseek-v4.1-flash-1017",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash",
+          "input_usd_per_1m": 0.22,
+          "output_usd_per_1m": 0.66
+        },
+        {
+          "provider": "codefast_payg_openai",
+          "upstream_id": "deepseek-v4.1-flash-1017",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 0.99
+        },
+        {
+          "provider": "openai_gateway",
+          "upstream_id": "deepseek-v4.1-flash-1017",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "deepseek/deepseek-v4.1-flash",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "deepseek-v4-1-flash",
+          "input_usd_per_1m": 0.375,
+          "output_usd_per_1m": 1.5
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1017",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "deepinfra",
+          "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "deepseek-v4-1-flash-1017",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-1214",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "codefast_unlimited_openai",
+          "upstream_id": "deepseek-v4.1-flash-1214",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "codefast_unlimited_anthropic",
+          "upstream_id": "deepseek-v4.1-flash-1214",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash-abliterated",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "deepseek/deepseek-v4.1-flash-abliterated",
+          "input_usd_per_1m": 0.1266,
+          "output_usd_per_1m": 0.47475
+        }
+      ]
+    },
+    {
+      "id": "gemini-2.0-flash",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-2.0-flash",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gemini-2.0-flash-lite",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-2.0-flash-lite",
+          "input_usd_per_1m": 0.075,
+          "output_usd_per_1m": 0.3
+        }
+      ]
+    },
+    {
+      "id": "gemini-2.5-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-2.5-flash",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-2.5-flash",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 2.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-2.5-flash-lite",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-2.5-flash-lite",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-2.5-flash-lite",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gemini-2.5-pro",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-2.5-pro",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-2.5-pro",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gemini-3-flash-preview",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3-flash-preview",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 2
+        }
+      ]
+    },
+    {
+      "id": "gemini-3-pro-preview",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3-pro-preview",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 8
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.1-flash-lite",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.1-flash-lite",
+          "input_usd_per_1m": 0.25,
+          "output_usd_per_1m": 1.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.1-flash-lite-preview",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.1-flash-lite-preview",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.1-pro-preview",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.1-pro-preview",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 12
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.5-flash",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.5-flash",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 9
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.5-flash-lite",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 2.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.6-flash",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.6-flash",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 7.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.7-flash",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.7-flash",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 7.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-3.8-flash",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 7.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-argon",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-4-argon",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-4-argon",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-carbon",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-4-carbon",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-4-carbon",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-4-hydrogen",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 7.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-4-hydrogen",
+          "input_usd_per_1m": 1.5,
+          "output_usd_per_1m": 7.5
+        }
+      ]
+    },
+    {
+      "id": "gemini-4-neon",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemini-4-neon",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "google/gemini-4-neon",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemini-4-neon",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        }
+      ]
+    },
+    {
+      "id": "google/gemma-4-26b-a4b-it",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "google",
+          "upstream_id": "gemma-4-26b-a4b-it",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gemma-4-26b",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.3
+        }
+      ]
+    },
+    {
+      "id": "google/gemma-4-31b-it",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "google/gemma-4-31B-it",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gpt-4.1",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-4.1",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 8
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-4.1",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 8
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-4.1",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 8
+        }
+      ]
+    },
+    {
+      "id": "gpt-4.1-mini",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-4.1-mini",
+          "input_usd_per_1m": 0.4,
+          "output_usd_per_1m": 1.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-4.1-mini",
+          "input_usd_per_1m": 0.4,
+          "output_usd_per_1m": 1.6
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-4.1-mini",
+          "input_usd_per_1m": 0.4,
+          "output_usd_per_1m": 1.6
+        }
+      ]
+    },
+    {
+      "id": "gpt-4.1-nano",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-4.1-nano",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-4.1-nano",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gpt-4o",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-4o",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-4o",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-4o",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-4o-mini",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-4o-mini",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-4o-mini",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-4o-mini",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "gpt-5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-5-chat",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5-chat",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-5-mini",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5-mini",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 2
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5-mini",
+          "input_usd_per_1m": 0.25,
+          "output_usd_per_1m": 2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5-mini",
+          "input_usd_per_1m": 0.25,
+          "output_usd_per_1m": 2
+        }
+      ]
+    },
+    {
+      "id": "gpt-5-nano",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5-nano",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5-nano",
+          "input_usd_per_1m": 0.05,
+          "output_usd_per_1m": 0.4
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5-nano",
+          "input_usd_per_1m": 0.05,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.4",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.4",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.4",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.4",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 15
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.4-mini",
+          "input_usd_per_1m": 0.75,
+          "output_usd_per_1m": 4.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.4-mini",
+          "input_usd_per_1m": 0.75,
+          "output_usd_per_1m": 4.5
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.4-mini",
+          "input_usd_per_1m": 0.75,
+          "output_usd_per_1m": 4.5
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.4-nano",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.4-nano",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.4-nano",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.25
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.4-nano",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.25
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.4-pro",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.4-pro",
+          "input_usd_per_1m": 30,
+          "output_usd_per_1m": 180
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.4-pro",
+          "input_usd_per_1m": 30,
+          "output_usd_per_1m": 180
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.4-pro",
+          "input_usd_per_1m": 30,
+          "output_usd_per_1m": 180
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.5",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 30
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 30
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.5",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 30
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.5-mini",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.5-mini",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 2.5
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.5-nano",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.5-nano",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.5-pro",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.5-pro",
+          "input_usd_per_1m": 30,
+          "output_usd_per_1m": 180
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.5-pro",
+          "input_usd_per_1m": 30,
+          "output_usd_per_1m": 180
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.6-luna",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.6-luna",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.6-luna",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.6-luna",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.6-luna-pro",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.6-luna",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.6-luna-pro",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.6-sol",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.6-sol",
+          "input_usd_per_1m": 5,
+          "output_usd_per_1m": 30
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.6-sol",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.6-sol-pro",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.6-sol",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.6-sol-pro",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "gpt-5.6-terra",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-5.6-terra",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 12
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-5.6-terra",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 12
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "openai/gpt-5.6-terra",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 12
+        }
+      ]
+    },
+    {
+      "id": "gpt-6-astra",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6-astra",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6-astra",
+          "input_usd_per_1m": 10,
+          "output_usd_per_1m": 50
+        }
+      ]
+    },
+    {
+      "id": "gpt-6-luna",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6-luna",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6-luna",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        }
+      ]
+    },
+    {
+      "id": "gpt-6-sol",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6.1-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6.1-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6.1-terra",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6.1-terra",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6.2-astra",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6.2-astra",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6.2-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6.2-sol",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openai",
+          "upstream_id": "gpt-6.3-astra",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "codefast_codex",
+          "upstream_id": "gpt-6.3-astra",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "gpt-6.3-astra",
+          "input_usd_per_1m": 8,
+          "output_usd_per_1m": 40
+        }
+      ]
+    },
+    {
+      "id": "grok-4.20",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "xai",
+          "upstream_id": "grok-4.20",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 2.5
+        }
+      ]
+    },
+    {
+      "id": "grok-4.5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "xai",
+          "upstream_id": "grok-4.5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "grok-4.5",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        }
+      ]
+    },
+    {
+      "id": "grok-4.6",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "xai",
+          "upstream_id": "grok-4.6",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "grok-4.6",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        }
+      ]
+    },
+    {
+      "id": "grok-4.7",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "xai",
+          "upstream_id": "grok-4.7",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "grok-4.7",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        }
+      ]
+    },
+    {
+      "id": "inclusionai/ling-3.2-air",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "inclusionai/ling-3.2-air",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 1
+        }
+      ]
+    },
+    {
+      "id": "inclusionai/ling-3.2-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "inclusionAI/Ling-3.2-flash",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 0.9
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "inclusionai/ling-3.2-flash",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 0.9
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "ling-3.2-flash",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 0.9
+        }
+      ]
+    },
+    {
+      "id": "meta/muse-ember-1.1",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "meta/muse-ember-1.1",
+          "input_usd_per_1m": 0.07,
+          "output_usd_per_1m": 0.35
+        }
+      ]
+    },
+    {
+      "id": "meta/muse-glimmer-30b",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "meta-models/Muse-Glimmer-30B",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "meta/muse-spark-open",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "together",
+          "upstream_id": "meta-models/Muse-Spark-Open-816B-A42B",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 4.25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "muse-spark-open",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 4.25
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m2.5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M2.5",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m2.5-highspeed",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M2.5-highspeed",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m2.7",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "together",
+          "upstream_id": "MiniMaxAI/MiniMax-M2.7",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M2.7",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/minimax-m2p7",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "minimax/minimax-m2.7",
+          "input_usd_per_1m": 0.279,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m2.7-highspeed",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M2.7-highspeed",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m3",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/minimax-m3",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M3",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "minimax/minimax-m3",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "minimax-m3",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m3.1-flash",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/minimax-m3p1-flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "together",
+          "upstream_id": "MiniMaxAI/MiniMax-M3.1-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M3.1-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "minimax/minimax-m3.1-flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "minimax-m3-1-flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "minimax/minimax-m4",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "minimax",
+          "upstream_id": "MiniMax-M4",
+          "input_usd_per_1m": 0.8,
+          "output_usd_per_1m": 3.1
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "minimax/minimax-m4",
+          "input_usd_per_1m": 0.8,
+          "output_usd_per_1m": 3.1
+        }
+      ]
+    },
+    {
+      "id": "mistralai/mistral-small-2603",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "mistralai/mistral-small-2603",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 0.6
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "bedrock",
+          "upstream_id": "moonshotai.kimi-k2.5",
+          "input_usd_per_1m": 0.6,
+          "output_usd_per_1m": 3
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "moonshotai/kimi-k2.5",
+          "input_usd_per_1m": 0.44,
+          "output_usd_per_1m": 2
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "kimi-k2-5",
+          "input_usd_per_1m": 0.6,
+          "output_usd_per_1m": 3
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.6",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/kimi-k2p6",
+          "input_usd_per_1m": 0.95,
+          "output_usd_per_1m": 4
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "moonshotai/kimi-k2.6",
+          "input_usd_per_1m": 0.95,
+          "output_usd_per_1m": 4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "kimi-k2-6",
+          "input_usd_per_1m": 0.95,
+          "output_usd_per_1m": 4
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k2.7",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/kimi-k2p7-code",
+          "input_usd_per_1m": 0.95,
+          "output_usd_per_1m": 4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "kimi-k2-7-code",
+          "input_usd_per_1m": 0.95,
+          "output_usd_per_1m": 4
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/kimi-k3",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "moonshotai/kimi-k3",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "wafer",
+          "upstream_id": "Kimi-K3",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "wafer_anthropic",
+          "upstream_id": "Kimi-K3",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "kimi-k3",
+          "input_usd_per_1m": 3,
+          "output_usd_per_1m": 15
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.1",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "codefast_unlimited_openai",
+          "upstream_id": "kimi-k3.1-pro",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "codefast_unlimited_anthropic",
+          "upstream_id": "kimi-k3.1-pro",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/kimi-k3p1-pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "codefast_payg_openai",
+          "upstream_id": "kimi-k3.1-pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openai_gateway",
+          "upstream_id": "kimi-k3.1-pro",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "together",
+          "upstream_id": "moonshotai/Kimi-K3.1-Pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "moonshotai/kimi-k3.1-pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "kimi-k3-1-pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro-abliterated",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "moonshotai/kimi-k3.1-pro-abliterated",
+          "input_usd_per_1m": 1.477,
+          "output_usd_per_1m": 2.954
+        }
+      ]
+    },
+    {
+      "id": "muse-ember-1.0",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "meta",
+          "upstream_id": "muse-ember-1.0",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "muse-ember",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        }
+      ]
+    },
+    {
+      "id": "muse-spark-1.3",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "meta",
+          "upstream_id": "muse-spark-1.3",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 4.25
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "muse-spark-1.3",
+          "input_usd_per_1m": 1.25,
+          "output_usd_per_1m": 4.25
+        }
+      ]
+    },
+    {
+      "id": "muse-wonder-1.0",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "meta",
+          "upstream_id": "muse-wonder-1.0",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "muse-wonder",
+          "input_usd_per_1m": 4,
+          "output_usd_per_1m": 20
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3-235b-a22b-2507",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "bedrock",
+          "upstream_id": "qwen.qwen3-235b-a22b-2507",
+          "input_usd_per_1m": 0.2266,
+          "output_usd_per_1m": 0.9064
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3-235b-a22b-2507",
+          "input_usd_per_1m": 0.071,
+          "output_usd_per_1m": 0.463
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3-235b-a22b-instruct",
+          "input_usd_per_1m": 0.09,
+          "output_usd_per_1m": 0.55
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3-30b-a3b-instruct-2507",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/qwen3-30b-a3b-instruct-2507",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.6
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3-30b-a3b-instruct-2507",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.3
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3-30b-a3b-instruct",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.3
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3-coder",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/qwen3-coder-480b-a35b-instruct",
+          "input_usd_per_1m": 0.9,
+          "output_usd_per_1m": 2.7
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3-coder",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3-coder-480b-a35b",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 1
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3-coder-next",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "bedrock",
+          "upstream_id": "qwen.qwen3-coder-next",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3-coder-next",
+          "input_usd_per_1m": 0.07,
+          "output_usd_per_1m": 0.3
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3-coder-next",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3-next-80b-a3b-instruct",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "bedrock",
+          "upstream_id": "qwen.qwen3-next-80b-a3b-instruct",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 1.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3-next-80b-a3b-instruct",
+          "input_usd_per_1m": 0.09,
+          "output_usd_per_1m": 1.1
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3-next-80b-a3b",
+          "input_usd_per_1m": 0.14,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.5-flash-02-23",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3.5-flash-02-23",
+          "input_usd_per_1m": 0.05,
+          "output_usd_per_1m": 0.15
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.6-35b-a3b",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3.6-35b-a3b",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 1
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3.6-35b",
+          "input_usd_per_1m": 0.248,
+          "output_usd_per_1m": 1.485
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.7-max",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "Qwen/Qwen3.7-Max",
+          "input_usd_per_1m": 2.5,
+          "output_usd_per_1m": 7.5
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.7-plus",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/qwen3p7-plus",
+          "input_usd_per_1m": 0.4,
+          "output_usd_per_1m": 1.6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3.7-plus",
+          "input_usd_per_1m": 0.276,
+          "output_usd_per_1m": 1.101
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.8-27b",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "Qwen/Qwen3.8-27B",
+          "input_usd_per_1m": 0.2,
+          "output_usd_per_1m": 2.5
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.8-27b-abliterated",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "qwen/qwen3.8-27b-abliterated",
+          "input_usd_per_1m": 0.22155,
+          "output_usd_per_1m": 1.55085
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.8-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "Qwen/Qwen3.8-Flash",
+          "input_usd_per_1m": 0.113,
+          "output_usd_per_1m": 0.382
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3.8-flash",
+          "input_usd_per_1m": 0.113,
+          "output_usd_per_1m": 0.382
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.8-flash-next",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "qwen/qwen3.8-flash-next",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen3.8-max",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/qwen3p8-max",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "qwen3.8-max",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 6
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "Qwen/Qwen4-35B-A3B",
+          "input_usd_per_1m": 0.06,
+          "output_usd_per_1m": 0.36
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b-abliterated",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "qwen/qwen4-35b-a3b-abliterated",
+          "input_usd_per_1m": 0.05275,
+          "output_usd_per_1m": 0.1688
+        }
+      ]
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "codefast_unlimited_openai",
+          "upstream_id": "qwen4-max",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "codefast_unlimited_anthropic",
+          "upstream_id": "qwen4-max",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "deepinfra",
+          "upstream_id": "Qwen/Qwen4-Max",
+          "input_usd_per_1m": 1.413,
+          "output_usd_per_1m": 4.24
+        },
+        {
+          "provider": "codefast_payg_openai",
+          "upstream_id": "qwen4-max",
+          "input_usd_per_1m": 1.413,
+          "output_usd_per_1m": 4.24
+        },
+        {
+          "provider": "openai_gateway",
+          "upstream_id": "qwen4-max",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        }
+      ]
+    },
+    {
+      "id": "stepfun/step-5",
+      "tier": "unknown",
+      "bindings": [
+        {
+          "provider": "together",
+          "upstream_id": "stepfun-ai/Step-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 2.7
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "stepfun/step-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 2.7
+        }
+      ]
+    },
+    {
+      "id": "synthetic/deepseek-v4.1-flash-1214",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+          "input_usd_per_1m": 0.6,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "synthetic/glm-4.7-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:zai-org/GLM-4.7-Flash",
+          "input_usd_per_1m": 0.1,
+          "output_usd_per_1m": 0.5
+        }
+      ]
+    },
+    {
+      "id": "synthetic/glm-5.3",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:zai-org/GLM-5.3",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        }
+      ]
+    },
+    {
+      "id": "synthetic/inkling-2-mini",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:thinkingmachines/Inkling-2-Mini",
+          "input_usd_per_1m": 0.08,
+          "output_usd_per_1m": 0.4
+        }
+      ]
+    },
+    {
+      "id": "synthetic/kimi-k3.1-pro",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:moonshotai/Kimi-K3.1-Pro",
+          "input_usd_per_1m": 2,
+          "output_usd_per_1m": 10
+        }
+      ]
+    },
+    {
+      "id": "synthetic/qwen3.8-27b",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "synthetic",
+          "upstream_id": "hf:Qwen/Qwen3.8-27B",
+          "input_usd_per_1m": 0.45,
+          "output_usd_per_1m": 2.2
+        }
+      ]
+    },
+    {
+      "id": "tencent/hy4",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "tencent/hy4",
+          "input_usd_per_1m": 0.4,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    },
+    {
+      "id": "tencent/hy4-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/hy4-flash",
+          "input_usd_per_1m": 0.07,
+          "output_usd_per_1m": 0.28
+        },
+        {
+          "provider": "deepinfra",
+          "upstream_id": "tencent/Hy4-flash",
+          "input_usd_per_1m": 0.07,
+          "output_usd_per_1m": 0.28
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "tencent/hy4-flash",
+          "input_usd_per_1m": 0.07,
+          "output_usd_per_1m": 0.281
+        }
+      ]
+    },
+    {
+      "id": "thinkingmachines/inkling-2-small",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "thinkingmachines/inkling-2-small",
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 0.9
+        }
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-pro",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "openrouter",
+          "upstream_id": "xiaomi/mimo-v2.5-pro",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 3
+        }
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-flash",
+      "tier": "mid",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "XiaomiMiMo/MiMo-V2.6-Flash",
+          "input_usd_per_1m": 0.14,
+          "output_usd_per_1m": 0.28
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "xiaomi/mimo-v2.6-flash",
+          "input_usd_per_1m": 0.14,
+          "output_usd_per_1m": 0.28
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "mimo-v2.6-flash",
+          "input_usd_per_1m": 0.14,
+          "output_usd_per_1m": 0.28
+        }
+      ]
+    },
+    {
+      "id": "xiaomi/mimo-v2.6-pro",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "XiaomiMiMo/MiMo-V2.6-Pro",
+          "input_usd_per_1m": 0.435,
+          "output_usd_per_1m": 0.87
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "xiaomi/mimo-v2.6-pro",
+          "input_usd_per_1m": 0.435,
+          "output_usd_per_1m": 0.87
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "mimo-v2.6-pro",
+          "input_usd_per_1m": 0.435,
+          "output_usd_per_1m": 0.87
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/glm-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 3.2
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "z-ai/glm-5",
+          "input_usd_per_1m": 0.6,
+          "output_usd_per_1m": 1.92
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "glm-5",
+          "input_usd_per_1m": 1,
+          "output_usd_per_1m": 3.2
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.1",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/glm-5p1",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "z-ai/glm-5.1",
+          "input_usd_per_1m": 0.98,
+          "output_usd_per_1m": 3.08
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "glm-5.1",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.2",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "together",
+          "upstream_id": "zai-org/GLM-5.2",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/glm-5p2",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "glm-5.2",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/glm-5p3",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "glm-5.3",
+          "input_usd_per_1m": 1.75,
+          "output_usd_per_1m": 5.5
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3-abliterated",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "z-ai/glm-5.3-abliterated",
+          "input_usd_per_1m": 1.055,
+          "output_usd_per_1m": 2.11
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3-flash",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "deepinfra",
+          "upstream_id": "zai-org/GLM-5.3-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "together",
+          "upstream_id": "zai-org/GLM-5.3-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "wafer",
+          "upstream_id": "GLM-5.3-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "wafer_anthropic",
+          "upstream_id": "GLM-5.3-Flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "fireworks",
+          "upstream_id": "accounts/fireworks/models/glm-5p3-flash",
+          "input_usd_per_1m": 0.15,
+          "output_usd_per_1m": 0.5
+        },
+        {
+          "provider": "concentrate",
+          "upstream_id": "glm-5.3-flash",
+          "input_usd_per_1m": 0.45,
+          "output_usd_per_1m": 1.5
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.3-flash-abliterated",
+      "tier": "low",
+      "bindings": [
+        {
+          "provider": "allmodels",
+          "upstream_id": "z-ai/glm-5.3-flash-abliterated",
+          "input_usd_per_1m": 0.1266,
+          "output_usd_per_1m": 0.5275
+        }
+      ]
+    },
+    {
+      "id": "z-ai/glm-5.4",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "codefast_unlimited_openai",
+          "upstream_id": "glm-5.4",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "codefast_unlimited_anthropic",
+          "upstream_id": "glm-5.4",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        },
+        {
+          "provider": "openrouter",
+          "upstream_id": "z-ai/glm-5.4",
+          "input_usd_per_1m": 1.4,
+          "output_usd_per_1m": 4.4
+        },
+        {
+          "provider": "openai_gateway",
+          "upstream_id": "glm-5.4",
+          "input_usd_per_1m": 0.01,
+          "output_usd_per_1m": 0.01
+        }
+      ]
+    }
+  ]
+}
