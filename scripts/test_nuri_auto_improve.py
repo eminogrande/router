@@ -409,11 +409,13 @@ class PromoteTests(unittest.TestCase):
         )
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_DOCKER_LOG": str(self.work / "docker.log"),
                "STUB_SCORER_JSON": str(scorer_json), **self.sourced, **(extra_env or {})}
-        # The helpers are the script's own, extracted verbatim.
+        # The helpers are the script's own, extracted verbatim: the readyz
+        # helpers too, so a health check really asks the stub scorer.
         return subprocess.run(
             ["bash", "-c", prelude
+             + chunk("scorer_ready() {", "recreate_scorer() {")
              + chunk("restore_snapshot() {", "rollback_to() {")
-             + chunk("field() {\n", "training_report() {").replace("field() {\n", "ready_field() {\n", 0)
+             + chunk("field() {\n", "training_report() {")
              + body + '\necho "promote:$PROMOTE_LINE"\n'],
             env=env, cwd=self.root, capture_output=True, text=True, timeout=30,
         )
@@ -756,6 +758,24 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(restore["config"], "refused")
         self.assertIn("pool mount", restore["config_reason"])
 
+    def test_restore_refuses_a_snapshot_that_resolves_outside_the_history(self) -> None:
+        # A recorded snapshot name is untrusted state (#320): neither `..` nor a
+        # symlink may lead a rollback outside $HISTORY, even when the directory
+        # it reaches holds a snapshot whose manifest would otherwise verify.
+        live = "models:\n  now-served: {enabled: true}\n"
+        self.outside_snapshot()
+        (self.root / "history/evil-link").symlink_to(self.root / "outside", target_is_directory=True)
+        for path in ("$HISTORY/../outside", "$HISTORY/evil-link"):
+            with self.subTest(snapshot=path):
+                write(self.root / "config/nuri-models.yaml", live, 0o644)
+                write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+                result = self.run_bash(str(self.artifacts), 'restore_snapshot "%s" || exit $?\n' % path,
+                                       config=str(self.root / "config"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("outside the history", result.stderr)
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+                self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.1\n")
+
     def test_restore_refuses_a_pool_config_without_a_verified_manifest(self) -> None:
         write(self.snap / "nuri-models.yaml", "models:\n  old-format: {enabled: true}\n", 0o644)
         write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
@@ -824,11 +844,26 @@ class PromoteTests(unittest.TestCase):
         }))
         write(self.env_file, "NURI_OPERATOR_TOKEN=synthetic\nNURI_ARTIFACT_VERSION=v0.3.1\n")
 
-    def run_guard_with_health(self, daily_status: str, mount_at_promote: str) -> subprocess.CompletedProcess:
+    def outside_snapshot(self) -> Path:
+        """A snapshot outside $HISTORY whose manifest names the pool served now."""
+        outside = self.root / "outside"
+        outside.mkdir(exist_ok=True)
+        write(outside / "nuri-models.yaml", "models:\n  outside: {enabled: true}\n", 0o644)
+        write(outside / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        (outside / "manifest.json").write_text(json.dumps({
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "artifact_version": "v0.3.0",
+            "config_sha256": hashlib.sha256((outside / "nuri-models.yaml").read_bytes()).hexdigest(),
+            "config_mount": str((self.root / "config").resolve()),
+        }))
+        return outside
+
+    def run_guard_with_health(self, daily_status: str, mount_at_promote: str,
+                              collapse_warning: bool = False) -> subprocess.CompletedProcess:
         reports = self.root / "reports"
         reports.mkdir(exist_ok=True)
         (reports / "20260101.json").write_text(json.dumps({"date": "2026-01-01", "status": daily_status}))
-        write(self.work / "readyz", json.dumps({"collapse_warning": False}), 0o644)
+        write(self.work / "readyz", json.dumps({"collapse_warning": collapse_warning}), 0o644)
         body = (f"HISTORY='{self.root / 'history'}' REPORTS='{reports}' DATE=2026-01-01\n"
                 # The report stub records the health and rollback lines too, so a
                 # refusal's recovery is observable. The defaults are the script's.
@@ -852,9 +887,13 @@ class PromoteTests(unittest.TestCase):
         pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
         result = self.run_guard_with_health("fail", RELEASE_CONFIG)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("continued", result.stdout)
         self.assertIn("set NURI_CONFIG_DIR", result.stderr)
         self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0\n", self.env_file.read_text())
+        # The health check really asked the stub scorer for its readyz answer.
+        self.assertIn("exec", (self.work / "docker.log").read_text())
         self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
         self.assertIn("recreate:v0.3.0", self.calls())
         self.assertTrue(self.calls()[-1].startswith("report:"))
@@ -875,8 +914,11 @@ class PromoteTests(unittest.TestCase):
         env_before = self.env_file.read_bytes()
         result = self.run_guard_with_health("pass", RELEASE_CONFIG)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("continued", result.stdout)
         self.assertIn("set NURI_CONFIG_DIR", result.stderr)
+        self.assertIn("exec", (self.work / "docker.log").read_text())
         self.assertEqual(self.env_file.read_bytes(), env_before)
         self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
         self.assertEqual(self.compose.read_bytes(), self.compose_before)
@@ -885,6 +927,87 @@ class PromoteTests(unittest.TestCase):
         self.assertIn("daily 2026-01-01 pass", self.calls()[0])
         self.assertTrue(self.calls()[0].endswith("|none"))
         self.assertEqual(json.loads(self.state.read_text())["last_promote"]["version"], "v0.3.1")
+
+    def test_guard_rolls_back_after_two_consecutive_collapse_days(self) -> None:
+        # The daily test passes, but readyz keeps reporting collapse_warning and
+        # yesterday is already on record: the second consecutive day rolls the
+        # promoted artifact back inside the guard's recovery (#320).
+        self.record_promotion_under_the_host_pool(str((self.root / "config").resolve()))
+        state = json.loads(self.state.read_text())
+        state["collapse_days"] = ["2025-12-31"]
+        write(self.state, json.dumps(state))
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        result = self.run_guard_with_health("pass", RELEASE_CONFIG, collapse_warning=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("continued", result.stdout)
+        self.assertIn("exec", (self.work / "docker.log").read_text())
+        self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0\n", self.env_file.read_text())
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertIn("collapse_warning true two days in a row", self.calls()[-1])
+        self.assertIn("reverted to v0.3.0; pool config NOT restored", self.calls()[-1])
+        self.assertIn("partial rollback", self.calls()[-1])
+        self.assertEqual(json.loads(self.state.read_text())["collapse_days"], ["2025-12-31", "2026-01-01"])
+        self.assertEqual(json.loads(self.state.read_text())["last_rollback"]["version"], "v0.3.0")
+        self.assertEqual(json.loads(self.state.read_text())["last_promote"], None)
+
+    def test_guard_refuses_a_recorded_snapshot_outside_the_history(self) -> None:
+        # Untrusted state must not turn the guard's recovery into a read or a
+        # restore outside $HISTORY: a `..` name and a symlink are both refused
+        # before the scorer is asked, and the live pool is never overwritten.
+        outside = self.outside_snapshot()
+        outside_config = (outside / "nuri-models.yaml").read_bytes()
+        live = "models:\n  now-served: {enabled: true}\n"
+        (self.root / "history/evil-link").symlink_to(outside, target_is_directory=True)
+        for snapshot in ("../../../etc", "../outside", "evil-link"):
+            with self.subTest(snapshot=snapshot):
+                self.record_promotion_under_the_host_pool(str((self.root / "config").resolve()))
+                state = json.loads(self.state.read_text())
+                state["last_promote"]["snapshot"] = snapshot
+                write(self.state, json.dumps(state))
+                write(self.root / "config/nuri-models.yaml", live, 0o644)
+                env_before = self.env_file.read_bytes()
+                (self.work / "docker.log").unlink(missing_ok=True)
+                (self.work / "calls").unlink(missing_ok=True)
+                result = self.run_guard_with_health("fail", RELEASE_CONFIG)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("command not found", result.stderr)
+                self.assertNotIn("exec", (self.work / "docker.log").read_text())
+                self.assertEqual(self.env_file.read_bytes(), env_before)
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+                self.assertEqual((outside / "nuri-models.yaml").read_bytes(), outside_config)
+                self.assertFalse((self.work / "restore.json").exists())
+                self.assertEqual(len(self.calls()), 1)
+                self.assertTrue(self.calls()[0].startswith("report:aborted|"))
+                self.assertTrue(self.calls()[0].endswith("|unknown|none"))
+                self.assertEqual(json.loads(self.state.read_text())["last_promote"]["snapshot"], snapshot)
+
+    def test_guard_aborts_cleanly_when_last_promote_is_not_a_mapping(self) -> None:
+        # Malformed state is not a promotion on record: no traceback, no scorer
+        # call, nothing changed, and the refusal is the pre-#320 one.
+        live = "models:\n  now-served: {enabled: true}\n"
+        for malformed in ("v0.3.1", ["snap"], 7, True):
+            with self.subTest(last_promote=malformed):
+                write(self.state, json.dumps({"last_promote": malformed, "candidate_version": None}))
+                write(self.root / "config/nuri-models.yaml", live, 0o644)
+                write(self.env_file, "NURI_OPERATOR_TOKEN=synthetic\nNURI_ARTIFACT_VERSION=v0.3.1\n")
+                env_before = self.env_file.read_bytes()
+                (self.work / "docker.log").unlink(missing_ok=True)
+                (self.work / "calls").unlink(missing_ok=True)
+                result = self.run_guard_with_health("fail", RELEASE_CONFIG)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("command not found", result.stderr)
+                self.assertNotIn("exec", (self.work / "docker.log").read_text())
+                self.assertEqual(self.env_file.read_bytes(), env_before)
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+                self.assertEqual(self.state.read_bytes(),
+                                 json.dumps({"last_promote": malformed, "candidate_version": None}).encode())
+                self.assertEqual(len(self.calls()), 1)
+                self.assertTrue(self.calls()[0].startswith("report:aborted|"))
+                self.assertTrue(self.calls()[0].endswith("|unknown|none"))
 
     def test_guard_without_a_recorded_promotion_behaves_as_before(self) -> None:
         # No promote on record: nothing to recover, so the scorer is not asked
@@ -897,6 +1020,7 @@ class PromoteTests(unittest.TestCase):
         (self.work / "docker.log").unlink(missing_ok=True)
         result = self.run_guard_with_health("fail", RELEASE_CONFIG)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr)
         self.assertEqual(self.calls(), [
             "report:aborted|the scorer does not mount %s; set NURI_CONFIG_DIR=%s in %s;"
             " nothing changed|unknown|none"
@@ -919,6 +1043,8 @@ class PromoteTests(unittest.TestCase):
         (self.work / "docker.log").unlink(missing_ok=True)
         result = self.run_guard_with_health("fail", RELEASE_CONFIG)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("command not found", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.env_file.read_bytes(), env_before)
         self.assertNotIn("exec", (self.work / "docker.log").read_text())
         self.assertTrue(self.calls()[0].endswith("|unknown|none"))
