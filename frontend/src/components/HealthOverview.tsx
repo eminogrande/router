@@ -1,6 +1,11 @@
 "use client";
 
-import { api, type HealthOverview } from "@/lib/api";
+import {
+  api,
+  DEFAULT_DISTRIBUTION_GRID,
+  type HealthOverview,
+  type RoutingDistributionResponse,
+} from "@/lib/api";
 import { Card } from "@/shared/components/molecules/Card";
 
 import { useEffect, useMemo, useState } from "react";
@@ -20,11 +25,51 @@ import {
   userRequestSummary,
   type HealthStatus,
 } from "./healthDisplay";
+import {
+  catalogFoldingSummary,
+  collapseGauge,
+  distributionSegments,
+  reliabilityAnomalies,
+  statusCards,
+  type CollapseGauge,
+  type HealthTone,
+} from "./healthVisuals";
 
 const STATUS_LABEL: Record<HealthStatus, string> = {
   observed: "Observed",
   failed: "Failed",
   unknown: "Unknown",
+};
+
+// The chart palette the design system already reserves for a routing
+// distribution. Indexed by position, never by model, so no model id is baked in.
+const DISTRIBUTION_COLORS = [
+  "var(--wv-chart-routing-distribution-1)",
+  "var(--wv-chart-routing-distribution-2)",
+  "var(--wv-chart-routing-distribution-3)",
+  "var(--wv-chart-routing-distribution-4)",
+  "var(--wv-chart-routing-distribution-5)",
+  "var(--wv-chart-routing-distribution-6)",
+  "var(--wv-chart-routing-distribution-7)",
+  "var(--wv-chart-routing-distribution-8)",
+  "var(--wv-chart-routing-distribution-9)",
+  "var(--wv-chart-routing-distribution-10)",
+  "var(--wv-chart-routing-distribution-11)",
+  "var(--wv-chart-routing-distribution-12)",
+];
+
+const TONE_TEXT: Record<HealthTone, string> = {
+  danger: "text-wv-status-danger",
+  ok: "text-wv-status-success",
+  unknown: "text-wv-secondary",
+  warn: "text-wv-status-warning",
+};
+
+const TONE_DOT: Record<HealthTone, string> = {
+  danger: "bg-wv-status-danger",
+  ok: "bg-wv-status-success",
+  unknown: "bg-wv-status-neutral",
+  warn: "bg-wv-status-warning",
 };
 
 function Status({ status, label }: { status: string; label: string }) {
@@ -41,33 +86,222 @@ function Evidence({ at }: { at: string }) {
   return at ? <time dateTime={at}>{formatUtc(at)}</time> : <span>no dated evidence</span>;
 }
 
-function CopyButton({
-  command,
-  copied,
-  onCopy,
-}: {
-  command: string;
-  copied: string;
-  onCopy: (command: string) => void;
-}) {
+function ToneDot({ tone }: { tone: HealthTone }) {
   return (
-    <button
-      type="button"
-      onClick={() => onCopy(command)}
-      className="rounded-md border border-wv-subtle px-2 py-0.5 hover:underline"
+    <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${TONE_DOT[tone]}`} />
+  );
+}
+
+/** A share as a bar width; the width is the only thing that encodes the number. */
+function ShareBar({ share, color }: { share: number; color: string }) {
+  const width = Math.max(0, Math.min(1, share)) * 100;
+  return (
+    <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-wv-track">
+      <div className="h-full rounded-full" style={{ backgroundColor: color, width: `${width}%` }} />
+    </div>
+  );
+}
+
+function StatusCards({ overview }: { overview: HealthOverview }) {
+  return (
+    <ul
+      aria-label="Health summary"
+      className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
     >
-      {copied === command ? "Copied" : "Copy"}
-    </button>
+      {statusCards(overview).map(card => (
+        <li
+          key={card.id}
+          className="flex flex-col gap-1 rounded-lg border border-wv-subtle px-4 py-3"
+        >
+          <span className="flex items-center gap-2 text-caption text-wv-secondary">
+            <ToneDot tone={card.tone} />
+            {card.label}
+          </span>
+          <span className={`text-section-title font-medium ${TONE_TEXT[card.tone]}`}>
+            {card.value}
+          </span>
+          <span className="text-caption text-wv-secondary">{card.detail}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The single-model collapse gauge. The bar shows the largest projected share
+ * against the scorer's anti-collapse cap; above the cap it turns red and the
+ * badge says so in words, so a folded pool cannot pass as a healthy average.
+ */
+function CollapseGaugePanel({ gauge }: { gauge: CollapseGauge }) {
+  const share = gauge.maxShare;
+  const capped = share === null ? 0 : Math.min(1, share) * 100;
+  const threshold = gauge.threshold * 100;
+  const tone: HealthTone =
+    gauge.status === "collapse" ? "danger" : gauge.status === "ok" ? "ok" : "unknown";
+  return (
+    <section aria-label="Single-model collapse gauge" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h5 className="text-body">Largest projected single-model share</h5>
+        {gauge.status === "collapse" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-wv-status-danger-subtle px-2 py-0.5 text-caption text-wv-status-danger">
+            <ToneDot tone="danger" />
+            Single-model collapse
+          </span>
+        ) : null}
+      </div>
+      <div className="flex items-baseline gap-3">
+        <span className={`text-page-title font-semibold ${TONE_TEXT[tone]}`}>{gauge.headline}</span>
+        {gauge.model ? <span className="font-mono text-caption">{gauge.model}</span> : null}
+      </div>
+      <div className="relative">
+        <div aria-hidden="true" className="h-3 w-full overflow-hidden rounded-full bg-wv-track">
+          <div
+            className={`h-full rounded-full ${gauge.status === "collapse" ? "bg-wv-status-danger" : gauge.status === "ok" ? "bg-wv-status-success" : "bg-wv-status-neutral"}`}
+            style={{ width: `${capped}%` }}
+          />
+        </div>
+        <div
+          aria-hidden="true"
+          className="absolute inset-y-0 border-l border-dashed border-wv-default"
+          style={{ left: `${threshold}%` }}
+        />
+      </div>
+      <p className="text-caption text-wv-secondary">
+        Dashed line: the {Math.round(threshold)}% single-model cap the scorer yields above.{" "}
+        {gauge.detail}
+      </p>
+    </section>
+  );
+}
+
+function DistributionPanel({ response }: { response: RoutingDistributionResponse }) {
+  const segments = distributionSegments(response);
+  const models = useMemo(() => {
+    const seen = new Set<string>();
+    for (const segment of segments) {
+      for (const share of segment.shares) seen.add(share.model);
+    }
+    return [...seen].sort();
+  }, [segments]);
+  const colorFor = (model: string) =>
+    DISTRIBUTION_COLORS[Math.max(0, models.indexOf(model)) % DISTRIBUTION_COLORS.length];
+
+  if (segments.length === 0) {
+    return (
+      <section aria-label="Auto-served model distribution" className="flex flex-col gap-2">
+        <p className="text-caption text-wv-secondary">
+          No Auto projection was read, so the model mix is unknown. This is missing evidence, not a
+          healthy or collapsed pool.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section aria-label="Auto-served model distribution" className="flex flex-col gap-3">
+      <ul className="flex flex-col gap-3">
+        {segments.map(segment => (
+          <li
+            key={`${segment.fromBias}-${segment.toBias}`}
+            className="flex flex-col gap-2 rounded-lg border border-wv-subtle px-3 py-2"
+          >
+            <span className="text-caption text-wv-secondary">
+              Quality {Math.round(segment.fromBias * 100)}%
+              {segment.toBias !== segment.fromBias ? `–${Math.round(segment.toBias * 100)}%` : ""}{" "}
+              dial
+            </span>
+            <ul className="flex flex-col gap-1.5">
+              {segment.shares.map(share => (
+                <li key={share.model} className="flex items-center gap-3">
+                  <span
+                    className="w-48 shrink-0 truncate font-mono text-caption"
+                    title={share.model}
+                  >
+                    {share.model}
+                  </span>
+                  <span className="min-w-0 grow">
+                    <ShareBar color={colorFor(share.model)} share={share.share} />
+                  </span>
+                  <span className="w-12 shrink-0 text-right text-caption text-wv-secondary">
+                    {Math.round(share.share * 100)}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      <p className="text-caption text-wv-secondary">
+        Projected by the same Go scorer that serves, over the quality dial. It is a projection, not
+        recorded traffic; observed requests are counted in the cards above.
+      </p>
+    </section>
+  );
+}
+
+function CatalogFoldingPanel({ overview }: { overview: HealthOverview }) {
+  const rows = catalogFoldingSummary(overview);
+  return (
+    <section aria-label="Catalog and folding" className="flex flex-col gap-2">
+      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {rows.map(row => (
+          <li
+            key={row.id}
+            className="flex flex-col gap-1 rounded-lg border border-wv-subtle px-3 py-2"
+          >
+            <span className="flex items-center gap-2 text-caption text-wv-secondary">
+              <ToneDot tone={row.tone} />
+              {row.label}
+            </span>
+            <span className={`text-section-title font-medium ${TONE_TEXT[row.tone]}`}>
+              {row.tone === "unknown" ? "Unknown" : row.value}
+            </span>
+            <span className="text-caption text-wv-secondary">{row.detail}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-caption text-wv-secondary">
+        Counts come from the deployed catalog. An unpriced or unconfigured binding is not proof that
+        a model is unavailable: no provider is called from this page.
+      </p>
+    </section>
+  );
+}
+
+function AnomaliesPanel({ overview, gauge }: { overview: HealthOverview; gauge: CollapseGauge }) {
+  const anomalies = reliabilityAnomalies(overview, gauge);
+  return (
+    <section aria-label="Reliability anomalies" className="flex flex-col gap-2">
+      <ul className="flex flex-col gap-2">
+        {anomalies.map(anomaly => (
+          <li
+            key={anomaly.id}
+            className="flex flex-col gap-0.5 rounded-md border border-wv-subtle px-3 py-2"
+          >
+            <span className={`flex items-center gap-2 text-body ${TONE_TEXT[anomaly.tone]}`}>
+              <ToneDot tone={anomaly.tone} />
+              {anomaly.title}
+            </span>
+            <span className="text-caption text-wv-secondary">{anomaly.detail}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-caption text-wv-secondary">
+        A missing benchmark score or an unmeasured tool quality is not listed here: absent evidence
+        is unknown, not a fault.
+      </p>
+    </section>
   );
 }
 
 export function HealthOverviewPanel() {
   const [data, setData] = useState<HealthOverview | "error" | null>(null);
+  const [distribution, setDistribution] = useState<RoutingDistributionResponse | "error" | null>(
+    null,
+  );
   const [revision, refresh] = useState(0);
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
-  const [copied, setCopied] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -78,6 +312,14 @@ export function HealthOverviewPanel() {
       })
       .catch(() => {
         if (!cancelled) setData("error");
+      });
+    api.routing
+      .distribution(DEFAULT_DISTRIBUTION_GRID)
+      .then(result => {
+        if (!cancelled) setDistribution(result);
+      })
+      .catch(() => {
+        if (!cancelled) setDistribution("error");
       });
     return () => {
       cancelled = true;
@@ -90,18 +332,18 @@ export function HealthOverviewPanel() {
     [data, query, provider, connectedOnly],
   );
 
+  const gauge = useMemo(
+    () => collapseGauge(distribution && distribution !== "error" ? distribution : { points: [] }),
+    [distribution],
+  );
+
+  // Cleared here rather than in the effect so a reload is one render, not two:
+  // the in-flight flag is what suppresses a stale render, and the reset belongs
+  // to the click that caused it.
   const reload = () => {
     setData(null);
+    setDistribution(null);
     refresh(n => n + 1);
-  };
-
-  const copy = async (command: string) => {
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopied(command);
-    } catch {
-      setCopied("");
-    }
   };
 
   return (
@@ -130,15 +372,39 @@ export function HealthOverviewPanel() {
           ) : data === "error" ? (
             <p role="alert">Could not load the health overview. Serving is unaffected.</p>
           ) : (
-            <HealthBody data={data} copied={copied} onCopy={copy} />
+            <div className="flex flex-col gap-5">
+              <StatusCards overview={data} />
+              <HealthBody data={data} />
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <Card>
+        <Card.Title id="health-distribution-title" variant="h4">
+          Auto routing
+        </Card.Title>
+        <p className="mt-1 text-caption text-wv-secondary">
+          What Auto would serve across the quality dial, read once per load from the existing
+          routing-distribution read. The gauge is the anti-collapse check.
+        </p>
+        <div className="mt-4 flex flex-col gap-6">
+          <CollapseGaugePanel gauge={gauge} />
+          {distribution === "error" ? (
+            <p className="text-caption text-wv-secondary">
+              The distribution read failed. The projection is unknown; serving and the request
+              evidence above are unaffected.
+            </p>
+          ) : (
+            <DistributionPanel response={distribution ?? { points: [] }} />
           )}
         </div>
       </Card>
 
       {data && data !== "error" && (
         <Card>
-          <Card.Title id="health-models-title" variant="h4">
-            Catalog coverage
+          <Card.Title id="health-catalog-title" variant="h4">
+            Catalog and folding
           </Card.Title>
           <p className="mt-1 text-caption text-wv-secondary">
             {data.catalog.model_count} canonical models, {data.catalog.binding_count} provider
@@ -146,6 +412,31 @@ export function HealthOverviewPanel() {
             {providerCoverage(data)} Configuration does not mean a binding is available: no provider
             call is made here.
           </p>
+          <div className="mt-4">
+            <CatalogFoldingPanel overview={data} />
+          </div>
+        </Card>
+      )}
+
+      {data && data !== "error" && (
+        <Card>
+          <Card.Title id="health-anomalies-title" variant="h4">
+            Reliability anomalies
+          </Card.Title>
+          <p className="mt-1 text-caption text-wv-secondary">
+            Every signal this page can read, kept separate so no single badge hides a failure.
+          </p>
+          <div className="mt-4">
+            <AnomaliesPanel gauge={gauge} overview={data} />
+          </div>
+        </Card>
+      )}
+
+      {data && data !== "error" && (
+        <Card>
+          <Card.Title id="health-models-title" variant="h4">
+            Model bindings
+          </Card.Title>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-caption">
             <label className="flex items-center gap-2">
               <span className="text-wv-secondary">Search</span>
@@ -244,15 +535,7 @@ export function HealthOverviewPanel() {
   );
 }
 
-function HealthBody({
-  data,
-  copied,
-  onCopy,
-}: {
-  data: HealthOverview;
-  copied: string;
-  onCopy: (command: string) => void;
-}) {
+function HealthBody({ data }: { data: HealthOverview }) {
   const outcomes = data.outcomes;
   const userRequests = outcomes.user_requests ?? null;
   const ancillary = outcomes.ancillary_operations ?? null;
@@ -260,6 +543,8 @@ function HealthBody({
   return (
     <div className="flex flex-col gap-5">
       <dl
+        role="group"
+        aria-label="Outcome evidence"
         className={`grid grid-cols-1 gap-3 text-caption ${legacy ? "sm:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"}`}
       >
         <div>
@@ -343,13 +628,10 @@ function HealthBody({
         </h4>
         <p className="text-caption text-wv-secondary">
           This page does not read report files. All eight steps stay unknown here. Run the checklist
-          separately with local reports to review catalog readiness.
+          separately with local reports to review catalog readiness. Its commands are deliberately
+          not offered for copying: this view changes no route and runs nothing.
         </p>
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-caption">
-          <code className="select-all break-all font-mono">{data.checklist_command}</code>
-          <CopyButton command={data.checklist_command} copied={copied} onCopy={onCopy} />
-        </div>
-        <ol className="mt-2 flex flex-col gap-2">
+        <ol aria-label="Catalog refresh checklist" className="mt-2 flex flex-col gap-2">
           {healthSteps(data).map((step, index) => (
             <li key={step.id} className="rounded-md border border-wv-subtle px-3 py-2 text-caption">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -361,12 +643,6 @@ function HealthBody({
               </div>
               {step.nextAction ? (
                 <div className="mt-1 text-wv-secondary">Next: {step.nextAction}</div>
-              ) : null}
-              {step.command ? (
-                <div className="mt-1 flex items-center gap-2">
-                  <code className="select-all break-all font-mono">{step.command}</code>
-                  <CopyButton command={step.command} copied={copied} onCopy={onCopy} />
-                </div>
               ) : null}
             </li>
           ))}
