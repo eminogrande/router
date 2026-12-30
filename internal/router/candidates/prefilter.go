@@ -253,6 +253,36 @@ func ExcludeImageLimitModels(
 	return out, removed
 }
 
+func ExcludeUndeclaredMediaModels(imageCount int, excluded, available map[string]struct{}) (map[string]struct{}, []string) {
+	if imageCount <= 0 || len(available) == 0 {
+		return excluded, nil
+	}
+
+	var out map[string]struct{}
+	var removed []string
+	for model := range available {
+		if _, alreadyExcluded := excluded[model]; alreadyExcluded {
+			continue
+		}
+		if _, declared := catalog.ByID(model); declared {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]struct{}, len(excluded)+1)
+			for id := range excluded {
+				out[id] = struct{}{}
+			}
+		}
+		out[model] = struct{}{}
+		removed = append(removed, model)
+	}
+	if len(removed) == 0 {
+		return excluded, nil
+	}
+	sort.Strings(removed)
+	return out, removed
+}
+
 func ContextWindowOnlyExclusions(overflowed, admitted, hardExcluded []string) map[string]struct{} {
 	return WithoutModels(WithoutModels(ModelSet(overflowed), admitted), hardExcluded)
 }
@@ -324,6 +354,7 @@ func Prefilter(req PrefilterRequest) Prefiltered {
 	excluded, out.ContextOverflowed = excludeNew(excluded, overflowed)
 	out.OverflowAdmitted = AdmitWidestOnTotalOverflow(excluded, out.ContextOverflowed, available, enabled, router.RequestBindings{Custom: customBindings, Gateways: req.Eligibility.GatewayProviders})
 	out.Excluded = WithoutModels(excluded, out.OverflowAdmitted)
+	out.Excluded, _ = ExcludeUndeclaredMediaModels(req.ImageCount, out.Excluded, available)
 	hardExcluded := slices.Concat(out.UnsignedHistory, out.AdvisorOutranking, out.ImageLimited)
 
 	safetyImageLimited := imageLimited
