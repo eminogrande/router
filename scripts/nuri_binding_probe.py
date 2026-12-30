@@ -17,17 +17,22 @@ With ``--samples`` it verifies observation records written by some authorized
 collector (none exists yet; see docs/NURI-BINDING-PROBE.md for the record
 shape). Per binding, the latest record decides and earlier records are kept as
 history. ``verified_served`` equals the requested binding string only when the
-record proves the same provider served the same wire model id. A wire name that
-merely looks equivalent (``hf:x`` for ``x``, a folded id, another endpoint's
-id) is never inferred equal: the row says ``fallback`` and stays unverified.
+record proves the same provider served the same wire model id, or served a
+different response id that a provider-scoped, operator-supplied build and
+settings attestation ties to exactly that requested id (#420, #454). A wire name that
+merely looks equivalent (``hf:x`` for ``x``, a folded id, an omitted build
+suffix) is never inferred equal: the row says ``identity_mismatch``, keeps the
+raw requested and observed ids and stays unverified. No suffix is stripped and
+no model name is special-cased. Another provider answering is a ``fallback``:
+a known rescue, not evidence for this binding.
 
 The deployment scope is the coverage report's top-level ``offers`` only;
 ``global_only.offers`` never become probe targets or ``not_planned`` entries.
 
 Results (one per binding):
   planned, served, unavailable, timeout, capacity, credential, entitlement,
-  incompatible_request, empty_answer, fallback, missing_attribution,
-  conflicting, stale, wrong_snapshot, invalid_record, no_sample
+  incompatible_request, empty_answer, fallback, identity_mismatch,
+  missing_attribution, conflicting, stale, wrong_snapshot, invalid_record, no_sample
 
 A report is ``complete`` only when every planned binding has a fresh record
 that proves the exact identity. Any other row, any problem, an empty scope or
@@ -59,7 +64,7 @@ COVERAGE_SCHEMA = "nuri-model-coverage-v1"
 DEFAULT_MAX_AGE_HOURS = 24.0
 RESULTS = (
     "planned", "served", "unavailable", "timeout", "capacity", "credential", "entitlement",
-    "incompatible_request", "empty_answer", "fallback", "missing_attribution",
+    "incompatible_request", "empty_answer", "fallback", "identity_mismatch", "missing_attribution",
     "conflicting", "stale", "wrong_snapshot", "invalid_record", "no_sample",
 )
 # Results a single record can name; the rest are decided across records.
@@ -75,6 +80,7 @@ STATUS_RESULTS: Tuple[Tuple[Tuple[int, ...], str], ...] = (
 REASONS = {
     "planned": "dry run: no observation, nothing was called",
     "served": "same provider served the requested wire model id",
+    "alias_served": "same provider served a response id tied to the requested wire model id by an operator-supplied trusted build and settings attestation",
     "unavailable": "endpoint does not know the model",
     "timeout": "no response before the deadline",
     "capacity": "endpoint refused for capacity or overloaded",
@@ -82,9 +88,11 @@ REASONS = {
     "entitlement": "endpoint requires payment or an entitlement",
     "incompatible_request": "endpoint rejected the request shape",
     "empty_answer": "http 200 without an explicit empty:false, or with a recorded error",
-    "fallback": "another route answered; not evidence for this binding",
+    "fallback": "a known rescue answered (another provider, or an explicit failover_used flag); not evidence for this binding",
+    "identity_mismatch": "same provider returned a different response id; not proven to be the requested model, a namespace alias or a substitution",
     "missing_attribution": "http 200 without a recorded serving identity",
     "conflicting": "latest records disagree",
+    "conflicting_proofs": "trusted attestations for this pair disagree",
     "stale": "record is missing a time, in the future or older than the limit",
     "wrong_snapshot": "record names a different discovery snapshot",
     "invalid_record": "record is malformed, flagged dry run or skipped, or names an unknown error class",
@@ -120,9 +128,96 @@ def text(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def build_token(value: Any) -> Optional[str]:
+    """A build id is a bounded safe token: [A-Za-z0-9._:-]{1,128}; anything else is None, never echoed."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", value) else None
+
+
+def sha256_hex(value: Any) -> Optional[str]:
+    """A settings digest is exactly 64 lowercase hex characters; anything else is None, never echoed."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) else None
+
+
+def record_claims(sample: Dict[str, Any]) -> List[Tuple[str, Any]]:
+    """Every build id and settings digest the record itself attributes to the served response."""
+    claims: List[Tuple[str, Any]] = []
+    for source in (sample.get("attestation"), sample.get("served")):
+        if isinstance(source, dict):
+            for key in ("build_id", "settings_sha256"):
+                if key in source:
+                    claims.append((key, source[key]))
+    return claims
+
+
+def proof_identity(proof: Any) -> Optional[Tuple[str, str, str, str, str]]:
+    """The clean identity of one trusted proof, or None when it is not a well-formed proof.
+
+    Nothing from a malformed proof is ever echoed into a report.
+    """
+    if not isinstance(proof, dict) or proof.get("verified") is not True:
+        return None
+    provider = text(proof.get("provider"))
+    requested_model = text(proof.get("requested_model"))
+    observed_model = text(proof.get("observed_model"))
+    build = build_token(proof.get("build_id"))
+    settings = sha256_hex(proof.get("settings_sha256"))
+    if not (provider and requested_model and observed_model and build and settings):
+        return None
+    return provider, requested_model, observed_model, build, settings
+
+
+def failover_used(sample: Dict[str, Any]) -> Optional[bool]:
+    """``failover_used``: None when absent, a bool when valid, False for a malformed flag (the record is invalid).
+
+    True means a known rescue, even on the same provider: never credit alias or direct identity.
+    """
+    flag = sample.get("failover_used")
+    if flag is None:
+        return None
+    return flag if type(flag) is bool else False
+
+
+def invalid_failover_flag(sample: Dict[str, Any]) -> bool:
+    return "failover_used" in sample and type(sample["failover_used"]) is not bool
+
+
 def observed_identity(sample: Any) -> Dict[str, Optional[str]]:
     served = sample.get("served") if isinstance(sample, dict) and isinstance(sample.get("served"), dict) else None
     return {"provider": text(served.get("provider")) if served else None, "model": text(served.get("model")) if served else None}
+
+
+def alias_evidence(proofs: Sequence[Any], requested: Dict[str, str], observed: Dict[str, Optional[str]],
+                   sample: Dict[str, Any]) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    """Trusted alias proof for one exact requested/observed pair, or (None, None).
+
+    ``proofs`` are operator-supplied attestations (``--attestations``), never a field of the
+    untrusted sample. A proof must name the exact provider, requested id and observed id, carry a
+    bounded build id and a 64-hex settings digest, and agree with every build id and digest the
+    record attributes to the served response. Conflicting trusted proofs fail closed.
+
+    Returns (evidence, reason). ``reason`` is set when the row must not be served.
+    """
+    identities = [proof_identity(p) for p in proofs]
+    named = [i for i in identities if i and (i[0], i[1], i[2]) == (requested["provider"], requested["model"], observed["model"])]
+    malformed = [p for p, i in zip(proofs, identities) if i is None and isinstance(p, dict)
+                 and (text(p.get("provider")), text(p.get("requested_model")), text(p.get("observed_model"))) ==
+                 (requested["provider"], requested["model"], observed["model"])]
+    if malformed:
+        # A malformed proof for this exact pair is a failed proof, never silently ignored.
+        return None, "identity_mismatch"
+    if not named:
+        return None, "identity_mismatch"
+    distinct = {(i[3], i[4]) for i in named}
+    if len(distinct) > 1:
+        # Two trusted proofs that disagree leave no winner.
+        return None, "conflicting_proofs"
+    build, settings = next(iter(distinct))
+    for key, raw in record_claims(sample):
+        clean = build_token(raw) if key == "build_id" else sha256_hex(raw)
+        if clean is None or clean != (build if key == "build_id" else settings):
+            # The record attributes a different (or unreadable) build or digest: reject the proof.
+            return None, "identity_mismatch"
+    return {"build_id": build, "settings_sha256": settings}, None
 
 
 def iso_utc(moment: datetime) -> str:
@@ -227,7 +322,7 @@ def invalid_record(sample: Any) -> bool:
     error_class = sample.get("error_class")
     if error_class not in (None, "") and (not isinstance(error_class, str) or error_class not in RECORD_RESULTS):
         return True
-    return bool(sample.get("dry_run") or sample.get("skipped"))
+    return bool(sample.get("dry_run") or sample.get("skipped")) or invalid_failover_flag(sample)
 
 
 def status_result(sample: Dict[str, Any]) -> str:
@@ -251,8 +346,8 @@ def finish_invalid(sample: Any, binding: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, Any],
-          as_of: datetime, max_age: float) -> Dict[str, Any]:
-    """Turn one observation record into a result without ever inferring identity."""
+          as_of: datetime, max_age: float, proofs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Turn one observation record into a result without inferring identity from the response id."""
     if invalid_record(sample):
         return finish_invalid(sample, binding)
     requested = binding["requested"]
@@ -289,15 +384,28 @@ def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, A
             return finish("empty_answer")
         if not observed or not observed["provider"] or not observed["model"]:
             return finish("missing_attribution")
-        if observed["provider"] == requested["provider"] and observed["model"] == requested["model"]:
+        if failover_used(sample):
+            return finish("fallback")
+        if observed["provider"] != requested["provider"]:
+            return finish("fallback")
+        if observed["model"] == requested["model"]:
             row["verified_served"] = binding["binding"]
             return finish("served")
-        return finish("fallback")
+        evidence, problem = alias_evidence(proofs, requested, observed, sample)
+        if problem == "conflicting_proofs":
+            # Conflicting trusted proofs: no winner, and no observed identity to claim.
+            row.update(observed=None)
+            return finish("conflicting", REASONS["conflicting_proofs"])
+        if evidence:
+            row["verified_served"] = binding["binding"]
+            row["alias_evidence"] = evidence
+            return finish("served", REASONS["alias_served"])
+        return finish("identity_mismatch")
     return finish(result)
 
 
 def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: datetime, max_age: float,
-           generated_at: str) -> Dict[str, Any]:
+           generated_at: str, attestations: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
     planned = plan(coverage, generated_at)
     snapshot = dict(planned["snapshot"])
     by_binding: Dict[str, List[Dict[str, Any]]] = {}
@@ -309,6 +417,7 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
             problems.append({"kind": "unusable_record", "binding": None, "reason": PROBLEM_REASONS["unusable_record"]})
             continue
         by_binding.setdefault(binding_id, []).append(sample)
+    proofs = proofs_of(attestations)
     rows: List[Dict[str, Any]] = []
     for binding in planned["bindings"]:
         records = sorted(
@@ -319,7 +428,7 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
             # The listing is context only; without a record nothing is known.
             rows.append({**binding, "result": "no_sample", "reason": REASONS["no_sample"], "source": None})
             continue
-        judged = [judge(s, binding, snapshot, as_of, max_age) for s in records]
+        judged = [judge(s, binding, snapshot, as_of, max_age, proofs) for s in records]
         row = judged[-1]
         row["source"] = "sample"
         row["samples"] = {"total": len(records), "history": [
@@ -327,9 +436,10 @@ def verify(coverage: Dict[str, Any], samples: Sequence[Dict[str, Any]], as_of: d
         ][-5:]}
         latest_time = parse_time(records[-1].get("generated_at"))
         same_time = [j for s, j in zip(records, judged) if parse_time(s.get("generated_at")) == latest_time]
-        if len({(j["result"], json.dumps(j["observed"], sort_keys=True)) for j in same_time}) > 1:
-            # No winner among same-time records that disagree on outcome or observed identity.
+        if len({(j["result"], json.dumps(j["observed"], sort_keys=True), json.dumps(j.get("alias_evidence"), sort_keys=True)) for j in same_time}) > 1:
+            # No winner among same-time records that disagree on outcome, observed identity or alias evidence.
             row.update(result="conflicting", verified_served=None, observed=None, latency_ms=None, reason=REASONS["conflicting"])
+            row.pop("alias_evidence", None)
         rows.append(row)
     for key in sorted(set(by_binding) - {b["binding"] for b in planned["bindings"]}):
         problems.append({"kind": "unplanned_sample", "binding": key, "reason": PROBLEM_REASONS["unplanned_sample"]})
@@ -395,11 +505,34 @@ def render_markdown(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def load_attestations(doc: Any) -> List[Dict[str, Any]]:
+    """Operator-supplied alias proofs: ``{"attestations": [{...}, ...]}``; malformed input is an error, never evidence.
+
+    ponytail: trust comes from the operator passing the file separately from the collector's samples;
+    this tool does not verify the proof's origin.
+    """
+    if doc is None:
+        return []
+    if not isinstance(doc, dict) or not isinstance(doc.get("attestations"), list) or not all(isinstance(p, dict) for p in doc["attestations"]):
+        raise InputError("expected a JSON object with an attestations list of objects")
+    return doc["attestations"]
+
+
+def proofs_of(doc: Any) -> List[Dict[str, Any]]:
+    """The proof list a report is judged against: a list of proof objects, or nothing."""
+    if doc is None:
+        return []
+    if not isinstance(doc, list) or not all(isinstance(p, dict) for p in doc):
+        raise InputError("attestations must be a list of proof objects")
+    return doc
+
+
 def run(args: argparse.Namespace) -> int:
     coverage_path = Path(args.coverage).resolve()
     outputs = [Path(p).resolve() for p in (args.json_out, args.markdown_out) if p]
     samples_path = Path(args.samples).resolve() if args.samples else None
-    inputs = [coverage_path] + ([samples_path] if samples_path else [])
+    attestations_path = Path(args.attestations).resolve() if args.attestations else None
+    inputs = [p for p in (coverage_path, samples_path, attestations_path) if p]
     if len(set(outputs)) != len(outputs) or any(same_file(a, b) for i, a in enumerate(outputs) for b in inputs + outputs[i + 1:]):
         raise InputError("use distinct output paths that are not the inputs (also as hard links)")
     as_of = parse_time(args.as_of) if args.as_of is not None else datetime.now(timezone.utc)
@@ -414,6 +547,7 @@ def run(args: argparse.Namespace) -> int:
     if not (math.isfinite(args.max_age_hours) and args.max_age_hours > 0):
         raise InputError("--max-age-hours must be a positive finite number")
     coverage = load_coverage(coverage_path)
+    attestations = json.loads(attestations_path.read_text(encoding="utf-8")) if attestations_path else None
     if samples_path is None:
         report = plan(coverage, generated_at)
         code = 0
@@ -424,10 +558,11 @@ def run(args: argparse.Namespace) -> int:
             raise InputError("expected a JSON object with a samples list")
         if doc.get("dry_run") or doc.get("skipped"):
             raise InputError("samples envelope is flagged dry_run or skipped: it is not evidence")
-        report = verify(coverage, samples, as_of, args.max_age_hours, generated_at)
+        report = verify(coverage, samples, as_of, args.max_age_hours, generated_at, load_attestations(attestations))
         code = 0 if report["complete"] else 2
     report["inputs"] = {"coverage_sha256": sha256(coverage_path),
-                        "samples_sha256": sha256(samples_path) if samples_path else None}
+                        "samples_sha256": sha256(samples_path) if samples_path else None,
+                        "attestations_sha256": sha256(attestations_path) if attestations_path else None}
     Path(args.json_out).write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
     markdown = render_markdown(report)
     if args.markdown_out:
@@ -449,6 +584,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--coverage", required=True, help="coverage JSON from scripts/nuri_model_coverage.py --endpoint-names")
     parser.add_argument("--samples", help="observation records JSON; omit for a dry-run plan")
+    parser.add_argument("--attestations", help="operator-supplied alias proofs JSON ({\"attestations\": [...]}, see docs); "
+                                               "without it a different response id is always identity_mismatch")
     parser.add_argument("--as-of", help="ISO-8601 time to judge staleness against (default: now)")
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
     parser.add_argument("--generated-at", help="stamp for this report (default: now)")

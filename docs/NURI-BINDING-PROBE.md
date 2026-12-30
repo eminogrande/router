@@ -82,7 +82,41 @@ binding but no integer http status, a `dry_run` or `skipped` flag, or a
 non-empty `error_class` outside the vocabulary is `invalid_record`. When supplied, `latency_ms` must be a finite, non-negative number.
 
 `verified_served` equals the requested binding string only when the same
-provider served the same wire model id. Everything else stays `null`:
+provider served the same wire model id, or when the same provider returned a
+different response id **and** a separate, operator-supplied attestation proves
+exactly that pair (#420, #454):
+
+```json
+--attestations attestations.json
+{"attestations": [{"verified": true, "provider": "beta_forge", "requested_model": "glorp-3",
+                   "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "…64 lowercase hex…"}]}
+```
+
+**Provenance.** The proof is a *separate* input from the collector's samples
+file, so it is not part of the untrusted record. A claim written inside a
+sample (`"attestation": {...}`) is never verification by itself: without
+`--attestations` such a row stays `identity_mismatch`. Trust comes from the
+operator supplying the file; this tool does not check where the proof came
+from (#416).
+
+The attestation is accepted only when every field is well formed and `verified`
+is exactly `true`: `provider`, `requested_model` and `observed_model` equal the
+record's requested and observed ids, `build_id` is a bounded safe token
+(`[A-Za-z0-9._:-]{1,128}`) and `settings_sha256` is exactly 64 lowercase hex
+characters. A malformed proof for that exact pair fails closed (no credit) and
+is never echoed into a report. When the record itself attributes a
+`build_id` or `settings_sha256` (in `served` or in its own claim), the proof
+must agree with it; a disagreement is `identity_mismatch`.
+
+Two or more trusted proofs for the same pair that disagree on build or digest
+leave no winner: the row is `conflicting` with no `verified_served` and no
+`alias_evidence`. Two latest same-time records that disagree on outcome,
+observed identity or alias evidence are `conflicting` as well; the row clears
+`alias_evidence`, `verified_served` and `observed`. An accepted alias reads `served` with reason `alias_served`, keeps
+both raw ids in `requested` and `observed`, and exposes only `build_id` and
+`settings_sha256` as `alias_evidence`. No suffix is stripped globally and no
+model name is special-cased; a namespace prefix or a missing build suffix
+alone is never reconciled. Everything else stays `null`:
 
 | Result | Meaning |
 | --- | --- |
@@ -94,9 +128,10 @@ provider served the same wire model id. Everything else stays `null`:
 | `entitlement` | 402, or 403 with `error_class: entitlement`: payment or entitlement |
 | `incompatible_request` | 400/422 or another 4xx: request shape rejected |
 | `empty_answer` | http 200 without an explicit `empty: false`, or with a recorded error |
-| `fallback` | Another endpoint, another wire id or a folded id answered; unverified |
+| `fallback` | A known rescue answered: another provider, or the record's explicit `failover_used: true` flag (even within the same provider). Unverified for this binding |
+| `identity_mismatch` | The same provider returned a different response id: an unproven namespace alias, an omitted build or a substitution. `requested` and `observed` keep both raw ids; no route or eligibility changes follow |
 | `missing_attribution` | http 200 without a recorded serving identity: unknown |
-| `conflicting` | Latest records share a timestamp and disagree on outcome or observed identity; no winner is reported |
+| `conflicting` | Latest records share a timestamp and disagree on outcome, observed identity or alias evidence, or trusted attestations for one pair disagree; no winner is reported |
 | `stale` | No readable timestamp, in the future, or older than `--max-age-hours` (default 24) |
 | `wrong_snapshot` | Record names a different discovery snapshot |
 | `invalid_record` | Malformed record, `dry_run`/`skipped` flag, or unknown `error_class` |
@@ -115,11 +150,19 @@ has `verified_served` equal to its binding string. An `unavailable`,
 `0` plan written or every binding verified served, `2` evidence is not
 complete (report still written), `1` input or usage error: a non-positive, NaN
 or infinite `--max-age-hours`, an unparseable `--as-of` or `--generated-at`,
-or any invalid argument (`--help` exits `0`). Output paths must be distinct
-from each other and from both inputs, including through hard links; nothing
+a malformed `--attestations` file, or any invalid argument (`--help` exits
+`0`). Output paths must be distinct
+from each other and from all inputs (coverage, samples, attestations), including through hard links; nothing
 is written when that check fails. Every dynamic value in the Markdown summary
 is kept inside its cell or list item (line breaks flattened, pipes escaped);
 the JSON keeps the valid raw strings.
+
+A record may carry `failover_used: true` to say the router rescued that turn.
+It is a statement about a rescue, so the row is `fallback` (a known rescue,
+not evidence for this binding) even when the rescue stayed inside the same
+provider; no alias or direct identity credit is given. The flag must be a real
+boolean: any other value makes the record `invalid_record`. An absent flag
+changes nothing.
 
 ## Limitations and operator action
 
@@ -127,6 +170,14 @@ the JSON keeps the valid raw strings.
 - It verifies what an observation record says, not that the collector was honest
   or the router did not silently rescue. A future collector must pin the exact
   binding (not the pool model name) and record the upstream served identity.
+- An alias needs the operator's `--attestations` file. The tool cannot tell a
+  genuine attestation from a forged one; it only keeps the proof out of the
+  collector's own record and fails closed when proofs, records or timestamps
+  disagree (#416 tracks verifying the collector).
+- An `identity_mismatch` is a report, not a route change: nothing here removes a
+  route, strips a suffix or changes live eligibility. Reconciliation needs the
+  provider-scoped build and settings attestation above; until a collector
+  writes one, a mismatch stays a mismatch.
 - A single `served` record is one sample, not a quality score or a stable
   binding; repeated samples and `samples.history` show the trend.
 - Next operator action: run the plan on the current coverage, review
@@ -138,6 +189,15 @@ the JSON keeps the valid raw strings.
 ```sh
 python3 -m unittest scripts/test_nuri_binding_probe.py
 ```
+
+`AliasTests` hold the #420 regressions: a reversible namespace, an ambiguous
+omitted build, an unrelated model, an actual rescue on another provider,
+unknown attribution and a wrong-provider attestation. They also hold the
+#454 regressions: an in-sample claim alone never verifies, a matching operator
+attestation does, a malformed digest or build is rejected and not echoed,
+duplicate and same-time conflicting proofs leave no winner, an explicit
+`failover_used` is a known rescue, and `--attestations` is a separate fail-closed
+input with output-path protection.
 
 The coverage fixture `scripts/fixtures/nuri_binding_probe/coverage.json` is the
 unmodified output of `scripts/nuri_model_coverage.py --endpoint-names` (#403,
