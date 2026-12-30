@@ -916,7 +916,8 @@ func main() {
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
 	ingressFormats.ReplyGuidanceActionFirst, ingressFormats.ReplyGuidanceTerse, ingressFormats.ReplyGuidanceMinimalChanges = replyGuidanceActionFirst, replyGuidanceTerse, replyGuidanceMinimalChanges
 	seatUsage := postgres.NewSeatUsageRepo(pool)
-	errorJournal := newErrorJournalStore(pool, logger)
+	errorJournal := errorjournal.NewAsyncWriter(newErrorJournalStore(pool, logger), errorjournal.AsyncConfig{Logger: logger})
+	defer flushErrorJournal(errorJournal, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)
 	if subscriptionRuntime != nil {
 		subscriptionRuntime.WithCandidateSignal(func(accountID string, _ subscriptions.Provider, now time.Time) subscriptions.CandidateSignal {
