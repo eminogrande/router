@@ -284,7 +284,13 @@ or reset reservations.** The timer starts only after one successful, explicitly 
    environment file, or the release must declare it. The host rechecks the tag before switching and
    monitors the serving image and revision even when the release is unchanged. It uses the same
    in-memory Compose settings for the sponsor check and activation. Pause the timer before any manual
-   change to the stack or credentials. Keep the host updater itself under operator control.
+   change to the stack or credentials. Keep the host updater itself under operator control. The image
+   carries two stack fingerprints: a core fingerprint over every stack path except
+   `config/nuri-models.yaml`, and the full stack fingerprint. When only the model pool differs and both
+   the installed state and the candidate image carry the same valid core fingerprint, the timer applies
+   the release without `--accept-stack`. Any change to Compose, migrations, database or Pub/Sub files,
+   or sidecars, an unrecognized core label, or a state written by an older updater without core
+   metadata still requires `--apply --accept-stack` once.
 
 **Failure and rollback:** The timer never rebuilds dependencies or runs migrations. It keeps the prior
 image as `nuri-router-release:rollback`. After replacement it checks the running image plus readiness
@@ -297,7 +303,7 @@ succeeded. Archive the pending marker only after reconciling the live image with
 initial reviewed baseline. For a planned stack migration, stop the timer, review the whole new stack
 in the release, run the updater once by hand with `--apply --accept-stack`, then migrate the other
 services from the same release stack directory and resume the timer. The timer never passes that
-flag, and a stack change without it is refused. Monitor disk usage and
+flag, and a non-pool stack change without it is refused. Monitor disk usage and
 retain the known-good image. A green build is not evidence of serving, inference or payment.
 
 ## Deploy in three commands
@@ -357,7 +363,9 @@ For a reusable binary, run `go build -o /usr/local/bin/nuri-token ./cmd/nuri-tok
 
 ## Add, remove or calibrate models
 
-1. Edit `config/nuri-models.yaml`. To remove a model, set `enabled: false`; to add one, copy an existing block and set its catalog model ID, provider, tier, capability, difficulty center, skills and per-million-token USD prices. The provider must be configured above and the model must have a router catalog binding. The pool file is stack content: edit it in a checkout and ship it as a release, never on the host.
+1. Edit `config/nuri-models.yaml`. To remove a model, set `enabled: false`; to add one, copy an existing block and set its catalog model ID, provider, tier, capability, difficulty center, skills and per-million-token USD prices. The provider must be configured above and the model must have a router catalog binding. The pool file is stack content: edit it in a checkout and ship it as a release, never on the host. A
+   release that changes only this file auto-applies on the timer; any other stack change still needs operator
+   acceptance with `--accept-stack`.
 2. Check the pool without network calls: `python3 bench/nuri/eval_model.py --all-enabled --dry-run`. The scorer reloads the mounted config when its mtime changes and retains the last valid pool after a malformed edit.
 3. Calibrate a model through your token, then write its measured skills atomically:
 
