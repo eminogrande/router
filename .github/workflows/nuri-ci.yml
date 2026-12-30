@@ -34,6 +34,7 @@ jobs:
           python3 -m unittest scripts.test_nuri_release scripts.test_nuri_workflow \
             scripts.test_nuri_auto_release scripts.test_nuri_auto_improve \
             scripts.test_nuri_model_lifecycle scripts.test_nuri_model_coverage \
+            scripts.test_scorer_contract \
             deploy.nuri.test_release deploy.nuri.test_activate \
             scripts.test_nuri_activation_client
           python3 -m unittest scripts.test_nuri_binding_probe

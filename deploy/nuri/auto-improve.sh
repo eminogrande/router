@@ -14,9 +14,11 @@
 #      budget pass, otherwise keeps the current version; the served version is
 #      NURI_ARTIFACT_VERSION in .env.prod, and the scorer is recreated from the
 #      active release's Compose file, never from a copy on this host (#281);
-#   5. rolls back to the previous artifact version and pool config when the
-#      daily health test fails after a promote, or collapse_warning stays true
-#      for two days in a row;
+#   5. rolls back to the previous artifact version when the daily health test
+#      fails after a promote, or collapse_warning stays true for two days in a
+#      row; the snapshot's pool config is restored only when its manifest
+#      proves the snapshot came from the pool the scorer serves now (#321),
+#      otherwise only the artifact version is recovered;
 #   6. appends a 10-line summary to reports/auto-YYYY-MM-DD.md.
 #
 # Every step is idempotent and fails closed: a failed step changes nothing.
@@ -164,6 +166,43 @@ def write_config(path, config):
     write_atomic_text(path, yaml.safe_dump(config, sort_keys=False, allow_unicode=True), mode)
 
 
+def _nonnegative_int(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def graded_answers(summary):
+    """Count valid graded answers in one eval-report model summary (#392).
+
+    ``succeeded`` counts inference answers, not grades: a row whose judges fail
+    is ungraded, never a zero grade and never valid evidence. Reports after the
+    graded/ungraded split carry ``graded``; only a report that predates those
+    fields (legacy, none of the split counters present) falls back to
+    ``succeeded``. A present but malformed or contradictory count (not a
+    non-negative integer, or greater than ``succeeded``), and a partial report
+    with split counters but no ``graded``, is inconsistent evidence and counts
+    as zero.
+    """
+    if not isinstance(summary, dict):
+        return 0
+    if "graded" not in summary:
+        if any(
+            key in summary
+            for key in ("ungraded", "judge_failures", "incomplete_answers", "missing_finish_metadata")
+        ):
+            return 0
+        return _nonnegative_int(summary.get("succeeded")) or 0
+    graded = _nonnegative_int(summary.get("graded"))
+    if graded is None:
+        return 0
+    if "succeeded" in summary:
+        succeeded = _nonnegative_int(summary.get("succeeded"))
+        if succeeded is None or graded > succeeded:
+            return 0
+    return graded
+
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with pathlib.Path(path).open("rb") as handle:
@@ -243,6 +282,36 @@ def config_mount(compose, env_file):
         if volume.get("target") == "/config":
             return volume.get("source", "")
     return ""
+
+
+def running_config_mount(container):
+    """(running, /config mounts) of the scorer container as Docker actually runs it.
+
+    Only mount type/source pairs and the running flag are read: the container's
+    environment is never fetched, so credentials cannot leak through this path.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        ["docker", "inspect", container, "--format",
+         '{{if not .State.Running}}not-running{{"\\n"}}{{end}}'
+         '{{range .Mounts}}{{if eq .Destination "/config/nuri-models.yaml"}}shadowed{{"\\n"}}'
+         '{{else if eq .Destination "/config"}}{{.Type}} {{.Source}}{{"\\n"}}{{end}}{{end}}'],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("could not inspect the scorer container %s" % container)
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if "shadowed" in lines:
+        raise ValueError("the running pool is shadowed by a separate /config/nuri-models.yaml mount")
+    running = "not-running" not in lines
+    mounts = []
+    for line in lines:
+        if line == "not-running":
+            continue
+        kind, _, source = line.partition(" ")
+        mounts.append({"type": kind, "source": source})
+    return running, mounts
 
 
 def json_field(path, key, default=""):
@@ -373,38 +442,92 @@ wait_for_version() {
 }
 
 restore_snapshot() {
-  python3 - "$WORK" "$1" "$CONFIG" "$ENV_FILE" <<'PY'
+  python3 - "$WORK" "$1" "$CONFIG" "$ENV_FILE" "$COMPOSE" <<'PY'
+import json
 import pathlib
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import nuri_auto as na  # noqa: E402
 
+work = pathlib.Path(sys.argv[1])
 snap = pathlib.Path(sys.argv[2])
-config, env_file = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+config, env_file, compose = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5]
 if not (snap / "nuri-models.yaml").is_file() or not (snap / "scorer.env").is_file():
     raise SystemExit("snapshot is incomplete: %s" % snap)
-na.write_atomic_text(config, (snap / "nuri-models.yaml").read_text(encoding="utf-8"), config.stat().st_mode & 0o777)
 version = na.artifact_version(snap / "scorer.env")
 if not version:
     raise SystemExit("snapshot has no artifact version: %s" % snap)
+
+# The manifest is a record, never trusted by itself: the snapshot config must
+# hash to what it names and must have been taken from the pool the scorer
+# serves now, so a snapshot from another pool-ownership period cannot overwrite
+# the live pool (#321).
+try:
+    manifest = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    manifest = {}
+if not isinstance(manifest, dict):
+    manifest = {}
+hash_ok = manifest.get("config_sha256") == na.sha256_file(snap / "nuri-models.yaml")
+try:
+    current_mount = na.config_mount(compose, env_file)
+except (OSError, ValueError, KeyError):
+    current_mount = ""
+# Manifest values are untrusted JSON: anything but a string is not a mount.
+if not isinstance(current_mount, str):
+    current_mount = ""
+recorded = manifest.get("config_mount")
+recorded_mount = recorded if isinstance(recorded, str) else ""
+mount_ok = False
+if current_mount and recorded_mount:
+    try:
+        mount_ok = pathlib.Path(recorded_mount).resolve() == pathlib.Path(current_mount).resolve()
+    except (ValueError, OSError):
+        mount_ok = False
+reasons = []
+if not hash_ok:
+    reasons.append("config hash does not match its manifest")
+if not mount_ok:
+    reasons.append("snapshot pool mount does not match the served pool")
+config_state = "refused" if reasons else "restored"
+if config_state == "restored":
+    na.write_atomic_text(
+        config, (snap / "nuri-models.yaml").read_text(encoding="utf-8"), config.stat().st_mode & 0o777
+    )
+# Artifact recovery stays reachable when the pool overwrite is refused: the
+# snapshot's served artifact version still returns to the env file.
 na.set_env_value(env_file, "NURI_ARTIFACT_VERSION", version)
+(work / "restore.json").write_text(
+    json.dumps({"config": config_state, "config_reason": "; ".join(reasons)}), encoding="utf-8"
+)
 print(version)
 PY
 }
 
 rollback_to() {
-  local snap="$1" reason="$2" version
+  local snap="$1" reason="$2" version config_state config_reason
   if ! version="$(restore_snapshot "$snap")"; then
     STATUS="rollback failed"
     ROLLBACK_LINE="could not restore $snap ($reason)"
     return 1
   fi
+  config_state="$(field restore.json config)"
+  config_reason="$(field restore.json config_reason)"
   if recreate_scorer && wait_for_version "$version"; then
-    ROLLBACK_LINE="reverted to $version and its pool config ($reason)"
+    if [ "$config_state" = "restored" ]; then
+      ROLLBACK_LINE="reverted to $version and its pool config ($reason)"
+    else
+      STATUS="partial rollback"
+      ROLLBACK_LINE="reverted to $version; pool config NOT restored ($config_reason) ($reason)"
+    fi
   else
     STATUS="rollback failed"
-    ROLLBACK_LINE="restored $version but the scorer did not come back ($reason)"
+    if [ "$config_state" = "restored" ]; then
+      ROLLBACK_LINE="restored $version but the scorer did not come back ($reason)"
+    else
+      ROLLBACK_LINE="restored $version but the scorer did not come back; pool config NOT restored ($config_reason) ($reason)"
+    fi
   fi
   python3 - "$WORK" "$STATE" "$version" "$reason" <<'PY'
 import sys
@@ -445,7 +568,7 @@ fi
 # directory, so that path keeps working unchanged.
 # A Compose resolution failure is not a missing mount: the mount is unknown, so
 # the report says so instead of sending the operator after NURI_CONFIG_DIR (#319).
-if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" <<'PY'
+if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" "$SCORER_CONTAINER" <<'PY'
 import json
 import pathlib
 import sys
@@ -455,6 +578,8 @@ import nuri_auto as na  # noqa: E402
 
 work = pathlib.Path(sys.argv[1])
 compose, env_file, config = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
+container = sys.argv[5]
+pool = config.parent.resolve()
 
 
 def reason(value):
@@ -469,22 +594,65 @@ except (OSError, ValueError, KeyError) as exc:
     raise SystemExit(
         "compose did not resolve the scorer service (%s); nothing changed" % type(exc).__name__
     )
-if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
+if not mount or pathlib.Path(mount).resolve() != pool:
     reason("mismatch")
     raise SystemExit(
         "compose file mounts %s, not %s, into the scorer; set NURI_CONFIG_DIR=%s in %s"
         % (mount or "nothing", config.parent, config.parent, env_file)
     )
+# The rendered Compose can disagree with the running scorer (#318): the env file
+# may have changed since the container was created, so the running container's
+# own /config mount decides whether a pool write reaches the scorer.
+try:
+    running, mounts = na.running_config_mount(container)
+except ValueError as exc:
+    reason("running-container")
+    raise SystemExit("%s; nothing changed" % exc)
+except OSError as exc:
+    reason("running-container")
+    raise SystemExit(
+        "could not inspect the running scorer %s (%s); nothing changed"
+        % (container, type(exc).__name__)
+    )
+if not running:
+    reason("not-running")
+    raise SystemExit(
+        "scorer container %s is not running; recreate it from the active release; nothing changed"
+        % container
+    )
+if len(mounts) > 1:
+    reason("ambiguous")
+    raise SystemExit(
+        "ambiguous: scorer container %s has %d /config mounts; nothing changed"
+        % (container, len(mounts))
+    )
+if not mounts:
+    reason("no-config-mount")
+    raise SystemExit(
+        "the running scorer mounts nothing at /config; recreate the scorer from the active release;"
+        " nothing changed"
+    )
+source = mounts[0]["source"]
+if mounts[0]["type"] != "bind" or not source or pathlib.Path(source).resolve() != pool:
+    reason("stale-mount")
+    raise SystemExit(
+        "the running scorer mounts %s at /config, not %s; recreate the scorer from the active release;"
+        " nothing changed" % (source or mounts[0]["type"], pool)
+    )
 PY
 then
   STATUS="aborted"
-  # Only a resolved-and-compared mount may be called missing; anything else left
-  # the mount unknown, and setting a directory would not fix it.
-  if [ "$(field pool_guard.json reason)" = "mismatch" ]; then
-    POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
-  else
-    POOL_LINE="compose did not resolve the scorer service; the pool mount is unknown, not missing; check $COMPOSE and $ENV_FILE; nothing changed"
-  fi
+  case "$(field pool_guard.json reason)" in
+    mismatch)
+      POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
+      ;;
+    unresolved)
+      POOL_LINE="compose did not resolve the scorer service; the pool mount is unknown, not missing; check $COMPOSE and $ENV_FILE; nothing changed"
+      ;;
+    *)
+      POOL_LINE="the running scorer does not serve $ROOT/config; recreate the scorer from the active release; nothing changed"
+      ;;
+  esac
   report
   exit 0
 fi
@@ -522,7 +690,7 @@ fi
 if [ -d "$ARTIFACTS/$SERVED_VERSION" ]; then
   cp -a "$ARTIFACTS/$SERVED_VERSION" "$SNAP/artifact"
 fi
-python3 - "$WORK" "$SNAP" "$STATE" "$KEEP_HISTORY" "$HISTORY" <<'PY'
+python3 - "$WORK" "$SNAP" "$STATE" "$KEEP_HISTORY" "$HISTORY" "$COMPOSE" "$ENV_FILE" <<'PY'
 import json
 import pathlib
 import shutil
@@ -538,11 +706,17 @@ snap, state_path, keep, history = (
     int(sys.argv[4]),
     pathlib.Path(sys.argv[5]),
 )
+compose, env_file = sys.argv[6], sys.argv[7]
+try:
+    mount = na.config_mount(compose, env_file)
+except (OSError, ValueError, KeyError):
+    mount = ""
 state = na.load_state(state_path)
 manifest = {
     "created_at": datetime.now(timezone.utc).isoformat(),
     "artifact_version": na.artifact_version(snap / "scorer.env"),
     "config_sha256": na.sha256_file(snap / "nuri-models.yaml"),
+    "config_mount": str(pathlib.Path(mount).resolve()) if mount else "",
 }
 na.write_atomic_text(snap / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 protected = (state.get("last_promote") or {}).get("snapshot")
@@ -721,23 +895,28 @@ except (OSError, ValueError) as exc:
     raise SystemExit(0)
 
 summaries = report.get("models") or {}
-accepted, reverted, measured_rows = [], [], []
+accepted, reverted, insufficient, measured_rows = [], [], [], []
 for model, entry in measured["models"].items():
     summary = summaries.get(model) if isinstance(summaries.get(model), dict) else {}
     before_entry = before["models"].get(model)
+    graded = na.graded_answers(summary)
     # A refusal-only model answers generic holdout prompts with a refusal, and a
     # model measured at zero quality is dropped from the pool by the scorer, so
-    # both keep their previous entry instead of a misleading measurement.
+    # both keep their previous entry instead of a misleading measurement. A
+    # model with fewer graded answers than `min_samples` is insufficient
+    # evidence (#392), regardless of how many inference calls succeeded.
     unmeasurable = (
         not isinstance(before_entry, dict)
         or before_entry.get("refusal_only") is True
-        or int(summary.get("succeeded") or 0) < min_samples
+        or graded < min_samples
         or float(summary.get("mean_quality") or 0.0) <= 0.0
     )
     if unmeasurable:
         if isinstance(before_entry, dict):
             measured["models"][model] = before_entry
             reverted.append(model)
+            if graded < min_samples:
+                insufficient.append(model)
         continue
     measured_rows.append((model, entry, summary))
     accepted.append(model)
@@ -762,12 +941,15 @@ for model, entry, summary in measured_rows:
         "quality": round(float(summary.get("mean_quality") or 0.0), 4),
         "p50_ms": round(p50.get(model) or 0.0, 1),
         "cost_usd": round(float(summary.get("total_cost_usd") or 0.0), 6),
-        "samples": int(summary.get("succeeded") or 0),
+        "samples": na.graded_answers(summary),
         "at": datetime.now(timezone.utc).isoformat(),
     }
 
 if not accepted:
-    print(json.dumps({"line": "no model reached %d samples; pool config unchanged" % min_samples, "applied": False}))
+    print(json.dumps({
+        "line": "insufficient evidence: no model reached %d graded answers; pool config unchanged" % min_samples,
+        "applied": False,
+    }))
     raise SystemExit(0)
 
 candidate = work / "measure-validated.yaml"
@@ -788,11 +970,19 @@ na.write_config(config_path, measured)
 line = "updated %d model(s)" % len(accepted)
 if reverted:
     line += "; kept %d unmeasured model(s)" % len(reverted)
+if insufficient:
+    line += "; insufficient evidence for %d model(s)" % len(insufficient)
 if low_coverage:
     line += "; speed kept, coverage too low"
 if exit_code != 0:
     line += "; partial run"
-print(json.dumps({"line": line, "applied": True, "accepted": accepted, "reverted": reverted}))
+print(json.dumps({
+    "line": line,
+    "applied": True,
+    "accepted": accepted,
+    "reverted": reverted,
+    "insufficient": insufficient,
+}))
 PY
 MEASURE_LINE="$(field measure_result.json line)"
 [ -f "$WORK/measure.json" ] && cp -p "$WORK/measure.json" "$REPORTS/measure-$DATE.json"
