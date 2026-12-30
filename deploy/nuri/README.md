@@ -172,6 +172,16 @@ mounted pool when the file changes and keeps the last valid pool after a malform
 for a pool update. The loop's snapshots keep the pool config and the served version, never the environment file,
 so they never include secrets.
 
+Measured profiles require valid graded answers, not just inference successes (#392): the nightly loop
+requires `NURI_MIN_MEASURE_SAMPLES` (default 3) and the model lifecycle actor requires `MIN_SAMPLES`
+(3). Read the report's `graded` count as the evidence: `ungraded` rows and judge failures never count
+and are never treated as zero grades. A legacy report that predates the graded-split counters falls
+back to `succeeded`; a malformed or contradictory count (negative, non-integer or above `succeeded`),
+or a partial report with split counters but no `graded`, is treated as zero. A model below the threshold keeps its previous profile (or stays out of the pool on a first
+measurement), reports insufficient evidence, and is excluded from the speed reference. Re-measure it
+when a later run collects enough graded answers; no partial profile is written in the meantime. The
+pool's `measured.samples` records that graded answer count.
+
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,
@@ -325,7 +335,7 @@ curl -i https://auto.paymentrequired.com/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. `scripts/nuri-pay-test.mjs` performs this exchange end to end from a throwaway test wallet (`--dry-run` stops before signing). It refuses any quote above its operator ceilings (1000 atomic USDC units and 60 s by default; raise explicitly with `NURI_PAY_MAX_AMOUNT_UNITS` / `NURI_PAY_MAX_TIMEOUT_SECONDS`, which must be positive integers or the test refuses to pay), prints the `X-Request-ID` of each leg, and after a failed paid request prints the authorization needed to reconcile a payment that may have settled without a receipt. L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash.
+Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. `scripts/nuri-pay-test.mjs` performs this exchange end to end from a throwaway test wallet (`--dry-run` stops before signing). It refuses any quote above its operator ceilings (1000 atomic USDC units and 60 s by default; raise explicitly with `NURI_PAY_MAX_AMOUNT_UNITS` / `NURI_PAY_MAX_TIMEOUT_SECONDS`, which must be positive integers or the test refuses to pay), prints the `X-Request-ID` of each leg, and after a failed paid request prints the authorization needed to reconcile a payment that may have settled without a receipt. L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash. Each redeemed `payment_hash` is recorded once as a paid row in `router.x402_payments` before forwarding; replaying the same payment is rejected with HTTP 402, and an unavailable journal fails closed with HTTP 503.
 
 ## TLS and operations
 

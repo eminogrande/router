@@ -103,7 +103,9 @@ install -m 0644 deploy/nuri/upstream-sync.cron /etc/cron.d/nuri-upstream-sync
    --diff-filter=U`, resolve every file, inspect with `git diff --check`, then
    run `git add` only on the resolved files and `git commit` to finish the
    merge. To abandon the attempt, run `git merge --abort`.
-5. Run the required checks from the repository root:
+5. Compare the [last working route check](../.agents/skills/model-catalog-sync/SKILL.md#reliability-check)
+   before and after the merge. Hold the merge if Auto loses a working route, even when average
+   benchmark results improve. Run the required checks from the repository root:
 
    ```sh
    go test ./...

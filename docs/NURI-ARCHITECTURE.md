@@ -204,6 +204,11 @@ The L402/MPP verifier requires:
 - a 32-byte hex preimage whose SHA-256 equals that payment hash; and
 - no unsupported third-party caveat.
 
+Each redeemed `payment_hash` is recorded once as a paid row in `router.x402_payments` before forwarding,
+keyed by the 32-byte payment hash; the preimage and macaroon are never stored. Replaying an already-redeemed
+payment hash is rejected with HTTP 402, and a missing or unavailable journal fails closed with HTTP 503. A
+failed turn does not free the credential; the client needs a new invoice.
+
 Lightning can be disabled explicitly with `ROUTER_L402_ENABLED=false`. If it is enabled in production, its macaroon
 secret is mandatory.
 

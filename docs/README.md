@@ -45,6 +45,7 @@ Index of Markdown documentation in the `router/` repo.
 | [HMM_GO_SELECTION.md](HMM_GO_SELECTION.md) | Architecture, classifier-facts (`policy_router_v5`) split, and rollback story for Go-owned HMM roster ownership and deterministic arm selection. |
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
 | [ISSUE_379_DIAGNOSTICS.md](ISSUE_379_DIAGNOSTICS.md) | Offline replay of outage, listing failure and credit/quota recovery across consecutive Auto turns, with observed gaps and owning issues. |
+| [ISSUE_410_DIAGNOSTICS.md](ISSUE_410_DIAGNOSTICS.md) | Offline replay of the nightly probe across bindings, plans and capabilities: when a model-wide fail streak disables a route, and what that hides. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
 | [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md) | Operator-opt-in reply guidance fragments for Auto requests: flags, exact text, append locations, skip rules and rollback. |
 | [JSON_PATHS.md](JSON_PATHS.md) | Reading and editing JSON by path in `internal/jsonpath`: supported syntax, gjson parity, memory rules, and Go or sonic upgrades. |
@@ -59,6 +60,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-IMPLEMENTATION-CHECKLIST.md](NURI-IMPLEMENTATION-CHECKLIST.md) | Step-by-step plan for replacing the HMM sidecar with the Nuri stack: session pinning, Stage 1 rules, EmbeddingGemma 2 embedder, XGBoost scorer, offline training, fail-safe and eval gates. |
 | [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
+| [CHANGELOG-DECISIONS.md](CHANGELOG-DECISIONS.md) | Append-only decision log: what was built, what was refused, what was reversed and what is still open, each row linked to its issue, evidence and release. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
 | [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
@@ -70,6 +72,9 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-REPO-TASKS.md](NURI-REPO-TASKS.md) | Offline data-only repository task pilot with fixtures, deterministic oracles, blocked isolation result and blinded review (#385). |
 | [NURI-AUTO-WORKER-REPORT.md](NURI-AUTO-WORKER-REPORT.md) | Offline Auto worker outcome attribution: joins synthetic tasks to per-turn router headers and PR revisions, separates requested alias, initial selection, verified serving, fallback and unknown, no ranking (#405). |
 | [NURI-PAIRED-REPORT.md](NURI-PAIRED-REPORT.md) | Offline paired Auto vs fixed-baseline evidence report: operator-assembled trial JSONL, predeclared plan, fail-closed decision rule, offline rerun and rollback (#436). |
+| [NURI-UPSTREAM-RUNNER.md](NURI-UPSTREAM-RUNNER.md) | Bounded, resumable upstream-only comparison runner: pinned endpoint and model, reservation ledger, abort guards, funding evidence and limits (#432, #387). |
+| [NURI-COMPARISON-PLAN.md](NURI-COMPARISON-PLAN.md) | Offline comparison plan for Auto vs a pinned included open model: 90/10 live allocation, matched Weave replay, frozen panel and fail-closed evidence validation (#387). |
+| [NURI-PRE-MERGE-REVIEW.md](NURI-PRE-MERGE-REVIEW.md) | Offline independent pre-merge review and judge calibration verification: manual structured imports, rejection of self-review, stale, duplicate and Auto-fallback evidence, blinded calibration adjudication and finding attachment (#435). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |

@@ -83,6 +83,8 @@ DIFFICULTY_TABLE: Dict[Tuple[str, bool], float] = {
 # evidence; these two values keep the row instead of dropping real work.
 UNRANKED_DIFFICULTY: Dict[str, float] = {"pass": 0.50, "fail": 0.80}
 
+# "402-router/auto" is the current provider name; "x402-router/auto" stays for
+# historical logs written before the rename.
 ROUTER_ALIASES = frozenset({"", "auto", "weave-auto", "weave/auto", "x402-router/auto", "402-router/auto"})
 SKIP_DIRS = frozenset({".git", "base.git", "node_modules", "pi-dist", "arm-b", "__pycache__"})
 
