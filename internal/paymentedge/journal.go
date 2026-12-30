@@ -75,13 +75,14 @@ type exactRecord struct {
 	id, state, receipt string
 	result             []byte
 	settlingAt         time.Time
+	settleAttempted    bool
 }
 
 func (j *PostgresJournal) lookup(ctx context.Context, req exactRequest) (exactRecord, error) {
 	var rec exactRecord
 	err := j.db.QueryRow(ctx, `SELECT request_id, state, receipt, CASE WHEN state='paid' THEN result END,
-		COALESCE(settling_at, started)
-		FROM router.x402_payments WHERE binding=$1`, req.binding).Scan(&rec.id, &rec.state, &rec.receipt, &rec.result, &rec.settlingAt)
+		COALESCE(settling_at, started), state='settling' OR settling_at IS NOT NULL
+		FROM router.x402_payments WHERE binding=$1`, req.binding).Scan(&rec.id, &rec.state, &rec.receipt, &rec.result, &rec.settlingAt, &rec.settleAttempted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return exactRecord{}, nil
 	}
@@ -91,21 +92,29 @@ func (j *PostgresJournal) lookup(ctx context.Context, req exactRequest) (exactRe
 	return rec, err
 }
 
-func (j *PostgresJournal) claim(ctx context.Context, req exactRequest, payer, nonce, id string) (bool, error) {
+func (j *PostgresJournal) claim(ctx context.Context, req exactRequest, payer, nonce, id string) (owner string, owned bool, err error) {
 	payment := sha256.Sum256([]byte(BaseNetwork + "\n" + BaseUSDCAsset + "\n" + strings.ToLower(payer) + "\n" + strings.ToLower(nonce)))
 	tag, err := j.db.Exec(ctx, `INSERT INTO router.x402_payments(payment,idempotency,binding,request_id,state)
 		VALUES ($1,$2,$3,$4,'generating') ON CONFLICT DO NOTHING`, payment[:], req.idempotency, req.binding, id)
 	if err != nil || tag.RowsAffected() == 1 {
-		return err == nil, err
+		return id, err == nil, err
 	}
-	tag, err = j.db.Exec(ctx, `UPDATE router.x402_payments SET state='generating', request_id=$2, started=now()
+	err = j.db.QueryRow(ctx, `UPDATE router.x402_payments SET state='generating', started=now(),
+		request_id=CASE WHEN state='settling' OR settling_at IS NOT NULL THEN request_id ELSE $2 END,
+		settling_at=CASE WHEN state='settling' THEN COALESCE(settling_at, started) ELSE settling_at END
 		WHERE binding=$1 AND (state='retry' OR (state='generating' AND started < now()-interval '5 minutes')
-		OR (state='settling' AND COALESCE(settling_at, started) < $3))`, req.binding, id, time.Now().Add(-settlingReclaimAge))
-	return tag.RowsAffected() == 1, err
+		OR (state='settling' AND COALESCE(settling_at, started) < $3))
+		RETURNING request_id`, req.binding, id, time.Now().Add(-settlingReclaimAge)).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return owner, err == nil, err
 }
 
 func (j *PostgresJournal) release(ctx context.Context, id string) {
-	_, _ = j.db.Exec(ctx, `UPDATE router.x402_payments SET state='retry' WHERE request_id=$1 AND state='generating'`, id)
+	_, _ = j.db.Exec(ctx, `UPDATE router.x402_payments
+		SET state=CASE WHEN settling_at IS NOT NULL THEN 'settling' ELSE 'retry' END
+		WHERE request_id=$1 AND state='generating'`, id)
 }
 
 func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id string, result []byte) bool {

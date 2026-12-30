@@ -56,11 +56,15 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	if handled {
 		return
 	}
-	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body, rec.state == "settling")
+	settledID := ""
+	if rec.settleAttempted {
+		settledID = rec.id
+	}
+	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body, settledID)
 	if !ok {
 		return
 	}
-	owned, err := cfg.Journal.claim(ctx, binding, payer, auth.Nonce, id)
+	owner, owned, err := cfg.Journal.claim(ctx, binding, payer, auth.Nonce, id)
 	if err != nil {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
@@ -81,11 +85,14 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		}
 		return
 	}
-	result, ok := generateAuthorizedExact(c, cfg, req, auth, body, id)
+	result, ok := generateAuthorizedExact(c, cfg, req, auth, body, owner)
 	if !ok {
 		return
 	}
-	if !cfg.Journal.prepare(ctx, binding, id, result) {
+	if owner != id {
+		c.Header("X-Request-ID", owner)
+	}
+	if !cfg.Journal.prepare(ctx, binding, owner, result) {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
 	}
@@ -98,10 +105,10 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	}
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	if !cfg.Journal.finish(finishCtx, id, receipt) {
+	if !cfg.Journal.finish(finishCtx, owner, receipt) {
 		c.Header("X-Payment-Recovery", "reconciliation_required")
 	}
-	exactResult(c, exactRecord{id: id, receipt: receipt, result: result})
+	exactResult(c, exactRecord{id: owner, receipt: receipt, result: result})
 }
 
 func lookupExact(c *gin.Context, journal *PostgresJournal, binding exactRequest) (exactRecord, bool) {
@@ -155,14 +162,15 @@ func admitExactRequest(c *gin.Context, cfg Config) ([]byte, bool) {
 	return body, true
 }
 
-func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte, reclaim bool) (facilitatorRequest, x402Authorization, string, bool) {
+func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte, settledID string) (facilitatorRequest, x402Authorization, string, bool) {
 	r := c.Request
 	req, auth, err := v.parseExact(proof)
 	target := jsonpath.GetBytes(req.PaymentPayload, "resource.url").String()
 	if err != nil || (target != "" && target != resource && target != r.URL.RequestURI()) ||
 		!auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) ||
 		!validNonceExtension(r.Header, resource, body, auth.Nonce) {
-		if reclaim {
+		if settledID != "" {
+			c.Header("X-Request-ID", settledID)
 			exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
 			return facilitatorRequest{}, x402Authorization{}, "", false
 		}
@@ -176,7 +184,8 @@ func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, 
 		return facilitatorRequest{}, x402Authorization{}, "", false
 	}
 	if err != nil || !strings.EqualFold(payer, auth.From) {
-		if reclaim {
+		if settledID != "" {
+			c.Header("X-Request-ID", settledID)
 			exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
 			return facilitatorRequest{}, x402Authorization{}, "", false
 		}
