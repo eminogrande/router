@@ -26,5 +26,6 @@
   ],
   "scale": "fraction",
   "url": "https://example.invalid/acme-results",
-  "vendor": "acme-labs"
+  "vendor": "acme-labs",
+  "budget": "unlimited"
 }

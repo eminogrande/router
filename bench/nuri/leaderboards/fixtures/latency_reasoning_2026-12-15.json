@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -15,7 +15,7 @@
       "score": 12.0
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -29,7 +29,7 @@
       "score": 4.0
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",

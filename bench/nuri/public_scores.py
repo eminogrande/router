@@ -17,7 +17,7 @@ import json
 import math
 import re
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -38,13 +38,20 @@ IDENTITY_REVIEW_FLAGS = frozenset(
         "variant_mismatch",
         "dated_variant",
         "incompatible_settings",
+        "name_match",
+        "revision_mismatch",
     )
 )
+# Rows carrying any of these stay listed as diagnostic leads but feed no rank,
+# percentile, pairwise statistic or prior proposal.
+EXCLUDED_FROM_STATS = IDENTITY_REVIEW_FLAGS | {"stale_evidence", "conflict", "settings_unknown", "invalid_score"}
+SELECTION_RULE = "public_score comes from the newest comparable source per build (then source name), never file order; excluded sources stay listed under public with their flags"
 TIER_ORDER = ("test_first", "test_next", "needs_review", "catalog_review", "monitor")
 FLAG_HELP = {
     "unknown_build": "No catalog id resolves to this public name; nothing to test until catalogued.",
     "alias": "Matched through a rewrite stage, not by name; check the build.",
-    "name_match": "The source id is unknown; matched on the display name through the catalog's rewrite rules. Confirm the build.",
+    "name_match": "The source id is unknown; matched on the display name through the catalog's rewrite rules. Confirm the build; not used for rank or priors.",
+    "revision_mismatch": "The reported revision string is not part of the matched catalog id; evidence may describe another build.",
     "ambiguous_alias": "Several distinct catalog builds match; do not fold the score into any of them.",
     "generic_alias": "The matched id has dated sibling builds; the public score may describe any of them.",
     "variant_mismatch": "Reasoning/effort/other variant tokens differ between the public name and the catalog id.",
@@ -293,11 +300,18 @@ def _first_hit(candidates: Sequence[str], index: Mapping[str, Sequence[str]]) ->
     return None, None, []
 
 
-def resolve_identity(model_id: str, name: Optional[str], index: Mapping[str, Sequence[str]], stripped: Mapping[str, str]) -> dict[str, Any]:
+def resolve_identity(
+    model_id: str,
+    name: Optional[str],
+    index: Mapping[str, Sequence[str]],
+    stripped: Mapping[str, str],
+    revision: Optional[str] = None,
+) -> dict[str, Any]:
     """Resolve a public id against the catalog and flag every reason the match may not transfer.
 
     The source's exact id is tried first; a display name is tried only when the id is
-    unknown, and that match is flagged so the build gets confirmed."""
+    unknown, and that match is flagged so the build gets confirmed. A reported revision
+    must appear in every matched catalog id."""
     own = model_id_candidates(model_id)
     stage, candidate, hits = _first_hit(own, index)
     via = "id"
@@ -324,6 +338,8 @@ def resolve_identity(model_id: str, name: Optional[str], index: Mapping[str, Seq
     differing = set(re.split(r"[-/.]", own[1])) ^ set(re.split(r"[-/.]", stripped[hits[0]]))
     if differing:
         flags.add("dated_variant" if all(token.isdigit() for token in differing) else "variant_mismatch")
+    if revision and any(str(revision).lower() not in match.lower() for match in hits):
+        flags.add("revision_mismatch")
     return {"kind": kind, "via": via, "stage": stage, "candidate": candidate, "matches": hits, "flags": sorted(flags)}
 
 
@@ -331,23 +347,29 @@ def resolve_identity(model_id: str, name: Optional[str], index: Mapping[str, Seq
 
 
 def _rank(entries: Sequence[Mapping[str, Any]]) -> None:
-    """Assign competition ranks (1, 1, 3) in place by normalized score, ties by id."""
-    ordered = sorted((e for e in entries if e["score"] is not None), key=lambda e: (-e["score"], e["entry"]["model_id"]))
+    """Assign competition ranks (1, 1, 3) in place by normalized score, ties by id.
+
+    Entries whose settings are unknown get no rank: a rank is only meaningful among
+    entries run under the same settings."""
+    ordered = sorted((e for e in entries if e["score"] is not None and not e["flags"] & {"settings_unknown"}), key=lambda e: (-e["score"], e["entry"]["model_id"]))
     for entry in ordered:
         entry["rank"] = 1 + sum(1 for other in ordered if other["score"] > entry["score"])
+        entry["below"] = sum(1 for other in ordered if other["score"] < entry["score"])
+        entry["group_size"] = len(ordered)
 
 
 def _tau(pairs: Sequence[tuple[float, float]]) -> dict[str, Any]:
+    """Kendall tau-a: ties count in the denominator as non-concordant."""
     concordant = discordant = 0
     for i in range(len(pairs)):
         for j in range(i + 1, len(pairs)):
             x = (pairs[i][0] - pairs[j][0]) * (pairs[i][1] - pairs[j][1])
             concordant += x > 0
             discordant += x < 0
-    total = concordant + discordant
+    total = len(pairs) * (len(pairs) - 1) // 2
     return {
         "models": len(pairs),
-        "pairs": len(pairs) * (len(pairs) - 1) // 2,
+        "pairs": total,
         "concordant": concordant,
         "discordant": discordant,
         "tau": round((concordant - discordant) / total, 4) if total else None,
@@ -377,7 +399,7 @@ def reconcile(
         stale = (as_of - _day(source["retrieved_at"])).days > settings["max_age_days"]
         for entry in snap["entries"]:
             score, invalid = normalized_score(entry, snap["metric"])
-            identity = resolve_identity(entry["model_id"], entry.get("name"), index, stripped)
+            identity = resolve_identity(entry["model_id"], entry.get("name"), index, stripped, entry.get("revision"))
             flags = set(identity["flags"])
             if invalid:
                 flags.add("invalid_score")
@@ -402,10 +424,11 @@ def reconcile(
                 }
             )
 
-    # Ranks per source and domain.
+    # Ranks within one source, domain and settings; a snapshot already fixes date,
+    # benchmark and metric. Entries with unknown settings are not ranked.
     by_source_domain: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in flat:
-        by_source_domain.setdefault((item["source"], item["domain"]), []).append(item)
+        by_source_domain.setdefault((item["source"], item["domain"], _settings_key(item["entry"])), []).append(item)
     for entries in by_source_domain.values():
         _rank(entries)
 
@@ -424,7 +447,8 @@ def reconcile(
                 record = {"domain": domain, "build": key, "sources": sorted((first["source"], second["source"]))}
                 shared = sorted(set(first["components"]) & set(second["components"]))
                 record["shared_components"] = shared
-                record["independent"] = not shared
+                # ponytail: undeclared components cannot show independence.
+                record["independent"] = None if not first["components"] or not second["components"] else not shared
                 if shared:
                     first["flags"].add("duplicate_benchmark")
                     second["flags"].add("duplicate_benchmark")
@@ -470,8 +494,15 @@ def reconcile(
             skills = raw.get("skills", {})
             skill = _number(skills.get(domain))
             items = per_model.get(model_id, {}).get(domain, [])
-            # An ambiguous alias matches several builds; its score belongs to none of them.
-            chosen = next((e for e in items if e["score"] is not None and "ambiguous_alias" not in e["flags"]), None)
+            # One comparable source per build: newest, then name. Never file order.
+            chosen = next(
+                (
+                    e
+                    for e in sorted(items, key=lambda e: (-int(e["retrieved_at"].replace("-", "")[:8]), e["source"]))
+                    if e["score"] is not None and e["rank"] is not None and not e["flags"] & EXCLUDED_FROM_STATS
+                ),
+                None,
+            )
             flags = set()
             for item in items:
                 flags |= set(item["flags"])
@@ -503,6 +534,7 @@ def reconcile(
                     "public_score": chosen["score"] if chosen else None,
                     "public_rank": chosen["rank"] if chosen else None,
                     "public_source": chosen["source"] if chosen else None,
+                    "public_percentile": round(chosen["below"] / chosen["group_size"], 4) if chosen else None,
                     "public_identity": chosen["identity"] if chosen else None,
                     "local_skill": skill,
                     # Numeric pool skills are provisional until a verified offline report exists
@@ -532,11 +564,11 @@ def reconcile(
         }
 
     priority, proposals = _priority(domain_reports, settings)
-    pool_ids = sorted(pool)
     return {
         "schema_version": REPORT_SCHEMA,
         "as_of": as_of.isoformat(),
         "settings": dict(settings),
+        "selection_rule": SELECTION_RULE,
         "inputs": {
             "snapshots": [
                 {
@@ -590,8 +622,6 @@ def _priority(domain_reports: Mapping[str, Any], settings: Mapping[str, Any]) ->
     """Rank matched models for local testing. Deterministic: tier, public rank, domain, id."""
     items = []
     for domain, report in domain_reports.items():
-        scored = [r for r in report["rows"] if r["public_rank"] is not None]
-        total = len(scored)
         for row in report["rows"]:
             rank = row["public_rank"]
             flags = set(row["flags"])
@@ -610,7 +640,6 @@ def _priority(domain_reports: Mapping[str, Any], settings: Mapping[str, Any]) ->
                 tier, reason = "test_next", "public rank %d, local %s evidence is %s" % (rank, domain, row["local_provenance"])
             else:
                 tier, reason = "monitor", "ranked outside the top %d" % settings["top_rank"]
-            below = sum(1 for r in scored if r["public_score"] < row["public_score"]) if rank is not None else None
             items.append(
                 {
                     "tier": tier,
@@ -618,7 +647,7 @@ def _priority(domain_reports: Mapping[str, Any], settings: Mapping[str, Any]) ->
                     "public_rank": rank,
                     "public_source": row["public_source"],
                     "public_score": row["public_score"],
-                    "public_percentile": round(below / total, 4) if below is not None and total else None,
+                    "public_percentile": row["public_percentile"],
                     "model_id": row["model_id"],
                     "local_skill": row["local_skill"],
                     "local_provenance": row["local_provenance"],
@@ -707,7 +736,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines += ["", "Pairwise agreement (Kendall tau-a, comparable pairs): public vs local skill %s (n=%s models); public vs fresh selections %s (n=%s); local skill vs verified quality %s (n=%s)."
                   % (_fmt(pairwise["public_score_vs_local_skill"]["tau"], 2), pairwise["public_score_vs_local_skill"]["models"], _fmt(pairwise["public_score_vs_fresh_selections"]["tau"], 2), pairwise["public_score_vs_fresh_selections"]["models"], _fmt(pairwise["local_skill_vs_verified_quality"]["tau"], 2), pairwise["local_skill_vs_verified_quality"]["models"])]
         for record in domain_report["cross_source"]:
-            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings differ or unknown)" if record["comparable"] is False else "one score invalid", "independent" if record["independent"] else "share %s (not independent)" % ", ".join(record["shared_components"])))
+            independence = "independent" if record["independent"] else "not independent, share %s" % ", ".join(record["shared_components"]) if record["independent"] is False else "independence unknown, components not declared"
+            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings differ or unknown)" if record["comparable"] is False else "one score invalid", independence))
     if report["unknown_builds"]:
         lines += ["", "## Unknown builds", "", "| Source | Public name | Domain | Score | Flags |", "| --- | --- | --- | ---: | --- |"]
         for item in report["unknown_builds"]:

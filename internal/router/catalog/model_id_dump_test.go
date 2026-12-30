@@ -28,10 +28,10 @@ func TestDumpIdentityCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(out, append(encoded, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(out, append(encoded, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -15,7 +15,7 @@
       "score": 71.2
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -29,7 +29,7 @@
       "score": 64.0
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -43,7 +43,7 @@
       "score": 58.5
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -71,7 +71,7 @@
       "score": 69.9
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -85,7 +85,7 @@
       "score": 80.0
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "independent",
@@ -99,7 +99,7 @@
       "score": 150.0
     },
     {
-      "budget": null,
+      "budget": "unlimited",
       "citation": "https://example.invalid/benchlm",
       "coverage": null,
       "evidence": "estimate",

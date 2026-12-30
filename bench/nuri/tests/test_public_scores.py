@@ -1,7 +1,6 @@
 """Offline checks for public_scores.py. Fixtures are synthetic; no live sources."""
 from __future__ import annotations
 
-import copy
 import json
 import sys
 import tempfile
@@ -74,15 +73,88 @@ class PublicScoresTest(unittest.TestCase):
     def test_changed_ranking_changes_public_rank_only(self) -> None:
         base = self.report(BENCHLM)
         snap = json.loads(BENCHLM.read_text())
-        scores = [e["score"] for e in snap["entries"]]
-        snap["entries"][0]["score"], snap["entries"][-1]["score"] = scores[-1], scores[0]
+        by_id = {e["model_id"]: e for e in snap["entries"]}  # keyed by source id
+        first, last = "qwen4-max", "glm-5.4"  # catalog ids: qwen/qwen4-max, z-ai/glm-5.4
+        by_id[first]["score"], by_id[last]["score"] = by_id[last]["score"], by_id[first]["score"]
         path = self.tmp / "swapped.json"
         path.write_text(json.dumps(snap))
         swapped = self.report(path)
-        first, last = snap["entries"][-1]["model_id"], snap["entries"][0]["model_id"]
-        self.assertEqual(row(base, first)["public_rank"], row(swapped, last)["public_rank"])
-        for model_id in (first, last):
+        catalog = {"qwen4-max": "qwen/qwen4-max", "glm-5.4": "z-ai/glm-5.4"}
+        self.assertEqual(row(base, catalog[first])["public_rank"], row(swapped, catalog[last])["public_rank"])
+        self.assertEqual(row(base, catalog[last])["public_rank"], row(swapped, catalog[first])["public_rank"])
+        for model_id in catalog.values():
             self.assertEqual(row(base, model_id)["local_skill"], row(swapped, model_id)["local_skill"])
+
+    def test_tau_a_counts_ties_in_denominator(self) -> None:
+        self.assertEqual(ps._tau([(1, 1), (1, 2), (2, 3)])["tau"], round(2 / 3, 4))
+        self.assertEqual(ps._tau([(1, 1), (2, 2), (3, 3)])["pairs"], 3)
+
+    def _snap(self, name: str, entries: list[dict], **overrides) -> Path:
+        snap = json.loads(BENCHLM.read_text())
+        snap.update(overrides)
+        snap["entries"] = entries
+        path = self.tmp / name
+        path.write_text(json.dumps(snap))
+        return path
+
+    def test_revision_name_only_and_unknown_settings_are_leads_not_stats(self) -> None:
+        snap = json.loads(BENCHLM.read_text())
+        entries = snap["entries"]
+        flash = next(e for e in entries if e["model_id"] == "deepseek/deepseek-v4.1-flash")
+        flash["revision"] = "1214"
+        glm = next(e for e in entries if e["model_id"] == "glm-5.4")
+        glm["model_id"], glm["name"] = "unknown-source-id", "GLM 5.4"
+        kimi = next(e for e in entries if "kimi" in e["model_id"])
+        report = self.report(self._snap("leads.json", entries))
+        bad = row(report, "deepseek/deepseek-v4.1-flash")
+        self.assertIn("revision_mismatch", bad["flags"])
+        self.assertIsNone(bad["public_score"])
+        named = row(report, "z-ai/glm-5.4")
+        self.assertIn("name_match", named["flags"])
+        self.assertIsNone(named["public_rank"])
+        self.assertIsNone(row(report, "moonshotai/kimi-k3.1-pro-abliterated")["public_rank"])
+        for model_id in ("deepseek/deepseek-v4.1-flash", "z-ai/glm-5.4"):
+            item = next(p for p in report["priority"] if p["model_id"] == model_id and p["domain"] == "coding")
+            self.assertEqual(item["tier"], "needs_review")
+            self.assertIsNone(item["public_percentile"])
+        self.assertFalse(any(p["model_id"] in ("deepseek/deepseek-v4.1-flash", "z-ai/glm-5.4") for p in report["proposals"]))
+
+    def test_public_score_is_newest_comparable_source_not_file_order(self) -> None:
+        older = json.loads(BENCHLM.read_text())
+        older["source"]["name"] = "aaa-old"
+        older["source"]["retrieved_at"] = "2026-11-01"
+        older["metric"]["scale"] = [0, 1]
+        for e in older["entries"]:
+            if e["score"] is not None and e["score"] < 100:
+                e["score"] = e["score"] / 100 - 0.01  # agrees within the conflict margin
+        old_path = self.tmp / "old.json"
+        old_path.write_text(json.dumps(older))
+        forward = self.report(old_path, BENCHLM)
+        reverse = self.report(BENCHLM, old_path)
+        for report in (forward, reverse):
+            self.assertEqual(row(report, "qwen/qwen4-max")["public_source"], "benchlm")
+            self.assertEqual(row(report, "qwen/qwen4-max")["public_score"], 64.0)
+
+    def test_stale_conflicting_and_undeclared_components(self) -> None:
+        stale = FIX / "stale_general_2025-01-10.json"
+        report = self.report(stale)
+        stale_row = row(report, "deepseek/deepseek-v4.1-flash", "general")
+        self.assertIsNone(stale_row["public_score"])
+        self.assertIn("stale_evidence", stale_row["flags"])
+        self.assertEqual(stale_row["public"]["oldboard"]["score"], 99.0)
+        benchlm = json.loads(BENCHLM.read_text())
+        undeclared = self._snap("nocomp.json", benchlm["entries"], source={**benchlm["source"], "name": "nocomp"}, task={**benchlm["task"], "components": []})
+        records = self.report(BENCHLM, undeclared)["domains"]["coding"]["cross_source"]
+        self.assertTrue(records)
+        self.assertTrue(all(r["independent"] is None for r in records))
+        disagree = json.loads(BENCHLM.read_text())
+        disagree["source"]["name"] = "other"
+        for e in disagree["entries"]:
+            if e["score"] is not None and e["score"] < 100:
+                e["score"] = 5.0
+        both = self.report(BENCHLM, self._snap("other.json", disagree["entries"], source=disagree["source"]))
+        self.assertIn("conflict", row(both, "qwen/qwen4-max")["flags"])
+        self.assertIsNone(row(both, "qwen/qwen4-max")["public_score"])
 
     def test_incompatible_settings_and_duplicate_benchmarks(self) -> None:
         report = self.report(BENCHLM, FIX / "opencode_coding_2026-12-20.json")

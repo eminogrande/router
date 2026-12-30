@@ -50,14 +50,24 @@ ranking, and ranks are competition ranks with ties by id.
 
 - Identity uses the Go catalog's rewrite rules (`internal/router/catalog`,
   `TestDumpIdentityCandidates`); unknown builds, generic or ambiguous aliases,
-  variant and date mismatches are flagged and never fold a score into a build.
+  variant and date mismatches, a reported `revision` absent from the matched
+  catalog id, and name-only matches are flagged. A flagged match never feeds a
+  rank, percentile, pairwise statistic or prior proposal; it stays listed with
+  its flags as a lead for a human.
+- Public rank and percentile are computed within one snapshot (one source, date,
+  domain, benchmark, metric and settings). Entries with an unreported harness,
+  reasoning effort or budget get no rank. Stale, conflicting and invalid scores
+  are excluded the same way.
+- A build's `public_score` comes from its newest comparable source (then source
+  name), never from `--snapshot` order. Other sources stay listed under `public`.
 - Cross-source pairs count as comparable only when harness, reasoning effort
   and budget are all known and equal. Shared underlying benchmarks mark the
-  pair as not independent.
+  pair as not independent; a snapshot that declares no components leaves
+  independence unknown rather than independent.
 - Public rank, local skill and its provenance, eligible count, fresh
   selections, sticky repeats and verified outcomes are separate columns.
-  Pairwise Kendall tau is reported with its sample size; no column is derived
-  from another.
+  Pairwise Kendall tau-a (ties count in the denominator) is reported with its
+  sample size; no column is derived from another.
 - The priority list is ordered by tier then public rank. A rank-based starting
   prior is listed as an unvalidated proposal (`adopt: false`) and must be
   compared with current defaults on unseen tasks (#436) before adoption.
@@ -77,9 +87,20 @@ ranking, and ranks are competition ranks with ties by id.
      --router-commit $(git rev-parse --short HEAD) \
      --out bench/nuri/leaderboards/catalog_frozen.json
    ```
-3. Export local evidence (eligible counts, fresh and sticky selections,
-   verified outcomes per domain, as produced by #442/#443) as
-   `nuri-local-evidence-v1` and rerun the report command.
+3. Provide local evidence as a `nuri-local-evidence-v1` JSON file. Nothing in
+   this repository exports it yet; it is assembled by hand from the router's
+   replay counters, one entry per catalog id:
+
+   ```json
+   {"schema_version": "nuri-local-evidence-v1", "as_of": "2026-12-30", "provenance": "how this file was built",
+    "models": {"<catalog id>": {"binding": {"model": "...", "provider": "..."},
+                                "domains": {"<domain>": {"eligible": 0, "fresh_selections": 0, "sticky_repeats": 0,
+                                                          "verified_outcomes": {"graded": 0, "mean_quality": null}}}}}}
+   ```
+
+   `verified_outcomes` comes from a graded offline holdout run
+   (`bench/nuri/eval_model.py`); without it a numeric pool skill is reported as
+   `provisional`. The fixture under `fixtures/` is synthetic and shows the shape.
 4. Review `report.md`: flagged identities go to a human before any test; the
    priority list orders tests, it does not schedule them.
 
