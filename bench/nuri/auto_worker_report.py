@@ -17,10 +17,12 @@ starts and ends with a letter or digit and may contain only letters, digits and
   (``{revision, by: fresh_worker|reviewer}``), ``elapsed_ms``, ``cost_usd``
   (null when unknown). Repeated rows for one ``(task_id, revision)`` must be
   identical (replay counts them once); a ``task_id`` may repeat only with the
-  same ``requested`` and ``primary_*``. The first row is the original
-  revision, the last is the final one. One fix is counted once per distinct
-  ``(revision, by)``, so a cumulative capture that repeats a later fix in an
-  earlier row does not inflate ``fix_rounds``. Only a check with kind
+  same ``requested`` and ``primary_*``. The row order is the submission order
+  and the only order the report uses: revisions are opaque labels, so ``r10``
+  comes after ``r2`` and a lexical sort would move it. The first row is the
+  original revision, the last is the final one. One fix is counted once per
+  distinct ``(revision, by)``, so a cumulative capture that repeats a later fix
+  in an earlier row does not inflate ``fix_rounds``. Only a check with kind
   ``ci_infrastructure``, ``tool_failure`` or ``quota`` **and** ``result: fail``
   counts as an infra/tool/quota failure; a pass with one of those kinds is not
   a failure.
@@ -44,9 +46,13 @@ Rules that come from the router's own contract (docs/ENDPOINTS.md):
   dispatched. They are not provider attestation.
 - A turn counts as served only when the HTTP status is an explicit 2xx and
   both headers are present. An absent status is ``unknown``, a non-2xx status
-  is ``failed``. The model must not be the requested alias or any Auto
-  alias (``auto``, ``router``, ``nuri-auto``, ``weave-auto``, also qualified
-  like ``402-router/auto``; case-insensitive).
+  is ``failed``. The model must not be the requested alias and must not be a
+  routing model of the router's own catalog
+  (``internal/router/routing_model.go``: ``weave-auto``, ``weave-auto-beta``,
+  ``weave-auto-efficient``, the HMM/Qwen/decision classifiers) or a legacy
+  alias (``auto``, ``router``, ``nuri-auto``); qualified
+  (``402-router/weave-auto``) and case-folded forms count as the same alias.
+  A routing model is a routing choice, never the identity that served a turn.
 - Any failed or unknown turn, a revision without turns, or a gap in a
   revision's turn indices makes the whole task ``unknown``; it earns no
   single-model credit.
@@ -63,6 +69,20 @@ Rules that come from the router's own contract (docs/ENDPOINTS.md):
   ``single_model``. The planned primary remains unknown without trusted
   correlation.
 
+Outcome rules (``_outcome``):
+
+- The final revision needs an independent test pass. A local pass is never
+  independent evidence.
+- A failed independent check at the final revision is ``incorrect``, even when
+  a CI/tool/quota failure is recorded as well: the result is wrong, the
+  infrastructure noise does not hide it.
+- A correction needs a fix **after** the last failed revision in submission
+  order. A fix before the failure (or at the failing revision) corrects
+  nothing, so the task stays ``incorrect``.
+- A CI/tool/quota failure is ``ci_or_tool_failure``. Every validated check and
+  fix stays in the report, so the infrastructure fact remains visible next to
+  the verdict.
+
 Run: python3 bench/nuri/auto_worker_report.py --capture <file> [--json]
 """
 
@@ -78,8 +98,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 SCHEMA = "nuri_auto_capture_v1"
-REPORT_SCHEMA = "nuri_auto_worker_report_v2"
-AUTO_ALIASES = {"auto", "router", "nuri-auto", "weave-auto"}
+REPORT_SCHEMA = "nuri_auto_worker_report_v3"
 CHECK_KINDS = ("test", "ci_infrastructure", "tool_failure", "quota")
 FAILURE_KINDS = frozenset(CHECK_KINDS[1:])
 FIX_BY = ("fresh_worker", "reviewer")
@@ -89,6 +108,33 @@ LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._/:+@-]*[A-Za-z0-9])?")
 EVIDENCE = "router_reported_dispatch"
 TURN_FIELDS = ("decision", "model", "provider", "switch_reason", "fallback_from", "status",
                "input_tokens", "output_tokens")
+
+# The router's own routing models (internal/router/routing_model.go). Every one of them
+# is a routing choice, never the identity that served a turn, so none of them may earn
+# serving credit or be reported as the planned primary route. The names are read from
+# the Go source so a new routing model is rejected without a second edit here.
+ROUTING_MODEL_SOURCE = Path(__file__).resolve().parents[2] / "internal/router/routing_model.go"
+ROUTING_MODEL_RE = re.compile(r'^\s*Model\w+\s+RoutingModel\s*=\s*"([^"]+)"', re.MULTILINE)
+# Fallback for a checkout without the Go source; the test pins both lists together.
+FALLBACK_ROUTING_MODELS = (
+    "weave-auto", "weave-auto-efficient", "weave-auto-beta",
+    "weave-hmm-20261019-0001v1", "weave-hmm-beta",
+    "weave-qwen-20261008-0001v2", "weave-decision-model-20261019-0001v1",
+)
+# Names the router no longer lists but that still name a routing choice.
+LEGACY_AUTO_ALIASES = ("auto", "router", "nuri-auto")
+
+
+def routing_model_names() -> frozenset[str]:
+    """The router's routing-model names, read from internal/router/routing_model.go."""
+    try:
+        source = ROUTING_MODEL_SOURCE.read_text(encoding="utf-8")
+    except OSError:
+        return frozenset(FALLBACK_ROUTING_MODELS)
+    return frozenset(ROUTING_MODEL_RE.findall(source))
+
+
+AUTO_ALIASES = frozenset(name.lower() for name in routing_model_names()) | frozenset(LEGACY_AUTO_ALIASES)
 
 
 class InvalidCapture(ValueError):
@@ -223,7 +269,11 @@ def load_capture_from(data: Any) -> dict[str, list[dict[str, Any]]]:
 
 
 def _alias(model: Any, requested: str) -> bool:
-    return not _label(model) or model.rsplit("/", 1)[-1].lower() in AUTO_ALIASES or model.lower() == requested.lower()
+    """A routing alias is never a served model: routing models, legacy aliases, the request."""
+    if not _label(model):
+        return True
+    name = model.rsplit("/", 1)[-1].lower()
+    return name in AUTO_ALIASES or model.lower() == requested.lower()
 
 
 def classify_turn(turn: Mapping[str, Any], requested: str) -> dict[str, Any]:
@@ -240,19 +290,34 @@ def classify_turn(turn: Mapping[str, Any], requested: str) -> dict[str, Any]:
     return {"served": {"model": model, "provider": provider}, "state": "fallback" if fallback else "served"}
 
 
-def _outcome(checks: Sequence[Mapping[str, Any]], fixes: Sequence[Mapping[str, Any]], final_revision: str) -> str:
-    """Credit needs an independent test pass at the final revision and no unaddressed failure."""
-    if any(c["kind"] in FAILURE_KINDS and c["result"] == "fail" for c in checks):
-        return "ci_or_tool_failure"
+def _outcome(checks: Sequence[Mapping[str, Any]], fixes: Sequence[Mapping[str, Any]],
+             final_revision: str, order: Mapping[str, int]) -> str:
+    """Credit needs an independent test pass at the final revision and a fix after the last failure.
+
+    ``order`` maps a revision to its position in the task's submission order. It is never
+    a lexical sort: revisions are opaque labels, so ``r10`` comes after ``r2``.
+    """
     independent = [c for c in checks if c["kind"] == "test" and c["suite"] != "local"]
     final = [c for c in independent if c["revision"] == final_revision]
+    failed = sorted({c["revision"] for c in independent if c["result"] == "fail"},
+                    key=lambda rev: order.get(rev, 0))
+    last_failed = failed[-1] if failed else None
+    # A fix only counts when it lands after the failure it addresses.
+    qualifying = [f for f in fixes if last_failed is None
+                  or order.get(f["revision"], -1) > order.get(last_failed, -1)]
+    if any(c["result"] == "fail" for c in final):
+        return "incorrect"  # the final independent test failed, whatever else was recorded
+    if last_failed is not None and not qualifying:
+        return "incorrect"  # a failed independent check with no fix after it
+    if any(c["kind"] in FAILURE_KINDS and c["result"] == "fail" for c in checks):
+        return "ci_or_tool_failure"  # the infrastructure failed, the result is unknown
     if not final:
         return "unknown"  # missing final independent test
-    if any(c["result"] == "fail" for c in final) or (any(c["result"] == "fail" for c in independent) and not fixes):
-        return "incorrect"
-    if any(f["by"] == "reviewer" for f in fixes):
+    if qualifying and any(f["by"] == "reviewer" for f in qualifying):
         return "corrected_by_reviewer"
-    return "corrected_by_fresh_worker" if fixes else "passed_uncorrected"
+    if qualifying:
+        return "corrected_by_fresh_worker"
+    return "passed_uncorrected"
 
 
 def _sum(values: Sequence[Any]) -> int | float | None:
@@ -282,9 +347,11 @@ def attribute_task(rows: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[st
         attribution = "fallback"
     else:
         attribution = "switched_models" if len(served) > 1 else "single_model"
-    checks = sorted((c for r in rows for c in r["checks"]), key=lambda c: (c["revision"], c["suite"], c["kind"]))
+    checks = sorted((c for r in rows for c in r["checks"]),
+                    key=lambda c: (order.get(c["revision"], 0), c["suite"], c["kind"]))
     # Cumulative history repeats one fix in every later row; one fix counts once.
-    fixes = list({(f["revision"], f["by"]): f for f in (f for r in rows for f in r["fixes"])}.values())
+    fixes = sorted({(f["revision"], f["by"]): f for f in (f for r in rows for f in r["fixes"])}.values(),
+                   key=lambda f: (order.get(f["revision"], 0), f["by"]))
     final_revision = rows[-1]["submission_revision"]
     primary_model, primary_provider = first["primary_model"], first["primary_provider"]
     primary = {"provider": primary_provider, "model": primary_model} \
@@ -304,8 +371,9 @@ def attribute_task(rows: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[st
         "attribution": attribution,
         "unknown_reason": reason,
         "evidence": EVIDENCE,
-        "outcome": _outcome(checks, fixes, final_revision),
-        "checks_at_final_revision": sorted({c["suite"] for c in checks if c["revision"] == final_revision and c["kind"] == "test" and c["suite"] != "local"}),
+        "outcome": _outcome(checks, fixes, final_revision, order),
+        "checks": [dict(c) for c in checks],
+        "fixes": [dict(f) for f in fixes],
         "fix_rounds": {"fresh_worker": sum(1 for f in fixes if f["by"] == "fresh_worker"),
                        "reviewer": sum(1 for f in fixes if f["by"] == "reviewer")},
         "turns": len(ordered),

@@ -1,7 +1,7 @@
-# Auto worker outcome attribution (#405)
-
 Created: 2026-12-30
 Last edited: 2026-12-30
+
+# Auto worker outcome attribution (#405)
 
 Offline, read-only report that says whether Auto worker tasks finished without
 correction and which provider/model the router reported serving each turn. It
@@ -39,20 +39,27 @@ The planned primary route is not in the headers; it comes only from the
 optional `primary_provider`/`primary_model` fields (trusted correlated
 metadata), and is `unknown` when absent.
 
-What is never a serving model: a requested alias, an Auto alias
-(`auto`, `router`, `nuri-auto`, `weave-auto`, also qualified like
-`402-router/auto`, case-insensitive), a blank or non-label value, or a turn
-with a failed HTTP status. A turn needs an **explicit** integer 2xx `status`
-to count as served; an absent status is `unknown`, not success, and a bare
-HTTP 200 with no model/provider is not evidence of who wrote the turn.
+What is never a serving model: a requested alias, a routing model of the
+router's own catalog, a legacy alias, a blank or non-label value, or a turn
+with a failed HTTP status. The routing models are the names in
+`internal/router/routing_model.go` (`weave-auto`, `weave-auto-beta`,
+`weave-auto-efficient`, the HMM/Qwen/decision classifiers); the report reads
+them from that Go source, so a new routing model is rejected without a second
+edit here. A routing model is a routing choice, never the identity that served
+a turn. The legacy aliases are `auto`, `router` and `nuri-auto`. Qualified
+(`402-router/weave-auto`) and case-folded (`WEAVE-AUTO-BETA`) forms count as
+the same alias, and the same list applies to the planned primary route. A turn
+needs an **explicit** integer 2xx `status` to count as served; an absent
+status is `unknown`, not success, and a bare HTTP 200 with no model/provider
+is not evidence of who wrote the turn.
 
 The whole task is `unknown` (with an `unknown_reason`) when any turn failed
 or is unknown, any revision has no turns, or a revision's turn indices do
 not run `0..n-1` without a gap. In those cases the report still lists the
 routes that were verified, but the task earns no single-model credit. The
 planned primary route is likewise `unknown` unless both `primary_provider`
-and `primary_model` are present and the model is not the requested alias or
-an Auto alias.
+and `primary_model` are present and the model is not the requested alias or a
+routing model of the router's catalog.
 
 `single_model` means exactly one reported serving identity across the
 captured turns. It is **never** proof that the primary route was selected,
@@ -72,7 +79,9 @@ attribution off `single_model`.
    are optional.
 2. Record the checks at each revision: `suite` (`local` or `independent`),
    `kind` (`test`, `ci_infrastructure`, `tool_failure`, `quota`) and `result`
-   (`pass` or `fail`).
+   (`pass` or `fail`). The rows of a task are the **submission order** (oldest
+   first); the report never sorts revisions lexically, so `r10` is the last
+   revision when it is the last row.
 3. Record each fix round with its `revision` and who made it: `fresh_worker`
    or `reviewer`.
 4. For every turn, capture `x-router-decision`, `x-router-model`,
@@ -100,9 +109,12 @@ per-turn facts keyed by revision and turn (`turn_facts`), attribution
 `turn_index_gap`; null when attributed), outcome
 (`passed_uncorrected`, `corrected_by_fresh_worker`,
 `corrected_by_reviewer`, `incorrect`, `ci_or_tool_failure`, `unknown`),
-independent checks at the final revision, fix rounds by role, elapsed time,
+every validated check (`revision`, `suite`, `kind`, `result`) and fix
+(`revision`, `by`) in submission order, fix rounds by role, elapsed time,
 token counts and known cost. A known cost of `0` stays `0`; unknown cost
-stays `unknown`.
+stays `unknown`. The check and fix records keep the infrastructure facts
+visible next to the verdict: a task that is `incorrect` because its final
+independent test failed still shows the CI/tool failure recorded beside it.
 
 Outcome and attribution are separate axes: a task can have a passing
 independent check and still be `unknown` attribution when a turn reported no
@@ -116,10 +128,15 @@ serving model.
   `0..n-1` per revision. A failed turn, a turn without a status, partial
   coverage, aliases and gaps earn none.
 - Credit (`passed_uncorrected`, `corrected_by_*`) requires an independent
-  test **pass at the final revision** and no unaddressed independent failure.
-  A failed or missing final independent test yields `incorrect` or `unknown`,
-  even when a reviewer fix is recorded. A local pass alone is never
-  independent evidence.
+  test **pass at the final revision**. A failed final independent test is
+  `incorrect`, even when a CI/tool/quota failure is recorded as well: a wrong
+  result is never hidden behind an infrastructure failure. A missing final
+  independent test yields `unknown`. A local pass alone is never independent
+  evidence.
+- A correction needs a fix **after** the last failed revision in submission
+  order. A fix that came before the failure (or at the failing revision)
+  corrects nothing, so the task stays `incorrect`: `r1` fix, `r2` independent
+  fail, `r3` independent pass is not a correction.
 - CI infrastructure, tool and quota failures are separated from incorrect
   results; submission results are preserved as recorded. Only a check with
   kind `ci_infrastructure`, `tool_failure` or `quota` **and** `result: fail`

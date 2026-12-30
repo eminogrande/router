@@ -42,6 +42,25 @@ def _task(data: dict, task_id: str, revision: str | None = None) -> dict:
     return next(t for t in rows if revision is None or t["submission_revision"] == revision)
 
 
+def _row_for(task_id: str, revision: str, checks=(), fixes=()) -> dict:
+    """A synthetic task row for one revision, in submission order."""
+    return {"task_id": task_id, "requested": "auto", "submission_revision": revision,
+            "elapsed_ms": 1000, "cost_usd": None,
+            "checks": [{"revision": revision, **c} for c in checks],
+            "fixes": [{"revision": revision, **f} for f in fixes]}
+
+
+def _turn_for(task_id: str, revision: str, turn: int = 0) -> dict:
+    return {"task_id": task_id, "submission_revision": revision, "turn": turn, "status": 200,
+            "model": "m-a", "provider": "prov-a"}
+
+
+def _report_for(rows, revisions) -> dict:
+    capture = {"schema": awr.SCHEMA, "tasks": list(rows),
+               "turns": [_turn_for("t", rev) for rev in revisions]}
+    return awr.build_report(awr.load_capture_from(capture))
+
+
 class AttributionTests(unittest.TestCase):
     def test_single_model_all_turns(self):
         row = _row(_load(), "t-single")
@@ -182,14 +201,44 @@ class AttributionTests(unittest.TestCase):
     def test_qualified_blank_and_case_insensitive_aliases_never_serve(self):
         row = _row(_load(), "t-missing")
         self.assertEqual((row["requested"], row["attribution"], row["verified_serving"]), ("402-router/auto", "unknown", []))
-        self.assertIsNone(awr.classify_turn({"model": "Auto "}, "auto")["served"])
-        self.assertIsNone(awr.classify_turn({"model": "auto", "provider": "p"}, "Auto")["served"])
-        self.assertIsNone(awr.classify_turn({"model": "402-router/AUTO", "provider": "p"}, "402-router/auto")["served"])
+        # Every alias check runs on a successful turn with a real provider, so it exercises
+        # alias detection and not the missing-status or missing-provider guard.
+        self.assertIsNone(awr.classify_turn({"model": "Auto ", "provider": "p", "status": 200}, "auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "auto", "provider": "p", "status": 200}, "weave-auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "402-router/AUTO", "provider": "p", "status": 200}, "weave-auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "auto", "provider": "p", "status": 200}, "auto")["served"])  # the requested alias
         self.assertEqual(awr.classify_turn({"model": None, "provider": "p", "status": 200}, "auto")["state"], "unknown")
         self.assertEqual(awr.classify_turn({"model": "  ", "provider": "p", "status": 200}, "auto")["state"], "unknown")
         self.assertEqual(awr.classify_turn({"model": "m-z", "provider": "p", "status": 200}, "auto")["state"], "served")
         with self.assertRaises(awr.InvalidCapture):
             awr.load_capture_from(_data(lambda d: _task(d, "t-single").__setitem__("requested", " ")))
+
+    def test_every_router_routing_model_never_serves(self):
+        names = awr.routing_model_names()
+        self.assertIn("weave-auto", names)
+        self.assertIn("weave-auto-beta", names)
+        self.assertIn("weave-auto-efficient", names)
+        for name in names:
+            for model in (name, name.upper(), f"402-router/{name}", f"402-router/{name.upper()}"):
+                with self.subTest(model=model):
+                    turn = {"model": model, "provider": "p", "status": 200}
+                    self.assertIsNone(awr.classify_turn(turn, "auto")["served"])
+                    self.assertEqual(awr.classify_turn(turn, "auto")["state"], "unknown")
+                    self.assertTrue(awr._alias(model, "auto"))
+
+    def test_router_routing_model_is_never_the_planned_primary(self):
+        for name in awr.routing_model_names():
+            for model in (name, name.upper(), f"402-router/{name}"):
+                with self.subTest(model=model):
+                    def set_primary(data, value=model):
+                        _task(data, "t-single")["primary_model"] = value
+                    self.assertIsNone(_row(_load(set_primary), "t-single")["initial_selection"])
+
+    def test_routing_model_fallback_list_matches_the_router_source(self):
+        self.assertEqual(sorted(awr.routing_model_names()), sorted(awr.FALLBACK_ROUTING_MODELS))
+        for name in awr.FALLBACK_ROUTING_MODELS:
+            with self.subTest(name=name):
+                self.assertTrue(awr._alias(name, "auto"))
 
 
 class OutcomeTests(unittest.TestCase):
@@ -212,7 +261,7 @@ class OutcomeTests(unittest.TestCase):
         report = _load()
         self.assertEqual(_row(report, "t-ci")["outcome"], "ci_or_tool_failure")
         self.assertNotIn("ci_or_tool_failure", report["single_model"]["outcomes"].get("incorrect", []))
-        self.assertEqual(awr._outcome([{"revision": "r1", "suite": "ci", "kind": "quota", "result": "fail"}], [], "r1"),
+        self.assertEqual(awr._outcome([{"revision": "r1", "suite": "ci", "kind": "quota", "result": "fail"}], [], "r1", {"r1": 0}),
                          "ci_or_tool_failure")
 
     def test_cumulative_fix_rows_deduped_by_revision_and_by(self):
@@ -232,12 +281,77 @@ class OutcomeTests(unittest.TestCase):
         row = _row(_load(append_pass_tool_failure), "t-later-fail")
         self.assertEqual(row["outcome"], "corrected_by_reviewer")
         self.assertEqual(awr._outcome([{"revision": "r1", "suite": "tool", "kind": "tool_failure", "result": "pass"}],
-                                      [], "r1"), "unknown")  # pass + failure kind: not ci_or_tool_failure
+                                      [], "r1", {"r1": 0}), "unknown")  # pass + failure kind: not ci_or_tool_failure
 
     def test_local_only_pass_is_not_independent(self):
         def only_local(data):
             _task(data, "t-single")["checks"] = [{"revision": "r1", "suite": "local", "kind": "test", "result": "pass"}]
         self.assertEqual(_row(_load(only_local), "t-single")["outcome"], "unknown")
+
+    def test_passing_infra_check_leaves_the_task_uncorrected(self):
+        def append_pass_infra(data):
+            _task(data, "t-single")["checks"].append(
+                {"revision": "r1", "suite": "ci", "kind": "ci_infrastructure", "result": "pass"})
+        self.assertEqual(_row(_load(append_pass_infra), "t-single")["outcome"], "passed_uncorrected")
+
+    def test_final_independent_failure_is_incorrect_even_with_an_infra_failure(self):
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "pass"}]),
+                _row_for("t", "r2", checks=[{"suite": "independent", "kind": "test", "result": "fail"},
+                                            {"suite": "ci", "kind": "ci_infrastructure", "result": "fail"}],
+                         fixes=[{"by": "reviewer"}])]
+        row = _report_for(rows, ("r1", "r2"))["rows"][0]
+        self.assertEqual(row["outcome"], "incorrect")  # the result is wrong, the infra noise does not hide it
+
+    def test_an_infra_failure_next_to_a_wrong_result_stays_visible(self):
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "fail"},
+                                            {"suite": "ci", "kind": "tool_failure", "result": "fail"}])]
+        row = _report_for(rows, ("r1",))["rows"][0]
+        self.assertEqual(row["outcome"], "incorrect")
+        self.assertEqual([c["kind"] for c in row["checks"]], ["tool_failure", "test"])
+
+    def test_a_fix_before_the_failure_is_not_a_correction(self):
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "pass"}],
+                         fixes=[{"by": "fresh_worker"}]),
+                _row_for("t", "r2", checks=[{"suite": "independent", "kind": "test", "result": "fail"}]),
+                _row_for("t", "r3", checks=[{"suite": "independent", "kind": "test", "result": "pass"}])]
+        row = _report_for(rows, ("r1", "r2", "r3"))["rows"][0]
+        self.assertEqual(row["outcome"], "incorrect")  # the fix came before the failure it would correct
+
+    def test_a_fix_at_the_failed_revision_is_not_a_correction(self):
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "fail"}],
+                         fixes=[{"by": "fresh_worker"}]),
+                _row_for("t", "r2", checks=[{"suite": "independent", "kind": "test", "result": "pass"}])]
+        row = _report_for(rows, ("r1", "r2"))["rows"][0]
+        self.assertEqual(row["outcome"], "incorrect")
+
+    def test_a_later_fix_corrects_the_failure(self):
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "fail"}]),
+                _row_for("t", "r2", checks=[{"suite": "independent", "kind": "test", "result": "pass"}],
+                         fixes=[{"by": "reviewer"}])]
+        row = _report_for(rows, ("r1", "r2"))["rows"][0]
+        self.assertEqual(row["outcome"], "corrected_by_reviewer")
+
+    def test_submission_order_decides_not_the_revision_label(self):
+        # "r10" is the last submission; a lexical order would read it as the first.
+        rows = [_row_for("t", "r1", checks=[{"suite": "independent", "kind": "test", "result": "fail"}]),
+                _row_for("t", "r2", checks=[{"suite": "independent", "kind": "test", "result": "fail"}]),
+                _row_for("t", "r10", checks=[{"suite": "independent", "kind": "test", "result": "pass"}],
+                         fixes=[{"by": "fresh_worker"}])]
+        row = _report_for(rows, ("r1", "r2", "r10"))["rows"][0]
+        self.assertEqual(row["final_revision"], "r10")
+        self.assertEqual(row["outcome"], "corrected_by_fresh_worker")
+
+    def test_report_keeps_the_validated_checks_and_fixes(self):
+        report = _load()
+        row = _row(report, "t-later-fail")
+        self.assertEqual(row["checks"], [
+            {"revision": "r1", "kind": "test", "suite": "independent", "result": "fail"},
+            {"revision": "r1", "kind": "test", "suite": "local", "result": "pass"},
+            {"revision": "r2", "kind": "test", "suite": "independent", "result": "pass"},
+        ])
+        self.assertEqual(row["fixes"], [{"revision": "r2", "by": "reviewer"}])
+        ci = _row(report, "t-ci")
+        self.assertEqual(ci["checks"], [{"revision": "r1", "kind": "ci_infrastructure", "suite": "independent", "result": "fail"}])
 
 
 class ReplayAndValidationTests(unittest.TestCase):
