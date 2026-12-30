@@ -108,7 +108,15 @@ None are implemented here; each is a policy decision for the issue owner.
   timeout, connection error) before incrementing `fail_streak`; keep 429 as the
   plan and funding signal it is, owned by the credit path (#379).
 - Before disabling a model, check whether it is the last enabled route for a
-  capability class; if so, report instead of disabling.
+  capability class; if so, report instead of disabling. **Implemented** in the
+  probe stage: the classes (`text`, `tools`, `image`) come from each pool
+  entry's own `capabilities` (or `input_capabilities`) list plus measured
+  `skills.tools`, never from a model ID. An entry that declares nothing or a
+  token the pool cannot classify is unknown and fails closed to every class,
+  so today's undeclared pool can never lose its last enabled route. Entries
+  that declare their classes get per-class protection too; declaring them in
+  `config/nuri-models.yaml` is the operator's next step. The two bullets above
+  stay open.
 
 ## Limitations
 
@@ -116,7 +124,8 @@ The synthetic router emulates the documented binding walk; it does not execute
 the Go rescue walk, the scorer, or real provider behavior, and the 429 case
 models a single included binding without a paid alternate. Streak counts are
 per requested model in the real script and in the harness alike; no per-binding
-streak exists to test. CI for the new suite runs in `nuri-ci`; the scorer
+streak exists to test. The new suite is not wired into `.github/workflows/nuri-ci.yml` yet (the push
+token lacks workflow scope); run it locally with the command above. The scorer
 pytest suite was not executed locally for the reason above.
 
 ## Rollback
