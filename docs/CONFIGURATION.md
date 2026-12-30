@@ -1514,6 +1514,30 @@ and the effective mode for a request is the stricter of the two — so a tenant
 on a `full` deployment can opt down to `hashed` or `off`, but an installation
 asking for `full` under a `hashed` deployment still gets `hashed`.
 
+### Upstream 4xx diagnostics and error-journal redaction
+
+An upstream 4xx failure is recorded in three persisted sinks — the attempt log
+(`Upstream attempt failed`), the turn-complete logs, and the durable error
+journal — without provider free text unless the effective content-capture mode
+is not `off`.
+
+- Every sink carries the upstream status, the router's own error class and
+  failure owner, and `upstream_err_type` **only** when the provider's error
+  type is one of the known provider error types (`invalid_request_error`,
+  `authentication_error`, `permission_error`, `not_found_error`,
+  `rate_limit_error`, `api_error`, `overloaded_error`, `service_unavailable`).
+- `upstream_err_body` — the provider's `error.message` — is written only when
+  the effective content-capture mode is not `off`, capped at 160 bytes, and
+  stripped of JSON blobs, secrets, bearer tokens, credential assignments,
+  emails and URLs. It is never written to the error journal.
+- The provider's error `code` is never persisted: a provider can echo a
+  request-scoped identifier there.
+- Journal messages are redacted again on write. JSON objects and arrays are
+  removed whole, and a brace or bracket inside a JSON string does not end the
+  blob. An unterminated blob removes the rest of the message rather than
+  leaving a partial value behind. Short array-index paths such as
+  `messages[0].content` are kept so a schema rejection stays recognisable.
+
 
 | Variable                         | Default      | Purpose |
 | -------------------------------- | ------------ | ------- |

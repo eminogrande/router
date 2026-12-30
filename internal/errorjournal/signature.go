@@ -25,7 +25,6 @@ var (
 	hexPattern       = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
 	numberPattern    = regexp.MustCompile(`\d+(?:\.\d+)?`)
 	whitespace       = regexp.MustCompile(`\s+`)
-	jsonBlobPattern  = regexp.MustCompile(`\{[^{}]*\}|\[[^\[\]]*\]`)
 	jsonIndexPattern = regexp.MustCompile(`^\[\d{1,4}\]$`)
 	secretPatterns   = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]+`),
@@ -180,16 +179,67 @@ func truncateRunes(value string, limit int) string {
 }
 
 func stripJSONBlobs(value string) string {
-	for {
-		next := jsonBlobPattern.ReplaceAllStringFunc(value, func(blob string) string {
-			if jsonIndexPattern.MatchString(blob) {
-				return blob
-			}
-			return "<json>"
-		})
-		if next == value {
-			return value
+	var out strings.Builder
+	for i := 0; i < len(value); {
+		if value[i] != '{' && value[i] != '[' {
+			out.WriteByte(value[i])
+			i++
+			continue
 		}
-		value = next
+		end, ok := scanJSONBlob(value, i)
+		if !ok {
+			return out.String()
+		}
+		if value[i] == '[' && jsonIndexPattern.MatchString(value[i:end]) {
+			out.WriteString(value[i:end])
+		} else {
+			out.WriteString("<json>")
+		}
+		i = end
 	}
+	return out.String()
+}
+
+func scanJSONBlob(value string, start int) (int, bool) {
+	closing := byte('}')
+	if value[start] == '[' {
+		closing = ']'
+	}
+	depth := 0
+	for i := start; i < len(value); i++ {
+		switch value[i] {
+		case '"':
+			end, ok := scanJSONString(value, i)
+			if !ok {
+				return 0, false
+			}
+			i = end - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth < 0 {
+				return 0, false
+			}
+			if depth == 0 {
+				if value[i] != closing {
+					return 0, false
+				}
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func scanJSONString(value string, start int) (int, bool) {
+	for i := start + 1; i < len(value); i++ {
+		switch value[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1, true
+		}
+	}
+	return 0, false
 }
