@@ -11,7 +11,9 @@ a judged ``difficulty`` are marked ``unlabelled_needs_judge`` and skipped by
 
 Privacy is structural: output rows are built from a fixed allowlist of metadata
 fields, never copied from the input. Raw session/request/installation IDs are
-replaced by a salted SHA-256 session hash. Consent fails closed: only rows with
+replaced by a salted SHA-256 session hash of the compound (session, installation)
+identity, so one client session ID reused on two installations stays two
+sessions. Consent fails closed: only rows with
 an explicit ``training_allowed: true`` are exported (``false``, ``NULL``, a
 missing key or any non-boolean value is dropped). Prompt/response text is emitted only
 with ``--include-captured-content`` AND an explicit per-row opt-in
@@ -40,8 +42,19 @@ CONTENT_FIELDS = ("prompt_text", "response_text")
 TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
 
 
-def session_hash(session_id: str, salt: str) -> str:
-    return hashlib.sha256((salt + "|" + session_id).encode("utf-8")).hexdigest()
+def session_hash(session_id: str, salt: str, installation_id: str | None = None) -> str:
+    """Salted SHA-256 of the session identity; never the raw identifiers.
+
+    Client session IDs are not globally scoped, so the installation is part of
+    the identity whenever the row carries one. Each component is length-prefixed
+    before hashing, so no separator inside a raw ID can make two different
+    (session, installation) pairs hash to the same value, and a missing
+    installation is distinct from an empty one.
+    """
+    identity = "%s|%d:%s" % (salt, len(session_id), session_id)
+    if installation_id:
+        identity += "|%d:%s" % (len(installation_id), installation_id)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def _int(value: Any) -> int | None:
@@ -103,7 +116,10 @@ def _build_call(
     moment = parse_time(row.get("timestamp"))
     if not isinstance(session_id, str) or not session_id.strip() or moment is None:
         return None
-    hashed = session_hash(session_id, salt)
+    installation_id = row.get("installation_id")
+    hashed = session_hash(
+        session_id, salt, installation_id if isinstance(installation_id, str) and installation_id else None
+    )
     status = _int(row.get("upstream_status_code"))
     if status is None:
         status = _int(row.get("http_status"))
@@ -198,13 +214,15 @@ def _build_call(
     return call, moment
 
 
-def _session_row(hashed: str, calls: list[dict[str, Any]]) -> dict[str, Any]:
+def _session_row(
+    hashed: str, calls: list[dict[str, Any]], first_seen: str, last_seen: str
+) -> dict[str, Any]:
     return {
         "row_type": "session",
         "session_hash": hashed,
         "turns": len(calls),
-        "first_timestamp": calls[0]["timestamp"],
-        "last_timestamp": calls[-1]["timestamp"],
+        "first_timestamp": first_seen,
+        "last_timestamp": last_seen,
         "requested_models": sorted({c["requested_model"] for c in calls if c["requested_model"]}),
         "served_models": sorted({c["served_model"] for c in calls if c["served_model"]}),
         "total_input_tokens": sum(c["input_tokens"] or 0 for c in calls),
@@ -254,19 +272,31 @@ def export_rows(
         if row.get("training_allowed") is not True:
             tally["dropped_not_allowed"] += 1
             continue
+        # Retention runs before the row is built, so an expired row is counted
+        # as expired only: it never touches the content or label tallies, which
+        # describe exported rows. (A row whose timestamp does not parse falls
+        # through to the shape check below.)
+        if cutoff is not None:
+            moment = parse_time(row.get("timestamp"))
+            if moment is not None and moment < cutoff:
+                tally["dropped_expired"] += 1
+                continue
         built = _build_call(row, salt, tally, include_content)
         if built is None:
             tally["dropped_malformed"] += 1
             continue
         call, moment = built
-        if cutoff is not None and moment < cutoff:
-            tally["dropped_expired"] += 1
-            continue
         groups.setdefault(call["session_hash"], []).append((call, moment))
     calls: list[dict[str, Any]] = []
     sessions: list[dict[str, Any]] = []
     for hashed in sorted(groups):
         items = sorted(groups[hashed], key=lambda item: (item[1], item[0]["_request_id"] or ""))
+        # Time bounds are the min/max over the calls' instants, independent of
+        # the emitted turn order (explicit turn_index may disagree with time).
+        # Compared as datetimes: ISO strings with and without microseconds do
+        # not sort chronologically as text.
+        first_seen = _iso(min(moment for _, moment in items))
+        last_seen = _iso(max(moment for _, moment in items))
         session_calls: list[dict[str, Any]] = []
         for position, (call, moment) in enumerate(items):
             explicit = call.pop("_explicit_turn")
@@ -283,7 +313,7 @@ def export_rows(
             call["previous_served_model"] = previous
             previous = call["served_model"] or ""
         calls.extend(session_calls)
-        sessions.append(_session_row(hashed, session_calls))
+        sessions.append(_session_row(hashed, session_calls, first_seen, last_seen))
     total = len(calls)
 
     def rate(predicate: Any) -> float:

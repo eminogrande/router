@@ -209,24 +209,36 @@ python3 sidecars/nuri-scorer/training/export_training_data.py \
   --max-age-days 30 --summary /tmp/nuri/export-summary.json
 ```
 
-Call rows carry hashed session identity (salted SHA-256, never the raw
-`session_id`), turn index, tool/media presence, context tokens, predicted
+Call rows carry hashed session identity (a salted SHA-256 of the
+`session_id` together with its `installation_id`, so one client session ID
+reused on two installations stays two sessions; neither raw ID is written),
+turn index, tool/media presence, context tokens, predicted
 difficulty and domain, requested/initial/served models, provider, fallback and
 retry counts, `finish_reason`, latency, tokens, cost, HTTP status, and outcome
 proxies (empty, truncated, error-in-200, spiral and correction signals). They
 also carry the Stage 1 metadata fields (`estimated_input_tokens`, `has_tools`,
 `turn_index`, `has_images`, `previous_served_model`, `consecutive_tool_errors`),
-so `stage1.extract_stage1` and the trainers read them directly. Rows with no
+so `stage1.extract_stage1` reads them directly. The trainers need one more
+step: `train_xgboost.py` requires a real 512-dimensional `embedding` on every
+row and raises otherwise, and the export never emits one (it writes no request
+text by default). Embed exported rows with the serving embedder image, as for
+the other training rows, before passing them to a trainer. Rows with no
 judged `difficulty` are marked `unlabelled_needs_judge` and skipped by
 `row_filter` until a label exists.
 
 The export is allowlist-only: prompt/response text and any other request body
 is never copied unless `--include-captured-content` is passed **and** the row
 itself opted in (`content_capture: true` or `capture_mode: "full"`), and even
-then the text is scrubbed and dropped if it still looks credential-shaped. Raw
-API keys, bearer tokens, `rk_*`/`sk-*` secrets, credential prefixes/suffixes,
-request and installation IDs are never written. `--max-age-days` bounds
-retention, and the export fails closed on consent: only rows carrying an
+then the text is scrubbed and dropped if it still looks credential-shaped.
+`model_router_request_telemetry` has the `capture_mode` column but no text
+columns, so this option emits nothing for a plain telemetry export: it requires
+input rows that already carry `prompt_text` and `response_text` (joined from
+wherever captured content is stored) alongside the telemetry columns, and it
+copies those fields only on rows opted in as above. Raw API keys, bearer
+tokens, `rk_*`/`ra_*`/`rs_*`/`sk-*` secrets, credential prefixes/suffixes,
+request, session and installation IDs are never written. `--max-age-days`
+bounds retention (applied before any row is built or counted), and the export
+fails closed on consent: only rows carrying an
 explicit `training_allowed: true` are exported, while `false`, `NULL` (legacy
 rows written before the column existed), a missing key and any non-boolean
 value are all dropped. The printed

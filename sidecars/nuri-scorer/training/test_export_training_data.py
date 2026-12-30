@@ -27,7 +27,12 @@ for _path in (SIDECAR_ROOT, MODULE.parent):
 
 NOW = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
 SALT = "test-salt"
+INSTALLATION = "0b6d1c2e-aaaa-bbbb-cccc-0123456789ab"
 RAW_KEY = "rk_" + "a1b2c3d4" * 6
+# Analytics and session-issued credentials carry the same 24-character
+# alphanumeric body as routing keys (internal/auth/id.go), behind "ra_"/"rs_".
+RAW_ANALYTICS_KEY = "ra_" + "a1b2c3d4" * 3
+RAW_SESSION_KEY = "rs_" + "e5f6a7b8" * 3
 RAW_SK = "sk-" + "e5f6a7b8" * 6
 BEARER = "Bearer " + "z9y8x7w6" * 5
 PROMPT_TEXT = "please repair the failing parser in my private project"
@@ -37,7 +42,7 @@ RESPONSE_TEXT = "the parser is fixed and the tests pass"
 def telemetry_row(session_id="sess-alpha", ts="2026-12-30T10:00:00Z", **overrides):
     """One synthetic analytics-export row shaped like model_router_request_telemetry."""
     row = {
-        "installation_id": "0b6d1c2e-aaaa-bbbb-cccc-0123456789ab",
+        "installation_id": INSTALLATION,
         "request_id": "req-" + session_id + "-" + ts,
         "session_id": session_id,
         "timestamp": ts,
@@ -107,6 +112,32 @@ class PrivacyTest(unittest.TestCase):
             self.assertNotIn("response_text", calls[0])
             self.assertFalse(calls[0]["content_capture"])
             self.assertGreaterEqual(summary["content_fields_dropped"], 2)
+
+    def test_analytics_and_session_keys_never_survive_captured_content(self):
+        """``ra_``/``rs_`` credentials are scrubbed like ``rk_`` before export.
+
+        Both share the routing key's 24-character alphanumeric body, which is
+        too short for the generic 48-character token detector, so they must be
+        matched by prefix in both scrubber lists (CWE-312).
+        """
+        for raw in (RAW_ANALYTICS_KEY, RAW_SESSION_KEY):
+            with self.subTest(prefix=raw[:3]):
+                scrubbed, changed = export_training_data.scrub(raw)
+                self.assertTrue(changed)
+                self.assertNotIn(raw, scrubbed)
+                self.assertNotIn(raw[3:], scrubbed)
+        dirty = "analytics %s session %s" % (RAW_ANALYTICS_KEY, RAW_SESSION_KEY)
+        row = telemetry_row(capture_mode="full", prompt_text=dirty, response_text=dirty)
+        calls, sessions, summary = export([row], include_content=True)
+        text = rendered(calls) + rendered(sessions) + json.dumps(summary)
+        for raw in (RAW_ANALYTICS_KEY, RAW_SESSION_KEY):
+            self.assertNotIn(raw, text)
+            self.assertNotIn(raw[3:], text)
+        # The keys are removed by the prefix rule, so the fields are still
+        # exported in redacted form rather than dropped whole.
+        self.assertEqual(summary["content_fields_redacted"], 2)
+        self.assertEqual(summary["content_fields_dropped"], 0)
+        self.assertIn("<api-key>", calls[0]["prompt_text"])
 
     def test_captured_content_needs_flag_and_opt_in_and_is_scrubbed(self):
         dirty = "use %s and %s with %s to call the api" % (RAW_KEY, RAW_SK, BEARER)
@@ -234,10 +265,69 @@ class DeterminismTest(unittest.TestCase):
         import hashlib
 
         calls, _, _ = export([telemetry_row()])
-        expected = hashlib.sha256((SALT + "|sess-alpha").encode("utf-8")).hexdigest()
+        sid, inst = "sess-alpha", INSTALLATION
+        # Length-prefixed compound identity: salt, session, installation.
+        expected = hashlib.sha256(
+            ("%s|%d:%s|%d:%s" % (SALT, len(sid), sid, len(inst), inst)).encode("utf-8")
+        ).hexdigest()
         self.assertEqual(calls[0]["session_hash"], expected)
+        # The installation is part of the input, not just the session ID.
+        self.assertNotEqual(calls[0]["session_hash"], export_training_data.session_hash(sid, SALT))
         other, _, _ = export([telemetry_row()], salt="other-salt")
         self.assertNotEqual(calls[0]["session_hash"], other[0]["session_hash"])
+
+    def test_same_session_id_across_installations_stays_separate(self):
+        """Client session IDs are not globally scoped (CodeRabbit, data integrity).
+
+        Two installations that reuse one ``session_id`` must never merge into
+        a single session, and neither may inherit the other's served model as
+        its predecessor.
+        """
+        rows = [
+            telemetry_row(
+                session_id="shared", installation_id="inst-one", request_id="req-one",
+                ts="2026-12-30T10:00:00Z", decision_model="model-one",
+            ),
+            telemetry_row(
+                session_id="shared", installation_id="inst-two", request_id="req-two",
+                ts="2026-12-30T10:00:01Z", decision_model="model-two",
+            ),
+        ]
+        for order in (rows, list(reversed(rows))):
+            calls, sessions, summary = export(order)
+            hashes = {call["session_hash"] for call in calls}
+            self.assertEqual(len(hashes), 2)
+            self.assertEqual(summary["exported_sessions"], 2)
+            self.assertEqual([s["turns"] for s in sessions], [1, 1])
+            for call in calls:
+                self.assertEqual(call["previous_served_model"], "")
+            self.assertEqual(
+                {call["served_model"] for call in calls}, {"model-one", "model-two"}
+            )
+            self.assertNotIn("inst-one", rendered(calls) + rendered(sessions))
+            self.assertNotIn("inst-two", rendered(calls) + rendered(sessions))
+        self.assertNotEqual(
+            export_training_data.session_hash("shared", SALT, "inst-one"),
+            export_training_data.session_hash("shared", SALT, "inst-two"),
+        )
+
+    def test_session_hash_identity_is_unambiguous(self):
+        """No separator inside a raw ID can make two identities collide."""
+        # A plain ``salt|installation|session`` join would render both as
+        # ``salt|a|b|c``.
+        self.assertNotEqual(
+            export_training_data.session_hash("a|b", SALT, "c"),
+            export_training_data.session_hash("a", SALT, "b|c"),
+        )
+        self.assertNotEqual(
+            export_training_data.session_hash("a|b", SALT),
+            export_training_data.session_hash("a", SALT, "b"),
+        )
+        # A missing installation is its own identity, never an empty string.
+        self.assertEqual(
+            export_training_data.session_hash("s", SALT, None),
+            export_training_data.session_hash("s", SALT),
+        )
 
 
 class StructureTest(unittest.TestCase):
@@ -263,6 +353,38 @@ class StructureTest(unittest.TestCase):
         self.assertAlmostEqual(session["total_cost_usd"], 0.0135)
         self.assertEqual(session["first_timestamp"], "2026-12-30T10:00:00Z")
         self.assertEqual(session["last_timestamp"], "2026-12-30T10:00:02Z")
+
+    def test_session_timestamp_bounds_ignore_turn_order(self):
+        """``first_timestamp``/``last_timestamp`` are min/max over the calls.
+
+        Explicit ``turn_index`` values order the emitted rows and the
+        previous-model chain, but they can disagree with chronological order;
+        the time bounds must not inherit that order.
+        """
+        rows = [
+            telemetry_row(request_id="late", ts="2026-12-30T11:00:00Z", decision_model="late-model", turn_index=0),
+            telemetry_row(request_id="early", ts="2026-12-30T10:00:00Z", decision_model="early-model", turn_index=1),
+        ]
+        calls, sessions, _ = export(rows)
+        # Turn order (and the chain) still follows turn_index.
+        self.assertEqual([c["served_model"] for c in calls], ["late-model", "early-model"])
+        self.assertEqual([c["previous_served_model"] for c in calls], ["", "late-model"])
+        self.assertEqual(sessions[0]["first_timestamp"], "2026-12-30T10:00:00Z")
+        self.assertEqual(sessions[0]["last_timestamp"], "2026-12-30T11:00:00Z")
+
+    def test_session_timestamp_bounds_compare_as_datetimes(self):
+        """Bounds are compared chronologically, not as ISO strings.
+
+        ``10:00:00.5Z`` sorts before ``10:00:00Z`` as text (``.`` < ``Z``) but
+        is later in time.
+        """
+        rows = [
+            telemetry_row(ts="2026-12-30T10:00:00.500000Z", turn_index=0),
+            telemetry_row(ts="2026-12-30T10:00:00Z", turn_index=1),
+        ]
+        _, sessions, _ = export(rows)
+        self.assertEqual(sessions[0]["first_timestamp"], "2026-12-30T10:00:00Z")
+        self.assertEqual(sessions[0]["last_timestamp"], "2026-12-30T10:00:00.500000Z")
 
     def test_explicit_turn_index_is_respected(self):
         calls, _, _ = export([telemetry_row(turn_index=5)])
@@ -364,7 +486,8 @@ class OutcomeProxyTest(unittest.TestCase):
         calls, sessions, summary = export(rows)
         by_session = {c["session_hash"]: c for c in calls}
         hashes = {
-            sid: export_training_data.session_hash(sid, SALT) for sid in ("s1", "s2", "s3", "s4", "s5")
+            sid: export_training_data.session_hash(sid, SALT, INSTALLATION)
+            for sid in ("s1", "s2", "s3", "s4", "s5")
         }
         self.assertTrue(by_session[hashes["s1"]]["truncated"])
         self.assertTrue(by_session[hashes["s2"]]["empty_response"])
@@ -400,6 +523,43 @@ class RetentionTest(unittest.TestCase):
         calls, _, summary = export(rows)
         self.assertEqual(len(calls), 2)
         self.assertEqual(summary["dropped_expired"], 0)
+
+    def test_expired_rows_do_not_count_content_fields(self):
+        """Retention runs before the content tallies (CodeRabbit, quick win).
+
+        ``content_fields_included``/``content_fields_redacted`` describe
+        exported rows only; an expired captured row must leave both at zero.
+        """
+        stale = "2026-12-01T00:00:00Z"
+        rows = [
+            telemetry_row(session_id="clean", ts=stale, capture_mode="full", prompt_text=PROMPT_TEXT, response_text=RESPONSE_TEXT),
+            telemetry_row(session_id="dirty", ts=stale, capture_mode="full", prompt_text="key " + RAW_KEY, response_text=RESPONSE_TEXT),
+        ]
+        calls, sessions, summary = export(rows, max_age_days=7, include_content=True)
+        self.assertEqual(calls, [])
+        self.assertEqual(sessions, [])
+        self.assertEqual(summary["exported_calls"], 0)
+        self.assertEqual(summary["dropped_expired"], 2)
+        self.assertEqual(summary["content_fields_included"], 0)
+        self.assertEqual(summary["content_fields_redacted"], 0)
+        self.assertEqual(summary["content_fields_dropped"], 0)
+        # The same rows inside the window are tallied as before.
+        _, _, summary = export(
+            [dict(row, timestamp="2026-12-29T00:00:00Z") for row in rows],
+            max_age_days=7, include_content=True,
+        )
+        self.assertEqual(summary["exported_calls"], 2)
+        self.assertEqual(summary["content_fields_included"], 3)
+        self.assertEqual(summary["content_fields_redacted"], 1)
+
+    def test_retention_is_checked_before_shape(self):
+        """An expired row counts as expired even if it is also malformed."""
+        _, _, summary = export(
+            [{"timestamp": "2026-12-01T00:00:00Z", "training_allowed": True}],
+            max_age_days=7,
+        )
+        self.assertEqual(summary["dropped_expired"], 1)
+        self.assertEqual(summary["dropped_malformed"], 0)
 
 
 class PipelineCompatibilityTest(unittest.TestCase):
