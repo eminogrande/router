@@ -27,6 +27,11 @@ special-cased in code. Names live in data: `config/nuri-models.yaml`, the genera
 
 ## Steps
 
+0. Checklist: after steps 1 to 6, run `python3 scripts/nuri_refresh_checklist.py --as-of <iso-time> --<step> <file> ... --json-out checklist.json`
+   over the evidence files those steps wrote. See [docs/NURI-REFRESH-CHECKLIST.md](../../../docs/NURI-REFRESH-CHECKLIST.md).
+   It is read-only and offline; exit 0 means every step passed, 3 means something is review, failed, missing or stale.
+   Run it daily after the lifecycle run, weekly with benchmark, simulate and compare, and on every provider change or upstream merge.
+   A dry run, a skipped step or an old report is never PASS. Nothing to roll back: it writes only its two reports.
 1. Scan: run discovery against the running router, or read issues labelled `model-discovery`
    (#304 unbound, #305 dropped) from the last scheduled run.
 2. Fold: let the actor decide identity. Check its report for `Folded into an existing binding`

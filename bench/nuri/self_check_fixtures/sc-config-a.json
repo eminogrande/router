@@ -1,0 +1,11 @@
+{
+  "prompt": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+  "input": {
+    "models": {
+      "model-smart-v2": true,
+      "model-retired-v1": true,
+      "model-fast-v1": true
+    }
+  }
+}

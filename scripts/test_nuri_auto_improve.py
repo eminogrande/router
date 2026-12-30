@@ -14,16 +14,37 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "deploy/nuri/auto-improve.sh"
 COMPOSE = REPO / "deploy/nuri/docker-compose.prod.yml"
 
-# Stands in for `docker compose config`: prints the scorer service resolved from
-# the Compose file it is given, with the mount the test wants.
+# Stands in for `docker`: `compose config` prints the scorer service resolved
+# from the Compose file it is given; `inspect` prints the narrowly formatted
+# running-container metadata in $STUB_INSPECT (missing file = inspect fails).
 DOCKER_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STUB_DOCKER_LOG"
+if [ "$1" = inspect ]; then
+    if [[ "${STUB_SHADOW_POOL:-}" = 1 && "$*" == *"/config/nuri-models.yaml"* ]]; then
+        echo shadowed
+    fi
+    cat "$STUB_INSPECT"
+    exit $?
+fi
 while [ $# -gt 0 ]; do
     if [ "$1" = -f ]; then compose=$2; fi
     shift
 done
 cat "$STUB_SCORER_JSON"
 """
+# Stands in for `docker compose config` failing to resolve the scorer service:
+# a non-zero exit, an unparseable body, or a config without that service. Each
+# mode writes a synthetic diagnostic that must never reach the report.
+DOCKER_UNRESOLVED_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$@" >> "$STUB_DOCKER_LOG"
+case "$STUB_COMPOSE_MODE" in
+  refused) echo "stub compose refused: $STUB_DIAGNOSTIC" >&2; exit 1 ;;
+  unparseable) printf '%s\\n' "$STUB_DIAGNOSTIC" ;;
+  no-scorer) printf '{"services": {}}\\n' ;;
+esac
+"""
+# Synthetic only: stands in for whatever a real Compose diagnostic might carry.
+STUB_DIAGNOSTIC = "synthetic-compose-diagnostic-do-not-report"
 # The pool a release mounts by default: its own stack copy, never the host's.
 RELEASE_CONFIG = "/var/lib/nuri-router-release/stack/" + "a" * 40 + "/config"
 
@@ -131,7 +152,14 @@ class PromoteTests(unittest.TestCase):
         (self.artifacts / "v0.3.1").mkdir()
         self.compose_before = self.compose.read_bytes()
         # The shell still holds the version sourced at startup, as in the script.
-        self.sourced = {"NURI_ARTIFACT_VERSION": "v0.3.0", "NURI_ARTIFACTS_DIR": str(self.artifacts)}
+        self.sourced = {"NURI_ARTIFACT_VERSION": "v0.3.0", "NURI_ARTIFACTS_DIR": str(self.artifacts),
+                        "STUB_INSPECT": str(self.work / "inspect")}
+        self.inspect("bind %s\n" % (self.root / "config"))
+
+    def inspect(self, text: str) -> str:
+        """The docker inspect stub's output: running state line plus /config mount lines."""
+        write(self.work / "inspect", text, 0o644)
+        return str(self.work / "inspect")
 
     def scorer(self, mount: str, config: str | None) -> dict:
         volumes = []
@@ -145,11 +173,12 @@ class PromoteTests(unittest.TestCase):
         return path.read_text().splitlines() if path.exists() else []
 
     def run_bash(self, mount: str, body: str = "", extra_env: dict | None = None,
-                 config: str | None = RELEASE_CONFIG) -> subprocess.CompletedProcess:
+                 config: str | None = RELEASE_CONFIG,
+                 docker_stub: str = DOCKER_STUB) -> subprocess.CompletedProcess:
         bin_dir = self.root / "bin"
         bin_dir.mkdir(exist_ok=True)
         docker = bin_dir / "docker"
-        write(docker, DOCKER_STUB, 0o755)
+        write(docker, docker_stub, 0o755)
         scorer_json = self.work / "scorer.json"
         write(scorer_json, json.dumps({"services": {"nuri-scorer": self.scorer(mount, config)}}))
         (self.work / "gate.json").write_text(json.dumps({"allowed": True}))
@@ -158,6 +187,7 @@ class PromoteTests(unittest.TestCase):
             f"ROOT='{self.root}' WORK='{self.work}' SNAP='{self.snap}' STATE='{self.state}'\n"
             f"CONFIG='{self.root}/config/nuri-models.yaml' ENV_FILE='{self.env_file}' COMPOSE='{self.compose}'\n"
             f"ARTIFACTS='{self.artifacts}' CANDIDATE_VERSION=v0.3.1 CURRENT_VERSION=v0.3.0\n"
+            "SCORER_CONTAINER=nuri-router-nuri-scorer-1\n"
             "PROMOTE_LINE=''; STATUS=ok\n"
             "recreate_scorer() { echo \"recreate:$NURI_ARTIFACT_VERSION\" >> \"$WORK/calls\"; }\n"
             "wait_for_version() { [ \"$1\" = v0.3.1 ]; }\n"
@@ -215,6 +245,32 @@ class PromoteTests(unittest.TestCase):
         self.assertLess(text.index("# --- guard: the scorer must serve the pool"),
                         text.index("# --- snapshot:"))
 
+    def test_guard_reports_an_unresolved_compose_as_unknown_not_as_a_missing_mount(self) -> None:
+        # Compose itself failed, so the mount is unknown: telling the operator to
+        # set NURI_CONFIG_DIR would send them after a directory that is not the
+        # problem (#319). Every resolution failure gets the same honest line.
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        env_before = self.env_file.read_bytes()
+        expected = (
+            "report:aborted|compose did not resolve the scorer service; the pool mount is unknown,"
+            " not missing; check %s and %s; nothing changed" % (self.compose, self.env_file)
+        )
+        for mode in ("refused", "unparseable", "no-scorer"):
+            with self.subTest(mode=mode):
+                (self.work / "calls").unlink(missing_ok=True)
+                result = self.run_bash(str(self.artifacts), self.GUARD,
+                                       docker_stub=DOCKER_UNRESOLVED_STUB,
+                                       extra_env={"STUB_COMPOSE_MODE": mode,
+                                                  "STUB_DIAGNOSTIC": STUB_DIAGNOSTIC})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.calls(), [expected])
+                self.assertNotIn("set NURI_CONFIG_DIR", result.stdout + result.stderr)
+                # Only a fixed diagnostic: no Compose stderr, body or settings.
+                self.assertNotIn(STUB_DIAGNOSTIC, result.stdout + result.stderr)
+                self.assertIn("nothing changed", result.stderr)
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+                self.assertEqual(self.env_file.read_bytes(), env_before)
+
     def test_guard_permits_the_host_pool_and_the_existing_path_continues(self) -> None:
         # Before a release the checkout's Compose file resolves its default to
         # $ROOT/config; a host that sets NURI_CONFIG_DIR gets the same answer.
@@ -223,6 +279,63 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("continued", result.stdout)
         self.assertEqual(self.calls(), [])
+
+    def test_guard_accepts_the_running_scorer_mounting_the_host_pool(self) -> None:
+        # Rendered Compose and the running container agree on the host pool.
+        result = self.run_bash(str(self.artifacts), self.GUARD + 'echo "continued"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("continued", result.stdout)
+        self.assertEqual(self.calls(), [])
+        log = (self.work / "docker.log").read_text()
+        self.assertIn("inspect\nnuri-router-nuri-scorer-1\n--format", log)
+
+    def test_guard_refuses_a_file_mount_shadowing_the_running_pool(self) -> None:
+        result = self.run_bash(str(self.artifacts), self.GUARD + 'echo "continued"\n',
+                               extra_env={"STUB_SHADOW_POOL": "1"}, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("continued", result.stdout)
+        self.assertIn("shadowed", result.stderr)
+        self.assertIn("report:aborted", self.calls()[0])
+
+    def test_guard_refuses_a_stale_running_mount(self) -> None:
+        # Compose resolves the host pool but the running scorer still mounts the
+        # release pool: pool writes would be a silent no-op, so refuse.
+        self.inspect("bind %s\n" % RELEASE_CONFIG)
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        env_before = self.env_file.read_bytes()
+        result = self.run_bash(str(self.artifacts), self.GUARD,
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("recreate", result.stderr)
+        self.assertNotEqual(self.calls(), [])
+        self.assertIn("report:aborted", self.calls()[0])
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+        self.assertEqual(self.env_file.read_bytes(), env_before)
+
+    def test_guard_refuses_an_unavailable_inspect(self) -> None:
+        (self.work / "inspect").unlink()
+        result = self.run_bash(str(self.artifacts), self.GUARD,
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("could not inspect", result.stderr)
+        self.assertIn("report:aborted", self.calls()[0])
+
+    def test_guard_refuses_a_stopped_scorer(self) -> None:
+        self.inspect("not-running\nbind %s\n" % (self.root / "config"))
+        result = self.run_bash(str(self.artifacts), self.GUARD,
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not running", result.stderr)
+        self.assertIn("report:aborted", self.calls()[0])
+
+    def test_guard_refuses_ambiguous_config_mounts(self) -> None:
+        self.inspect("bind %s\nbind %s\n" % (self.root / "config", RELEASE_CONFIG))
+        result = self.run_bash(str(self.artifacts), self.GUARD,
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ambiguous", result.stderr)
+        self.assertIn("report:aborted", self.calls()[0])
 
     def test_promote_writes_only_the_env_file(self) -> None:
         result = self.run_bash(str(self.artifacts), self.PROMOTE)

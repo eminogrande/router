@@ -1,0 +1,9 @@
+{
+  "prompt": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+  "input": {
+    "read_path": "deploy/values.yaml",
+    "listing_path": "deploy",
+    "failure_class": "tool_path_not_found"
+  }
+}

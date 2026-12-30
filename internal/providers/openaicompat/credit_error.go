@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/sse"
@@ -17,7 +17,7 @@ func creditRejected(data []byte) bool {
 	if len(data) == 0 || data[0] != '{' {
 		return false
 	}
-	root := gjson.ParseBytes(data)
+	root := jsonpath.ParseBytes(data)
 	detail := root.Get("error")
 	switch root.Get("type").Str {
 	case "response.failed":
