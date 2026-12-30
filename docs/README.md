@@ -60,6 +60,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-IMPLEMENTATION-CHECKLIST.md](NURI-IMPLEMENTATION-CHECKLIST.md) | Step-by-step plan for replacing the HMM sidecar with the Nuri stack: session pinning, Stage 1 rules, EmbeddingGemma 2 embedder, XGBoost scorer, offline training, fail-safe and eval gates. |
 | [NURI-REFRESH-CHECKLIST.md](NURI-REFRESH-CHECKLIST.md) | One offline command that composes the eight model refresh evidence files into pass/review/failed/missing/stale, with triggers and safe rerun. |
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
+| [CHANGELOG-DECISIONS.md](CHANGELOG-DECISIONS.md) | Append-only decision log: what was built, what was refused, what was reversed and what is still open, each row linked to its issue, evidence and release. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
 | [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
