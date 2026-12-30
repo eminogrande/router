@@ -11,6 +11,21 @@ import (
 	"weave-os/router/internal/translate"
 )
 
+func TestPrepareOpenAIVerbatimStripsOnlyAssistantReasoningDetails(t *testing.T) {
+	for _, reasoningDetails := range []string{`{"type":"reasoning.text","text":"private"}`, `null`} {
+		t.Run(reasoningDetails, func(t *testing.T) {
+			body := `{"model":"gpt-4.1","messages":[{"role":"user","content":"keep","reasoning_details":{"type":"reasoning.text","text":"keep"}},{"role":"assistant","content":"answer","reasoning_details":` + reasoningDetails + `}]}`
+			env, err := translate.ParseOpenAI([]byte(body))
+			require.NoError(t, err)
+
+			prepared, ok := env.PrepareOpenAIVerbatim(translate.EmitOptions{TargetModel: "gpt-4.1"})
+			require.True(t, ok)
+			assert.False(t, gjson.GetBytes(prepared.Body, "messages.1.reasoning_details").Exists())
+			assert.Equal(t, `{"type":"reasoning.text","text":"keep"}`, gjson.GetBytes(prepared.Body, "messages.0.reasoning_details").Raw)
+		})
+	}
+}
+
 func TestPrepareOpenAIStripsAssistantReasoningDetails(t *testing.T) {
 	tests := []struct {
 		name             string
