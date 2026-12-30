@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import datetime
+import io
 import json
+import os
 import socket
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -283,8 +286,138 @@ class LimitTests(NoNetwork):
         self.assertIsNone(bc.NoRedirect().redirect_request(None, None, 302, "Found", {}, "http://127.0.0.1:8080/elsewhere"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class OutputAliasTests(NoNetwork):
+    """--json-out must never alias the plan file, even through a hard link."""
+
+    def plan_copy(self, name):
+        path = Path(self.tmp.name) / name
+        path.write_bytes(FIXTURE.read_bytes())
+        return path
+
+    def preview_of(self, plan, *extra, capture=None):
+        transport = FakeTransport([], self.clock)
+        out = Path(self.tmp.name) / ("preview-" + plan.name)
+        argv = ["--plan", str(plan), "--json-out", str(out), "--generated-at", "2026-06-02T11:00:00Z", *extra]
+        if capture is None:
+            code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        else:
+            with redirect_stderr(capture):
+                code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        self.assertEqual(code, 0)
+        return json.loads(out.read_text())
+
+    def test_hardlink_output_alias_is_refused_in_live_mode_and_the_plan_stays_intact(self):
+        plan = self.plan_copy("plan.json")
+        before = plan.read_bytes()
+        digest = self.preview_of(plan, *opts())["preview_sha256"]
+        alias = Path(self.tmp.name) / "samples.json"
+        os.link(plan, alias)
+        transport = FakeTransport([response()], self.clock)
+        env = {"ROUTER_BASE_URL": "http://127.0.0.1:8080", "ROUTER_TOKEN": TOKEN}
+        argv = ["--plan", str(plan), "--json-out", str(alias), "--live",
+                "--generated-at", "2026-06-02T11:00:00Z", "--preview-sha256", digest, *opts()]
+        code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env=env)
+        self.assertEqual((code, transport.requests), (1, []), "a hard-linked output must be refused before any call")
+        self.assertEqual(plan.read_bytes(), before, "the plan must survive a refused hard-linked output")
+
+    def test_hardlink_output_alias_is_refused_in_preview_mode_too(self):
+        plan = self.plan_copy("plan.json")
+        before = plan.read_bytes()
+        alias = Path(self.tmp.name) / "preview.json"
+        os.link(plan, alias)
+        transport = FakeTransport([], self.clock)
+        argv = ["--plan", str(plan), "--json-out", str(alias), "--generated-at", "2026-06-02T11:00:00Z"]
+        code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        self.assertEqual((code, transport.requests), (1, []))
+        self.assertEqual(plan.read_bytes(), before, "a preview must not overwrite its plan through a hard link")
+
+    def test_plain_distinct_output_still_works(self):
+        plan = self.plan_copy("plan.json")
+        before = plan.read_bytes()
+        report = self.preview_of(plan, *opts())
+        self.assertEqual(report["projected_calls"], 1)
+        self.assertEqual(plan.read_bytes(), before)
+
+
+class MalformedBodyTests(NoNetwork):
+    """A malformed 200 body is recorded as empty, never aborts or drops records."""
+
+    def test_malformed_choices_shapes_are_answered_false(self):
+        bodies = [b'{"choices":{"a":1}}', b'{"choices":5}', b'{"choices":[5]}',
+                  b'{"choices":[null]}', b'{"choices":[{"message":"x"}]}',
+                  b'[]', b'"text"', b'{"choices":null}', b'not json', b'']
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertFalse(bc.answered(body))
+
+    def test_malformed_second_200_is_recorded_without_aborting_or_dropping_earlier_records(self):
+        two = opts(allow_binding=["alpha_gateway/talios-2", "alpha_gateway/zorblatt-9"], max_calls="2")
+        code, transport, report = self.confirmed(*two, outcomes=[
+            response(), response(body=b'{"choices":{"a":1}}')])
+        self.assertEqual((code, len(transport.requests)), (0, 2))
+        self.assertEqual([(s["http"], s["empty"]) for s in report["samples"]], [(200, False), (200, True)])
+        self.assertEqual(report["collection"]["stopped_because"], "completed")
+        self.assertNotIn('"a":1', self.out.read_text(), "no response content is stored")
+
+    def test_malformed_int_choices_second_200_is_recorded_without_aborting(self):
+        two = opts(allow_binding=["alpha_gateway/talios-2", "alpha_gateway/zorblatt-9"], max_calls="2")
+        code, transport, report = self.confirmed(*two, outcomes=[
+            response(), response(body=b'{"choices":5}')])
+        self.assertEqual((code, len(transport.requests)), (0, 2))
+        self.assertEqual([(s["http"], s["empty"]) for s in report["samples"]], [(200, False), (200, True)])
+
+
+class PreviewHashTests(NoNetwork):
+    def plan_with_snapshot(self, digest, name):
+        doc = json.loads(FIXTURE.read_text())
+        doc["snapshot"]["findings_sha256"] = digest
+        path = Path(self.tmp.name) / name
+        path.write_text(json.dumps(doc))
+        return path
+
+    def preview_digest(self, plan):
+        transport = FakeTransport([], self.clock)
+        out = Path(self.tmp.name) / ("preview-" + plan.name)
+        argv = ["--plan", str(plan), "--json-out", str(out), "--generated-at", "2026-06-02T11:00:00Z", *opts()]
+        code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        self.assertEqual(code, 0)
+        return json.loads(out.read_text())["preview_sha256"]
+
+    def test_preview_hash_binds_the_plan_snapshot_digest(self):
+        first = self.preview_digest(self.plan_with_snapshot("a" * 64, "plan-a.json"))
+        second = self.preview_digest(self.plan_with_snapshot("b" * 64, "plan-b.json"))
+        self.assertNotEqual(first, second, "a preview of another snapshot must not confirm a live run")
+
+    def test_same_snapshot_and_arguments_keep_the_same_preview_hash(self):
+        first = self.preview_digest(self.plan_with_snapshot("a" * 64, "plan-a.json"))
+        second = self.preview_digest(self.plan_with_snapshot("a" * 64, "plan-a2.json"))
+        self.assertEqual(first, second)
+
+
+class SpendBoundTests(NoNetwork):
+    def collect(self, outcomes, **limits):
+        merged = {"max_calls": "3", "max_cost_usd": "1", "deadline_seconds": "60"}
+        merged.update(limits)
+        return self.confirmed(*opts(allow_binding=list(THREE), **merged), outcomes=outcomes)
+
+    def test_one_call_can_overshoot_the_cap_and_the_true_spend_is_reported(self):
+        code, transport, report = self.collect([response(cost="0.02")], max_cost_usd="0.01")
+        self.assertEqual((code, len(transport.requests), report["collection"]["stopped_because"]),
+                         (0, 1, "max_cost"))
+        self.assertAlmostEqual(report["collection"]["cost_usd"], 0.02)
+
+    def test_preview_wording_states_the_one_call_overshoot_caveat(self):
+        stderr = io.StringIO()
+        transport = FakeTransport([], self.clock)
+        argv = ["--plan", str(FIXTURE), "--json-out", str(self.out), "--generated-at", "2026-06-02T11:00:00Z", *opts()]
+        with redirect_stderr(stderr):
+            code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        self.assertEqual((code, transport.requests), (0, []))
+        text = stderr.getvalue()
+        self.assertIn("stop threshold", text)
+        self.assertIn("overshoot", text)
+
+
 
 
 class VerifierIntegrationTests(NoNetwork):
@@ -366,3 +499,7 @@ class VerifierIntegrationTests(NoNetwork):
             doc = self.collect_through(verifier, path, [response(), response()])
             self.assertEqual(doc["collection"]["calls"], 1)
             self.assertEqual(verifier_results(doc)["alpha_gateway/talios-2"], "served")
+
+
+if __name__ == "__main__":
+    unittest.main()
