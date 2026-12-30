@@ -82,6 +82,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-PRE-MERGE-REVIEW.md](NURI-PRE-MERGE-REVIEW.md) | Offline independent pre-merge review and judge calibration verification: manual structured imports, rejection of self-review, stale, duplicate and Auto-fallback evidence, blinded calibration adjudication and finding attachment (#435). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
+| [NEW_MODEL_AUTO_EVIDENCE.md](NEW_MODEL_AUTO_EVIDENCE.md) | Cross-layer offline proof that a newly discovered model can win Auto and reach its own binding: identity, rescue and billing assertions, their limits, and the discovery-report handoff (#375). |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |
 
 ## Field notes
