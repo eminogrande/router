@@ -101,6 +101,16 @@ func (j *PostgresJournal) release(ctx context.Context, id string) {
 	_, _ = j.db.Exec(ctx, `UPDATE router.x402_payments SET state='retry' WHERE request_id=$1 AND state='generating'`, id)
 }
 
+func (j *PostgresJournal) claimL402(ctx context.Context, paymentHash []byte, id string) (bool, error) {
+	binding := sha256.Sum256(append([]byte("l402\n"), paymentHash...))
+	tag, err := j.db.Exec(ctx, `INSERT INTO router.x402_payments(payment,binding,request_id,state,paid_at)
+		VALUES ($1,$2,$3,'paid',now()) ON CONFLICT (payment) DO NOTHING`, paymentHash, binding[:], id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id string, result []byte) bool {
 	if req.cipher.NonceSize() != 0 {
 		return false
