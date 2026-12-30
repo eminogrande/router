@@ -8,22 +8,22 @@ actually measured, or merely absent?
 
 It reuses the owners instead of re-deriving their rules:
 
-* ``latency.load_prompts`` / ``latency.balanced_sample`` -- the frozen holdout
-  and the evaluator's own sampler, so a short run here is the short run there.
+* ``eval_model.coverage_sample`` -- the lifecycle's sample plan (every domain
+  and difficulty band), with the tier round-robin kept as an explicit
+  comparison. Default is the coverage plan at the lifecycle's limit.
 * ``eval_model.prompt_domain`` / ``enabled_models`` / ``load_config`` -- domain
   labels and pool eligibility.
 * ``stage1.extract_stage1`` -- the scorer's feature extractor, which separates
   declared tool schemas from observed tool calls and results.
 * ``nuri_model_coverage.usable_report`` / ``domain_evidence`` -- the proof rules
-  for a verified grade (one report, three distinct judges, median, exact
-  ``selected_model``, no dry run, enough distinct prompts).
+  for a verified grade.
 * ``repo_tasks.load_tasks`` / ``evaluate_response`` -- the deterministic oracle
   that can verify a tool execution and a non-tool control offline.
 
-A ``tools`` label is never execution evidence. A numeric pool skill without a
-verified report stays provisional; no skill at all stays unmeasured, which is
-absent measurement and not a 0% success rate. Missing coverage is reported as
-an explicit gap with a deferred reason, never as a fabricated score.
+A ``tools`` label is never execution evidence, and three prose grades are not
+a verified execution. A numeric pool skill without a verified report stays
+provisional; no skill at all is unmeasured, which is absent measurement and not
+a 0% success rate. Missing grades and a missing prompt are two different gaps.
 
 Exit codes: 0 coverage complete, 2 coverage gaps remain (reports still written),
 1 input or usage error.
@@ -54,20 +54,23 @@ from eval_model import (  # noqa: E402
     load_config,
     prompt_domain,
 )
-from latency import balanced_sample, load_prompts  # noqa: E402
+import latency  # noqa: E402
+from latency import load_prompts  # noqa: E402
 from stage1 import extract_stage1  # noqa: E402
 
 SCHEMA = "nuri-tool-coverage-v1"
 DEFAULT_PROMPTS = HERE / "holdout" / "prompts.jsonl"
 DEFAULT_POOL = ROOT / "config" / "nuri-models.yaml"
 DEFAULT_TASKS = HERE / "repo_tasks" / "tasks.json"
-DEFAULT_LIMIT = 30
+DEFAULT_LIMIT = 12
+SAMPLE_MODES = ("coverage", "balanced")
 TOOL_DOMAIN = "tools"
 TOOL_ORACLE = "tool_recovery"
 CONTROL_ORACLE = "no_change"
-TIERS = ("low", "medium", "high")
-MAX_OUTPUT_TOKENS = 1024  # the evaluator's own request cap
+MAX_OUTPUT_TOKENS = 1024  # the evaluator's request cap
+JUDGE_MAX_OUTPUT_TOKENS = 512  # the evaluator's judge request cap
 JUDGE_COUNT = 3
+AUTO_ROUTE = "weave-auto"
 
 
 def sha256(path: Path) -> str:
@@ -116,36 +119,64 @@ def tool_activity(prompt: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def sample_coverage(prompts: Sequence[Mapping[str, Any]], limit: int) -> dict[str, Any]:
-    """Describe the evaluator's sample: labels, observed activity and the control."""
-    selected = balanced_sample(list(prompts), limit)
+def plan_sample(
+    prompts: Sequence[Mapping[str, Any]], limit: int, mode: str
+) -> tuple[list[Mapping[str, Any]], dict[str, Any]]:
+    """Select the primary sample and describe it. Coverage plan or tier round-robin."""
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    if mode == "coverage":
+        selected, plan = eval_model.coverage_sample(list(prompts), limit)
+        return selected, plan
+    if mode == "balanced":
+        selected = latency.balanced_sample(list(prompts), limit)
+        return selected, {
+            "mode": "balanced",
+            "limit": limit,
+            "available": len(prompts),
+            "selected_ids": [str(prompt["id"]) for prompt in selected],
+            "selected_order": "tier round-robin",
+            "complete": True,
+            "shortfalls": [],
+            "note": "explicit tier round-robin comparison",
+        }
+    raise ValueError("unknown sample mode: %s" % mode)
+
+
+def summarize_sample(
+    prompts: Sequence[Mapping[str, Any]], selected: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]
+) -> dict[str, Any]:
     activity = [tool_activity(prompt) for prompt in selected]
     domains = Counter(prompt_domain(prompt) for prompt in selected)
-    tiers = Counter(str(prompt.get("expected_tier")) for prompt in selected)
-    labelled = sum(1 for item in activity if item["labelled"])
     return {
-        "mode": "full" if limit >= len(prompts) else "short",
-        "limit": limit,
+        "mode": plan.get("mode"),
+        "limit": plan.get("limit"),
         "holdout_prompts": len(prompts),
         "sampled": len(selected),
         "domain_prompts": {domain: domains.get(domain, 0) for domain in DOMAINS},
-        "tier_prompts": {tier: tiers.get(tier, 0) for tier in TIERS},
-        "tool_labelled": labelled,
+        "tool_labelled": sum(1 for item in activity if item["labelled"]),
         "tool_declared": sum(1 for item in activity if item["declared"]),
         "tool_executable": sum(1 for item in activity if item["observed"]),
-        "non_tool_control": len(selected) - labelled,
+        "non_tool_control": len(selected) - sum(1 for item in activity if item["labelled"]),
+        "selected_ids": sorted(str(prompt["id"]) for prompt in selected),
         "tool_prompt_ids": sorted(
             str(prompt["id"]) for prompt, item in zip(selected, activity) if item["labelled"]
         ),
+        "complete": bool(plan.get("complete")),
+        "shortfalls": list(plan.get("shortfalls") or []),
+        "planned": plan.get("planned"),
+        "unlabelled": plan.get("unlabelled"),
     }
 
 
 def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
-    """Count tools-domain rows and successful answers per model in usable reports.
+    """Count tools-domain rows and credited answers per model in usable reports.
 
-    A successful answer is a row that came back without an error and an explicit
-    2xx status. It is not a grade: the strict grade rules stay with the
-    coverage owner and are reported separately.
+    A credited answer is a row that came back without an error, an explicit 2xx
+    or absent status, no truncation, and a verified or unclaimed identity. A
+    reroute (selected_model different from model) or an unknown identity
+    (selected_model present but null, empty or non-string) is refused. Absent
+    fields make no claim and are accepted, as the coverage owner does.
     """
     census: dict[str, dict[str, int]] = {}
     for document in reports:
@@ -157,11 +188,29 @@ def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str
             model = row.get("model")
             if not isinstance(model, str) or not model:
                 continue
-            state = census.setdefault(model, {"rows": 0, "answered": 0})
+            state = census.setdefault(model, {"rows": 0, "credited": 0, "rejected": 0})
             state["rows"] += 1
-            status = row.get("status")
-            if not row.get("error") and isinstance(status, int) and 200 <= status < 300:
-                state["answered"] += 1
+            selected = row.get("selected_model", "absent")
+            has_identity = "selected_model" in row
+            rerouted = has_identity and isinstance(selected, str) and bool(selected.strip()) and selected.strip() != model
+            unknown_identity = has_identity and not (isinstance(selected, str) and selected.strip() == model)
+            status = row.get("status", "absent")
+            explicit_status = "status" in row
+            status_ok = not explicit_status or (
+                isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
+            )
+            truncation = row.get("finish_reason") == "length"
+            answered = (
+                not row.get("error")
+                and not rerouted
+                and not unknown_identity
+                and status_ok
+                and not truncation
+            )
+            if answered:
+                state["credited"] += 1
+            else:
+                state["rejected"] += 1
     return census
 
 
@@ -185,8 +234,9 @@ def snapshot_coverage(
         skill = _unit(skills.get(TOOL_DOMAIN))
         domain_skills = {domain: _unit(skills.get(domain)) for domain in DOMAINS}
         graded = int((verified.get(model) or {}).get(TOOL_DOMAIN, {}).get("graded", 0))
+        credited = int((census.get(model) or {}).get("credited", 0))
         rows_seen = int((census.get(model) or {}).get("rows", 0))
-        answered = int((census.get(model) or {}).get("answered", 0))
+        refused = int((census.get(model) or {}).get("rejected", 0))
         refusal_only = raw.get("refusal_only") is True
         serving = "enabled" if model in enabled else "disabled"
         if graded:
@@ -202,11 +252,9 @@ def snapshot_coverage(
             elif refusal_only:
                 reason = "refusal_gated"
             elif not sample["tool_labelled"]:
-                reason = "sample_has_no_tool_prompt"
-            elif not sample["tool_executable"]:
-                reason = "no_executable_tool_task"
+                reason = "no_tool_prompt_in_sample"
             else:
-                reason = "no_verified_tools_grade"
+                reason = "missing_grade_evidence"
         rows.append(
             {
                 "model_id": model,
@@ -216,8 +264,11 @@ def snapshot_coverage(
                 "domain_skills": domain_skills,
                 "tools_evidence": evidence,
                 "tools_rows_seen": rows_seen,
-                "tools_answered": answered,
+                "tools_credited": credited,
+                "tools_rejected": refused,
                 "verified_tools_grades": graded,
+                "execution_verified": False,
+                "binding_attested": False,
                 "tools_measurement": "verified" if graded else "deferred",
                 "deferred_reason": reason,
             }
@@ -285,20 +336,28 @@ def snapshot_differences(
 def pilot_coverage(
     tasks_path: Path, submission_path: Optional[Path], enabled: Sequence[str], refusal_only: Sequence[str]
 ) -> dict[str, Any]:
-    """Verify executable tool tasks and the non-tool control with the existing oracle."""
+    """Verify executable tool tasks and the non-tool control with the existing oracle.
+
+    Execution proof and serving proof are different facts. The oracle proves a
+    tool execution happened; binding proof stays with the binding probe. An
+    operator-supplied served model is a claim, never serving attestation.
+    """
     tasks = repo_tasks.load_tasks(Path(tasks_path))
     tool_tasks = [task for task in tasks if task["oracle"]["type"] == TOOL_ORACLE]
     control_tasks = [task for task in tasks if task["oracle"]["type"] == CONTROL_ORACLE]
     report: dict[str, Any] = {
         "manifest_sha256": sha256(tasks_path),
         "tasks": len(tasks),
-        "tool_labelled_tasks": sum(1 for task in tasks if task["category"] == TOOL_ORACLE),
         "executable_tool_tasks": len(tool_tasks),
         "non_tool_control_tasks": len(control_tasks),
         "submission": submission_path is not None,
         "verified_executions": None,
         "successful_tool_calls": None,
         "control_verified": None,
+        "execution_verified": False,
+        "binding_attested": False,
+        "binding_attestation": "unknown",
+        "binding_probe": "scripts/nuri_binding_probe.py",
         "claimed_served_model": None,
         "serving_attribution": "operator_claim_not_router_attestation",
         "tool_task_win": {"verified": False, "reasons": []},
@@ -326,13 +385,16 @@ def pilot_coverage(
     metadata = submission.get("metadata")
     claimed = metadata.get("served_model") if isinstance(metadata, Mapping) else None
     report["claimed_served_model"] = claimed if isinstance(claimed, str) and claimed else None
+    report["execution_verified"] = bool(
+        tool_tasks
+        and report["verified_executions"] == len(tool_tasks)
+        and report["control_verified"]
+    )
     reasons = []
     if not tool_tasks:
         reasons.append("no_executable_tool_task")
-    elif len(passed_tools) != len(tool_tasks):
+    elif not report["execution_verified"]:
         reasons.append("tool_task_not_oracle_verified")
-    if not report["control_verified"]:
-        reasons.append("non_tool_control_not_verified")
     if report["claimed_served_model"] is None:
         reasons.append("no_served_model_claim")
     elif report["claimed_served_model"] not in set(enabled):
@@ -344,29 +406,41 @@ def pilot_coverage(
 
 
 def calibration_plan(
-    prompts: Sequence[Mapping[str, Any]],
     baseline: Mapping[str, Any],
     config: Mapping[str, Any],
+    pilot: Mapping[str, Any],
+    selected_tool_prompts: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Dry-run plan, request budget and acceptance criteria. Authorizes nothing."""
-    tool_prompts = [prompt for prompt in prompts if prompt_domain(prompt) == TOOL_DOMAIN]
-    targets = [
-        row["model_id"]
-        for row in baseline["entries"]
-        if row["serving"] != "disabled"
-        and not row["refusal_only"]
-        and row["tools_evidence"] != "measured"
-    ]
+    tool_prompts = list(selected_tool_prompts)
+    targets = []
+    for row in baseline["entries"]:
+        if row["serving"] == "disabled" or row["refusal_only"]:
+            continue
+        targets.append(
+            {
+                "model_id": row["model_id"],
+                "evidence": row["tools_evidence"],
+                "prose_grades": row["verified_tools_grades"],
+                "execution_verified": bool(
+                    pilot["execution_verified"]
+                    and pilot["claimed_served_model"] == row["model_id"]
+                ),
+                "binding_attested": False,
+            }
+        )
     models = config.get("models") or {}
     per_model = len(tool_prompts)
+    answers = per_model * (len(targets) + 1)  # target routes plus the auto route
+    target_requests = per_model * len(targets)
+    auto_requests = per_model
+    judge_requests = JUDGE_COUNT * answers
+    prompt_tokens = sum(eval_model._input_tokens(prompt) for prompt in tool_prompts) * (len(targets) + 1)
     upper_bound = 0.0
-    for model in targets:
-        raw = models.get(model) or {}
+    for target in targets:
+        raw = models.get(target["model_id"]) or {}
         for prompt in tool_prompts:
-            # The evaluator's own accounting, so the bound matches its request shape.
-            upper_bound += eval_model._cost(
-                raw, eval_model._input_tokens(prompt), MAX_OUTPUT_TOKENS
-            )
+            upper_bound += eval_model._cost(raw, eval_model._input_tokens(prompt), MAX_OUTPUT_TOKENS)
     return {
         "dry_run": True,
         "authorized": False,
@@ -374,24 +448,35 @@ def calibration_plan(
         "targets": targets,
         "tool_prompts_per_model": per_model,
         "budget": {
-            "models": len(targets),
-            "target_requests": per_model * len(targets),
-            "judge_requests": JUDGE_COUNT * per_model * len(targets),
-            "auto_requests": per_model,
-            "total_requests": per_model * len(targets) * (1 + JUDGE_COUNT) + per_model,
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "answers": answers,
+            "target_requests": target_requests,
+            "auto_requests": auto_requests,
+            "judge_requests": judge_requests,
+            "total_requests": answers * (1 + JUDGE_COUNT),
+            "tokens": {
+                "prompt_tokens": prompt_tokens,
+                "max_output_tokens_per_answer": MAX_OUTPUT_TOKENS,
+                "judge_max_output_tokens": JUDGE_MAX_OUTPUT_TOKENS,
+                "max_output_tokens_total": answers * MAX_OUTPUT_TOKENS,
+            },
             "target_upper_bound_usd": round(upper_bound, 6),
-            "judge_and_auto_usd": None,
-            "note": "Upper bound for the target routes only; judge and auto routes are priced separately.",
+            "unknown": {
+                "judge_cost_usd": None,
+                "auto_cost_usd": None,
+                "retry_count": 0,
+                "retry_amplification": None,
+                "rate_limit_backoff": None,
+            },
+            "note": "Upper bound for target routes only; judge and auto routes cost unknown. Retries are not in the evaluator, so retry amplification is unknown.",
         },
         "acceptance_criteria": [
             "one report grades at least %d distinct tools prompts for the exact model ID" % coverage.actor.MIN_SAMPLES,
             "three distinct nonempty judges, median grade, selected_model equal to the requested ID",
-            "no dry run, no error, explicit 2xx status and a stop finish on every counted row",
-            "at least one oracle-verified tool execution and a passing non-tool control",
+            "no dry run, no error, no reroute, no unknown identity and no truncation on every credited row",
+            "one oracle-verified tool execution and a passing non-tool control, and a binding attestation from the binding probe",
             "never overwrite a prior skill on insufficient evidence (#392)",
         ],
-        "operator_action": "Separately authorize the spend, then run bench/nuri/eval_model.py on the full holdout tool subset and re-run this check with --evaluation-report.",
+        "operator_action": "Separately authorize the spend, then run bench/nuri/eval_model.py (coverage sample, lifecycle default limit) for a target and re-run this check with --evaluation-report. This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check.",
     }
 
 
@@ -401,7 +486,7 @@ def missing_coverage(
     """Explicit gaps for the weekly report; absent measurement is never a score."""
     gaps: list[dict[str, Any]] = []
     if not sample["tool_labelled"]:
-        gaps.append({"code": "sample_has_no_tool_prompt", "detail": "the %s sample contains no tool-domain prompt" % sample["mode"]})
+        gaps.append({"code": "no_tool_prompt_in_sample", "detail": "the %s sample contains no tool-domain prompt" % sample["mode"]})
     if not sample["tool_executable"]:
         gaps.append({"code": "no_executable_tool_task", "detail": "no sampled prompt carries observed tool calls or results"})
     for snapshot in snapshots:
@@ -427,6 +512,7 @@ def build_report(
     tasks_path: Path,
     submission_path: Optional[Path],
     limit: Optional[int],
+    sample_mode: str = "coverage",
 ) -> dict[str, Any]:
     prompts = load_prompts(Path(prompts_path))
     reports = [json.loads(Path(path).read_text(encoding="utf-8")) for path in report_paths]
@@ -434,17 +520,32 @@ def build_report(
         limit = len(prompts)
     if limit <= 0:
         raise ValueError("limit must be positive")
-    sample = sample_coverage(prompts, limit)
+    selected, plan = plan_sample(prompts, limit, sample_mode)
+    comparison_mode = "balanced" if sample_mode == "coverage" else "coverage"
+    comparison_selected, comparison_plan = plan_sample(prompts, limit, comparison_mode)
+    sample = summarize_sample(prompts, selected, plan)
+    comparison = summarize_sample(prompts, comparison_selected, comparison_plan)
     verified = coverage.domain_evidence(list(reports))
     census = tools_row_census(list(reports))
+    config = load_config(Path(pools[0][1]))
+    baseline_models = config.get("models") or {}
+    enabled = [model for model, raw in baseline_models.items() if isinstance(raw, Mapping) and raw.get("enabled") is not False]
+    refusal_only = [
+        model for model, raw in baseline_models.items() if isinstance(raw, Mapping) and raw.get("refusal_only") is True
+    ]
+    pilot = pilot_coverage(tasks_path, submission_path, enabled, refusal_only)
     snapshots = [
         snapshot_coverage(label, path, verified, census, sample) for label, path in pools
     ]
+    for snapshot in snapshots:
+        for row in snapshot["entries"]:
+            row["execution_verified"] = bool(
+                pilot["execution_verified"] and pilot["claimed_served_model"] == row["model_id"]
+            )
+            row["binding_attested"] = False
     baseline = snapshots[0]
-    config = load_config(Path(pools[0][1]))
-    enabled = [row["model_id"] for row in baseline["entries"] if row["serving"] == "enabled"]
-    refusal_only = [row["model_id"] for row in baseline["entries"] if row["refusal_only"]]
-    pilot = pilot_coverage(tasks_path, submission_path, enabled, refusal_only)
+    selected_tool_prompts = [prompt for prompt in selected if prompt_domain(prompt) == TOOL_DOMAIN]
+    plan_calibration = calibration_plan(baseline, config, pilot, selected_tool_prompts)
     gaps = missing_coverage(sample, snapshots, pilot)
     return {
         "schema_version": SCHEMA,
@@ -456,10 +557,11 @@ def build_report(
             "evaluation_reports_sha256": sorted(sha256(Path(path)) for path in report_paths),
         },
         "sample": sample,
+        "comparison": comparison,
         "snapshots": snapshots,
         "snapshot_differences": [snapshot_differences(baseline, other) for other in snapshots[1:]],
         "pilot": pilot,
-        "calibration_plan": calibration_plan(prompts, baseline, config),
+        "calibration_plan": plan_calibration,
         "missing_coverage": gaps,
         "coverage_complete": not gaps,
     }
@@ -467,13 +569,16 @@ def build_report(
 
 def render_markdown(report: Mapping[str, Any]) -> str:
     sample = report["sample"]
+    comparison = report["comparison"]
     lines = [
         "# Nuri tool-skill coverage",
         "",
         "Offline and read-only. A tools label is not execution evidence; absent measurement is not a 0% success rate.",
         "",
-        "Sample: %s, %d of %d prompts, %d tool-labelled, %d executable, %d non-tool control."
-        % (sample["mode"], sample["sampled"], sample["holdout_prompts"], sample["tool_labelled"], sample["tool_executable"], sample["non_tool_control"]),
+        "Sample: %s, %d of %d prompts, %d tool-labelled, %d executable, %d non-tool control (%s, complete %s)."
+        % (sample["mode"], sample["sampled"], sample["holdout_prompts"], sample["tool_labelled"], sample["tool_executable"], sample["non_tool_control"], ", ".join(sample["shortfalls"]) or "no shortfalls", sample["complete"]),
+        "Comparison: %s, %d prompts, %d tool-labelled, %d executable."
+        % (comparison["mode"], comparison["sampled"], comparison["tool_labelled"], comparison["tool_executable"]),
         "",
         "| Snapshot | Revision | Models | Enabled | Refusal-only | Tools skill | Measured | Provisional | Unmeasured |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -495,12 +600,12 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         )
     pilot = report["pilot"]
     baseline_entries = report["snapshots"][0]["entries"]
-    answered = sum(row["tools_answered"] for row in baseline_entries)
+    credited = sum(row["tools_credited"] for row in baseline_entries)
     graded = sum(row["verified_tools_grades"] for row in baseline_entries)
     lines += [
         "",
-        "Successful answers are not verified grades: %d answered tools rows, %d verified grades."
-        % (answered, graded),
+        "Credited answers are not verified grades: %d credited tools rows, %d verified grades, %d rejected."
+        % (credited, graded, sum(row["tools_rejected"] for row in baseline_entries)),
         "",
         "Pilot: %d executable tool tasks, %d control tasks, verified executions %s, control verified %s, win verified %s."
         % (
@@ -510,8 +615,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             "unknown" if pilot["control_verified"] is None else pilot["control_verified"],
             pilot["tool_task_win"]["verified"],
         ),
-        "The claimed served model is operator metadata (%s), not router attestation."
-        % pilot["serving_attribution"],
+        "Binding attestation: %s. The claimed served model is operator metadata (%s), never router attestation."
+        % (pilot["binding_attestation"], pilot["serving_attribution"]),
         "",
         "## Missing coverage",
         "",
@@ -525,8 +630,15 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         "## Calibration (dry run, not authorized)",
         "",
-        "%d targets, %d tool prompts each, %d requests, target upper bound $%.6f. %s"
-        % (plan["budget"]["models"], plan["tool_prompts_per_model"], plan["budget"]["total_requests"], plan["budget"]["target_upper_bound_usd"], plan["operator_action"]),
+        "%d targets, %d tool prompts each, %d answers, %d requests, target upper bound $%.6f. %s"
+        % (
+            len(plan["targets"]),
+            plan["tool_prompts_per_model"],
+            plan["budget"]["answers"],
+            plan["budget"]["total_requests"],
+            plan["budget"]["target_upper_bound_usd"],
+            plan["operator_action"],
+        ),
         "",
     ]
     return "\n".join(lines)
@@ -539,9 +651,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--evaluation-report", action="append", default=None, metavar="PATH", help="repeatable offline eval_model.py report")
     parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
     parser.add_argument("--submission", type=Path, help="offline repo_tasks submission JSON")
-    sample = parser.add_mutually_exclusive_group()
-    sample.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
-    sample.add_argument("--full", action="store_true", help="use the whole frozen holdout")
+    parser.add_argument("--sample", choices=SAMPLE_MODES, default="coverage", help="coverage: the lifecycle's sample plan (default); balanced: tier round-robin")
+    sample_group = parser.add_mutually_exclusive_group()
+    sample_group.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    sample_group.add_argument("--full", action="store_true", help="use the whole frozen holdout")
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     return parser
@@ -565,7 +678,7 @@ def run(args: argparse.Namespace) -> int:
     pools = _pools(args.pool)
     limit = None if args.full else args.limit
     report = build_report(
-        args.prompts, pools, list(args.evaluation_report or []), args.tasks, args.submission, limit
+        args.prompts, pools, list(args.evaluation_report or []), args.tasks, args.submission, limit, args.sample
     )
     rendered = json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n"
     markdown = render_markdown(report)

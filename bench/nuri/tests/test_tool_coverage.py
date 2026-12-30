@@ -18,6 +18,7 @@ sys.path.insert(0, str(NURI_ROOT))
 
 import latency  # noqa: E402
 import tool_coverage  # noqa: E402
+from eval_model import coverage_sample  # noqa: E402
 
 HOLDOUT = NURI_ROOT / "holdout" / "prompts.jsonl"
 TASKS = NURI_ROOT / "repo_tasks" / "tasks.json"
@@ -30,8 +31,7 @@ def sha256(path: Path) -> str:
 
 
 def pool_yaml(models: dict) -> str:
-    payload = {"schema_version": "nuri_live_pool_v1", "models": models}
-    return yaml.safe_dump(payload, sort_keys=True)
+    return yaml.safe_dump({"schema_version": "nuri_live_pool_v1", "models": models}, sort_keys=True)
 
 
 def entry(enabled: bool = True, skills: dict | None = None, refusal_only: bool = False) -> dict:
@@ -94,6 +94,35 @@ def write_prompts(path: Path, prompts: list[dict]) -> Path:
     return path
 
 
+def four_domain_prompts() -> list[dict]:
+    """Twelve prompts covering every domain and band, three tools with activity."""
+    categories = {
+        "coding": "bug_fix",
+        "reasoning": "distributed_systems_design",
+        "tools": "tool_session",
+        "general": "simple_qa",
+    }
+    prompts = []
+    for domain, category in categories.items():
+        for index, difficulty in enumerate((0.1, 0.5, 0.8)):
+            messages = [{"role": "user", "content": "%s task %d" % (domain, index)}]
+            if domain == "tools":
+                messages.append({"role": "tool", "content": "list_dir returned docs/"})
+            prompts.append(
+                {
+                    "id": "%s-%d" % (domain[:3], index),
+                    "category": category,
+                    "expected_tier": "medium",
+                    "target_difficulty": difficulty,
+                    "has_tools": domain == "tools",
+                    "consecutive_tool_errors": 0,
+                    "turn_index": 2,
+                    "messages": messages,
+                }
+            )
+    return prompts
+
+
 def graded_report(model: str, prompt_ids: list[str], domain: str = "tools") -> dict:
     rows = []
     for prompt_id in prompt_ids:
@@ -139,37 +168,59 @@ class ToolCoverageTests(unittest.TestCase):
             "report_paths": [],
             "tasks_path": TASKS,
             "submission_path": None,
-            "limit": 30,
+            "limit": None,
+            "sample_mode": "coverage",
         }
         arguments.update(kwargs)
         return tool_coverage.build_report(**arguments)
 
-    def test_short_sample_has_no_tool_prompt_and_keeps_the_control(self):
-        report = self.build()
-        sample = report["sample"]
-        self.assertEqual(sample["mode"], "short")
-        self.assertEqual(sample["sampled"], 30)
-        self.assertEqual(sample["tool_labelled"], 0)
-        self.assertEqual(sample["tool_executable"], 0)
-        self.assertEqual(sample["non_tool_control"], 30)
+    # -- sample selection ------------------------------------------------------
 
-    def test_full_holdout_keeps_every_tool_prompt_and_the_control(self):
-        report = self.build(limit=300)
+    def test_default_sample_is_the_lifecycle_coverage_plan(self):
+        report = self.build(limit=12)
         sample = report["sample"]
-        self.assertEqual(sample["mode"], "full")
-        self.assertEqual(sample["tool_labelled"], 25)
-        self.assertEqual(sample["tool_declared"], 25)
-        self.assertEqual(sample["tool_executable"], 0)
-        self.assertEqual(sample["non_tool_control"], 275)
+        self.assertEqual(sample["mode"], "coverage")
+        self.assertEqual(sample["limit"], 12)
+        self.assertEqual(sample["sampled"], 12)
+        self.assertEqual(sample["tool_labelled"], 3)
+        self.assertTrue(sample["complete"])
+        self.assertEqual(sample["shortfalls"], [])
+        self.assertEqual(len(sample["planned"]["domains"]), 4)
 
-    def test_sampler_is_the_evaluator_sampler(self):
-        report = self.build(limit=60)
-        expected = latency.balanced_sample(latency.load_prompts(HOLDOUT), 60)
+    def test_balanced_comparison_is_kept_explicitly(self):
+        report = self.build(limit=12)
+        comparison = report["comparison"]
+        self.assertEqual(comparison["mode"], "balanced")
+        self.assertEqual(comparison["sampled"], 12)
+        self.assertEqual(comparison["tool_labelled"], 0)
+
+    def test_balanced_mode_makes_the_tier_round_robin_primary(self):
+        report = self.build(limit=12, sample_mode="balanced")
+        self.assertEqual(report["sample"]["mode"], "balanced")
+        self.assertEqual(report["comparison"]["mode"], "coverage")
+        self.assertEqual(report["comparison"]["tool_labelled"], 3)
         self.assertEqual(
-            report["sample"]["tool_prompt_ids"],
-            sorted(str(prompt["id"]) for prompt in expected if prompt["category"] == "tool_session"),
+            report["sample"]["selected_ids"],
+            sorted(str(p["id"]) for p in latency.balanced_sample(latency.load_prompts(HOLDOUT), 12)),
         )
-        self.assertEqual(report["sample"]["sampled"], 60)
+
+    def test_coverage_matches_the_lifecycle_plan(self):
+        report = self.build(limit=12)
+        prompts = latency.load_prompts(HOLDOUT)
+        expected, _ = coverage_sample(list(prompts), 12)
+        self.assertEqual(
+            sorted(str(p["id"]) for p in expected),
+            sorted(report["sample"]["selected_ids"]),
+        )
+
+    def test_full_mode_uses_the_whole_holdout(self):
+        report = self.build(limit=None)
+        self.assertEqual(report["sample"]["sampled"], 300)
+        self.assertEqual(report["sample"]["tool_labelled"], 25)
+        self.assertEqual(report["sample"]["tool_executable"], 0)
+        self.assertEqual(report["sample"]["non_tool_control"], 275)
+
+    # -- labels vs execution ---------------------------------------------------
 
     def test_a_tools_label_alone_is_not_an_executable_task(self):
         prompts = write_prompts(self.root / "prompts.jsonl", [tool_prompt("p-1")])
@@ -197,6 +248,8 @@ class ToolCoverageTests(unittest.TestCase):
         codes = {gap["code"] for gap in report["missing_coverage"]}
         self.assertNotIn("no_executable_tool_task", codes)
 
+    # -- per-entry evidence ----------------------------------------------------
+
     def test_pool_entry_without_tools_skill_is_unmeasured(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         report = self.build(pools=[("checkout", pool)])
@@ -211,14 +264,11 @@ class ToolCoverageTests(unittest.TestCase):
         row = report["snapshots"][0]["entries"][0]
         self.assertEqual(row["tools_evidence"], "provisional")
         self.assertEqual(row["tools_skill"], 0.8)
-        self.assertEqual(report["snapshots"][0]["enabled_provisional"], 1)
 
     def test_verified_report_marks_the_entry_measured(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         report_path = self.root / "report.json"
-        report_path.write_text(
-            json.dumps(graded_report(MODEL, ["p-1", "p-2", "p-3"])), encoding="utf-8"
-        )
+        report_path.write_text(json.dumps(graded_report(MODEL, ["p-1", "p-2", "p-3"])), encoding="utf-8")
         report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
         row = report["snapshots"][0]["entries"][0]
         self.assertEqual(row["tools_evidence"], "measured")
@@ -228,9 +278,7 @@ class ToolCoverageTests(unittest.TestCase):
     def test_two_graded_prompts_are_not_measured(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         report_path = self.root / "report.json"
-        report_path.write_text(
-            json.dumps(graded_report(MODEL, ["p-1", "p-2"])), encoding="utf-8"
-        )
+        report_path.write_text(json.dumps(graded_report(MODEL, ["p-1", "p-2"])), encoding="utf-8")
         report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
         row = report["snapshots"][0]["entries"][0]
         self.assertEqual(row["tools_evidence"], "unmeasured")
@@ -245,6 +293,23 @@ class ToolCoverageTests(unittest.TestCase):
         report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
         self.assertEqual(report["snapshots"][0]["entries"][0]["tools_evidence"], "unmeasured")
 
+    def test_missing_grade_is_not_a_missing_prompt(self):
+        prompts = write_prompts(self.root / "prompts.jsonl", [tool_prompt("p-1"), control_prompt("p-2")])
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        report = self.build(prompts_path=prompts, pools=[("checkout", pool)], limit=10)
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["deferred_reason"], "missing_grade_evidence")
+        self.assertEqual(report["sample"]["tool_labelled"], 1)
+
+    def test_no_prompt_is_reported_separately_from_missing_grades(self):
+        prompts = write_prompts(self.root / "prompts.jsonl", [control_prompt("p-1")])
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        report = self.build(prompts_path=prompts, pools=[("checkout", pool)], limit=10)
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["deferred_reason"], "no_tool_prompt_in_sample")
+        codes = {gap["code"] for gap in report["missing_coverage"]}
+        self.assertIn("no_tool_prompt_in_sample", codes)
+
     def test_refusal_only_and_disabled_entries_stay_separate(self):
         pool = write_pool(
             self.root / "pool.yaml",
@@ -257,9 +322,65 @@ class ToolCoverageTests(unittest.TestCase):
         rows = {row["model_id"]: row for row in report["snapshots"][0]["entries"]}
         self.assertEqual(rows[MODEL]["serving"], "enabled")
         self.assertTrue(rows[MODEL]["refusal_only"])
+        self.assertEqual(rows[MODEL]["deferred_reason"], "refusal_gated")
         self.assertEqual(rows["synthetic/model-b"]["serving"], "disabled")
         self.assertEqual(rows["synthetic/model-b"]["deferred_reason"], "disabled_in_pool")
         self.assertEqual(report["snapshots"][0]["enabled"], 1)
+
+    def test_refusal_only_entry_is_deferred_as_refusal_gated(self):
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5}, refusal_only=True)})
+        report = self.build(pools=[("checkout", pool)])
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["deferred_reason"], "refusal_gated")
+        self.assertEqual(report["calibration_plan"]["targets"], [])
+
+    # -- credited answers vs grades ---------------------------------------------
+
+    def test_credited_answers_reject_reroutes_unknown_identity_and_truncation(self):
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        payload = graded_report(MODEL, ["p-1", "p-2", "p-3"])
+        payload["results"].extend(
+            [
+                {**payload["results"][0], "id": "p-rerouted", "selected_model": "synthetic/model-b"},
+                {**payload["results"][0], "id": "p-unknown", "selected_model": None},
+                {**payload["results"][0], "id": "p-truncated", "finish_reason": "length"},
+                {**payload["results"][0], "id": "p-ok", "finish_reason": "stop"},
+            ]
+        )
+        report_path = self.root / "report.json"
+        report_path.write_text(json.dumps(payload), encoding="utf-8")
+        report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["tools_rows_seen"], 7)
+        self.assertEqual(row["tools_credited"], 4)
+        self.assertEqual(row["tools_rejected"], 3)
+
+    def test_successful_answers_are_counted_apart_from_verified_grades(self):
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        payload = graded_report(MODEL, ["p-1", "p-2", "p-3"])
+        payload["results"].append(
+            {
+                "id": "p-4",
+                "model": MODEL,
+                "selected_model": MODEL,
+                "domain": "tools",
+                "status": 500,
+                "finish_reason": "stop",
+                "quality": 0.0,
+                "judge_scores": [0.0, 0.0, 0.0],
+                "error": "upstream refused",
+            }
+        )
+        report_path = self.root / "report.json"
+        report_path.write_text(json.dumps(payload), encoding="utf-8")
+        report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["tools_rows_seen"], 4)
+        self.assertEqual(row["tools_credited"], 3)
+        self.assertEqual(row["verified_tools_grades"], 0)
+        self.assertEqual(row["tools_evidence"], "unmeasured")
+
+    # -- snapshot comparison ---------------------------------------------------
 
     def test_snapshots_are_compared_by_revision_and_domain_evidence(self):
         first = write_pool(self.root / "one.yaml", {MODEL: entry(skills={"coding": 0.5})})
@@ -286,84 +407,39 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(difference["added_models"], [])
         self.assertEqual(difference["tools_evidence_changed"], {})
 
+    # -- pilot ------------------------------------------------------------------
+
     def test_pilot_without_submission_reports_unknown_execution(self):
         report = self.build()
         pilot = report["pilot"]
         self.assertIsNone(pilot["verified_executions"])
         self.assertIsNone(pilot["control_verified"])
+        self.assertFalse(pilot["execution_verified"])
+        self.assertFalse(pilot["binding_attested"])
+        self.assertEqual(pilot["binding_attestation"], "unknown")
         codes = {gap["code"] for gap in report["missing_coverage"]}
         self.assertIn("no_execution_evidence", codes)
 
-    def test_known_good_submission_verifies_the_execution_and_the_control(self):
+    def test_known_good_submission_verifies_execution_but_never_serving(self):
         report = self.build(submission_path=SUBMISSIONS / "known_good.json")
         pilot = report["pilot"]
         self.assertEqual(pilot["verified_executions"], 1)
         self.assertEqual(pilot["successful_tool_calls"], 2)
         self.assertTrue(pilot["control_verified"])
+        self.assertTrue(pilot["execution_verified"])
+        self.assertFalse(pilot["binding_attested"])
         self.assertFalse(pilot["tool_task_win"]["verified"])
         self.assertIn("no_served_model_claim", pilot["tool_task_win"]["reasons"])
-
-    def test_refusal_only_entry_is_deferred_as_refusal_gated(self):
-        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5}, refusal_only=True)})
-        report = self.build(pools=[("checkout", pool)])
-        row = report["snapshots"][0]["entries"][0]
-        self.assertEqual(row["deferred_reason"], "refusal_gated")
-        self.assertEqual(report["calibration_plan"]["targets"], [])
-
-    def test_calibration_plan_skips_disabled_and_measured_entries(self):
-        pool = write_pool(
-            self.root / "pool.yaml",
-            {
-                MODEL: entry(skills={"coding": 0.5}),
-                "synthetic/model-b": entry(enabled=False),
-                "synthetic/model-c": entry(skills={"coding": 0.5}),
-            },
-        )
-        report_path = self.root / "report.json"
-        report_path.write_text(
-            json.dumps(graded_report("synthetic/model-c", ["p-1", "p-2", "p-3"])), encoding="utf-8"
-        )
-        report = self.build(pools=[("checkout", pool)], report_paths=[report_path], limit=300)
-        self.assertEqual(report["calibration_plan"]["targets"], [MODEL])
-
-    def test_successful_answers_are_counted_apart_from_verified_grades(self):
-        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
-        payload = graded_report(MODEL, ["p-1", "p-2", "p-3"])
-        payload["results"].append(
-            {
-                "id": "p-4",
-                "model": MODEL,
-                "selected_model": MODEL,
-                "domain": "tools",
-                "status": 500,
-                "finish_reason": "stop",
-                "quality": 0.0,
-                "judge_scores": [0.0, 0.0, 0.0],
-                "error": "upstream refused",
-            }
-        )
-        report_path = self.root / "report.json"
-        report_path.write_text(json.dumps(payload), encoding="utf-8")
-        report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
-        row = report["snapshots"][0]["entries"][0]
-        self.assertEqual(row["tools_rows_seen"], 4)
-        self.assertEqual(row["tools_answered"], 3)
-        self.assertEqual(row["verified_tools_grades"], 0)
-        self.assertEqual(row["tools_evidence"], "unmeasured")
-
-    def test_pilot_labels_the_served_model_as_an_operator_claim(self):
-        report = self.build(submission_path=SUBMISSIONS / "known_good.json")
-        self.assertEqual(
-            report["pilot"]["serving_attribution"],
-            "operator_claim_not_router_attestation",
-        )
 
     def test_tool_task_win_needs_an_enabled_claimed_model(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         submission = submission_with_claim(self.root / "submission.json", MODEL)
         report = self.build(pools=[("checkout", pool)], submission_path=submission)
-        self.assertTrue(report["pilot"]["tool_task_win"]["verified"])
-        self.assertEqual(report["pilot"]["claimed_served_model"], MODEL)
+        pilot = report["pilot"]
+        self.assertTrue(pilot["tool_task_win"]["verified"])
+        self.assertEqual(pilot["claimed_served_model"], MODEL)
+        self.assertFalse(pilot["binding_attested"])
+        self.assertEqual(report["snapshots"][0]["entries"][0]["execution_verified"], True)
 
     def test_tool_task_win_rejects_a_refusal_only_claim(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5}, refusal_only=True)})
@@ -379,23 +455,63 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertFalse(report["pilot"]["tool_task_win"]["verified"])
         self.assertIn("claimed_model_not_enabled", report["pilot"]["tool_task_win"]["reasons"])
 
-    def test_calibration_plan_is_a_dry_run_that_authorizes_nothing(self):
-        report = self.build(limit=300)
+    def test_prose_grades_cannot_remove_a_target(self):
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        report_path = self.root / "report.json"
+        report_path.write_text(json.dumps(graded_report(MODEL, ["p-1", "p-2", "p-3"])), encoding="utf-8")
+        report = self.build(pools=[("checkout", pool)], report_paths=[report_path], limit=12)
+        targets = report["calibration_plan"]["targets"]
+        self.assertEqual([target["model_id"] for target in targets], [MODEL])
+        self.assertEqual(targets[0]["prose_grades"], 3)
+        self.assertFalse(targets[0]["execution_verified"])
+        self.assertFalse(targets[0]["binding_attested"])
+
+    # -- budget ------------------------------------------------------------------
+
+    def test_budget_covers_targets_auto_and_judges_per_answer(self):
+        report = self.build(limit=12)
         plan = report["calibration_plan"]
         self.assertTrue(plan["dry_run"])
         self.assertFalse(plan["authorized"])
         self.assertEqual(plan["spend_usd"], 0.0)
-        self.assertEqual(plan["tool_prompts_per_model"], 25)
-        self.assertEqual(plan["budget"]["target_requests"], 25 * plan["budget"]["models"])
-        self.assertTrue(plan["budget"]["target_upper_bound_usd"] > 0)
-        self.assertTrue(any("never overwrite" in item for item in plan["acceptance_criteria"]))
+        per_model = plan["tool_prompts_per_model"]
+        self.assertEqual(per_model, 3)
+        self.assertEqual(plan["budget"]["target_requests"], per_model * len(plan["targets"]))
+        self.assertEqual(plan["budget"]["auto_requests"], per_model)
+        self.assertEqual(plan["budget"]["judge_requests"], 3 * per_model * (len(plan["targets"]) + 1))
+        self.assertEqual(
+            plan["budget"]["total_requests"], per_model * (len(plan["targets"]) + 1) * 4
+        )
+        tokens = plan["budget"]["tokens"]
+        self.assertGreater(tokens["prompt_tokens"], 0)
+        self.assertEqual(tokens["max_output_tokens_per_answer"], 1024)
+        self.assertEqual(tokens["judge_max_output_tokens"], 512)
+        unknown = plan["budget"]["unknown"]
+        self.assertEqual(unknown["judge_cost_usd"], None)
+        self.assertEqual(unknown["auto_cost_usd"], None)
+        self.assertEqual(unknown["retry_count"], 0)
+        self.assertIsNone(unknown["retry_amplification"])
+        self.assertIsNone(unknown["rate_limit_backoff"])
+
+    def test_calibration_plan_skips_disabled_and_refusal_only_entries(self):
+        pool = write_pool(
+            self.root / "pool.yaml",
+            {
+                MODEL: entry(skills={"coding": 0.5}),
+                "synthetic/model-b": entry(enabled=False),
+                "synthetic/model-c": entry(skills={"coding": 0.5}, refusal_only=True),
+            },
+        )
+        report = self.build(pools=[("checkout", pool)], limit=12)
+        self.assertEqual([target["model_id"] for target in report["calibration_plan"]["targets"]], [MODEL])
+
+    # -- misc ---------------------------------------------------------------------
 
     def test_report_is_deterministic_and_carries_no_timestamp(self):
         first = json.dumps(self.build(), sort_keys=True)
         second = json.dumps(self.build(), sort_keys=True)
         self.assertEqual(first, second)
         self.assertNotIn("created_at", first)
-        self.assertNotIn("as_of", first)
 
     def test_check_reads_only_and_never_calls_the_network(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
@@ -416,47 +532,38 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(tool_coverage.main(["--prompts", str(self.root / "absent.jsonl")]), 1)
 
     def test_complete_coverage_exits_zero(self):
-        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5, "tools": 0.8})})
-        prompts = write_prompts(
-            self.root / "prompts.jsonl",
-            [tool_prompt("p-1", observed=True), tool_prompt("p-2", observed=True), control_prompt("p-3")],
-        )
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        prompts = write_prompts(self.root / "prompts.jsonl", four_domain_prompts())
         report_path = self.root / "report.json"
-        report_path.write_text(
-            json.dumps(graded_report(MODEL, ["p-1", "p-2", "p-3"])), encoding="utf-8"
-        )
+        report_path.write_text(json.dumps(graded_report(MODEL, ["too-0", "too-1", "too-2"])), encoding="utf-8")
         submission = submission_with_claim(self.root / "submission.json", MODEL)
         stdout = io.StringIO()
         with redirect_stdout(stdout):
             code = tool_coverage.main(
                 [
-                    "--prompts",
-                    str(prompts),
-                    "--pool",
-                    "checkout=%s" % pool,
-                    "--evaluation-report",
-                    str(report_path),
-                    "--submission",
-                    str(submission),
+                    "--prompts", str(prompts),
+                    "--pool", "checkout=%s" % pool,
+                    "--evaluation-report", str(report_path),
+                    "--submission", str(submission),
                     "--full",
-                    "--json-out",
-                    str(self.root / "out.json"),
+                    "--json-out", str(self.root / "out.json"),
                 ]
             )
         self.assertEqual(code, 0)
 
     def test_real_pool_records_no_tools_skill_for_enabled_entries(self):
-        report = self.build()
+        report = self.build(limit=12)
         snapshot = report["snapshots"][0]
         self.assertEqual(snapshot["enabled_tools_skill_present"], 0)
         self.assertEqual(snapshot["enabled_tools_skill_missing"], snapshot["enabled"])
         self.assertEqual(snapshot["enabled_measured"], 0)
 
     def test_markdown_lists_the_missing_coverage(self):
-        markdown = tool_coverage.render_markdown(self.build())
+        markdown = tool_coverage.render_markdown(self.build(limit=12))
         self.assertIn("Missing coverage", markdown)
-        self.assertIn("sample_has_no_tool_prompt", markdown)
+        self.assertIn("no_executable_tool_task", markdown)
         self.assertIn("Calibration (dry run, not authorized)", markdown)
+        self.assertIn("Credited answers are not verified grades", markdown)
 
 
 if __name__ == "__main__":
