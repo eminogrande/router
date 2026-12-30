@@ -144,6 +144,7 @@ const (
 	KeyReplyGuidanceActionFirst             Key = "reply_guidance_action_first"
 	KeyReplyGuidanceTerse                   Key = "reply_guidance_terse"
 	KeyReplyGuidanceMinimalChanges          Key = "reply_guidance_minimal_changes"
+	KeyWorkerIncludedSubscriptionOnly       Key = "worker_included_subscription_only"
 )
 
 type Definition struct {

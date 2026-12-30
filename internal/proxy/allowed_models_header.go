@@ -135,12 +135,15 @@ func requestAllowedModelsFromContext(ctx context.Context) (RequestAllowedModels,
 
 func allowedModelsForRequest(ctx context.Context) map[string]struct{} {
 	sponsor := requestcontext.ChatSponsor(ctx)
-	if sponsor == nil && planHasDedicatedServingPolicy(ctx) && !subscriptionStateModelsEnabled(ctx) {
+	if !workerIncludedOnly(ctx) && sponsor == nil && planHasDedicatedServingPolicy(ctx) && !subscriptionStateModelsEnabled(ctx) {
 		return nil
 	}
 	allowed := candidates.IntersectAllowed(installationAllowedModelSet(ctx), requestAllowedModelSet(ctx))
 	if sponsor != nil {
-		return candidates.IntersectAllowed(allowed, candidates.ModelSet(sponsor.Models()))
+		allowed = candidates.IntersectAllowed(allowed, candidates.ModelSet(sponsor.Models()))
+	}
+	if workerIncludedOnly(ctx) {
+		allowed = candidates.IntersectAllowed(allowed, workerIncludedModelSet())
 	}
 	return allowed
 }

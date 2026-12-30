@@ -58,15 +58,16 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 			return nil
 		}
 		binding, _ := catalog.BindingFor(decision.Model, decision.Provider)
-		return []catalog.ProviderBinding{binding}
+		return s.workerIncludedBindings(ctx, decision.Model, []catalog.ProviderBinding{binding})
 	}
 	req := dispatch.BindingRequest{
-		Decision:          decision,
-		ImageCount:        requestcontext.RequestImageCountFromContext(ctx),
-		UserForced:        routingpolicy.IsUserForcedReason(decision.Reason),
-		ForceModel:        decision.UserForcedModel(),
-		PreferredProvider: preferredProviderForRequest(ctx),
-		PlanProviders:     planProvidersForRequest(ctx, s, nil),
+		Decision:           decision,
+		ImageCount:         requestcontext.RequestImageCountFromContext(ctx),
+		UserForced:         routingpolicy.IsUserForcedReason(decision.Reason),
+		ForceModel:         decision.UserForcedModel(),
+		PreferredProvider:  preferredProviderForRequest(ctx),
+		PlanProviders:      planProvidersForRequest(ctx, s, nil),
+		WorkerIncludedOnly: workerIncludedOnly(ctx),
 	}
 	if s.shouldFailover(ctx) && s.credentials.KeyedProviders != nil {
 		req.DeploymentKeyedProviders = s.credentials.KeyedProviders
@@ -75,7 +76,14 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 		req.CustomerKeyedProviders = credentials.UsableBYOKProviders(ctx)
 	}
 	bindings := dispatch.OrderedBindings(req)
-	return bindings
+	return s.workerIncludedBindings(ctx, decision.Model, bindings)
+}
+
+func (s *Service) workerIncludedBindings(ctx context.Context, model string, bindings []catalog.ProviderBinding) []catalog.ProviderBinding {
+	if !workerIncludedOnly(ctx) {
+		return bindings
+	}
+	return dispatch.IncludedOnlyBindings(model, bindings)
 }
 
 func flushBufferedIfPresent(w http.ResponseWriter, err error) {

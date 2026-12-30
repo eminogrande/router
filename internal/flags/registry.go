@@ -1,6 +1,6 @@
 package flags
 
-const RegistryVersion = 43
+const RegistryVersion = 44
 
 var Registry = []Definition{
 	{Key: KeyEscalationActiveClassifier, Kind: KindString, Description: "Active escalation classifier: none, xgb, switchyard_llm_v1, or llm_escalation. Absent preserves legacy XGB flags.", OrgOverridable: true},
@@ -330,6 +330,13 @@ var Registry = []Definition{
 		EnvVar:         "ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES",
 		Kind:           KindBool,
 		Description:    "Setting (owner routing, review by 2027-06-30): append one short minimal-change reply instruction to outbound system text of Auto requests. Off by default; never applied to strict structured output.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyWorkerIncludedSubscriptionOnly,
+		EnvVar:         "ROUTER_WORKER_INCLUDED_SUBSCRIPTION_ONLY",
+		Kind:           KindBool,
+		Description:    "Strict worker funding guard (owner routing, review by 2027-06-30): serve only open-source models on verified included subscription endpoints across every attempt, retry, rescue, handover and auxiliary inference. Metered, PAYG, Codex, credit-funded, overflow, unknown-price and non-open endpoints are refused instead of attempted. Off by default; with no verified included endpoint the request fails closed. No paid exception is enabled by this flag.",
 		OrgOverridable: true,
 	},
 }
