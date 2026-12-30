@@ -63,6 +63,8 @@ DEFAULT_PROMPTS = HERE / "holdout" / "prompts.jsonl"
 DEFAULT_POOL = ROOT / "config" / "nuri-models.yaml"
 DEFAULT_TASKS = HERE / "repo_tasks" / "tasks.json"
 DEFAULT_LIMIT = 12
+EVAL_MODEL_DEFAULT_LIMIT = 30  # eval_model.py CLI default
+COMPLETED_FINISH_REASONS = ("stop", "end_turn")
 SAMPLE_MODES = ("coverage", "balanced")
 TOOL_DOMAIN = "tools"
 TOOL_ORACLE = "tool_recovery"
@@ -173,10 +175,13 @@ def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str
     """Count tools-domain rows and credited answers per model in usable reports.
 
     A credited answer is a row that came back without an error, an explicit 2xx
-    or absent status, no truncation, and a verified or unclaimed identity. A
-    reroute (selected_model different from model) or an unknown identity
-    (selected_model present but null, empty or non-string) is refused. Absent
-    fields make no claim and are accepted, as the coverage owner does.
+    or absent status, a completed finish_reason (present and stop or end_turn),
+    and a verified or unclaimed identity. A reroute (selected_model different
+    from model) or an unknown identity (selected_model present but null, empty
+    or non-string) is refused. Missing, null or non-completed finish_reason
+    values (for example length or content_filter) are refused, matching the
+    completed-row rule used for verified grades. Absent status or selected_model
+    make no claim and are accepted, as the coverage owner does.
     """
     census: dict[str, dict[str, int]] = {}
     for document in reports:
@@ -199,13 +204,14 @@ def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str
             status_ok = not explicit_status or (
                 isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
             )
-            truncation = row.get("finish_reason") == "length"
+            finish_reason = row.get("finish_reason")
+            completed = isinstance(finish_reason, str) and finish_reason in COMPLETED_FINISH_REASONS
             answered = (
                 not row.get("error")
                 and not rerouted
                 and not unknown_identity
                 and status_ok
-                and not truncation
+                and completed
             )
             if answered:
                 state["credited"] += 1
@@ -410,6 +416,8 @@ def calibration_plan(
     config: Mapping[str, Any],
     pilot: Mapping[str, Any],
     selected_tool_prompts: Sequence[Mapping[str, Any]],
+    sample_limit: int,
+    sample_mode: str = "coverage",
 ) -> dict[str, Any]:
     """Dry-run plan, request budget and acceptance criteria. Authorizes nothing."""
     tool_prompts = list(selected_tool_prompts)
@@ -448,6 +456,8 @@ def calibration_plan(
         "targets": targets,
         "tool_prompts_per_model": per_model,
         "budget": {
+            "sample_limit": sample_limit,
+            "sample_mode": sample_mode,
             "answers": answers,
             "target_requests": target_requests,
             "auto_requests": auto_requests,
@@ -472,11 +482,15 @@ def calibration_plan(
         "acceptance_criteria": [
             "one report grades at least %d distinct tools prompts for the exact model ID" % coverage.actor.MIN_SAMPLES,
             "three distinct nonempty judges, median grade, selected_model equal to the requested ID",
-            "no dry run, no error, no reroute, no unknown identity and no truncation on every credited row",
+            "no dry run, no error, no reroute, no unknown identity and a completed stop or end_turn finish_reason on every credited row",
             "one oracle-verified tool execution and a passing non-tool control, and a binding attestation from the binding probe",
             "never overwrite a prior skill on insufficient evidence (#392)",
         ],
-        "operator_action": "Separately authorize the spend, then run bench/nuri/eval_model.py (coverage sample, lifecycle default limit) for a target and re-run this check with --evaluation-report. This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check.",
+        "operator_action": (
+            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d for a target and re-run this check with --evaluation-report. "
+            "eval_model.py defaults to --limit %d; pass --limit %d so its %d tool prompt(s) match this budget. "
+            "This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check."
+        ) % (sample_mode, sample_limit, EVAL_MODEL_DEFAULT_LIMIT, sample_limit, per_model),
     }
 
 
@@ -545,7 +559,9 @@ def build_report(
             row["binding_attested"] = False
     baseline = snapshots[0]
     selected_tool_prompts = [prompt for prompt in selected if prompt_domain(prompt) == TOOL_DOMAIN]
-    plan_calibration = calibration_plan(baseline, config, pilot, selected_tool_prompts)
+    plan_calibration = calibration_plan(
+        baseline, config, pilot, selected_tool_prompts, limit, sample_mode
+    )
     gaps = missing_coverage(sample, snapshots, pilot)
     return {
         "schema_version": SCHEMA,

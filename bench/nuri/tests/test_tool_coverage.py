@@ -355,6 +355,28 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(row["tools_credited"], 4)
         self.assertEqual(row["tools_rejected"], 3)
 
+    def test_credited_answers_require_a_completed_stop_finish_reason(self):
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
+        payload = graded_report(MODEL, ["p-1"])
+        base = payload["results"][0]
+        missing = {key: value for key, value in base.items() if key != "finish_reason"}
+        missing["id"] = "p-missing"
+        payload["results"] = [
+            base,
+            missing,
+            {**base, "id": "p-null", "finish_reason": None},
+            {**base, "id": "p-filtered", "finish_reason": "content_filter"},
+            {**base, "id": "p-end-turn", "finish_reason": "end_turn"},
+        ]
+        report_path = self.root / "report.json"
+        report_path.write_text(json.dumps(payload), encoding="utf-8")
+        report = self.build(pools=[("checkout", pool)], report_paths=[report_path])
+        row = report["snapshots"][0]["entries"][0]
+        self.assertEqual(row["tools_rows_seen"], 5)
+        self.assertEqual(row["tools_credited"], 2)
+        self.assertEqual(row["tools_rejected"], 3)
+        self.assertEqual(row["verified_tools_grades"], 0)
+
     def test_successful_answers_are_counted_apart_from_verified_grades(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         payload = graded_report(MODEL, ["p-1", "p-2", "p-3"])
@@ -492,6 +514,20 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(unknown["retry_count"], 0)
         self.assertIsNone(unknown["retry_amplification"])
         self.assertIsNone(unknown["rate_limit_backoff"])
+
+    def test_budget_reports_and_matches_the_selected_sample_limit(self):
+        short = self.build(limit=12)["calibration_plan"]
+        default = self.build(limit=30)["calibration_plan"]
+        self.assertEqual(short["tool_prompts_per_model"], 3)
+        self.assertEqual(default["tool_prompts_per_model"], 7)
+        self.assertEqual(short["budget"]["sample_limit"], 12)
+        self.assertEqual(default["budget"]["sample_limit"], 30)
+        self.assertEqual(short["budget"]["sample_mode"], "coverage")
+        self.assertEqual(short["budget"]["auto_requests"], 3)
+        self.assertEqual(default["budget"]["auto_requests"], 7)
+        self.assertIn("--sample coverage --limit 12", short["operator_action"])
+        self.assertIn("--sample coverage --limit 30", default["operator_action"])
+        self.assertIn("eval_model.py defaults to --limit 30", short["operator_action"])
 
     def test_calibration_plan_skips_disabled_and_refusal_only_entries(self):
         pool = write_pool(
