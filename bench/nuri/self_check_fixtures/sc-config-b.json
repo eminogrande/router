@@ -1,0 +1,11 @@
+{
+  "prompt": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+  "input": {
+    "models": {
+      "model-smart-v2": true,
+      "model-legacy-v2": true,
+      "model-fast-v1": true
+    }
+  }
+}

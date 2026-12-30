@@ -165,6 +165,29 @@ WHERE id = @id::uuid
   AND external_id = @external_id::varchar
   AND deleted_at IS NULL;
 
+-- Sets one boolean key in the sparse per-installation flag override object,
+-- preserving unrelated keys, scoped to an external_id to prevent cross-tenant
+-- updates. Bumps updated_at so caches and dashboards see the change.
+-- name: UpdateModelRouterInstallationBoolFlagOverride :execrows
+UPDATE router.model_router_installations
+SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb)
+        || jsonb_build_object(@flag_key::text, @value::boolean),
+    updated_at = NOW()
+WHERE id = @id::uuid
+  AND external_id = @external_id::varchar
+  AND deleted_at IS NULL;
+
+-- Removes one key from the sparse per-installation flag override object,
+-- preserving unrelated keys and returning the flag to deployment defaults,
+-- scoped to an external_id to prevent cross-tenant updates. Bumps updated_at.
+-- name: UpdateModelRouterInstallationClearFlagOverride :execrows
+UPDATE router.model_router_installations
+SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb) - @flag_key::text,
+    updated_at = NOW()
+WHERE id = @id::uuid
+  AND external_id = @external_id::varchar
+  AND deleted_at IS NULL;
+
 -- Replaces the per-installation compact /v1/route model map (catalog model id
 -- -> returned name), scoped to an external_id to prevent cross-tenant updates.
 -- NULL clears it back to the route_decision_models flag list. Bumps updated_at

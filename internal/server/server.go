@@ -316,6 +316,8 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt.GET("/onboarding", admin.OnboardingHandler(authSvc))
 		mgmt.GET("/routing-preferences", admin.GetRoutingPreferencesHandler(authSvc))
 		mgmt.PUT("/routing-preferences", admin.UpdateRoutingPreferencesHandler(authSvc))
+		mgmt.GET("/reply-guidance/action-first", admin.GetReplyGuidanceActionFirstHandler(authSvc))
+		mgmt.PUT("/reply-guidance/action-first", admin.UpdateReplyGuidanceActionFirstHandler(authSvc))
 		mgmt.GET("/content-capture", admin.GetContentCaptureHandler(authSvc, features.ContentCaptureMode))
 		mgmt.PUT("/content-capture", admin.UpdateContentCaptureHandler(authSvc, features.ContentCaptureMode))
 		registerInstallationModelRoutes(mgmt, authSvc, hmmModels, services.ResolveModelName)
