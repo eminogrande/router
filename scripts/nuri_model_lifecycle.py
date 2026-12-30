@@ -57,6 +57,30 @@ from another provider. ``--catalog`` reads the catalog JSON that
 ids and prices); without it the actor falls back to the findings, the generated
 catalog file and the pool.
 
+Difficulty centre (#437, #455). ``difficulty_center`` scores a model from the
+graded holdout rows of an eval report as
+``sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b`` over the easy/mid/
+hard bands (equal reference weights, distinct prompts, the means over a band's
+graded rows). A valid graded zero is data; a refused (explicit non-2xx,
+malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
+model), throttled, errored, truncated (``finish_reason == "length"``) or
+ungraded row is missing. A ``dry_run`` report is a mock and is refused before
+the pool is read. Older hand-written replays that omit ``status`` and
+``selected_model`` are read as making no claim, which cannot prove identity.
+A band with fewer than
+``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
+the observed centre and keeps the previous or fallback value as provisional.
+``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
+answer counts only as far as the judges scored it. ``--measure`` skips models
+that already have a pool row, so a provisional row never graduates in a normal
+run; only a row measured for the first time can be written ``verified``.
+``--calibrate REPORT`` is the offline, advisory alternative: it scores an
+existing eval report against the pool and writes a comparison marked
+``candidate``/``adopted: false`` without touching the pool or the generated
+catalog. ``--calibrate-out`` must name a new file: it is created exclusively
+and never overwrites the pool, the input report or a link to either. Adopting
+a candidate centre stays a reviewed edit of the pool.
+
 It never merges, tags or releases, never writes outside the checkout and never
 prints a credential. Every step fails closed: an edit it cannot make exactly,
 a listing it cannot trust or a measurement it cannot grade ends the run with a
@@ -75,6 +99,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -144,6 +169,17 @@ MIN_SAMPLES = 3
 DEFAULT_SPEED_SCORE = 0.5
 SPEED_FLOOR = 0.05
 SKILL_ORDER = ("coding", "reasoning", "tools", "general")
+# Difficulty bands (#437). The centre is reported against this fixed reference mix,
+# never against whichever bands a run happened to sample.
+EASY_BAND = (0.0, 0.45)
+MID_BAND = (0.45, 0.70)
+HARD_BAND = (0.70, 1.0)
+BAND_ORDER = ("easy", "mid", "hard")
+REFERENCE_MIX = {"easy": 1.0, "mid": 1.0, "hard": 1.0}
+MIN_BAND_SAMPLES = 2
+# A band counts as supported only with this share of the reference weight in
+# graded rows; below it the centre is withheld (incomplete evidence).
+PROVISIONAL_CENTER = 0.55
 
 KEY_RE = re.compile(r"^  (?P<id>[^\s#]\S*):\s*$")
 FIELD_RE = re.compile(r"^ {4,}\S")
@@ -567,6 +603,74 @@ def number(value: float) -> str:
     if text.endswith(".0"):
         text = text[:-2]
     return text
+
+
+def unit_interval(value: Any, name: str) -> float:
+    """A finite number in [0, 1]; bool, NaN, inf, strings and out-of-range values are rejected."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+        raise ValueError("%s must be a finite number in [0, 1], got %r" % (name, value))
+    return float(value)
+
+
+def result_rows(report: Any) -> List[Dict[str, Any]]:
+    """The ``results`` rows of an eval report (#455).
+
+    A mock or malformed report is a ValueError, never a crash.
+    ``bench/nuri/eval_model.py --dry-run`` writes a truthy ``dry_run`` and gives
+    every row ``status: 200`` with a deterministic mock quality. Those rows are not
+    evidence for any model, so the whole report is refused here, before the pool
+    is read or anything is written. An absent or false ``dry_run`` is a real
+    report or an older hand-written replay, which never carried the key.
+    """
+    if not isinstance(report, dict):
+        raise ValueError("eval report must be a JSON object, got %s" % type(report).__name__)
+    if report.get("dry_run"):
+        raise ValueError("dry-run eval report: mock qualities are not evidence for any model")
+    rows = report.get("results")
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("eval report results must be a list of result rows")
+    return rows
+
+
+def row_served(row: Dict[str, Any]) -> bool:
+    """Whether a result row records a served answer (#455).
+
+    ``bench/nuri/eval_model.py`` writes ``200`` for a served answer and an
+    explicit ``null`` (with ``error`` set) when the request never completed. An
+    explicit ``null`` is therefore not served, whatever quality the row still
+    carries. Only an absent ``status`` is left to the row's error,
+    ``finish_reason`` and quality: older hand-written replays omit the key, and
+    that is the one compatibility assumption here. An explicit status must be an
+    integer 2xx code: any other code (a refusal, a throttle, a redirect) or a
+    malformed value (bool, float, string, list) marks the row as not served,
+    whatever quality or error it also carries.
+    """
+    if "status" not in row:
+        return True
+    status = row["status"]
+    return isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
+
+
+def row_attributable(row: Dict[str, Any]) -> bool:
+    """Whether a result row's grade belongs to the model it was requested for (#455).
+
+    ``bench/nuri/eval_model.py`` records the requested model as ``model`` and the
+    model the router actually served as ``selected_model``. A present
+    ``selected_model`` must be a nonempty string equal to ``model``: a different
+    string (a fallback, a reroute) graded another model, and an explicit ``null``
+    is what eval_model.py leaves when no answer was attributed. Neither is
+    verified support for this model, whatever status or quality the row carries.
+    Only an absent ``selected_model`` is accepted as making no claim: older
+    hand-written replays omit the key, and that is the one compatibility
+    assumption here. An omission cannot prove identity; it merely withholds
+    nothing.
+    """
+    if "selected_model" not in row:
+        return True
+    selected = row["selected_model"]
+    return isinstance(selected, str) and bool(selected) and selected == row.get("model")
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -1951,7 +2055,7 @@ def pool_fields(entry: Dict[str, Any], tier: str) -> List[str]:
         "provider: %s" % entry["provider"],
         "tier: %s" % tier,
         "capability: %s" % number(0.5),
-        "difficulty_center: %s" % number(0.55),
+        "difficulty_center: %s" % number(PROVISIONAL_CENTER),
         "speed_score: %s" % number(DEFAULT_SPEED_SCORE),
         "input_usd: %s" % number(entry["input"]),
         "output_usd: %s" % number(entry["output"]),
@@ -1959,7 +2063,12 @@ def pool_fields(entry: Dict[str, Any], tier: str) -> List[str]:
 
 
 def measured_fields(
-    entry: Dict[str, Any], tier: str, summary: Dict[str, Any], center: float, speed: float, measured_on: str
+    entry: Dict[str, Any],
+    tier: str,
+    summary: Dict[str, Any],
+    center: Dict[str, Any],
+    speed: float,
+    measured_on: str,
 ) -> List[str]:
     skills = summary.get("skill_win_rates") or {}
     fields = [
@@ -1967,7 +2076,7 @@ def measured_fields(
         "provider: %s" % entry["provider"],
         "tier: %s" % tier,
         "capability: %s" % number(summary["overall_win_rate"]),
-        "difficulty_center: %s" % number(center),
+        "difficulty_center: %s" % number(center["center"]),
         "speed_score: %s" % number(speed),
         "skills:",
     ]
@@ -1975,26 +2084,179 @@ def measured_fields(
         if domain in skills:
             fields.append("  %s: %s" % (domain, number(skills[domain])))
     fields.append("  overall_win_rate: %s" % number(summary["overall_win_rate"]))
-    fields.append("# Measured %s by scripts/nuri_model_lifecycle.py." % measured_on)
+    fields.append(
+        "# Center %s: %s. Support easy=%d mid=%d hard=%d graded rows (%s). %s"
+        % (
+            center["provenance"],
+            number(center["center"]),
+            center["support"]["easy"],
+            center["support"]["mid"],
+            center["support"]["hard"],
+            "complete" if center["complete"] else "incomplete",
+            "Measured %s by scripts/nuri_model_lifecycle.py." % measured_on,
+        )
+    )
     fields.append("input_usd: %s" % number(entry["input"]))
     fields.append("output_usd: %s" % number(entry["output"]))
     return fields
 
 
-def difficulty_center(report: Dict[str, Any], model_id: str, difficulties: Dict[str, float]) -> Optional[float]:
-    weighted = 0.0
-    total = 0.0
-    for row in report.get("results") or []:
-        if row.get("model") != model_id or row.get("error") or row.get("id") not in difficulties:
+def pool_center(block: Optional[List[str]]) -> Optional[float]:
+    """The centre already in the pool, which may be a verified or a provisional value."""
+    for line in block or []:
+        match = re.match(r"\s*difficulty_center:\s*([0-9.]+)\s*$", line)
+        if match:
+            return float(match.group(1))
+    return None
+
+
+def difficulty_band(difficulty: float) -> str:
+    if difficulty < EASY_BAND[1]:
+        return "easy"
+    if difficulty < HARD_BAND[0]:
+        return "mid"
+    return "hard"
+
+
+def difficulty_center(
+    report: Dict[str, Any], model_id: str, difficulties: Dict[str, float], previous_center: Optional[float] = None
+) -> Optional[Dict[str, Any]]:
+    """Quality-weighted centre over a fixed balanced reference mix (#437, #455).
+
+    Formula, with b over the easy/mid/hard bands, w_b the reference weight and
+    the means taken over a band's distinct graded prompts::
+
+        centre = sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b
+
+    Band means divide by the graded-row count, so a band's weight in the
+    result scales with its quality: a model graded 0.01 on hard prompts pulls
+    the centre toward easy, which the earlier per-band normalisation cancelled.
+    A valid graded zero is data (it counts as support and weighs nothing); a
+    refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
+    (a present ``selected_model`` that is not a nonempty string equal to
+    ``model``; ``null`` is missing), throttled, errored, truncated
+    (``finish_reason == "length"``) or ungraded row is missing and never proves
+    a band complete. Only an absent ``status`` or ``selected_model`` is read as
+    making no claim, for older hand-written replays; an omission cannot prove
+    identity. Duplicate prompt ids count once. A band needs MIN_BAND_SAMPLES
+    graded prompts, else the observed centre is withheld
+    (``incomplete-bands``); so is an all-zero denominator (``zero-quality``).
+    The previous centre is then kept as a provisional value.
+    A mock (``dry_run``) report or one that is not an object with a list of row
+    objects is a ValueError.
+    """
+    bands: Dict[str, Dict[str, float]] = {band: {"q_d": 0.0, "q": 0.0, "n": 0.0} for band in BAND_ORDER}
+    support = {band: 0 for band in BAND_ORDER}
+    missing = {band: 0 for band in BAND_ORDER}
+    domains: Dict[str, Dict[str, float]] = {}
+    # The last row for a prompt wins; a re-graded duplicate is the same prompt.
+    rows = {str(row.get("id")): row for row in result_rows(report) if row.get("model") == model_id}
+    for prompt_id, row in rows.items():
+        if prompt_id not in difficulties:
             continue
-        quality = float(row.get("quality") or 0.0)
-        if quality <= 0.0:
+        difficulty = unit_interval(difficulties[prompt_id], "target_difficulty of %s" % prompt_id)
+        band = difficulty_band(difficulty)
+        domain = str(row.get("domain") or "unlabelled")
+        domain_row = domains.setdefault(domain, {"graded": 0.0, "missing": 0.0})
+        quality = row.get("quality")
+        ungraded = (
+            not row_served(row)
+            or not row_attributable(row)
+            or bool(row.get("error"))
+            or row.get("finish_reason") == "length"
+            or quality is None
+        )
+        quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
+        if ungraded:
+            missing[band] += 1
+            domain_row["missing"] += 1
             continue
-        weighted += quality * difficulties[row["id"]]
-        total += quality
-    if total <= 0.0:
-        return None
-    return round(weighted / total, 4)
+        bands[band]["q_d"] += quality * difficulty
+        bands[band]["q"] += quality
+        bands[band]["n"] += 1.0
+        support[band] += 1
+        domain_row["graded"] += 1
+    observed = None
+    withheld: Optional[str] = None
+    if any(support[band] < MIN_BAND_SAMPLES for band in BAND_ORDER):
+        withheld = "incomplete-bands"
+    else:
+        numerator = sum(REFERENCE_MIX[b] * bands[b]["q_d"] / bands[b]["n"] for b in BAND_ORDER)
+        denominator = sum(REFERENCE_MIX[b] * bands[b]["q"] / bands[b]["n"] for b in BAND_ORDER)
+        if denominator <= 0.0:
+            withheld = "zero-quality"
+        else:
+            observed = round(numerator / denominator, 4)
+    complete = observed is not None
+    if complete:
+        center, provenance = observed, "verified"
+    elif previous_center is not None:
+        center, provenance = float(previous_center), "provisional-previous"
+    else:
+        center, provenance = PROVISIONAL_CENTER, "provisional-fallback"
+    return {
+        "center": center,
+        "observed": observed,
+        "provenance": provenance,
+        "complete": complete,
+        "withheld": withheld,
+        "support": support,
+        "missing": missing,
+        "domains": {name: {"graded": int(v["graded"]), "missing": int(v["missing"])} for name, v in domains.items()},
+    }
+
+
+def calibrate(root: Path, report_path: Path, out_path: Optional[Path]) -> int:
+    """Offline, advisory comparison of pool centres against an eval report (#455).
+
+    Reads the active pool and the holdout labels, scores every model in the
+    report with ``difficulty_center`` and reports the pool centre next to the
+    observed one. It writes nothing to the pool or the generated catalog: a
+    candidate centre is never marked adopted, and ``out_path`` is created
+    exclusively so it can never be the pool, the input report or a link to
+    either. Adoption stays a reviewed edit of ``config/nuri-models.yaml``.
+    """
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    results = result_rows(report)
+    pool = Pool((root / POOL_PATH).read_text(encoding="utf-8"))
+    difficulties = holdout_difficulties(root)
+    models = sorted({str(row.get("model")) for row in results if row.get("model")})
+    rows: List[Dict[str, Any]] = []
+    for model_id in models:
+        previous = pool.block(model_id)
+        if previous is None:
+            continue
+        center = difficulty_center(report, model_id, difficulties, previous_center=pool_center(previous))
+        if center is None:
+            continue
+        rows.append(
+            {
+                "model_id": model_id,
+                "status": "candidate",
+                "adopted": False,
+                "pool_center": pool_center(previous),
+                "observed": center["observed"],
+                "withheld": center["withheld"],
+                "support": center["support"],
+                "missing": center["missing"],
+                "domains": center["domains"],
+            }
+        )
+    text = json.dumps(rows, indent=2) + "\n"
+    if out_path is None:
+        sys.stdout.write(text)
+        return 0
+    # Exclusive creation: O_CREAT | O_EXCL fails for an existing file, a symlink
+    # (even a dangling one) and a hard link alike, so the advisory output can
+    # never replace the pool, the input report or anything linked to them.
+    try:
+        with open(out_path, "x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError:
+        raise ActorError(
+            "--calibrate-out refuses to overwrite %s; the advisory calibration only creates a new file" % out_path
+        ) from None
+    return 0
 
 
 def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency: int, timeout: float) -> Dict[str, Any]:
@@ -2142,15 +2404,28 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
                     skill_cell(skills, "coding"),
                     skill_cell(skills, "reasoning"),
                     skill_cell(skills, "general"),
-                    number(entry["center"]),
+                    "%s (%s; easy %d / mid %d / hard %d graded)"
+                    % (
+                        number(entry["center"]),
+                        entry.get("center_evidence", {}).get("provenance", "untracked"),
+                        entry.get("center_evidence", {}).get("support", {}).get("easy", 0),
+                        entry.get("center_evidence", {}).get("support", {}).get("mid", 0),
+                        entry.get("center_evidence", {}).get("support", {}).get("hard", 0),
+                    ),
                     number(round(float(latency), 1)) if latency is not None else "—",
                     number(entry["speed"]),
                 )
             )
         lines.append("")
         lines.append(
-            "Difficulty centre is the quality-weighted mean of the holdout prompts' `target_difficulty` over the"
-            " graded answers. Speed is relative to the fastest model this run measured; a single-model run keeps"
+            "Difficulty centre is the mean over a fixed balanced easy/mid/hard reference mix of each band's"
+            " quality-weighted `target_difficulty`. A band with fewer than %d graded rows withholds the observed"
+            " centre; the row then keeps its previous centre or the %s provisional fallback and stays eligible."
+            " Provenance follows #425/#392: verified, provisional-previous or provisional-fallback."
+            % (MIN_BAND_SAMPLES, number(PROVISIONAL_CENTER))
+        )
+        lines.append(
+            "Speed is relative to the fastest model this run measured; a single-model run keeps"
             " the 0.5 default until the daily pool measurement rewrites it."
         )
         lines.append("")
@@ -2348,8 +2623,125 @@ def diff_evidence(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     return list(difflib.unified_diff(left, right, fromfile="evidence-before", tofile="evidence-after", lineterm=""))
 
 
+def replay_centers(pool_text_before: str, pool_text_after: str, cases: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Paired offline replay through the real nuri scorer (#437).
+
+    Each synthetic case is scored twice, before and after, with the same roster.
+    It reports the actual choices and never claims a quality gain: a replay has
+    no answers to grade, only the scorer's ranking.
+    """
+    sidecar = Path(__file__).resolve().parents[1] / "sidecars" / "nuri-scorer"
+    sys.path.insert(0, str(sidecar))
+    # score_candidates is pure; only the NuriScorer service needs httpx, numpy,
+    # xgboost and a loaded artifact. Stub them so the replay runs on stdlib + pyyaml.
+    stubs = [sys.modules.get(name) or types.ModuleType(name) for name in ("httpx", "numpy", "artifacts")]
+    stubs[2].LoadedArtifact = object
+    stubs[1].seterr = lambda **_: None
+    for name, module in zip(("httpx", "numpy", "artifacts"), stubs):
+        sys.modules[name] = module
+    try:
+        from capability_table import load_capability_table  # type: ignore
+        from scorer import RoutingPrefs, score_candidates  # type: ignore
+        from stage1 import Stage1Features  # type: ignore
+    finally:
+        sys.path.remove(str(sidecar))
+
+    def table_for(text: str) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / POOL_PATH.name
+            path.write_text(text, encoding="utf-8")
+            return load_capability_table(path)
+
+    before, after = table_for(pool_text_before), table_for(pool_text_after)
+    routing = RoutingPrefs()
+    rows: List[Dict[str, Any]] = []
+    for case in cases:
+        features = Stage1Features(**case["stage1"])
+        candidates = case["candidates"]
+        picks = {}
+        for label, table in (("before", before), ("after", after)):
+            decision = score_candidates(
+                case["difficulty"],
+                features,
+                candidates,
+                table=table,
+                reason="nuri_stage2_xgb",
+                task_domain=case.get("domain"),
+                routing=routing,
+            )
+            picks[label] = {"model": decision.model, "quality": round(decision.quality_score, 4)}
+        rows.append({"case": case["id"], "difficulty": case["difficulty"], **picks})
+    return rows
+
+
+def replay_cases() -> List[Dict[str, Any]]:
+    """Synthetic held-out cases: hard, easy, tool and escalation (#205, #377)."""
+    candidates = [
+        {"roster_id": "syn/new", "catalog_id": "syn/new", "provider": "synthetic", "tier": "frontier/hard"},
+        {"roster_id": "syn/peer", "catalog_id": "syn/peer", "provider": "synthetic", "tier": "balanced"},
+    ]
+    stage = lambda **kw: {  # noqa: E731
+        "estimated_input_tokens": 4000,
+        "has_tools": False,
+        "consecutive_tool_errors": 0,
+        "turn_index": 1,
+        "has_images": False,
+        "session_pinned": False,
+        "prompt_chars": 2000,
+        "latest_user_chars": 1500,
+        "message_count": 2,
+        "tool_call_count": 0,
+        **kw,
+    }
+    return [
+        {"id": "hard", "difficulty": 0.9, "domain": "reasoning", "stage1": stage(), "candidates": candidates},
+        {"id": "easy", "difficulty": 0.1, "domain": "general", "stage1": stage(), "candidates": candidates},
+        {"id": "tools", "difficulty": 0.5, "domain": "tools", "stage1": stage(has_tools=True, tool_call_count=2), "candidates": candidates},
+        {
+            "id": "escalation",
+            "difficulty": 0.6,
+            "domain": "coding",
+            "stage1": stage(has_tools=True, tool_call_count=3, consecutive_tool_errors=2),
+            "candidates": candidates,
+        },
+    ]
+
+
+def render_replay(rows: Sequence[Dict[str, Any]]) -> str:
+    lines = [
+        "",
+        "### Paired offline replay through the real scorer",
+        "",
+        "Synthetic held-out cases scored with the pool before and after this run. The replay has no answers to",
+        "grade: it shows which model the scorer ranks first, not that the choice is better. No weight or policy",
+        "change follows from it (#437).",
+        "",
+        "| Case | Difficulty | Before | After | Changed |",
+        "| --- | ---: | --- | --- | --- |",
+    ]
+    for row in rows:
+        lines.append(
+            "| %s | %s | %s (%s) | %s (%s) | %s |"
+            % (
+                row["case"],
+                number(row["difficulty"]),
+                row["before"]["model"],
+                number(row["before"]["quality"]),
+                row["after"]["model"],
+                number(row["after"]["quality"]),
+                "yes" if row["before"]["model"] != row["after"]["model"] else "no",
+            )
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    if args.calibrate:
+        return calibrate(root, Path(args.calibrate), Path(args.calibrate_out) if args.calibrate_out else None)
+    if not args.findings:
+        raise ActorError("--findings is required unless --calibrate scores an existing eval report")
     findings = load_findings(Path(args.findings))
     confirmation = load_findings(Path(args.confirmation)) if args.confirmation else None
     constants = provider_constants(root)
@@ -2370,7 +2762,7 @@ def run(args: argparse.Namespace) -> int:
             raise ActorError("measurement needs WEAVE_ROUTER_KEY; the actor never measures without the router key")
         difficulties = holdout_difficulties(root)
         measured_on = str(findings.get("generated_at", ""))[:10] or "on an unrecorded date"
-        graded: List[Tuple[Dict[str, Any], Dict[str, Any], float]] = []
+        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
@@ -2391,11 +2783,28 @@ def run(args: argparse.Namespace) -> int:
                     % (entry["model_id"], (report.get("models") or {}).get(entry["model_id"], {}).get("succeeded", 0))
                 )
                 continue
-            center = difficulty_center(report, entry["model_id"], difficulties)
+            center = difficulty_center(report, entry["model_id"], difficulties, previous_center=pool_center(previous))
             if center is None:
                 restore_pool_row(pool, entry["model_id"], previous)
                 notes.append("- `%s` produced no graded answer on a labelled holdout prompt." % entry["model_id"])
                 continue
+            if not center["complete"]:
+                notes.append(
+                    "- `%s` keeps a %s difficulty centre of %s: graded support easy=%d mid=%d hard=%d "
+                    "(missing easy=%d mid=%d hard=%d) is incomplete, so the observed centre is withheld%s."
+                    % (
+                        entry["model_id"],
+                        center["provenance"],
+                        number(center["center"]),
+                        center["support"]["easy"],
+                        center["support"]["mid"],
+                        center["support"]["hard"],
+                        center["missing"]["easy"],
+                        center["missing"]["mid"],
+                        center["missing"]["hard"],
+                        " (every graded row scored zero)" if center["withheld"] == "zero-quality" else "",
+                    )
+                )
             graded.append((entry, summary, center))
         fastest = min(
             (
@@ -2416,7 +2825,15 @@ def run(args: argparse.Namespace) -> int:
             )
             if entry["model_id"] in state["models"]:
                 state["models"][entry["model_id"]]["hmm_target"] = True
-            measurements.append({"model_id": entry["model_id"], "summary": summary, "center": center, "speed": speed})
+            measurements.append(
+                {
+                    "model_id": entry["model_id"],
+                    "summary": summary,
+                    "center": center["center"],
+                    "center_evidence": center,
+                    "speed": speed,
+                }
+            )
     elif result["offer"]:
         notes.append(
             "- Not measured in this run: the actor ran without `--measure`, so %d bound model(s) stay out of the pool."
@@ -2428,6 +2845,14 @@ def run(args: argparse.Namespace) -> int:
         subprocess.run([args.gofmt, "-w", str(generated_path)], check=True, cwd=root)
     (root / POOL_PATH).write_text(pool.render(), encoding="utf-8")
     report_text = render_report(result, measurements, notes)
+    if args.replay_report and measurements:
+        # Four hand-written cases stand in for a held-out set; add a #451 bench
+        # harness when a graded replay exists.
+        cases_path = Path(args.replay_cases) if args.replay_cases else None
+        cases = json.loads(cases_path.read_text(encoding="utf-8")) if cases_path else replay_cases()
+        replay_rows = replay_centers(pool_text, (root / POOL_PATH).read_text(encoding="utf-8"), cases)
+        Path(args.replay_report).write_text(json.dumps(replay_rows, indent=2), encoding="utf-8")
+        report_text += render_replay(replay_rows)
     if args.report:
         Path(args.report).write_text(report_text, encoding="utf-8")
     if args.evidence_out or args.evidence_baseline:
@@ -2468,7 +2893,7 @@ def run(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
-    parser.add_argument("--findings", required=True, help="findings JSON written by cmd/model-discovery --json")
+    parser.add_argument("--findings", help="findings JSON written by cmd/model-discovery --json")
     parser.add_argument("--confirmation", help="second findings JSON; a drop must appear in both to retire")
     parser.add_argument(
         "--providers",
@@ -2489,6 +2914,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--evidence-out", help="write the frozen identity evidence snapshot here")
     parser.add_argument("--evidence-baseline", help="compare the frozen identity evidence with this snapshot")
     parser.add_argument("--evidence-diff", help="write the stable identity evidence diff here")
+    parser.add_argument("--replay-cases", help="JSON list of synthetic scorer cases for the paired centre replay")
+    parser.add_argument("--replay-report", help="write the paired before/after scorer replay here")
+    parser.add_argument(
+        "--calibrate",
+        help="offline, advisory: score this eval report (bench/nuri/eval_model.py output) against the pool; writes nothing to the pool",
+    )
+    parser.add_argument(
+        "--calibrate-out",
+        help="write the advisory calibration JSON to this new file (default: stdout); an existing path is refused",
+    )
     return parser
 
 

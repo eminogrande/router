@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
+import io
 import itertools
 import json
 import subprocess
@@ -12,6 +15,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -985,15 +989,378 @@ class MeasurementTests(unittest.TestCase):
         report = {
             "results": [
                 {"model": "m", "id": "easy", "quality": 1.0, "error": None},
+                {"model": "m", "id": "easy2", "quality": 1.0, "error": None},
                 {"model": "m", "id": "hard", "quality": 0.5, "error": None},
+                {"model": "m", "id": "hard2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "mid1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "mid2", "quality": 1.0, "error": None},
                 {"model": "m", "id": "broken", "quality": 1.0, "error": "boom"},
             ]
         }
 
-        center = actor.difficulty_center(report, "m", {"easy": 0.1, "hard": 0.9, "broken": 1.0})
+        center = actor.difficulty_center(
+            report, "m", {"easy": 0.1, "easy2": 0.1, "hard": 0.9, "hard2": 0.9, "mid1": 0.5, "mid2": 0.6, "broken": 1.0}
+        )
 
-        self.assertAlmostEqual((1.0 * 0.1 + 0.5 * 0.9) / 1.5, center, places=4)
-        self.assertIsNone(actor.difficulty_center({"results": []}, "m", {"easy": 0.1}))
+        # Sum over bands of w_b * mean(q*d)_b over w_b * mean(q)_b. Hard's weak
+        # row pulls its own contribution down, so the centre is not the plain
+        # band average. The errored row is missing, not support.
+        self.assertAlmostEqual((0.1 + 0.55 + 0.675) / 2.75, center["center"], places=4)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+
+    def test_a_copied_low_centre_follows_the_task_mix_and_is_withheld_without_hard_rows(self):
+        # #437 reproduction: perfect distinct grades, labels 0.15 and 0.95.
+        difficulties = {"e1": 0.15, "e2": 0.15, "e3": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95, "h3": 0.95}
+
+        def report(ids):
+            return {"results": [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ids]}
+
+        easy_only = actor.difficulty_center(report(["e1", "e2", "e3"]), "m", difficulties)
+        self.assertEqual("provisional-fallback", easy_only["provenance"])
+        self.assertEqual(actor.PROVISIONAL_CENTER, easy_only["center"])
+        self.assertIsNone(easy_only["observed"])
+        self.assertEqual({"easy": 3, "mid": 0, "hard": 0}, easy_only["support"])
+
+        balanced = actor.difficulty_center(report(["e1", "e2", "e3", "m1", "m2", "h1", "h2", "h3"]), "m", difficulties)
+        self.assertEqual("verified", balanced["provenance"])
+        self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, balanced["center"], places=4)
+
+        # Nine easy rows against three hard rows: the mix is fixed, so the
+        # observed-weighted drift to 0.35 cannot happen.
+        skewed = actor.difficulty_center(
+            report(["e1", "e2", "e3"] * 3 + ["m1", "m2", "h1", "h2", "h3"]), "m", difficulties
+        )
+        self.assertAlmostEqual(balanced["center"], skewed["center"], places=4)
+
+    def test_incomplete_evidence_keeps_the_previous_centre_and_a_verified_one_graduates(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
+            ]
+        }
+        # Throttled: both hard rows failed, so hard support is zero.
+        throttled = copy.deepcopy(graded)
+        throttled["results"][4]["error"] = "429"
+        throttled["results"][5]["error"] = "429"
+        kept = actor.difficulty_center(throttled, "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous"), (kept["center"], kept["provenance"]))
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 0}, kept["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 2}, kept["missing"])
+
+        # Truncated (finish_reason=length) or ungraded (missing judge) hard rows
+        # count as missing, not as support, and can never graduate a centre.
+        truncated = copy.deepcopy(graded)
+        truncated["results"][4]["finish_reason"] = "length"
+        truncated["results"][5].pop("quality")
+        withheld = actor.difficulty_center(truncated, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual("incomplete-bands", withheld["withheld"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
+        # With every band supported the stale 0.85 graduates to the observed mix.
+        graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", graduated["provenance"])
+        self.assertAlmostEqual((0.15 + 0.95) / 2, graduated["center"], places=4)
+
+    def test_between_band_quality_moves_the_centre(self):
+        # Regression: per-band normalisation cancelled every between-band
+        # quality difference, so a model that fails hard tasks kept a 0.55 centre.
+        difficulties = {"e%d" % i: 0.15 for i in range(3)}
+        difficulties.update({"m%d" % i: 0.55 for i in range(3)})
+        difficulties.update({"h%d" % i: 0.95 for i in range(3)})
+
+        def report(qualities):
+            rows = []
+            for prompt, difficulty in sorted(difficulties.items()):
+                band = actor.difficulty_band(difficulty)
+                rows.append({"model": "m", "id": prompt, "quality": qualities[band], "error": None})
+            return {"results": rows}
+
+        perfect = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 1.0}), "m", difficulties)
+        self.assertEqual((0.55, "verified"), (perfect["center"], perfect["provenance"]))
+
+        weak_hard = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 0.01}), "m", difficulties)
+        # (1*0.15 + 1*0.55 + 1*0.0095) / (1 + 1 + 0.01)
+        self.assertAlmostEqual(0.7095 / 2.01, weak_hard["center"], places=4)
+        self.assertNotAlmostEqual(perfect["center"], weak_hard["center"], places=2)
+
+        # Every graded row scores zero: data, but nothing to weigh, so withheld.
+        zeros = actor.difficulty_center(report({"easy": 0.0, "mid": 0.0, "hard": 0.0}), "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous", "zero-quality"), (zeros["center"], zeros["provenance"], zeros["withheld"]))
+        self.assertEqual({"easy": 3, "mid": 3, "hard": 3}, zeros["support"])
+        self.assertIsNone(zeros["observed"])
+
+    def test_a_graded_zero_is_data_and_duplicates_do_not_add_support(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded_zero = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h1", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
+            ]
+        }
+        # A judge that scored zero graded the answer: support, not missing.
+        center = actor.difficulty_center(graded_zero, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual(0, sum(center["missing"].values()))
+        self.assertAlmostEqual((0.3 + 1.1) / 4.0, center["center"], places=4)
+
+        # The same hard prompt graded three times is one prompt.
+        duplicated = {
+            "results": graded_zero["results"][:5] + [dict(graded_zero["results"][4], quality=1.0)] * 3
+        }
+        dup = actor.difficulty_center(duplicated, "m", difficulties)
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, dup["support"])
+        self.assertEqual("provisional-fallback", dup["provenance"])
+
+    def test_invalid_quality_and_difficulty_are_rejected(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def report(**overrides):
+            rows = [
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
+            ] + [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ("e1", "e2", "m1", "m2")]
+            rows[0].update(overrides)
+            return {"results": rows}
+
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5, "0.5"):
+            with self.subTest(quality=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(quality=bad), "m", difficulties)
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5):
+            with self.subTest(difficulty=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(), "m", dict(difficulties, h1=bad))
+
+    def test_support_is_reported_by_difficulty_band_and_domain(self):
+        report = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "domain": "coding"},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "domain": "coding"},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "domain": "reasoning"},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": "boom", "domain": "reasoning"},
+            ]
+        }
+        center = actor.difficulty_center(report, "m", {"e1": 0.15, "e2": 0.15, "h1": 0.95, "h2": 0.95})
+        self.assertEqual({"coding": {"graded": 2, "missing": 0}, "reasoning": {"graded": 1, "missing": 1}}, center["domains"])
+        self.assertEqual("hard", actor.difficulty_band(0.7))
+        self.assertEqual("mid", actor.difficulty_band(0.45))
+        self.assertEqual("easy", actor.difficulty_band(0.44))
+
+    def test_a_refused_malformed_or_null_status_is_missing_even_with_a_quality(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def graded(prompt, **extra):
+            return {"model": "m", "id": prompt, "quality": 1.0, "error": None, **extra}
+
+        def report(*hard_rows):
+            return {
+                "results": [graded(i) for i in ("e1", "e2", "m1", "m2")]
+                + [graded(i, **extra) for i, extra in hard_rows]
+            }
+
+        # An upstream refusal recorded only as a status, with no error string and
+        # the judge quality left in place, is not evidence for a band: with both
+        # hard rows refused the centre is withheld instead of a perfect 0.55.
+        refused = ({"easy": 2, "mid": 2, "hard": 0}, {"easy": 0, "mid": 0, "hard": 2})
+        for status in (503, 500, 404, 429, 302, 199, 0):
+            for extra in ({"status": status}, {"status": status, "finish_reason": "length"}):
+                with self.subTest(extra=extra):
+                    center = actor.difficulty_center(
+                        report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                    )
+                    self.assertEqual(
+                        ("provisional-previous", "incomplete-bands", None, 0.85),
+                        (center["provenance"], center["withheld"], center["observed"], center["center"]),
+                    )
+                    self.assertEqual(refused, (center["support"], center["missing"]))
+
+        # A status that does not read as an HTTP code is malformed, so also missing.
+        for status in ("200", "503", True, False, 200.0, [200], {"code": 200}, ""):
+            with self.subTest(status=status):
+                center = actor.difficulty_center(
+                    report(("h1", {"status": status}), ("h2", {"status": status})),
+                    "m",
+                    difficulties,
+                    previous_center=0.85,
+                )
+                self.assertEqual(
+                    ("provisional-previous", 0, 2),
+                    (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
+                )
+
+        # An explicit null status is what eval_model.py writes when the request
+        # never completed. It is missing even with the judge quality left at
+        # 1.0 and no error string, so both hard rows null withhold the centre
+        # instead of a perfect 0.55.
+        for extra in ({"status": None}, {"status": None, "selected_model": None}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(
+                    ("provisional-previous", "incomplete-bands", None, 0.85),
+                    (center["provenance"], center["withheld"], center["observed"], center["center"]),
+                )
+                self.assertEqual(refused, (center["support"], center["missing"]))
+
+        # Only an absent status is left to the row's error, finish_reason and
+        # quality alone: older hand-written replays never carried the key, and
+        # that omission is the one compatibility assumption. A 2xx status is a
+        # served row.
+        served = ({"easy": 2, "mid": 2, "hard": 2}, {"easy": 0, "mid": 0, "hard": 0}, "verified")
+        for extra in ({}, {"status": 200}, {"status": 201}, {"status": 299}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(served, (center["support"], center["missing"], center["provenance"]))
+                self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, center["center"], places=4)
+
+    def test_a_rerouted_row_is_not_verified_support_for_the_requested_model(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def graded(prompt, **extra):
+            return {"model": "m", "id": prompt, "quality": 1.0, "error": None, **extra}
+
+        def report(*hard_rows):
+            return {
+                "results": [graded(i) for i in ("e1", "e2", "m1", "m2")]
+                + [graded(i, **extra) for i, extra in hard_rows]
+            }
+
+        # eval_model.py records the model the router actually served as
+        # selected_model. A present selected_model must be a nonempty string
+        # equal to model: another string graded another model, an explicit null
+        # is what eval_model.py leaves unattributed, and an empty string names
+        # nothing. With both hard rows failing that test the centre is withheld,
+        # whatever status, judge scores or quality the row still carries,
+        # instead of a perfect 0.55.
+        withheld = ("provisional-previous", "incomplete-bands", None, 0.85)
+        for extra in (
+            {"selected_model": "fallback"},
+            {"selected_model": "fallback", "status": 200},
+            {"selected_model": "fallback", "status": 200, "judge_scores": [1.0, 1.0, 1.0]},
+            {"selected_model": None},
+            {"selected_model": None, "status": 200},
+            {"selected_model": "", "status": 200},
+        ):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(
+                    withheld, (center["provenance"], center["withheld"], center["observed"], center["center"])
+                )
+                self.assertEqual(
+                    ({"easy": 2, "mid": 2, "hard": 0}, {"easy": 0, "mid": 0, "hard": 2}),
+                    (center["support"], center["missing"]),
+                )
+
+        # One rerouted hard row leaves the band one short of MIN_BAND_SAMPLES.
+        center = actor.difficulty_center(
+            report(("h1", {"selected_model": "fallback", "status": 200}), ("h2", {"status": 200})),
+            "m",
+            difficulties,
+            previous_center=0.85,
+        )
+        self.assertEqual(
+            ("provisional-previous", 1, 1),
+            (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
+        )
+
+        # selected_model equal to the requested model is the served shape. Only
+        # an absent selected_model makes no claim and is accepted: older
+        # hand-written replays omit the key, and that is the one compatibility
+        # assumption. The omission cannot prove identity; it withholds nothing.
+        served = ({"easy": 2, "mid": 2, "hard": 2}, "verified")
+        for extra in ({"selected_model": "m", "status": 200}, {}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(served, (center["support"], center["provenance"]))
+                self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, center["center"], places=4)
+
+    def test_a_dry_run_report_is_refused_before_any_model_is_scored(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        # The shape eval_model.py --dry-run writes: every row status 200 with a
+        # deterministic mock quality and selected_model equal to the request.
+        # None of it is evidence for any model, so the report is refused whole.
+        rows = [
+            {"model": "m", "id": i, "quality": 1.0, "error": None, "status": 200, "selected_model": "m"}
+            for i in difficulties
+        ]
+        for dry_run in (True, 1, "yes"):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "dry-run"):
+                    actor.difficulty_center({"dry_run": dry_run, "results": rows}, "m", difficulties)
+
+        # A real report says dry_run false; an older hand-written replay never
+        # carried the key. Neither is a mock, and the same rows score as before.
+        for envelope in ({"dry_run": False, "results": rows}, {"results": rows}, {"dry_run": None, "results": rows}):
+            with self.subTest(envelope=envelope):
+                center = actor.difficulty_center(envelope, "m", difficulties, previous_center=0.85)
+                self.assertEqual(("verified", {"easy": 2, "mid": 2, "hard": 2}), (center["provenance"], center["support"]))
+                self.assertAlmostEqual(0.55, center["center"], places=4)
+
+    def test_malformed_result_entries_are_rejected_cleanly(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in difficulties]
+
+        # A report that is not an object, a results list that is not a list of
+        # rows, or a row that is not an object raises a ValueError naming the
+        # problem, never an AttributeError from inside the band loop.
+        for report, message in (
+            ([{"model": "m", "id": "e1"}], "JSON object"),
+            ("results", "JSON object"),
+            ({"results": {"model": "m"}}, "list of result rows"),
+            ({"results": "graded"}, "list of result rows"),
+            ({"results": graded + [None]}, "list of result rows"),
+            ({"results": graded + ["graded"]}, "list of result rows"),
+            ({"results": graded + [["model", "m"]]}, "list of result rows"),
+        ):
+            with self.subTest(report=report), self.assertRaisesRegex(ValueError, message):
+                actor.difficulty_center(report, "m", difficulties)
+        # A missing or null results list is an empty report, not an error.
+        for report in ({}, {"results": None}):
+            with self.subTest(report=report):
+                center = actor.difficulty_center(report, "m", difficulties)
+                self.assertEqual(
+                    ({"easy": 0, "mid": 0, "hard": 0}, "provisional-fallback"),
+                    (center["support"], center["provenance"]),
+                )
+
+    def test_paired_replay_reports_actual_scorer_choices_without_claiming_quality(self):
+        def pool(center):
+            return (
+                "models:\n  syn/new:\n    enabled: true\n    provider: synthetic\n    tier: frontier/hard\n    capability: 0.8\n"
+                "    difficulty_center: %s\n    input_usd: 1.0\n    output_usd: 2.0\n"
+                "  syn/peer:\n    enabled: true\n    provider: synthetic\n    tier: balanced\n    capability: 0.8\n"
+                "    difficulty_center: 0.85\n    input_usd: 1.0\n    output_usd: 2.0\n" % center
+            )
+
+        rows = actor.replay_centers(pool("0.15"), pool("0.55"), actor.replay_cases())
+
+        self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in rows])
+        hard = next(row for row in rows if row["case"] == "hard")
+        # A copied low centre loses the hard turn to the verified peer before
+        # and after graduation; the replay shows the ranking, nothing more.
+        self.assertEqual(("syn/peer", "syn/peer"), (hard["before"]["model"], hard["after"]["model"]))
+        text = actor.render_replay(rows)
+        self.assertIn("not that the choice is better", text)
+        self.assertIn("| hard | 0.9 | `syn/peer`", text.replace("syn/peer", "`syn/peer`").replace("`syn/peer` (", "`syn/peer` ("))
 
 
 class DeterministicIdentityTests(unittest.TestCase):
@@ -1778,6 +2145,8 @@ class RunTests(unittest.TestCase):
                     "https://router.invalid/v1/chat/completions",
                     "--gofmt",
                     "",
+                    "--replay-report",
+                    str(Path(work) / "replay.json"),
                     "--report",
                     str(report_path),
                 ]
@@ -1796,6 +2165,300 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+            # One easy and one hard graded row: hard support is below the band
+            # minimum, so the observed centre is withheld and the row keeps the
+            # provisional fallback while staying enabled (#437).
+            pool_text = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            self.assertIn("# Center provisional-fallback: 0.55. Support easy=1 mid=0 hard=1", pool_text)
+            self.assertIn("enabled: true", pool_text)
+            self.assertIn("0.55 (provisional-fallback; easy 1 / mid 0 / hard 1 graded)", body)
+            self.assertIn("keeps a provisional-fallback difficulty centre", body)
+            replay = json.loads((Path(work) / "replay.json").read_text(encoding="utf-8"))
+            self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
+            self.assertIn("### Paired offline replay through the real scorer", body)
+
+    def test_the_default_run_leaves_the_pool_byte_identical(self):
+        # The advisory calibration never runs by default: a plain run renders the
+        # same generated catalog as before #455 and does not touch the pool.
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[unbound("syn:large:text", (1.0, 2.0)), unbound("syn:large:vision", (3.0, 6.0))],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "synthetic",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(Path(work) / "body.md"),
+                ]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            self.assertEqual(
+                "62035f0428c55da3ae936081b570af8851d02c501e8e2305eecb86a82a804f08",
+                hashlib.sha256(generated.encode()).hexdigest(),
+            )
+
+    def calibration_root(self, work: Path, rows: List[Dict[str, Any]]) -> Tuple[Path, Path]:
+        root = self.build_root(work)
+        (root / actor.HOLDOUT_PATH).write_text(
+            "\n".join(
+                json.dumps({"id": i, "target_difficulty": d})
+                for i, d in (("e1", 0.15), ("e2", 0.15), ("m1", 0.55), ("m2", 0.55), ("h1", 0.95), ("h2", 0.95))
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        model_id = sorted(actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())[0]
+        report_path = Path(work) / "eval.json"
+        report_path.write_text(json.dumps({"results": [dict(row, model=model_id) for row in rows]}), encoding="utf-8")
+        return root, report_path
+
+    def test_offline_calibration_is_advisory_and_cannot_overwrite_the_pool(self):
+        graded = {"id": "x", "quality": 1.0, "error": None, "status": 200, "judge_scores": [1.0, 1.0, 1.0]}
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2")]
+        rows += [dict(graded, id=i, quality=0.02, judge_scores=[0.02, 0.02, 0.02]) for i in ("h1", "h2")]
+        # A re-graded duplicate of h2 is the same prompt, not more support; the
+        # re-grade (quality 1.0) replaces the first grade in the band mean.
+        rows.append(dict(graded, id="h2"))
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            generated_before = (root / actor.GENERATED_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            self.assertEqual(generated_before, (root / actor.GENERATED_PATH).read_bytes())
+            calibration = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(1, len(calibration))
+            row = calibration[0]
+            # Weak hard quality pulls the centre down; nothing is adopted.
+            self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, row["support"])
+            self.assertAlmostEqual((0.15 + 0.55 + (0.02 * 0.95 + 0.95) / 2) / (1 + 1 + 1.02 / 2), row["observed"], places=4)
+            self.assertEqual(("candidate", False), (row["status"], row["adopted"]))
+            pool = actor.Pool(pool_before.decode("utf-8"))
+            self.assertEqual(actor.pool_center(pool.block(row["model_id"])), row["pool_center"])
+
+    def test_offline_calibration_withholds_on_throttled_evidence(self):
+        rows = [
+            {"id": "nuri-001", "quality": 1.0, "error": None, "status": 200},
+            {"id": "nuri-002", "quality": 0.0, "error": "endpoint returned an error", "status": 429},
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            out = Path(work) / "calibration.json"
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+            self.assertEqual(0, code)
+            row = json.loads(out.read_text(encoding="utf-8"))[0]
+            self.assertEqual((None, "incomplete-bands", False), (row["observed"], row["withheld"], row["adopted"]))
+
+    def test_offline_calibration_rejects_a_malformed_report_before_writing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), [])
+            report_path.write_text(
+                json.dumps({"results": [{"model": "m", "id": "e1", "quality": 1.0}, None]}), encoding="utf-8"
+            )
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+            stderr = io.StringIO()
+
+            with contextlib.redirect_stderr(stderr):
+                code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(1, code)
+            self.assertIn("list of result rows", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+
+    def test_the_real_eval_model_dry_run_report_is_refused_unchanged(self):
+        # Run the real bench/nuri/eval_model.py --dry-run (deterministic, no
+        # network I/O) on the calibration root and feed its report to the
+        # calibrate path unchanged. Before #455 its mock rows, status 200 with
+        # a deterministic quality, scored as verified support.
+        with tempfile.TemporaryDirectory() as work:
+            root, _ = self.calibration_root(Path(work), [])
+            model_id = sorted(actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())[0]
+            prompts = Path(work) / "prompts.jsonl"
+            prompts.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "id": prompt,
+                            "expected_tier": tier,
+                            "target_difficulty": difficulty,
+                            "messages": [{"role": "user", "content": "prompt %s" % prompt}],
+                        }
+                    )
+                    + "\n"
+                    for prompt, difficulty, tier in (
+                        ("e1", 0.15, "low"),
+                        ("e2", 0.15, "low"),
+                        ("m1", 0.55, "medium"),
+                        ("m2", 0.55, "medium"),
+                        ("h1", 0.95, "high"),
+                        ("h2", 0.95, "high"),
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "dry.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "bench" / "nuri" / "eval_model.py"),
+                    "--dry-run",
+                    "--model",
+                    model_id,
+                    "--config",
+                    str(root / actor.POOL_PATH),
+                    "--prompts",
+                    str(prompts),
+                    "--limit",
+                    "6",
+                    "--output",
+                    str(report_path),
+                ],
+                cwd=str(REPO),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+            # Pin the real dry-run shape the refusal is written against: the
+            # envelope says dry_run, and every target row is a served-looking
+            # 2xx row attributed to the request with a mock quality.
+            self.assertIs(True, report["dry_run"])
+            self.assertEqual("nuri-model-evaluation-v1", report["schema_version"])
+            rows = [row for row in report["results"] if row["model"] == model_id]
+            difficulties = actor.holdout_difficulties(root)
+            self.assertEqual(sorted(difficulties), sorted(row["id"] for row in rows))
+            shape = {
+                "id",
+                "model",
+                "domain",
+                "selected_model",
+                "status",
+                "quality",
+                "judge_scores",
+                "input_tokens",
+                "output_tokens",
+                "cost_usd",
+                "error",
+                "latency_ms",
+            }
+            for row in rows:
+                self.assertEqual(shape, set(row))
+                self.assertEqual((200, model_id, None), (row["status"], row["selected_model"], row["error"]))
+
+            # Unchanged, the mock report is refused at both levels and nothing is written.
+            with self.assertRaisesRegex(ValueError, "dry-run"):
+                actor.difficulty_center(report, model_id, difficulties)
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = actor.main(
+                    ["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)]
+                )
+            self.assertEqual(1, code)
+            self.assertIn("dry-run", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+
+            # The gate is the dry_run key and nothing else. An older hand-written
+            # replay never carried it, so the same rows without the key read as
+            # before: that omission is the one compatibility assumption, and it
+            # is why a real report must carry the flag.
+            replay = {key: value for key, value in report.items() if key != "dry_run"}
+            center = actor.difficulty_center(replay, model_id, difficulties, previous_center=0.85)
+            self.assertEqual(("verified", None), (center["provenance"], center["withheld"]))
+            self.assertIsNotNone(center["observed"])
+
+            # The auto route's rows name other models as selected_model: a real
+            # report's rerouted rows are never verified support for the route.
+            rerouted = actor.difficulty_center(replay, "weave-auto", difficulties)
+            self.assertEqual(
+                (
+                    "provisional-fallback",
+                    "incomplete-bands",
+                    {"easy": 0, "mid": 0, "hard": 0},
+                    {"easy": 2, "mid": 2, "hard": 2},
+                ),
+                (rerouted["provenance"], rerouted["withheld"], rerouted["support"], rerouted["missing"]),
+            )
+
+    def test_offline_calibration_refuses_to_overwrite_an_existing_path(self):
+        graded = {"quality": 1.0, "error": None, "status": 200}
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2", "h1", "h2")]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_path = root / actor.POOL_PATH
+            pool_before = pool_path.read_bytes()
+            report_before = report_path.read_bytes()
+
+            def calibrate(out):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = actor.main(
+                        ["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)]
+                    )
+                return code, stderr.getvalue()
+
+            # An existing file, the pool, the input report, a symlink to the
+            # pool, a dangling symlink and a hard link to the pool are all
+            # refused with one clean error; nothing behind any of them changes.
+            existing = Path(work) / "existing.json"
+            existing.write_text("keep", encoding="utf-8")
+            link = Path(work) / "link.json"
+            os.symlink(pool_path, link)
+            dangling = Path(work) / "dangling.json"
+            os.symlink(Path(work) / "nowhere.json", dangling)
+            hard = Path(work) / "hard.json"
+            os.link(pool_path, hard)
+            for out in (existing, pool_path, report_path, link, dangling, hard):
+                with self.subTest(out=out.name):
+                    code, stderr = calibrate(out)
+                    self.assertEqual(1, code)
+                    self.assertIn("refuses to overwrite", stderr)
+                    self.assertNotIn("Traceback", stderr)
+                    self.assertEqual(pool_before, pool_path.read_bytes())
+                    self.assertEqual(report_before, report_path.read_bytes())
+            self.assertEqual("keep", existing.read_text(encoding="utf-8"))
+            self.assertEqual(pool_before, hard.read_bytes())
+            self.assertTrue(link.is_symlink() and dangling.is_symlink())
+
+            # A new path is written and the pool stays untouched.
+            out = Path(work) / "calibration.json"
+            self.assertEqual((0, ""), calibrate(out))
+            self.assertEqual(1, len(json.loads(out.read_text(encoding="utf-8"))))
+            self.assertEqual(pool_before, pool_path.read_bytes())
 
     def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as work:
