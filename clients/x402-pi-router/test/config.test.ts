@@ -130,6 +130,12 @@ function writeBlock(dir: string, block: Record<string, unknown>): void {
 	fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ providers: { [PROVIDER_NAME]: block } }));
 }
 
+test("matches the router-key header case-insensitively when the block has no apiKey", (t) => {
+	const dir = isolatedEnv(t);
+	writeBlock(dir, { headers: { "x-weave-router-key": "rk_lowercase_header_test" } });
+	assert.equal(resolveRouterKey(), "rk_lowercase_header_test");
+});
+
 test("ignores non-string keys and headers in the provider block instead of throwing", (t) => {
 	const dir = isolatedEnv(t);
 	writeBlock(dir, {

@@ -104,6 +104,7 @@ function cleanKey(value: unknown): string | undefined {
  * key already in the pi-written 402-router provider block. The block carries
  * the key both as apiKey and as X-Weave-Router-Key; either is a valid Nuri
  * credential, and reusing it avoids a second copy of the secret on disk.
+ * Header names are matched case-insensitively, as HTTP header names are.
  */
 export function resolveRouterKey(): string | undefined {
 	const envKey = cleanKey(process.env.X402_ROUTER_KEY);
@@ -119,7 +120,8 @@ export function resolveRouterKey(): string | undefined {
 		/* no key file — fall through to the models.json provider block */
 	}
 	const block = readProviderBlock();
-	return cleanKey(block.apiKey) ?? cleanKey(block.headers?.["X-Weave-Router-Key"]);
+	const blockHeaderKey = Object.entries(block.headers ?? {}).find(([name]) => name.toLowerCase() === "x-weave-router-key")?.[1];
+	return cleanKey(block.apiKey) ?? cleanKey(blockHeaderKey);
 }
 
 /** Static headers plus the resolved router key. Pi adds Authorization: Bearer from apiKey. */
