@@ -327,7 +327,7 @@ class PromoteTests(unittest.TestCase):
         self.assertIn("snapshot is incomplete", result.stderr)
         self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.1\n")
 
-    def write_manifest(self, mount: str, digest: str | None = None) -> None:
+    def write_manifest(self, mount: object, digest: str | None = None) -> None:
         config = (self.snap / "nuri-models.yaml").read_bytes()
         (self.snap / "manifest.json").write_text(json.dumps({
             "created_at": "2026-01-01T00:00:00+00:00",
@@ -411,6 +411,70 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(restore["config"], "refused")
         self.assertIn("hash", restore["config_reason"])
 
+    def test_restore_refuses_non_string_config_mounts_without_crashing(self) -> None:
+        # A malformed manifest must not crash the restore: the pool overwrite is
+        # refused, while the artifact version and restore.json are still written.
+        live = "models:\n  now-served: {enabled: true}\n"
+        for bad_mount in (123, True, {"path": RELEASE_CONFIG}, [RELEASE_CONFIG]):
+            with self.subTest(config_mount=bad_mount):
+                write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+                write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+                self.write_manifest(bad_mount)
+                write(self.root / "config/nuri-models.yaml", live, 0o644)
+                write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+                result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                                       config=str(self.root / "config"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+                self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+                restore = json.loads((self.work / "restore.json").read_text())
+                self.assertEqual(restore["config"], "refused")
+                self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_config_mount_with_an_embedded_nul(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest("\x00")
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_pre_321_manifest_without_a_config_mount(self) -> None:
+        # Snapshots taken before #321 recorded the config hash but no mount;
+        # they cannot prove the served pool, so the pool overwrite is refused
+        # while the artifact version still comes back.
+        write(self.snap / "nuri-models.yaml", "models:\n  pre321: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        manifest = {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "artifact_version": "v0.3.0",
+            "config_sha256": hashlib.sha256(
+                (self.snap / "nuri-models.yaml").read_bytes()).hexdigest(),
+        }
+        (self.snap / "manifest.json").write_text(json.dumps(manifest))
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("pool mount", restore["config_reason"])
+
     def test_restore_refuses_a_pool_config_without_a_verified_manifest(self) -> None:
         write(self.snap / "nuri-models.yaml", "models:\n  old-format: {enabled: true}\n", 0o644)
         write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
@@ -442,6 +506,26 @@ class PromoteTests(unittest.TestCase):
         self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0", self.env_file.read_text())
         self.assertIn("reverted to v0.3.0; pool config NOT restored", result.stdout)
         self.assertIn("status:partial rollback", result.stdout)
+
+    def test_rollback_reports_a_refused_pool_config_when_the_scorer_does_not_come_back(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(RELEASE_CONFIG)
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        body = (ROLLBACK
+                + 'wait_for_version() { return 1; }\n'
+                + 'rollback_to "$SNAP" "post-promotion health failed"\n'
+                + 'echo "rollback_line:$ROLLBACK_LINE"\n'
+                + 'echo "status:$STATUS"\n')
+        result = self.run_bash(str(self.artifacts), body, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0", self.env_file.read_text())
+        self.assertIn("restored v0.3.0 but the scorer did not come back; pool config NOT restored",
+                      result.stdout)
+        self.assertIn("status:rollback failed", result.stdout)
 
 
 if __name__ == "__main__":

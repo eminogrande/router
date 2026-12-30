@@ -14,9 +14,11 @@
 #      budget pass, otherwise keeps the current version; the served version is
 #      NURI_ARTIFACT_VERSION in .env.prod, and the scorer is recreated from the
 #      active release's Compose file, never from a copy on this host (#281);
-#   5. rolls back to the previous artifact version and pool config when the
-#      daily health test fails after a promote, or collapse_warning stays true
-#      for two days in a row;
+#   5. rolls back to the previous artifact version when the daily health test
+#      fails after a promote, or collapse_warning stays true for two days in a
+#      row; the snapshot's pool config is restored only when its manifest
+#      proves the snapshot came from the pool the scorer serves now (#321),
+#      otherwise only the artifact version is recovered;
 #   6. appends a 10-line summary to reports/auto-YYYY-MM-DD.md.
 #
 # Every step is idempotent and fails closed: a failed step changes nothing.
@@ -405,12 +407,17 @@ try:
     current_mount = na.config_mount(compose, env_file)
 except (OSError, ValueError, KeyError):
     current_mount = ""
-recorded_mount = manifest.get("config_mount") or ""
-mount_ok = (
-    bool(current_mount)
-    and bool(recorded_mount)
-    and pathlib.Path(recorded_mount).resolve() == pathlib.Path(current_mount).resolve()
-)
+# Manifest values are untrusted JSON: anything but a string is not a mount.
+if not isinstance(current_mount, str):
+    current_mount = ""
+recorded = manifest.get("config_mount")
+recorded_mount = recorded if isinstance(recorded, str) else ""
+mount_ok = False
+if current_mount and recorded_mount:
+    try:
+        mount_ok = pathlib.Path(recorded_mount).resolve() == pathlib.Path(current_mount).resolve()
+    except (ValueError, OSError):
+        mount_ok = False
 reasons = []
 if not hash_ok:
     reasons.append("config hash does not match its manifest")
