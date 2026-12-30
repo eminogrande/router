@@ -41,6 +41,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -121,6 +122,13 @@ MIN_VALID_JUDGES_CHOICES: Tuple[int, ...] = (2, 3)
 # daily report and the JSON summary must never carry a provider error body, a
 # credential or a raw prompt.
 JUDGE_FAILURE_KINDS: Tuple[str, ...] = ("request", "invalid", "substituted", "unverified")
+
+# HTTP statuses that mean a judge provider is unreachable for this run: the
+# caller's router cannot reach or pay for the model, so the judge is skipped
+# for the rest of the run rather than being called (and timing out) per prompt.
+# Excluded: 400/404/429 (bad request, unknown model, throttling) and 500
+# (transient server error) are per-response failures, not unavailability.
+UNAVAILABLE_HTTP_CODES: Tuple[int, ...] = (401, 402, 403, 502, 503, 504)
 
 EMBEDDING_DIM = 512
 EMBED_CHUNK = 100
@@ -696,6 +704,21 @@ def judge_failure_kind(exc: BaseException) -> str:
     return kind
 
 
+def judge_unavailable(exc: BaseException) -> bool:
+    """True when a judge failure means its provider/model is unavailable now.
+
+    These are the errors issue #87 asks the label collector to skip: a missing
+    or refused credential (401/402/403), a provider/gateway that is down
+    (502/503/504), or a network failure. A skipped judge is never replaced by a
+    default score; the quorum below still decides whether a prompt is graded.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in UNAVAILABLE_HTTP_CODES
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    return isinstance(exc, (ConnectionError, TimeoutError))
+
+
 def judge_score(content: str) -> float:
     """Parse a complete JSON object; a truncated answer is never read as a prefix.
 
@@ -847,6 +870,13 @@ def collect_production(
     if min_valid > len(panel):
         raise SystemExit("fail closed: --min-valid-judges cannot exceed the number of judge models")
 
+    # A judge whose provider/model is unavailable (401/402/403/502/503/504 or a
+    # network failure) is skipped for the rest of the run instead of being called
+    # (and timing out) once per prompt. The skip is per run only: the held
+    # checkpoint guarantees the next scheduled run re-probes it.
+    unavailable_lock = threading.Lock()
+    unavailable: Dict[str, str] = {}
+
     def judge(item: Mapping[str, Any]) -> Dict[str, Any]:
         """Score one prompt with every judge independently; one failure never
         discards the scores the other judges already returned."""
@@ -854,12 +884,21 @@ def collect_production(
         models: List[str] = []
         failures: List[Dict[str, str]] = []
         for model in panel:
+            with unavailable_lock:
+                skipped_kind = unavailable.get(model)
+            if skipped_kind is not None:
+                failures.append({"model": model, "kind": skipped_kind})
+                continue
             try:
                 score = valid_judge_score(
                     judge_prompt(args.base_url, token, model, item["prompt"], args.judge_timeout)
                 )
             except Exception as exc:  # noqa: BLE001 - a judge must never take the batch down
-                failures.append({"model": model, "kind": judge_failure_kind(exc)})
+                kind = judge_failure_kind(exc)
+                failures.append({"model": model, "kind": kind})
+                if judge_unavailable(exc):
+                    with unavailable_lock:
+                        unavailable.setdefault(model, kind)
                 continue
             scores.append(score)
             models.append(model)
@@ -886,6 +925,7 @@ def collect_production(
             failure_kinds[failure["kind"]] = failure_kinds.get(failure["kind"], 0) + 1
             failed_judges[failure["model"]] = failed_judges.get(failure["model"], 0) + 1
     missing_grades = len(prompts) - len(ready)
+    unavailable_models = sorted(unavailable)
     detail = "%d/%d turns judged, missing grades: %d, substitutions: %d, judge failures: %s" % (
         len(ready),
         len(prompts),
@@ -893,6 +933,8 @@ def collect_production(
         failure_kinds.get("substituted", 0),
         ", ".join("%s=%d" % (kind, failure_kinds[kind]) for kind in sorted(failure_kinds)) or "none",
     )
+    if unavailable_models:
+        detail += "; unavailable judges skipped: %s" % ", ".join(unavailable_models)
     if missing_grades:
         detail += "; checkpoint held for retry"
     result: Dict[str, Any] = {
@@ -903,6 +945,7 @@ def collect_production(
         "judge_failures": failure_kinds,
         "failed_judges": failed_judges,
         "substitutions": failure_kinds.get("substituted", 0),
+        "unavailable_judges": unavailable_models,
         # No retries happen inside a run; a batch that cannot be fully labelled
         # holds the checkpoint so the next scheduled run retries the missing prompts.
         "retry_pending": bool(missing_grades),
