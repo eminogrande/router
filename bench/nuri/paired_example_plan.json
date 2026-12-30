@@ -1,0 +1,27 @@
+{
+  "arms": {
+    "baseline": "open-strong-v1",
+    "candidate": "auto-candidate",
+    "incumbent": "auto-current"
+  },
+  "baseline_model": "open-strong-v1",
+  "bootstrap_replicates": 200,
+  "freeze": {
+    "harness": "harness-v1",
+    "model_build": "catalog-2026-w50",
+    "policy": "paymentrequired@8411c60ed",
+    "pricing_mode": "included-first",
+    "provider_availability": "frozen-2026-w50"
+  },
+  "harness_version": "harness-v1",
+  "judge_version": "judge-v1",
+  "min_pairs": 4,
+  "min_pairs_per_class": 2,
+  "primary_comparison": "candidate_vs_incumbent",
+  "quality_margin": 0.05,
+  "reliability_margin": 0.05,
+  "schema": "nuri_paired_plan_v1",
+  "seed": 42,
+  "stopping_rule": "one frozen window; no interim peeking; decision only at window close",
+  "window_id": "2026-w50"
+}

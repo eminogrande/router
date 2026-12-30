@@ -2,6 +2,45 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.46 — 2026-12-30: Optional Auto reply guidance and offline calibration
+
+- Three independent reply-guidance options for Auto requests are available and off by default; see [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md). No general gain is proven.
+- Since 402-v0.3.45 the work is offline evidence checks and a balanced difficulty calibration (#455).
+
+The scoring pool is unchanged, nothing is activated, and no production claim is made.
+
+## 402-v0.3.45 — 2026-12-30: Upstream sync, offline task pilot and domain audit
+
+- Upstream sync (#447) includes failover on dial timeout, causal HMM history and API key cache invalidation.
+- Added an offline synthetic repository task pilot (#445).
+- Added an offline domain audit (#446).
+
+This release does not change the deployed scoring profiles, and no classifier candidate is activated.
+
+## 402-v0.3.44 — 2026-12-30: Chat fallback and subscription routing
+
+- Auto can try another route when the first model cannot represent a Chat Completions or Responses request. The fallback keeps the request's tool history and checks the serving provider's credentials and billing rules (#438).
+- Both CodeFast Unlimited endpoints can now receive requests for DeepSeek V4.1 Flash 1214. The catalog keeps the 1017 and 1214 builds separate. The provider may return a generic model name, so a successful request alone cannot confirm the exact build (#440).
+- Sponsored free chat retains its four approved models. Existing sponsors need no allowlist change.
+
+The scoring profiles from 402-v0.3.43 remain in use. No database migration or scorer restart is required.
+
+## 402-v0.3.43 — 2026-12-30: Incremental open-model calibration
+
+- Added three open-model profiles for existing bindings and refreshed six profiles from complete general and coding samples. Aligned four fallback price pairs with the catalog. Reasoning, tool and refusal-only measurements remain pending.
+- The [coverage report](NURI-MODEL-COVERAGE.md) distinguishes provisional profiles and reports graded domain means separately. The lifecycle workflow summarizes candidates from its existing listings without extra inference.
+
+The profile update preserves routing preferences, rescue, credentials and billing rules. No migration or difficulty retraining is required.
+
+## 402-v0.3.42 — 2026-12-29: Model inventory and refresh checks
+
+- The refresh tools account for advertised provider IDs, group aliases deterministically and keep distinct builds and capability variants separate (#374, #403, #407).
+- Operators can verify individual provider and model observations against a frozen inventory and review eight refresh steps in the [checklist](NURI-REFRESH-CHECKLIST.md). Missing observations or a dry run block promotion (#414, #415).
+- The post-release workflow stops after discovery. Scheduled and manual runs can still start measurement and open a review PR (#419).
+- The self-hosted `/ui/health` page is a read-only, admin-only Health view of release, readiness, recorded serving outcomes, catalog bindings and the exact eight checklist steps; missing evidence stays unknown (#412).
+
+Serving weights, model pool, credentials and fallback rules are unchanged. No migration or sidecar update is required.
+
 ## 402-v0.3.41 — 2026-12-29: A routing key can list the router's models
 
 - `GET /v1/models` was wired as an Anthropic passthrough, so it forwarded the

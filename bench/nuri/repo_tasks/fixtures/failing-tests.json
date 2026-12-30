@@ -1,0 +1,14 @@
+{
+  "prompt": "A test fails: test_normalize_tags_skips_blank expected ['a'] but got ['a', '']. Source: def normalize_tags(values): return [v.strip() for v in values]. Return a JSON object with status \"ok\" and answer containing failing_test, root_cause and fixed_expression. root_cause must be one of [\"blank entries are kept\", \"test expectation is wrong\", \"parse error on digits\", \"duplicate tags merged\"]. fixed_expression must be one of [\"[v.strip() for v in values]\", \"[v.strip() for v in values if v.strip()]\", \"[v for v in values if v]\", \"[v.lower() for v in values if v]\"]. Include no changes.",
+  "input": {
+    "test": "test_normalize_tags_skips_blank",
+    "expected": [
+      "a"
+    ],
+    "actual": [
+      "a",
+      ""
+    ],
+    "source": "def normalize_tags(values):\n    return [v.strip() for v in values]"
+  }
+}

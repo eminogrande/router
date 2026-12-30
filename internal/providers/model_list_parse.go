@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 var ErrUnknownModelListShape = errors.New("model listing response has no recognizable model list")
@@ -45,9 +45,9 @@ func ParseModelIDs(body []byte) ([]string, error) {
 }
 
 func ParseModelEntries(body []byte) ([]ModelListEntry, error) {
-	entries := gjson.GetBytes(body, "data")
+	entries := jsonpath.GetBytes(body, "data")
 	if !entries.IsArray() {
-		entries = gjson.GetBytes(body, "models")
+		entries = jsonpath.GetBytes(body, "models")
 	}
 	if !entries.IsArray() {
 		return nil, ErrUnknownModelListShape
@@ -70,7 +70,7 @@ func ParseModelEntries(body []byte) ([]ModelListEntry, error) {
 	return models, nil
 }
 
-func newModelListEntry(id string, entry gjson.Result) ModelListEntry {
+func newModelListEntry(id string, entry jsonpath.Result) ModelListEntry {
 	model := ModelListEntry{ID: id}
 	input, inputOK := pricePerMillion(entry.Get("pricing.prompt"))
 	output, outputOK := pricePerMillion(entry.Get("pricing.completion"))
@@ -82,7 +82,7 @@ func newModelListEntry(id string, entry gjson.Result) ModelListEntry {
 	return model
 }
 
-func pricePerMillion(value gjson.Result) (float64, bool) {
+func pricePerMillion(value jsonpath.Result) (float64, bool) {
 	if !value.Exists() {
 		return 0, false
 	}
@@ -93,8 +93,8 @@ func pricePerMillion(value gjson.Result) (float64, bool) {
 	return price * 1e6, true
 }
 
-func modelIDFrom(entry gjson.Result) string {
-	if entry.Type == gjson.String {
+func modelIDFrom(entry jsonpath.Result) string {
+	if entry.Type == jsonpath.String {
 		return entry.String()
 	}
 	for _, field := range []string{"id", "name", "model"} {

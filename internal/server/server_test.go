@@ -91,6 +91,7 @@ func TestRegister_DeploymentMode(t *testing.T) {
 		"GET /admin/v1/auth/me",
 		"GET /admin/v1/metrics/summary",
 		"GET /admin/v1/metrics/timeseries",
+		"GET /admin/v1/health",
 		"GET /admin/v1/keys",
 		"POST /admin/v1/keys",
 		"DELETE /admin/v1/keys/:id",

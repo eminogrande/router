@@ -64,6 +64,57 @@ func TestFlagDefinitionsPublishRoundTrip(t *testing.T) {
 	require.NoError(t, repo.Publish(ctx, published))
 }
 
+func TestInstallationBoolFlagOverrideIsAtomicAndScoped(t *testing.T) {
+	pool := testPool(t)
+	repo := postgres.NewRepository(pool, auth.NoOpEncryptor{})
+	ctx := context.Background()
+
+	const externalID = "flag-override-single-key-test"
+	t.Cleanup(func() {
+		_, err := pool.Exec(ctx, "DELETE FROM router.model_router_installations WHERE external_id = $1", externalID)
+		require.NoError(t, err)
+	})
+
+	created, err := repo.Installations.Create(ctx, auth.CreateInstallationParams{
+		ExternalID: externalID,
+		Name:       "flag override single key",
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, repo.Installations.UpdateFlagOverrides(ctx, externalID, created.ID, flags.Overrides{
+		Bools: map[flags.Key]bool{
+			flags.KeyReplyGuidanceTerse: true,
+			flags.KeyPlannerEnabled:     false,
+		},
+	}))
+
+	enabled := true
+	require.NoError(t, repo.Installations.UpdateBoolFlagOverride(ctx, externalID, created.ID, flags.KeyReplyGuidanceActionFirst, &enabled))
+	reread, err := repo.Installations.Get(ctx, externalID, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[flags.Key]bool{
+		flags.KeyReplyGuidanceActionFirst: true,
+		flags.KeyReplyGuidanceTerse:       true,
+		flags.KeyPlannerEnabled:           false,
+	}, reread.FlagOverrides.Bools)
+
+	require.NoError(t, repo.Installations.UpdateBoolFlagOverride(ctx, externalID, created.ID, flags.KeyReplyGuidanceActionFirst, nil))
+	reread, err = repo.Installations.Get(ctx, externalID, created.ID)
+	require.NoError(t, err)
+	_, hasActionFirst := reread.FlagOverrides.Bools[flags.KeyReplyGuidanceActionFirst]
+	assert.False(t, hasActionFirst)
+	assert.Equal(t, map[flags.Key]bool{
+		flags.KeyReplyGuidanceTerse: true,
+		flags.KeyPlannerEnabled:     false,
+	}, reread.FlagOverrides.Bools)
+
+	require.ErrorIs(t, repo.Installations.UpdateBoolFlagOverride(ctx, "other-external", created.ID, flags.KeyReplyGuidanceActionFirst, &enabled), auth.ErrInstallationNotFound)
+	reread, err = repo.Installations.Get(ctx, externalID, created.ID)
+	require.NoError(t, err)
+	_, hasActionFirst = reread.FlagOverrides.Bools[flags.KeyReplyGuidanceActionFirst]
+	assert.False(t, hasActionFirst, "a cross-tenant id must not write an override")
+}
+
 func TestInstallationFlagOverridesRoundTrip(t *testing.T) {
 	pool := testPool(t)
 	repo := postgres.NewRepository(pool, auth.NoOpEncryptor{})

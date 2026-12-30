@@ -1,0 +1,35 @@
+{
+  "schema_version": "nuri-model-catalog-v1",
+  "models": [
+    {
+      "id": "talios-2",
+      "tier": "high",
+      "bindings": [
+        {
+          "provider": "alpha_gateway",
+          "upstream_id": "talios-2",
+          "input_usd_per_1m": 1.0,
+          "output_usd_per_1m": 2.0
+        }
+      ]
+    },
+    {
+      "id": "sunder-1",
+      "tier": "balanced",
+      "bindings": [
+        {
+          "provider": "beta_forge",
+          "upstream_id": "sunder-1",
+          "input_usd_per_1m": 0.5,
+          "output_usd_per_1m": 1.0
+        },
+        {
+          "provider": "delta_relay",
+          "upstream_id": "sunder-1",
+          "input_usd_per_1m": 0.6,
+          "output_usd_per_1m": 1.2
+        }
+      ]
+    }
+  ]
+}

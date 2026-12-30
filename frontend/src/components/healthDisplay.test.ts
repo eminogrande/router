@@ -1,0 +1,211 @@
+import type { HealthOverview } from "@/lib/api";
+
+import {
+  endpointsLabel,
+  filterHealthModels,
+  healthProviders,
+  healthSteps,
+  outcomesLabel,
+  readinessLabel,
+  releaseLabel,
+} from "./healthDisplay";
+
+function overview(overrides: Partial<HealthOverview> = {}): HealthOverview {
+  return {
+    generated_at: "2026-12-29T09:00:00Z",
+    release: {
+      display: "402-v0.3.42",
+      commit_short: "abc1234",
+      build_time: "",
+      serving_policy_release_id: "",
+      serving_policy_sha256: "",
+      schema_version: null,
+      serving_source: null,
+      last_policy_refresh: null,
+      policy_polling: false,
+    },
+    readiness: { status: "unknown", checked_at: "" },
+    catalog: {
+      model_count: 2,
+      binding_count: 3,
+      catalog_providers: ["alpha", "beta"],
+      configured_providers: ["alpha", "beta"],
+      unconfigured_providers: [],
+      models: [
+        {
+          model: "model-one",
+          provider: "alpha",
+          providers: ["alpha", "beta"],
+          image_input: "unknown",
+          tool_quality: "unknown",
+          bindings: [
+            {
+              provider: "alpha",
+              upstream_id: "",
+              priced: true,
+              alias: false,
+              configured: true,
+            },
+            {
+              provider: "beta",
+              upstream_id: "vendor/model-one",
+              priced: false,
+              alias: true,
+              configured: false,
+            },
+          ],
+        },
+        {
+          model: "model-two-1017",
+          provider: "beta",
+          providers: ["beta"],
+          image_input: "unsupported",
+          tool_quality: "low",
+          bindings: [
+            {
+              provider: "beta",
+              upstream_id: "",
+              priced: true,
+              alias: false,
+              configured: true,
+            },
+          ],
+        },
+      ],
+    },
+    endpoints: {
+      status: "unknown",
+      configured: 0,
+      by_provider: {},
+      alias_count: 0,
+      custom_hosts: 0,
+    },
+    outcomes: {
+      status: "unknown",
+      from: "2026-12-28T09:00:00Z",
+      to: "2026-12-29T09:00:00Z",
+      recorded_operations: 0,
+      answered: 0,
+      rescued: 0,
+      unanswered: 0,
+    },
+    checklist_command: "python3 scripts/nuri_refresh_checklist.py",
+    steps: [
+      { id: "discover", label: "Discovery", status: "unknown" },
+      { id: "publish", label: "Publish", status: "unknown" },
+    ],
+    ...overrides,
+  };
+}
+
+test("readiness, outcomes and endpoints stay separate and never read as green when unknown", () => {
+  expect(readinessLabel("ready")).toBe("Ready");
+  expect(readinessLabel("not_ready")).toBe("Not ready");
+  expect(readinessLabel("unknown")).toBe("Unknown");
+  expect(endpointsLabel(overview())).toBe("Unknown");
+  expect(outcomesLabel(overview())).toBe("Unknown");
+  expect(
+    outcomesLabel(overview({ outcomes: { ...overview().outcomes, status: "unavailable" } })),
+  ).toBe("Evidence unavailable");
+  expect(outcomesLabel(overview({ outcomes: { ...overview().outcomes, status: "ok" } }))).toBe(
+    "No recorded operations",
+  );
+  expect(
+    outcomesLabel(
+      overview({
+        outcomes: {
+          ...overview().outcomes,
+          status: "ok",
+          recorded_operations: 4,
+          answered: 3,
+          rescued: 1,
+          unanswered: 1,
+        },
+      }),
+    ),
+  ).toBe("75% answered");
+  expect(
+    endpointsLabel(
+      overview({ endpoints: { ...overview().endpoints, status: "ok", configured: 2 } }),
+    ),
+  ).toBe("2 configured");
+});
+
+test("unknown step statuses stay unknown; only observed and failed are trusted", () => {
+  const steps = healthSteps(
+    overview({
+      steps: [
+        { id: "a", label: "A", status: "unknown" },
+        { id: "b", label: "B", status: "failed" },
+        { id: "c", label: "C", status: "something-else" },
+      ],
+    }),
+  );
+  expect(steps.map(s => s.status)).toEqual(["unknown", "failed", "unknown"]);
+  expect(steps.map(s => s.id)).toEqual(["a", "b", "c"]);
+});
+
+test("search matches canonical ids and wire aliases; filters compose", () => {
+  const data = overview();
+  expect(filterHealthModels(data, "", "", false)).toHaveLength(2);
+  expect(filterHealthModels(data, "vendor/model-one", "", false).map(m => m.model)).toEqual([
+    "model-one",
+  ]);
+  expect(filterHealthModels(data, "1017", "", false).map(m => m.model)).toEqual(["model-two-1017"]);
+  expect(filterHealthModels(data, "", "alpha", false).map(m => m.model)).toEqual(["model-one"]);
+  expect(filterHealthModels(data, "", "beta", false).map(m => m.model)).toEqual([
+    "model-one",
+    "model-two-1017",
+  ]);
+  expect(filterHealthModels(data, "no-such-model", "", false)).toHaveLength(0);
+});
+
+test("provider and wire id must match the same binding in either mode", () => {
+  const data = overview();
+  expect(filterHealthModels(data, "vendor/model-one", "alpha", false)).toEqual([]);
+  expect(filterHealthModels(data, "vendor/model-one", "alpha", true)).toEqual([]);
+  expect(filterHealthModels(data, "vendor/model-one", "beta", false).map(m => m.model)).toEqual([
+    "model-one",
+  ]);
+});
+
+test("configured-only matches the same binding for provider and search", () => {
+  const data = overview();
+  expect(filterHealthModels(data, "", "", true).map(m => m.model)).toEqual([
+    "model-one",
+    "model-two-1017",
+  ]);
+  // model-one's beta binding is not configured, so beta+configured drops it.
+  expect(filterHealthModels(data, "", "beta", true).map(m => m.model)).toEqual(["model-two-1017"]);
+  // The wire id vendor/model-one lives on the unconfigured beta binding.
+  expect(filterHealthModels(data, "vendor/model-one", "", true)).toHaveLength(0);
+  expect(filterHealthModels(data, "vendor/model-one", "beta", true)).toHaveLength(0);
+  expect(filterHealthModels(data, "1017", "beta", true).map(m => m.model)).toEqual([
+    "model-two-1017",
+  ]);
+  expect(filterHealthModels(data, "model-one", "alpha", true).map(m => m.model)).toEqual([
+    "model-one",
+  ]);
+});
+
+test("an unknown build display is not evidence", () => {
+  expect(releaseLabel(overview())).toBe("402-v0.3.42");
+  const unknown = overview();
+  unknown.release.display = "unknown";
+  expect(releaseLabel(unknown)).toBe("Unknown");
+  const empty = overview();
+  empty.release.display = "  ";
+  expect(releaseLabel(empty)).toBe("Unknown");
+});
+
+test("null provider and model lists do not crash the helpers", () => {
+  const data = overview();
+  data.catalog.catalog_providers = null as unknown as string[];
+  data.catalog.configured_providers = null as unknown as string[];
+  data.catalog.models = null as unknown as HealthOverview["catalog"]["models"];
+  data.steps = null as unknown as HealthOverview["steps"];
+  expect(healthProviders(data)).toEqual([]);
+  expect(filterHealthModels(data, "", "", false)).toEqual([]);
+  expect(filterHealthModels(data, "x", "beta", true)).toEqual([]);
+  expect(healthSteps(data)).toEqual([]);
+});

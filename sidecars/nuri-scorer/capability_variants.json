@@ -1,0 +1,16 @@
+{
+  "schema_version": "nuri-scorer-capability-variants-v1",
+  "source": "config/nuri-lifecycle.json",
+  "capability_variants": [
+    "audio",
+    "embedding",
+    "embeddings",
+    "image",
+    "images",
+    "multimodal",
+    "omni",
+    "text",
+    "video",
+    "vision"
+  ]
+}
