@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -335,8 +336,22 @@ def run_measure(args: argparse.Namespace) -> int:
     return 0
 
 
+def inference_p95_ms(model: Any, matrix: Any) -> float:
+    """Nearest-rank p95 of the artifact's own single-row inference latency."""
+    samples: list[float] = []
+    for index in range(matrix.shape[0]):
+        row = matrix[index : index + 1]
+        started = time.perf_counter()
+        if hasattr(model, "inplace_predict"):
+            model.inplace_predict(row)
+        else:
+            model.predict(row)
+        samples.append((time.perf_counter() - started) * 1000.0)
+    return bench_latency().percentile(samples, 0.95)
+
+
 def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) -> dict[str, Any]:
-    """Mean absolute error of one immutable artifact on a labelled holdout."""
+    """Mean absolute error and own inference latency of one immutable artifact."""
     import numpy as np
 
     from artifacts import load_artifact
@@ -353,6 +368,7 @@ def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) 
         "artifact_id": version,
         "rows": len(rows),
         "mae": float(np.mean(np.abs(errors))),
+        "p95_ms": inference_p95_ms(model, matrix),
     }
 
 
@@ -433,7 +449,7 @@ def run_promote(args: argparse.Namespace) -> int:
         raise SystemExit("fail closed: no collected route latency to measure")
 
     try:
-        candidate_metrics = promote.holdout_metrics(candidate["mae"], p95)
+        candidate_metrics = promote.holdout_metrics(candidate["mae"], candidate["p95_ms"])
         current_metrics = promote.holdout_metrics(current["mae"])
     except ValueError as exc:
         raise SystemExit("fail closed: %s" % exc) from None
@@ -467,6 +483,7 @@ def run_promote(args: argparse.Namespace) -> int:
                 "applied": bool(args.apply),
                 "candidate_mae": candidate["mae"],
                 "current_mae": current["mae"],
+                "p95_candidate_ms": candidate["p95_ms"],
                 "p95_route_ms": p95,
                 "reason": reason,
                 "files": swapped,

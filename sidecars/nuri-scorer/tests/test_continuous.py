@@ -265,13 +265,21 @@ def test_promote_without_apply_leaves_the_default_alone(tmp_path):
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
 
 
-def test_promote_fails_closed_on_latency_budget(tmp_path):
+def test_promote_measures_the_candidate_not_the_live_router(tmp_path):
     root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
-    slow = write_jsonl(
-        tmp_path / "slow.jsonl", [continuous.sanitize_row(turn(route_latency_ms=500))]
+    slow_router = write_jsonl(
+        tmp_path / "slow-router.jsonl",
+        [continuous.sanitize_row(turn(route_latency_ms=value)) for value in (300, 450, 600, 700)],
     )
+    continuous.main(promote_argv(root, holdout, baseline, slow_router, swap, ["--apply"]))
+    assert 'NURI_ARTIFACT_VERSION", "v0.1.1")' in swap.read_text(encoding="utf-8")
+
+
+def test_promote_fails_closed_on_a_slower_candidate(tmp_path, monkeypatch):
+    root, holdout, baseline, collected, swap = promote_fixture(tmp_path)
+    monkeypatch.setattr(continuous, "inference_p95_ms", lambda model, matrix: 500.0)
     with pytest.raises(SystemExit):
-        continuous.main(promote_argv(root, holdout, baseline, slow, swap, ["--apply"]))
+        continuous.main(promote_argv(root, holdout, baseline, collected, swap, ["--apply"]))
     assert 'NURI_ARTIFACT_VERSION", "v0.1.0")' in swap.read_text(encoding="utf-8")
 
 
