@@ -40,6 +40,7 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -82,7 +83,7 @@ DIFFICULTY_TABLE: Dict[Tuple[str, bool], float] = {
 # evidence; these two values keep the row instead of dropping real work.
 UNRANKED_DIFFICULTY: Dict[str, float] = {"pass": 0.50, "fail": 0.80}
 
-ROUTER_ALIASES = frozenset({"", "auto", "weave-auto", "weave/auto", "x402-router/auto"})
+ROUTER_ALIASES = frozenset({"", "auto", "weave-auto", "weave/auto", "x402-router/auto", "402-router/auto"})
 SKIP_DIRS = frozenset({".git", "base.git", "node_modules", "pi-dist", "arm-b", "__pycache__"})
 
 # Production judging.
@@ -174,7 +175,7 @@ def band_for(difficulty_center: Any) -> Optional[str]:
 def normalize_model(raw: str, pool: Mapping[str, Mapping[str, Any]]) -> Tuple[str, Optional[str]]:
     """Map an artefact model name onto a pool key and its ladder band."""
     name = str(raw or "").strip()
-    if name.lower() in ROUTER_ALIASES:
+    if is_router_alias(name):
         return "", None
     lowered = {key.lower(): key for key in pool}
     key = lowered.get(name.lower())
@@ -269,7 +270,7 @@ def models_of(row: Mapping[str, Any]) -> List[str]:
         raw = [single] if isinstance(single, str) else []
     names: List[str] = []
     for item in raw:
-        if isinstance(item, str) and item.strip() and item.strip().lower() not in ROUTER_ALIASES:
+        if isinstance(item, str) and item.strip() and not is_router_alias(item):
             if item.strip() not in names:
                 names.append(item.strip())
     return names
@@ -480,6 +481,32 @@ def append_rows(path: pathlib.Path, rows: Sequence[Mapping[str, Any]]) -> int:
     return len(rows)
 
 
+def write_state(state_path: pathlib.Path, state: Mapping[str, Any]) -> None:
+    """Replace the checkpoint in one step so a failure never leaves it half-written.
+
+    The new bytes go to a temporary file in the same directory, are flushed to
+    disk and then moved over the checkpoint with ``os.replace``. If anything
+    fails before the move, the previous checkpoint is untouched and the
+    temporary file is removed.
+    """
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
+    fd, temp_name = tempfile.mkstemp(dir=state_path.parent, prefix=state_path.name + ".", suffix=".tmp")
+    temp_path = pathlib.Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, state_path)
+    except BaseException:
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def source_totals(labelled: pathlib.Path) -> Dict[str, int]:
     totals: Dict[str, int] = {}
     for path in sorted(labelled.glob("*.jsonl")):
@@ -649,35 +676,81 @@ def valid_judge_score(value: Any) -> float:
 
 
 def judge_failure_kind(exc: BaseException) -> str:
-    """Fixed failure category for reports; never the exception's text."""
+    """Fixed failure category for reports; never the exception's text.
+
+    The kind is always one of ``JUDGE_FAILURE_KINDS``: an unexpected exception
+    is the coarse ``request`` kind, so no provider error body, credential or
+    prompt can reach the daily report or the JSON summary.
+    """
     if isinstance(exc, JudgeSubstitutedError):
-        return "substituted"
-    if isinstance(exc, JudgeUnverifiedError):
-        return "unverified"
-    if isinstance(exc, ValueError):
-        return "invalid"
-    return "request"
+        kind = "substituted"
+    elif isinstance(exc, JudgeUnverifiedError):
+        kind = "unverified"
+    elif isinstance(exc, ValueError):
+        kind = "invalid"
+    else:
+        kind = "request"
+    assert kind in JUDGE_FAILURE_KINDS
+    return kind
 
 
 def judge_score(content: str) -> float:
+    """Parse a complete JSON object; a truncated answer is never read as a prefix.
+
+    The judge is asked for ``{"difficulty": 0.4}``. Only a whole JSON object
+    with a numeric ``difficulty`` counts. A cut-off answer such as
+    ``{"difficulty": 0.`` must fail rather than be read as ``0.0``: a judge
+    that stopped mid-number is a failed judge, not a label. A markdown code
+    fence around the object is accepted when the fence is complete.
+    """
     text = (content or "").strip()
+    fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n?```", text, flags=re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
     try:
         payload = json.loads(text)
-        value = payload.get("difficulty") if isinstance(payload, Mapping) else payload
-        if isinstance(value, bool):
-            raise ValueError("judge score is not numeric")
-        score = float(value)
-    except (json.JSONDecodeError, TypeError, ValueError, OverflowError):
-        match = re.search(r'"difficulty"\s*:\s*(0(?:\.\d+)?|1(?:\.0+)?)', text) or re.fullmatch(
-            r"\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*", text
-        )
-        if not match:
-            raise ValueError("judge returned no difficulty score")
-        score = float(match.group(1))
-    return valid_judge_score(score)
+    except ValueError:
+        raise ValueError("judge returned no JSON object") from None
+    if not isinstance(payload, Mapping):
+        raise ValueError("judge returned no JSON object")
+    if "difficulty" not in payload:
+        raise ValueError("judge returned no difficulty score")
+    return valid_judge_score(payload["difficulty"])
+
+
+def is_router_alias(model: str) -> bool:
+    """True for a routing alias, which never names the model that served a call."""
+    return str(model or "").strip().lower() in ROUTER_ALIASES
+
+
+def validate_judge_models(models: Sequence[str]) -> List[str]:
+    """Return the judge panel stripped of blanks, or fail closed.
+
+    Every judge must be a distinct concrete model: a repeated name would count
+    the same judge twice toward the median, and a routing alias lets the router
+    pick the model, so neither the panel nor ``x-router-model`` can verify
+    which model judged. Comparison is case-insensitive and ignores surrounding
+    whitespace.
+    """
+    panel: List[str] = []
+    seen = set()
+    for raw in models:
+        model = str(raw or "").strip()
+        if not model:
+            continue
+        if is_router_alias(model):
+            raise ValueError("a routing alias cannot be a judge model: %r" % model)
+        key = model.lower()
+        if key in seen:
+            raise ValueError("judge model %r is listed twice" % model)
+        seen.add(key)
+        panel.append(model)
+    return panel
 
 
 def judge_prompt(base_url: str, token: str, model: str, prompt: str, timeout: int) -> float:
+    if is_router_alias(model):
+        raise JudgeSubstitutedError("a routing alias cannot be a judge model")
     body = {
         "model": model,
         "max_tokens": 64,
@@ -691,13 +764,18 @@ def judge_prompt(base_url: str, token: str, model: str, prompt: str, timeout: in
     with urllib.request.urlopen(request, timeout=timeout) as response:
         served = str(response.headers.get("x-router-model") or "").strip()
         payload = json.loads(response.read().decode("utf-8"))
-    if not served:
+    if not served or is_router_alias(served):
         raise JudgeUnverifiedError("judge response did not report a served model")
     if served != model:
         raise JudgeSubstitutedError("judge %s was served by %s" % (model, served))
-    choices = payload.get("choices") or []
-    message = (choices[0].get("message") or {}) if choices else {}
-    return judge_score(message.get("content") or "")
+    choices = payload.get("choices") if isinstance(payload, Mapping) else None
+    if not isinstance(choices, list) or not choices or not all(isinstance(choice, dict) for choice in choices):
+        raise ValueError("judge response has no choices")
+    if choices[0].get("finish_reason") != "stop":
+        raise ValueError("judge response did not finish with stop")
+    message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, Mapping) else None
+    return judge_score(content if isinstance(content, str) else "")
 
 
 def collect_production(
@@ -758,6 +836,14 @@ def collect_production(
         raise SystemExit("fail closed: NURI_OPERATOR_TOKEN is required to call the judge")
 
     min_valid = int(getattr(args, "min_valid_judges", DEFAULT_MIN_VALID_JUDGES))
+    # Fail closed here too, not only at the CLI: a programmatic caller must not
+    # be able to count the same judge twice or let an alias judge a prompt.
+    try:
+        panel = validate_judge_models(getattr(args, "judge_models", None) or [])
+    except ValueError as exc:
+        raise SystemExit("fail closed: %s" % exc) from None
+    if min_valid > len(panel):
+        raise SystemExit("fail closed: --min-valid-judges cannot exceed the number of judge models")
 
     def judge(item: Mapping[str, Any]) -> Dict[str, Any]:
         """Score one prompt with every judge independently; one failure never
@@ -765,7 +851,7 @@ def collect_production(
         scores: List[float] = []
         models: List[str] = []
         failures: List[Dict[str, str]] = []
-        for model in args.judge_models:
+        for model in panel:
             try:
                 score = valid_judge_score(
                     judge_prompt(args.base_url, token, model, item["prompt"], args.judge_timeout)
@@ -775,7 +861,10 @@ def collect_production(
                 continue
             scores.append(score)
             models.append(model)
-        graded = len(scores) >= min_valid
+        # ``judge_prompt`` only returns for a served model equal to the one
+        # requested and ``panel`` holds distinct judges, so the number of scores
+        # is the number of distinct judges that answered.
+        graded = len(set(models)) >= min_valid
         return {
             "graded": graded,
             "scores": scores if graded else [],
@@ -847,8 +936,7 @@ def collect_production(
     written = append_rows(labelled / ("%s-%s.jsonl" % (SOURCE_PRODUCTION, utcnow().strftime("%F"))), rows)
     if not missing_grades:
         state["production_judged_last_run"] = utcnow().isoformat()
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_state(state_path, state)
     result.update({"new": written, "note": detail})
     return result
 
@@ -911,7 +999,10 @@ def main() -> int:
     root = pathlib.Path(args.root)
     labelled = root / "training" / "labelled"
     labelled.mkdir(parents=True, exist_ok=True)
-    args.judge_models = [model.strip() for model in args.judge_models.split(",") if model.strip()]
+    try:
+        args.judge_models = validate_judge_models(args.judge_models.split(","))
+    except ValueError as exc:
+        parser.error(str(exc))
     if len(args.judge_models) != 3:
         parser.error("exactly three --judge-models are required for a median")
     if args.min_valid_judges > len(args.judge_models):

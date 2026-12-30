@@ -385,9 +385,68 @@ class JudgedRowsTest(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(ValueError):
                 collect_labels.judge_score(content)
 
+    def test_judge_score_rejects_truncated_or_partial_json(self):
+        # A cut-off judge answer must never be read as its numeric prefix.
+        for content in (
+            '{"difficulty": 0.',
+            '{"difficulty": 0.4, "x":',
+            '{"difficulty": 1.5',
+            '{"difficulty": 10',
+            '{"difficulty": 0.4} trailing',
+            '[0.4]',
+            '{}',
+            '```json\n{"difficulty": 0.4',
+        ):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                collect_labels.judge_score(content)
+        self.assertEqual(collect_labels.judge_score('{"difficulty": 0.4}'), 0.4)
+        self.assertEqual(collect_labels.judge_score('```json\n{"difficulty": 0.7}\n```'), 0.7)
+
+    def test_judge_prompt_rejects_non_stop_finish_reason(self):
+        content = '{"difficulty": 0.4}'
+        cases = {
+            "length": {"message": {"content": content}, "finish_reason": "length"},
+            "content_filter": {"message": {"content": content}, "finish_reason": "content_filter"},
+            "tool_calls": {"message": {"content": content}, "finish_reason": "tool_calls"},
+            "missing": {"message": {"content": content}},
+            "null": {"message": {"content": content}, "finish_reason": None},
+            "no choices": None,
+        }
+        for name, choice in cases.items():
+            with self.subTest(case=name):
+                payload = {"choices": [choice]} if choice is not None else {"choices": []}
+                response = FakeResponse(payload, {"x-router-model": "judge-a"})
+                with mock.patch.object(collect_labels.urllib.request, "urlopen", return_value=response):
+                    with self.assertRaises(ValueError):
+                        collect_labels.judge_prompt(
+                            "http://127.0.0.1:8080", "synthetic-token", "judge-a", "synthetic prompt", 30
+                        )
+        response = FakeResponse(
+            {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]},
+            {"x-router-model": "judge-a"},
+        )
+        with mock.patch.object(collect_labels.urllib.request, "urlopen", return_value=response):
+            self.assertEqual(
+                collect_labels.judge_prompt(
+                    "http://127.0.0.1:8080", "synthetic-token", "judge-a", "synthetic prompt", 30
+                ),
+                0.4,
+            )
+
+    def test_judge_failure_kind_only_emits_the_fixed_vocabulary(self):
+        for exc in (
+            collect_labels.JudgeSubstitutedError("synthetic"),
+            collect_labels.JudgeUnverifiedError("synthetic"),
+            ValueError("synthetic-token"),
+            urllib.error.URLError("provider error body synthetic-token"),
+            KeyboardInterrupt(),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                self.assertIn(collect_labels.judge_failure_kind(exc), collect_labels.JUDGE_FAILURE_KINDS)
+
     def test_judge_prompt_rejects_substituted_or_unidentified_served_model(self):
-        payload = {"choices": [{"message": {"content": '{"difficulty": 0.4}'}}]}
-        for headers in ({"x-router-model": "judge-b"}, {}):
+        payload = {"choices": [{"message": {"content": '{"difficulty": 0.4}'}, "finish_reason": "stop"}]}
+        for headers in ({"x-router-model": "judge-b"}, {"x-router-model": "auto"}, {}):
             with self.subTest(headers=headers):
                 response = FakeResponse(payload, headers)
                 with mock.patch.object(
@@ -398,8 +457,19 @@ class JudgedRowsTest(unittest.TestCase):
                             "http://127.0.0.1:8080", "synthetic-token", "judge-a", "synthetic prompt", 30
                         )
 
+    def test_judge_prompt_rejects_router_alias_as_judge(self):
+        response = FakeResponse(
+            {"choices": [{"message": {"content": '{"difficulty": 0.4}'}, "finish_reason": "stop"}]},
+            {"x-router-model": "auto"},
+        )
+        with mock.patch.object(collect_labels.urllib.request, "urlopen", return_value=response):
+            with self.assertRaises(collect_labels.JudgeSubstitutedError):
+                collect_labels.judge_prompt(
+                    "http://127.0.0.1:8080", "synthetic-token", "auto", "synthetic prompt", 30
+                )
+
     def test_substituted_judge_is_recorded_and_skipped(self):
-        payload = {"choices": [{"message": {"content": '{"difficulty": 0.4}'}}]}
+        payload = {"choices": [{"message": {"content": '{"difficulty": 0.4}'}, "finish_reason": "stop"}]}
 
         def urlopen(request, timeout=0):
             model = json.loads(request.data.decode("utf-8"))["model"]
@@ -429,6 +499,72 @@ class JudgedRowsTest(unittest.TestCase):
             self.assertEqual(rows[0]["judge_failures"], [{"model": "judge-a", "kind": "substituted"}])
             self.assertEqual(result["substitutions"], 1)
             self.assertEqual(result["judge_failures"], {"substituted": 1})
+
+    def test_duplicate_or_alias_judge_panel_fails_closed(self):
+        # A repeated judge (even after case/whitespace normalization) or a
+        # routing alias can never count twice toward the median.
+        for panel in (["m1", "m1", "m2"], ["M1", "m1", "m2"], ["m1", " m1 ", "m2"]):
+            with self.subTest(panel=panel):
+                with self.assertRaises(ValueError):
+                    collect_labels.validate_judge_models(panel)
+        for alias in ("auto", "weave-auto", "402-router/auto", "x402-router/auto", "Auto"):
+            with self.subTest(alias=alias):
+                with self.assertRaises(ValueError):
+                    collect_labels.validate_judge_models(["m1", "m2", alias])
+
+    def test_duplicate_judge_panel_is_rejected_in_scoring(self):
+        with tempfile.TemporaryDirectory() as directory:
+            seen_scores = []
+
+            def judge(_base_url, _token, model, _prompt, _timeout):
+                seen_scores.append(model)
+                return 0.4
+
+            with mock.patch.dict(os.environ, {"NURI_OPERATOR_TOKEN": "synthetic-token"}), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                with self.assertRaises(SystemExit):
+                    run_collection(
+                        directory,
+                        synthetic_turns(1),
+                        judge,
+                        args=synthetic_args(judge_models=["m1", "M1", "m2"]),
+                    )
+            self.assertEqual(seen_scores, [])
+
+    def test_cli_rejects_duplicate_or_alias_judge_models(self):
+        for panel in ("m1,m1,m2", "M1,m1,m2", "m1,m2,auto", "m1,m2,402-router/auto"):
+            with self.subTest(panel=panel), tempfile.TemporaryDirectory() as directory:
+                argv = [
+                    "collect_labels.py",
+                    "--root",
+                    directory,
+                    "--dry-run",
+                    "--sources",
+                    collect_labels.SOURCE_PRODUCTION,
+                    "--judge-models",
+                    panel,
+                ]
+                with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        collect_labels.main()
+
+    def test_checkpoint_write_is_atomic_and_keeps_prior_state_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            state_path = root / "state" / "labels.json"
+            collect_labels.write_state(state_path, {"production_judged_last_run": "2026-01-01T00:00:00+00:00"})
+            before = state_path.read_bytes()
+            with mock.patch.object(collect_labels.os, "replace", side_effect=OSError("synthetic disk failure")):
+                with self.assertRaises(OSError):
+                    collect_labels.write_state(state_path, {"production_judged_last_run": "2026-02-02T00:00:00+00:00"})
+            self.assertEqual(state_path.read_bytes(), before)
+            self.assertEqual(sorted(path.name for path in state_path.parent.iterdir()), ["labels.json"])
+            collect_labels.write_state(state_path, {"production_judged_last_run": "2026-02-02T00:00:00+00:00"})
+            self.assertEqual(
+                json.loads(state_path.read_text(encoding="utf-8"))["production_judged_last_run"],
+                "2026-02-02T00:00:00+00:00",
+            )
 
     def test_min_valid_judges_flag_rejects_single_judge_panel(self):
         with tempfile.TemporaryDirectory() as directory:

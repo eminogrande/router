@@ -128,7 +128,18 @@ invented, no row is written and nothing is embedded for it, so incomplete
 evidence never enters the training set. A judge whose answer did not come from
 the requested model is a failure too: the collector compares the router's
 `x-router-model` response header with the judge it asked for, and a missing or
-different served model is recorded as `unverified` or `substituted`.
+different served model is recorded as `unverified` or `substituted`. Only an
+answer that finished with `finish_reason: stop` and parses as one complete JSON
+object counts: a judge cut off by `max_tokens` or a content filter is a failed
+judge (`invalid`), never a label read from the numeric prefix of its truncated
+output.
+
+`--judge-models` must name three distinct concrete models. A name repeated after
+case and whitespace normalization, or a routing alias such as `auto` or
+`402-router/auto`, is rejected at the command line and again inside the
+collector, and a router that echoes an alias in `x-router-model` cannot verify
+which model judged: the same judge cannot be counted twice toward the median,
+and a panel from which the router picks the model is never accepted.
 
 Each run reports aggregate coverage only — sampled turns, graded turns, missing
 grades, substitutions and judge-failure counts per fixed category (`request`,
@@ -141,9 +152,12 @@ missing grades: 12, ...; checkpoint held for retry` means the turns were sampled
 but not labelled. While any prompt is missing a grade the weekly checkpoint
 (`state/labels.json`) is not advanced, so the next scheduled run re-samples the
 same window and retries exactly the ungraded prompts; already-written rows are
-never judged or embedded twice. Resume safely by re-running the same command
-once the judges answer again, or with `--force-production` to re-sample
-immediately; nothing has to be deleted or repaired by hand.
+never judged or embedded twice. The checkpoint is replaced atomically (written
+to a temporary file in the same directory, then moved over the old one), so an
+interrupted run leaves the previous checkpoint intact. Resume safely by
+re-running the same command once the judges answer again, or with
+`--force-production` to re-sample immediately; nothing has to be deleted or
+repaired by hand.
 
 Rows are idempotent and append-only. Every row carries `row_id`, a SHA-256 of
 `(source, prompt, model, outcome)` (production rows also include the request
