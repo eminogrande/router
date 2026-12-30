@@ -16,7 +16,8 @@ checkout state, so the outcomes here are the lifecycle actor's own decisions.
 Outcomes (one per offer):
   measured              an explicit offline evaluation report proves the exact
                         canonical model ID graded on >=3 unique prompts with
-                        three valid judge scores each, exact selected_model,
+                        three valid judge scores each, an explicit
+                        complete-answer claim, exact selected_model,
                         no dry run and no score-only summary claims
   provisional           bound (or planned) with numeric skill scores in the pool
                         but no verified evaluation report (copied estimates)
@@ -165,10 +166,10 @@ def usable_report(document: Any) -> bool:
 def valid_graded_row(row: Dict[str, Any], model: str) -> bool:
     if row.get("selected_model") != model or row.get("error"):
         return False
-    # #421: an explicit null or non-stop finish_reason is incomplete evidence,
-    # however the judges scored it. Only an absent key keeps the legacy
-    # no-claim reading for older hand-written replays.
-    if row.get("finish_reason", "stop") not in ("stop", "end_turn"):
+    # #421: a row must explicitly claim a normally terminated answer to count
+    # as graded evidence. An explicit null, a non-stop reason and a legacy row
+    # that omits both completion keys claim nothing and prove nothing.
+    if not actor.row_claims_complete_answer(row):
         return False
     scores = row.get("judge_scores")
     if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(score) for score in scores):
@@ -201,7 +202,6 @@ def domain_evidence(reports: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 continue
             if not all(valid_graded_row(r, model)
                        and r.get("status", 200) == 200
-                       and r.get("finish_reason", "stop") in ("stop", "end_turn")
                        and r["quality"] == sorted(r["judge_scores"])[1] for r in rows):
                 continue
             if len({r["id"].strip() for r in rows if r["id"].strip()}) != len(rows):

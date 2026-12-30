@@ -63,17 +63,19 @@ graded holdout rows of an eval report as
 hard bands (equal reference weights, distinct prompts, the means over a band's
 graded rows). A valid graded zero is data; a refused (explicit non-2xx,
 malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
-model), throttled, errored, incompletely terminated (a present
-``finish_reason`` other than ``stop``/``end_turn``, including ``length`` and
-explicit ``null``; #421) or ungraded row is missing. A ``dry_run`` report is
+model), throttled, errored, incompletely terminated (a ``finish_reason``
+other than ``stop``/``end_turn``, including ``length`` and explicit ``null``, or
+an omitted ``answer_complete``/``finish_reason`` that claims nothing; #421) or
+ungraded row is missing. A ``dry_run`` report is
 a mock and is refused before the pool is read. Older hand-written replays that omit ``status`` and
 ``selected_model`` are read as making no claim, which cannot prove identity.
 A band with fewer than
 ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
-``bench/nuri/eval_model.py`` records ``finish_reason`` (#421), so a truncated
-answer or missing termination metadata is missing here instead of counting as
-far as the judges scored it; only an absent key stays a legacy no-claim row.
+``bench/nuri/eval_model.py`` records ``answer_complete`` and ``finish_reason``
+(#421), and only an explicit complete-answer claim counts: a truncated answer,
+a missing termination metadata row or a legacy row that never claimed
+completion is missing here instead of counting as far as the judges scored it.
 ``--measure`` skips models that already have a pool row, so a provisional row never graduates in a normal
 run; only a row measured for the first time can be written ``verified``.
 
@@ -686,6 +688,26 @@ def row_attributable(row: Dict[str, Any]) -> bool:
         return True
     selected = row["selected_model"]
     return isinstance(selected, str) and bool(selected) and selected == row.get("model")
+
+
+def row_claims_complete_answer(row: Dict[str, Any]) -> bool:
+    """Whether a result row explicitly claims a normally terminated answer (#421).
+
+    ``bench/nuri/eval_model.py`` records both ``answer_complete`` and
+    ``finish_reason`` on every row. A row may promote, teach the pool config or
+    verify a lifecycle centre only when it explicitly claims completion:
+    ``answer_complete`` true, and a present ``finish_reason`` in the accepted
+    stop reasons. A row that omits both keys (an older hand-written replay) or
+    that carries an explicit null makes no claim at all and is not evidence,
+    just like a truncated answer. A contradiction fails closed.
+    """
+    if "answer_complete" in row:
+        if row["answer_complete"] is not True:
+            return False
+        return "finish_reason" not in row or row["finish_reason"] in ("stop", "end_turn")
+    if "finish_reason" in row:
+        return row["finish_reason"] in ("stop", "end_turn")
+    return False
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2150,8 +2172,9 @@ def difficulty_center(
     refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
     (a present ``selected_model`` that is not a nonempty string equal to
     ``model``; ``null`` is missing), throttled, errored, incompletely
-    terminated (a present ``finish_reason`` other than ``stop``/``end_turn``,
-    #421) or ungraded row is missing and never proves a band complete. Only an
+    terminated (``finish_reason`` other than ``stop``/``end_turn``, or an
+    omitted ``answer_complete``/``finish_reason`` that claims nothing, #421) or
+    ungraded row is missing and never proves a band complete. Only an
     absent ``status`` or ``selected_model`` is read as
     making no claim, for older hand-written replays; an omission cannot prove
     identity. Duplicate prompt ids count once. A band needs MIN_BAND_SAMPLES
@@ -2179,7 +2202,7 @@ def difficulty_center(
             not row_served(row)
             or not row_attributable(row)
             or bool(row.get("error"))
-            or ("finish_reason" in row and row["finish_reason"] not in ("stop", "end_turn"))
+            or not row_claims_complete_answer(row)
             or quality is None
         )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)

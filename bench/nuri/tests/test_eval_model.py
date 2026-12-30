@@ -245,6 +245,8 @@ class EvalModelTests(unittest.TestCase):
                 "domain": "coding",
                 "quality": 1.0,
                 "error": None,
+                "answer_complete": True,
+                "finish_reason": "stop",
                 "cost_usd": 0.125,
                 "latency_ms": 1.0,
             }
@@ -254,6 +256,8 @@ class EvalModelTests(unittest.TestCase):
                 "domain": "coding",
                 "quality": 0.0,
                 "error": "connection failed",
+                "answer_complete": True,
+                "finish_reason": "stop",
                 "latency_ms": 1.0,
             }
             for _ in range(3)
@@ -279,7 +283,13 @@ class EvalModelTests(unittest.TestCase):
 
     def test_ungraded_domains_retain_prior_skill(self):
         config = {"models": {"a": self.entry(0.8, 1.0)}}
-        row = {"model": "a", "domain": "general", "latency_ms": 1.0}
+        row = {
+            "model": "a",
+            "domain": "general",
+            "latency_ms": 1.0,
+            "answer_complete": True,
+            "finish_reason": "stop",
+        }
         rows = [dict(row, error="judge failed", quality=0.0), dict(row, quality=None)]
         self.assertEqual(eval_model.update_config_skills(config, rows), [])
         self.assertEqual(config["models"]["a"], self.entry(0.8, 1.0))
@@ -298,6 +308,8 @@ class EvalModelTests(unittest.TestCase):
                 "domain": "coding",
                 "quality": 0.0,
                 "error": None,
+                "answer_complete": True,
+                "finish_reason": "stop",
             }
         ]
         self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
@@ -372,7 +384,7 @@ class TerminationEvidenceTests(unittest.TestCase):
     def config():
         return {"models": {"a": EvalModelTests.entry(0.8, 1.0)}}
 
-    def run_live(self, answer, judges):
+    def run_live(self, answer, judges, config=None):
         calls = []
 
         async def fake_post(semaphore, url, payload, api_key, timeout, request_headers=None):
@@ -386,7 +398,7 @@ class TerminationEvidenceTests(unittest.TestCase):
                 eval_model.evaluate_one(
                     EvalModelTests.prompt(),
                     "a",
-                    self.config(),
+                    config if config is not None else self.config(),
                     EvalModelTests.live_args(),
                     "secret",
                     asyncio.Semaphore(1),
@@ -415,8 +427,11 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertEqual(row["quality"], 0.6)
         self.assertEqual(row["judge_scores"], [0.4, 0.6, 0.8])
         self.assertEqual([v["failure"] for v in row["judge_results"]], [None, None, None])
-        self.assertEqual(row["input_tokens"], 11)
-        self.assertEqual(row["output_tokens"], 7)
+        self.assertEqual(row["answer_input_tokens"], 11)
+        self.assertEqual(row["answer_output_tokens"], 7)
+        # The row total counts the answer call and the three judge calls.
+        self.assertEqual(row["input_tokens"], 11 + 3 * 11)
+        self.assertEqual(row["output_tokens"], 7 + 3 * 7)
         self.assertGreaterEqual(row["latency_ms"], 0.0)
         self.assertEqual(len(calls), 4)  # one answer plus three judges, never a retry
         summary = eval_model.summarize_results([row], ["a"])["a"]
@@ -442,7 +457,7 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertEqual(row["finish_reason"], "length")
         self.assertIs(row["answer_complete"], False)
         self.assertEqual(row["quality"], 0.8)  # the partial text is still measured
-        self.assertEqual(row["output_tokens"], 7)  # usage survives the flag
+        self.assertEqual(row["answer_output_tokens"], 7)  # usage survives the flag
         self.assertEqual(len(calls), 4)
         summary = eval_model.summarize_results([row], ["a"])["a"]
         self.assertEqual(summary["incomplete_answers"], 1)
@@ -511,6 +526,134 @@ class TerminationEvidenceTests(unittest.TestCase):
         proof = self.proof(summary)
         self.assertFalse(proof["complete_evidence"])
         self.assertFalse(proof["promotion_passed"])
+
+    def test_judge_without_termination_metadata_fails_closed(self):
+        # #421 review: a judge that returns a score but no finish_reason
+        # claims nothing about its own termination. The answer side already
+        # failed closed on that; the judge side must fail closed too, so no
+        # score is trusted and the row never earns a promotion.
+        judges = {
+            model: self.completion('{"score": 0.9}')
+            for model in ("judge-a", "judge-b", "judge-c")
+        }
+        row, calls = self.run_live(self.completion("full answer", "stop"), judges)
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["judge_scores"], [])
+        self.assertIsNone(row["quality"])
+        self.assertEqual(
+            [v["failure"] for v in row["judge_results"]], ["missing_metadata"] * 3
+        )
+        self.assertEqual([v["score"] for v in row["judge_results"]], [None] * 3)
+        self.assertEqual(len(calls), 4)  # never retried
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["judge_failures"], 3)
+        self.assertEqual(summary["graded"], 0)
+        self.assertEqual(summary["ungraded"], 1)
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        self.assertEqual(eval_model.update_config_skills(self.config(), [row]), [])
+
+    def test_judge_with_a_non_stop_reason_is_a_judge_failure(self):
+        # #421 review: a judge that stopped for another reason (a content
+        # filter, a tool call) is not a trusted grade either.
+        judges = self.judges(0.8, 0.8, 0.8)
+        judges["judge-a"] = self.completion('{"score": 0.9}', "content_filter")
+        row, _ = self.run_live(self.completion("full answer", "stop"), judges)
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["judge_scores"], [0.8, 0.8])
+        failed = [v for v in row["judge_results"] if v["model"] == "judge-a"][0]
+        self.assertEqual(failed["failure"], "content_filter")
+        self.assertIsNone(failed["score"])
+
+    def test_legacy_rows_without_completion_metadata_never_promote(self):
+        # #421 review: a replay row that omits answer_complete and
+        # finish_reason makes no claim about termination. It stays measured,
+        # but it never promotes, never teaches the pool config and never
+        # verifies a lifecycle.
+        legacy = {
+            "model": "a",
+            "domain": "coding",
+            "quality": 0.9,
+            "error": None,
+            "input_tokens": 11,
+            "output_tokens": 7,
+            "cost_usd": 0.001,
+            "latency_ms": 1.0,
+        }
+        summary = eval_model.summarize_results([legacy], ["a"])["a"]
+        self.assertEqual(summary["unclaimed_termination"], 1)
+        self.assertEqual(summary["incomplete_answers"], 0)
+        self.assertEqual(summary["missing_finish_metadata"], 0)
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        self.assertIn("a", proof["incomplete_evidence"])
+        config = self.config()
+        self.assertEqual(eval_model.update_config_skills(config, [legacy]), [])
+        self.assertNotIn("coding", config["models"]["a"]["skills"])
+        self.assertEqual(config["models"]["a"]["capability"], 0.5)
+        # An explicit null is the same claim: no claim at all.
+        explicit_null = dict(legacy, answer_complete=None, finish_reason=None)
+        summary = eval_model.summarize_results([explicit_null], ["a"])["a"]
+        self.assertEqual(summary["unclaimed_termination"], 1)
+        self.assertFalse(self.proof(summary)["complete_evidence"])
+        self.assertEqual(
+            eval_model.update_config_skills(self.config(), [explicit_null]), []
+        )
+        # A row that claims completion explicitly still promotes.
+        claimed = dict(legacy, answer_complete=True, finish_reason="stop")
+        summary = eval_model.summarize_results([claimed], ["a"])["a"]
+        self.assertEqual(summary["unclaimed_termination"], 0)
+        self.assertTrue(self.proof(summary)["complete_evidence"])
+        self.assertEqual(eval_model.update_config_skills(self.config(), [claimed]), ["a"])
+
+    def test_empty_content_keeps_the_usage_and_cost_of_the_served_response(self):
+        # #421 review: HTTP 200 with no text still spent its tokens. The
+        # error row keeps the response usage and its cost instead of
+        # reporting a free request.
+        row, calls = self.run_live(self.completion("", "stop"), self.judges())
+        self.assertIsNotNone(row["error"])
+        self.assertEqual(row["status"], 200)
+        self.assertEqual(row["answer_input_tokens"], 11)
+        self.assertEqual(row["answer_output_tokens"], 7)
+        self.assertEqual(row["input_tokens"], 11)
+        self.assertEqual(row["output_tokens"], 7)
+        self.assertAlmostEqual(row["answer_cost_usd"], 18e-6)
+        self.assertAlmostEqual(row["cost_usd"], 18e-6)
+        self.assertEqual(row["judge_cost_usd"], 0.0)
+        self.assertEqual(len(calls), 1)  # no judge ran without an answer
+
+    def test_judge_calls_are_costed_and_counted(self):
+        # #421 review: four calls (one answer, three judges) and four
+        # costed. The judge spend is part of the row, not a hidden cost.
+        config = {
+            "models": dict(
+                {"a": EvalModelTests.entry(0.8, 1.0)},
+                **{
+                    model: EvalModelTests.entry(0.8, 1.0)
+                    for model in ("judge-a", "judge-b", "judge-c")
+                },
+            )
+        }
+        row, calls = self.run_live(
+            self.completion("full answer", "stop"), self.judges(), config=config
+        )
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(row["answer_input_tokens"], 11)
+        self.assertEqual(row["answer_output_tokens"], 7)
+        self.assertAlmostEqual(row["answer_cost_usd"], 18e-6)
+        self.assertEqual(row["judge_input_tokens"], 33)
+        self.assertEqual(row["judge_output_tokens"], 21)
+        self.assertAlmostEqual(row["judge_cost_usd"], 54e-6)
+        self.assertEqual(row["input_tokens"], 44)
+        self.assertEqual(row["output_tokens"], 28)
+        self.assertAlmostEqual(row["cost_usd"], 72e-6)
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["judge_calls"], 3)
+        self.assertEqual(summary["total_calls"], 4)
+        self.assertAlmostEqual(summary["judge_cost_usd"], 54e-6)
+        self.assertAlmostEqual(summary["total_cost_usd"], 72e-6)
 
     def test_dry_run_rows_are_complete_evidence(self):
         args = SimpleNamespace(dry_run=True, judge_models=list(eval_model.DEFAULT_JUDGE_MODELS))

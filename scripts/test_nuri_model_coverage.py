@@ -26,8 +26,10 @@ def load(path):
 
 
 def eval_row(prompt, model="talios-2", selected="talios-2", scores=(0.8, 0.9, 0.7), quality=0.8, error=None):
+    # #421: a row is graded evidence only when it explicitly claims a normally
+    # terminated answer, so every valid fixture carries the completion claim.
     return {"id": prompt, "model": model, "selected_model": selected, "judge_scores": list(scores),
-            "quality": quality, "error": error}
+            "quality": quality, "error": error, "finish_reason": "stop", "answer_complete": True}
 
 
 def eval_report(rows, judges=("j1", "j2", "j3"), **extra):
@@ -399,6 +401,26 @@ class CoverageReportTest(unittest.TestCase):
         proved, review = coverage.evaluation_evidence([eval_report(rows)])
         self.assertEqual({"talios-2"}, proved)
         self.assertEqual(0, review["talios-2"])
+
+    def test_legacy_rows_without_completion_metadata_prove_nothing(self):
+        # #421 review: a row that omits answer_complete and finish_reason
+        # makes no claim about termination, so it is never valid graded
+        # evidence and never proves a model as measured.
+        legacy = [dict(eval_row(p)) for p in ("p1", "p2", "p3")]
+        for row in legacy:
+            row.pop("finish_reason", None)
+            row.pop("answer_complete", None)
+        self.assertFalse(coverage.valid_graded_row(legacy[0], "talios-2"))
+        proved, review = coverage.evaluation_evidence([eval_report(legacy)])
+        self.assertEqual(set(), proved)
+        self.assertEqual(3, review["talios-2"])
+
+        # An explicit null on either field is the same: no claim at all.
+        for override in ({"answer_complete": None}, {"finish_reason": None}, {"answer_complete": False}):
+            with self.subTest(override=override):
+                rows = [dict(eval_row(p)) for p in ("p1", "p2", "p3")]
+                rows[0].update(override)
+                self.assertFalse(coverage.valid_graded_row(rows[0], "talios-2"))
 
     def test_partial_report_keeps_measured_model_visible_for_review(self):
         rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout"),
