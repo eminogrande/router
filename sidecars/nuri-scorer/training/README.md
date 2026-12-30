@@ -194,6 +194,43 @@ pending row is never deleted and never trains. A pending file that has to leave
 the `labelled/` glob is moved to `training/labelled-archive/`, never removed;
 once its rows carry a judged label it can be moved back and trains on its own.
 
+## Telemetry training export
+
+`export_training_data.py` turns an offline analytics export of
+`model_router_request_telemetry` rows (JSONL, telemetry column names) into two
+deterministic JSONL files: per-call training rows and one aggregate row per
+session.
+
+```sh
+python3 sidecars/nuri-scorer/training/export_training_data.py \
+  --input /tmp/nuri/telemetry-export.jsonl \
+  --output /tmp/nuri/calls.jsonl \
+  --sessions-output /tmp/nuri/sessions.jsonl \
+  --max-age-days 30 --summary /tmp/nuri/export-summary.json
+```
+
+Call rows carry hashed session identity (salted SHA-256, never the raw
+`session_id`), turn index, tool/media presence, context tokens, predicted
+difficulty and domain, requested/initial/served models, provider, fallback and
+retry counts, `finish_reason`, latency, tokens, cost, HTTP status, and outcome
+proxies (empty, truncated, error-in-200, spiral and correction signals). They
+also carry the Stage 1 metadata fields (`estimated_input_tokens`, `has_tools`,
+`turn_index`, `has_images`, `previous_served_model`, `consecutive_tool_errors`),
+so `stage1.extract_stage1` and the trainers read them directly. Rows with no
+judged `difficulty` are marked `unlabelled_needs_judge` and skipped by
+`row_filter` until a label exists.
+
+The export is allowlist-only: prompt/response text and any other request body
+is never copied unless `--include-captured-content` is passed **and** the row
+itself opted in (`content_capture: true` or `capture_mode: "full"`), and even
+then the text is scrubbed and dropped if it still looks credential-shaped. Raw
+API keys, bearer tokens, `rk_*`/`sk-*` secrets, credential prefixes/suffixes,
+request and installation IDs are never written. `--max-age-days` bounds
+retention, rows with `training_allowed: false` are dropped, and the printed
+summary JSON (also written by `--summary`) reports exported row and session
+counts, dropped/redacted content fields, and empty/truncated/error-in-200/
+fallback rates without any content.
+
 ## Operator session corpus
 
 `harvest_sessions.py` runs on the operator's machine, not the server. It opens
