@@ -11,7 +11,7 @@ subagents, shared language servers, and a tool-loop compaction safeguard.
 pi install /path/to/clients/x402-pi-router
 ```
 
-New sessions use `x402-router/auto`. Use Pi's `/model` picker to select a
+New sessions use `402-router/auto`. Use Pi's `/model` picker to select a
 specific model or another provider. Explicit `--model`, `--provider`,
 and `--models` launch options are respected. With router 402-v0.3.7 or newer, a
 specific pick requests that model only. If it is unavailable, the request fails
@@ -22,8 +22,11 @@ The picker does not create or overwrite a server-side session pin.
 
 Set `X402_ROUTER_KEY`, or store the key in
 `~/.pi/agent/.auto_router_key`. The extension tightens the key file to mode
-`0600` before reading it. Both `nuri_sk_*` and `rk_*` keys are supported and
-sent as `Authorization: Bearer <key>`. Keys are never printed by this package.
+`0600` before reading it. When neither is set, the key already in the Pi-written
+`402-router` provider block (`~/.pi/agent/models.json`) is reused, so an install
+that already has that provider keeps one copy of the credential. Both
+`nuri_sk_*` and `rk_*` keys are supported and sent as
+`Authorization: Bearer <key>`. Keys are never printed by this package.
 
 ```bash
 export X402_ROUTER_KEY='your-key'
@@ -44,7 +47,7 @@ Pi's Anthropic transport appends `/v1/messages` itself.
   `metadata.user_id = "pi:<sessionId>"`; each dispatched child gets an
   independent subagent identity.
 - **`dispatch`:** runs up to eight context-isolated Pi subagents concurrently
-  through `x402-router/auto`, returning only final answers. Children receive
+  through `402-router/auto`, returning only final answers. Children receive
   `read`, `grep`, `find`, and `ls` by default. Write/exec tools require the
   explicit `X402_PI_ALLOW_SUBAGENT_TOOLS=1` opt-in; grandchildren are disabled.
 - **`lsp`:** definitions, references, hover, symbols, and diagnostics for Go,

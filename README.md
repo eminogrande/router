@@ -115,7 +115,7 @@ pass, and roll back when the daily health test fails or a collapse warning persi
 An HTTP 402 during probing stops the run before updating failure streaks or scores. The candidate
 latency measurement still needs [independent verification](https://github.com/eminogrande/router/issues/38).
 
-**Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
+**Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `402-router/auto`, keeps
 sticky sessions, dispatches context-isolated subagents, shares language servers and compacts long tool loops.
 
 ## What we kept from upstream

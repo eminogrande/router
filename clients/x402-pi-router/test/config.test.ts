@@ -29,10 +29,19 @@ function preserveEnv() {
 	};
 }
 
-test("uses the hosted X402 endpoint and normalizes URL overrides", () => {
+/** Scratch agent dir so the machine's real models.json never leaks into tests. */
+function isolatedAgentDir(t: { after: (fn: () => void) => void }): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-config-test-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	return dir;
+}
+
+test("uses the hosted X402 endpoint and normalizes URL overrides", (t) => {
 	const restore = preserveEnv();
 	try {
-		assert.equal(PROVIDER_NAME, "x402-router");
+		isolatedAgentDir(t);
+		assert.equal(PROVIDER_NAME, "402-router");
 		assert.equal(DISPLAY_NAME, "402 Router");
 		assert.equal(getRouterBaseUrl(), DEFAULT_ROUTER_BASE_URL);
 		process.env.X402_ROUTER_URL = " https://router.example.test/v1/ ";
@@ -44,9 +53,10 @@ test("uses the hosted X402 endpoint and normalizes URL overrides", () => {
 	}
 });
 
-test("loads either supported key prefix from the environment", () => {
+test("loads either supported key prefix from the environment", (t) => {
 	const restore = preserveEnv();
 	try {
+		isolatedAgentDir(t);
 		for (const key of ["nuri_sk_unit_test", "rk_unit_test"]) {
 			process.env.X402_ROUTER_KEY = `  ${key}\n`;
 			assert.equal(resolveRouterKey(), key);
@@ -58,11 +68,7 @@ test("loads either supported key prefix from the environment", () => {
 
 test("prefers the environment and tightens a fallback key file to 0600", (t) => {
 	const restore = preserveEnv();
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-config-test-"));
-	t.after(() => {
-		restore();
-		fs.rmSync(dir, { recursive: true, force: true });
-	});
+	const dir = isolatedAgentDir(t);
 	const keyFile = path.join(dir, ".auto_router_key");
 	fs.writeFileSync(keyFile, "nuri_sk_file_test\n", { mode: 0o644 });
 	process.env.X402_ROUTER_KEY_FILE = keyFile;
@@ -76,17 +82,42 @@ test("prefers the environment and tightens a fallback key file to 0600", (t) => 
 
 test("rejects malformed or missing keys without creating a key file", (t) => {
 	const restore = preserveEnv();
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-config-test-"));
-	t.after(() => {
-		restore();
-		fs.rmSync(dir, { recursive: true, force: true });
-	});
+	const dir = isolatedAgentDir(t);
 	const keyFile = path.join(dir, "missing-key");
 	process.env.X402_ROUTER_KEY_FILE = keyFile;
 	assert.equal(resolveRouterKey(), undefined);
 	process.env.X402_ROUTER_KEY = "not a valid single token";
 	assert.equal(resolveRouterKey(), undefined);
 	assert.equal(fs.existsSync(keyFile), false);
+});
+
+test("falls back to the 402-router provider block in models.json", (t) => {
+	const restore = preserveEnv();
+	const dir = isolatedAgentDir(t);
+	fs.writeFileSync(
+		path.join(dir, "models.json"),
+		JSON.stringify({
+			providers: {
+				"402-router": {
+					baseUrl: "https://router.example.test/v1",
+					apiKey: "nuri_sk_block_test",
+					headers: { "X-Weave-Router-Key": "nuri_sk_block_test" },
+				},
+			},
+		}),
+	);
+	assert.equal(resolveRouterKey(), "nuri_sk_block_test");
+	assert.equal(getRouterBaseUrl(), "https://router.example.test");
+});
+
+test("uses the provider block header key when it has no apiKey", (t) => {
+	const restore = preserveEnv();
+	const dir = isolatedAgentDir(t);
+	fs.writeFileSync(
+		path.join(dir, "models.json"),
+		JSON.stringify({ providers: { "402-router": { headers: { "X-Weave-Router-Key": "rk_block_header_test" } } } }),
+	);
+	assert.equal(resolveRouterKey(), "rk_block_header_test");
 });
 
 test("honors the agent directory and an explicit key-file override", () => {
