@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -335,8 +336,42 @@ def run_measure(args: argparse.Namespace) -> int:
     return 0
 
 
-def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) -> dict[str, Any]:
-    """Mean absolute error of one immutable artifact on a labelled holdout."""
+def inference_p95_ms(model: Any, matrix: Any) -> float:
+    """Nearest-rank p95 of the artifact's own single-row inference latency.
+
+    A warm-up prediction on the first row runs before the timed rows, so the
+    XGBoost cold start (~100-240 ms on the initial call) does not false-reject
+    a healthy candidate. The warm-up is untimed; the timed rows include the
+    first row, so a one-row matrix still produces one sample. Fails closed on
+    an empty or malformed matrix.
+    """
+    shape = getattr(matrix, "shape", None)
+    if shape is None or len(shape) != 2 or shape[0] <= 0:
+        raise ValueError("inference latency needs a 2-D matrix with at least one row")
+    _predict_row(model, matrix[0:1])
+    samples: list[float] = []
+    for index in range(shape[0]):
+        row = matrix[index : index + 1]
+        started = time.perf_counter()
+        _predict_row(model, row)
+        samples.append((time.perf_counter() - started) * 1000.0)
+    return bench_latency().percentile(samples, 0.95)
+
+
+def _predict_row(model: Any, row: Any) -> None:
+    if hasattr(model, "inplace_predict"):
+        model.inplace_predict(row)
+    else:
+        model.predict(row)
+
+
+def holdout_error(
+    dataset: str | Path,
+    artifact_root: str | Path,
+    version: str,
+    measure_latency: bool = True,
+) -> dict[str, Any]:
+    """Mean absolute error and own inference latency of one immutable artifact."""
     import numpy as np
 
     from artifacts import load_artifact
@@ -353,6 +388,7 @@ def holdout_error(dataset: str | Path, artifact_root: str | Path, version: str) 
         "artifact_id": version,
         "rows": len(rows),
         "mae": float(np.mean(np.abs(errors))),
+        "p95_ms": inference_p95_ms(model, matrix) if measure_latency else None,
     }
 
 
@@ -421,7 +457,9 @@ def run_promote(args: argparse.Namespace) -> int:
 
     try:
         candidate = holdout_error(args.holdout, args.artifact_root, args.candidate_version)
-        current = holdout_error(args.holdout, args.artifact_root, args.current_version)
+        current = holdout_error(
+            args.holdout, args.artifact_root, args.current_version, measure_latency=False
+        )
     except (OSError, ValueError, KeyError) as exc:
         raise SystemExit("fail closed: holdout evaluation failed: %s" % exc) from None
     if min(int(candidate["rows"]), int(current["rows"])) < args.min_holdout_rows:
@@ -433,7 +471,7 @@ def run_promote(args: argparse.Namespace) -> int:
         raise SystemExit("fail closed: no collected route latency to measure")
 
     try:
-        candidate_metrics = promote.holdout_metrics(candidate["mae"], p95)
+        candidate_metrics = promote.holdout_metrics(candidate["mae"], candidate["p95_ms"])
         current_metrics = promote.holdout_metrics(current["mae"])
     except ValueError as exc:
         raise SystemExit("fail closed: %s" % exc) from None
@@ -467,6 +505,7 @@ def run_promote(args: argparse.Namespace) -> int:
                 "applied": bool(args.apply),
                 "candidate_mae": candidate["mae"],
                 "current_mae": current["mae"],
+                "p95_candidate_ms": candidate["p95_ms"],
                 "p95_route_ms": p95,
                 "reason": reason,
                 "files": swapped,
