@@ -10,8 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/httputil"
@@ -214,12 +213,12 @@ func rewriteModelField(body []byte, modelIDMap map[string]string) []byte {
 	if len(modelIDMap) == 0 || len(body) == 0 {
 		return body
 	}
-	model := gjson.GetBytes(body, "model").String()
+	model := jsonpath.GetBytes(body, "model").String()
 	upstream, ok := modelIDMap[model]
 	if !ok {
 		return body
 	}
-	out, err := sjson.SetBytes(body, "model", upstream)
+	out, err := jsonpath.SetBytes(body, "model", upstream)
 	if err != nil {
 		return body
 	}
@@ -230,7 +229,7 @@ func stripSnowflakeCortexUnsupportedResponsesFields(body []byte, baseURL string,
 	if endpoint != providers.EndpointResponses || !providers.IsCortexBaseURL(baseURL) {
 		return body
 	}
-	out, err := sjson.DeleteBytes(body, "reasoning.summary")
+	out, err := jsonpath.DeleteBytes(body, "reasoning.summary")
 	if err != nil {
 		return body
 	}
@@ -268,7 +267,7 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 	sponsor := requestcontext.ChatSponsor(ctx)
 	if sponsor != nil {
 		binding, ok := catalog.BindingFor(decision.Model, decision.Provider)
-		if !ok || !sponsor.Allows(decision.Model, decision.Provider) || requestcontext.CredentialsFromContext(ctx) != nil || binding.UpstreamID == "" || gjson.GetBytes(body, "model").String() != binding.UpstreamID {
+		if !ok || !sponsor.Allows(decision.Model, decision.Provider) || requestcontext.CredentialsFromContext(ctx) != nil || binding.UpstreamID == "" || jsonpath.GetBytes(body, "model").String() != binding.UpstreamID {
 			return errors.New("free chat requires its direct included model")
 		}
 	}
@@ -311,14 +310,14 @@ func (c *Client) proxyTo(parent context.Context, url, baseURL string, body []byt
 		upstream.Header.Set("Accept", v)
 	}
 
-	t := timing.TimingFrom(ctx)
-	t.StampUpstreamRequest()
+	attempt := timing.BeginUpstream(ctx)
+	defer attempt.End()
 	resp, err := c.httpFor(decision.Model).Do(upstream)
 	if err != nil {
 		return fmt.Errorf("upstream call: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	t.StampUpstreamHeaders()
+	attempt.StampUpstreamHeaders()
 
 	if resp.StatusCode >= 400 {
 		failure := c.readErrorResponse(ctx, cancel, resp)
@@ -361,7 +360,7 @@ func (c *Client) proxyTo(parent context.Context, url, baseURL string, body []byt
 	}
 
 	gate := guardCreditErrors(w, resp)
-	streamErr := httputil.StreamBody(ctx, cancel, c.idleTimeout(), resp.Body, resp.StatusCode, gate, t)
+	streamErr := httputil.StreamBody(ctx, cancel, c.idleTimeout(), httputil.ObserveOutput(resp.Body, attempt, resp.Header, providers.FamilyOpenAICompat, prep.Endpoint), resp.StatusCode, gate, attempt.Timing)
 	if streamErr == nil {
 		return gate.finish()
 	}

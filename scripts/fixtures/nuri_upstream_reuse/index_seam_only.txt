@@ -1,0 +1,5 @@
+Synthetic drift index: a single shared serving path.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 0, modified 1, deleted 0]: `internal/providers/model_list_parse.go`

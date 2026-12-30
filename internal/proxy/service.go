@@ -339,7 +339,7 @@ func humanReasonFromPlanner(code string) string {
 		return markerReasonStayed
 	case planner.ReasonTierUpgrade:
 		return markerReasonTierUpgrade
-	case planner.ReasonNoPin, planner.ReasonSameModel:
+	case planner.ReasonNoPin, planner.ReasonSameModel, planner.ReasonRescueRecovery:
 		return markerReasonBestPick
 	default:
 		return ""

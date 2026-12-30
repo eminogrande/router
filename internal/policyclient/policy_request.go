@@ -3,10 +3,15 @@ package policyclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
+
+	"weave-os/router/internal/timing"
 )
 
 func (c *Client) doPolicyRequest(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	stage := timing.PathFrom(ctx).Start(timing.ClassifierRPC)
+	defer stage.End()
 	var lastErr, lastStatusErr error
 	attempts := defaultRouteAttempts
 	if c.timeout <= 100*time.Millisecond {
@@ -37,4 +42,41 @@ func (c *Client) doPolicyRequest(ctx context.Context, path string, body []byte) 
 		}
 	}
 	return 0, nil, exhaustedPolicyErr(lastStatusErr, lastErr, nil)
+}
+
+func preferStatusErr(statusErr, lastErr error) error {
+	if statusErr != nil {
+		return statusErr
+	}
+	return lastErr
+}
+
+func exhaustedPolicyErr(statusErr, lastErr, ctxErr error) error {
+	primary := preferStatusErr(statusErr, lastErr)
+	deadline := cancellationSignal(ctxErr, lastErr, statusErr)
+	switch {
+	case primary == nil && deadline == nil:
+		return errors.New("policy sidecar retries exhausted")
+	case primary == nil:
+		return fmt.Errorf("policy sidecar retries exhausted: %w", deadline)
+	case deadline == nil || errors.Is(primary, deadline):
+		return fmt.Errorf("policy sidecar retries exhausted: %w", primary)
+	default:
+		return fmt.Errorf("policy sidecar retries exhausted: %w: %w", primary, deadline)
+	}
+}
+
+func cancellationSignal(candidates ...error) error {
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		if errors.Is(candidate, context.DeadlineExceeded) {
+			return context.DeadlineExceeded
+		}
+		if errors.Is(candidate, context.Canceled) {
+			return context.Canceled
+		}
+	}
+	return nil
 }

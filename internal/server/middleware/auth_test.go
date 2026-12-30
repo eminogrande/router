@@ -229,6 +229,10 @@ func (fakeInstallationRepository) UpdateFlagOverrides(ctx context.Context, exter
 	return errors.New("not used")
 }
 
+func (fakeInstallationRepository) UpdateBoolFlagOverride(ctx context.Context, externalID, id string, key flags.Key, value *bool) error {
+	return errors.New("not used")
+}
+
 func TestWithAuthPrefersRouterKeyHeader(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const routerToken = "rk_router"

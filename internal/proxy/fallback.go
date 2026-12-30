@@ -9,13 +9,11 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
-
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -60,15 +58,16 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 			return nil
 		}
 		binding, _ := catalog.BindingFor(decision.Model, decision.Provider)
-		return []catalog.ProviderBinding{binding}
+		return workerIncludedBindings(ctx, decision.Model, []catalog.ProviderBinding{binding})
 	}
 	req := dispatch.BindingRequest{
-		Decision:          decision,
-		ImageCount:        requestcontext.RequestImageCountFromContext(ctx),
-		UserForced:        routingpolicy.IsUserForcedReason(decision.Reason),
-		ForceModel:        decision.UserForcedModel(),
-		PreferredProvider: preferredProviderForRequest(ctx),
-		PlanProviders:     planProvidersForRequest(ctx, s, nil),
+		Decision:           decision,
+		ImageCount:         requestcontext.RequestImageCountFromContext(ctx),
+		UserForced:         routingpolicy.IsUserForcedReason(decision.Reason),
+		ForceModel:         decision.UserForcedModel(),
+		PreferredProvider:  preferredProviderForRequest(ctx),
+		PlanProviders:      planProvidersForRequest(ctx, s, nil),
+		WorkerIncludedOnly: workerIncludedOnly(ctx),
 	}
 	if s.shouldFailover(ctx) && s.credentials.KeyedProviders != nil {
 		req.DeploymentKeyedProviders = s.credentials.KeyedProviders
@@ -169,7 +168,7 @@ func emitOpenAISSEErrorEvent(sink http.ResponseWriter, err error) error {
 func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame) error {
 	var resp *providers.UpstreamErrorResponse
 	status := http.StatusBadGateway
-	body, _ := sjson.SetBytes([]byte(frame.fallbackBody), "error.message", attributedStreamFailure(err))
+	body, _ := jsonpath.SetBytes([]byte(frame.fallbackBody), "error.message", attributedStreamFailure(err))
 	switch cls, classified := ClassifyDispatchError(err); {
 	case errors.Is(err, dispatch.ErrAllCandidatesFailed):
 		status = http.StatusServiceUnavailable
@@ -181,7 +180,7 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 		status = resp.Status
 		candidate := attributedErrorBody(frame.translateUpstream(resp.Body), err)
 		var singleLine bytes.Buffer
-		if gjson.GetBytes(candidate, "error").IsObject() && json.Compact(&singleLine, candidate) == nil {
+		if jsonpath.GetBytes(candidate, "error").IsObject() && json.Compact(&singleLine, candidate) == nil {
 			body = singleLine.Bytes()
 		}
 	case classified:

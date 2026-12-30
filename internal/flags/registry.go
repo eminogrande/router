@@ -1,6 +1,6 @@
 package flags
 
-const RegistryVersion = 42
+const RegistryVersion = 45
 
 var Registry = []Definition{
 	{Key: KeyEscalationActiveClassifier, Kind: KindString, Description: "Active escalation classifier: none, xgb, switchyard_llm_v1, or llm_escalation. Absent preserves legacy XGB flags.", OrgOverridable: true},
@@ -309,6 +309,39 @@ var Registry = []Definition{
 		Key:            KeyRouteDecisionModels,
 		Kind:           KindString,
 		Description:    "Comma-separated catalog model IDs a compact POST /v1/route decision may return; routing and pin reuse are limited to them. Setting; default every model the deployment serves, limited by the installation's allowed models.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyInstallationDefaultModel,
+		Kind:           KindString,
+		Description:    "Setting: routing model served when a request omits the model (auto, weave-auto by default, or another routing model such as weave-auto-efficient). An explicit request model always wins; an unset, empty or unknown value keeps the weave-auto default.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyReplyGuidanceActionFirst,
+		EnvVar:         "ROUTER_REPLY_GUIDANCE_ACTION_FIRST",
+		Kind:           KindBool,
+		Description:    "Setting (owner routing, review by 2027-06-30): append one short action-first reply instruction to outbound system text of Auto requests. Off by default; never applied to strict structured output.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyReplyGuidanceTerse,
+		EnvVar:         "ROUTER_REPLY_GUIDANCE_TERSE",
+		Kind:           KindBool,
+		Description:    "Setting (owner routing, review by 2027-06-30): append one short terse-language reply instruction that keeps details verbatim to outbound system text of Auto requests. Off by default; never applied to strict structured output.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyReplyGuidanceMinimalChanges,
+		EnvVar:         "ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES",
+		Kind:           KindBool,
+		Description:    "Setting (owner routing, review by 2027-06-30): append one short minimal-change reply instruction to outbound system text of Auto requests. Off by default; never applied to strict structured output.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyWorkerIncludedSubscriptionOnly,
+		Kind:           KindBool,
+		Description:    "Strict worker funding guard (owner routing, review by 2027-06-30): per-installation opt-in that serves an Auto worker only on open-source models through verified included subscription endpoints. Metered, PAYG, Codex, credit-funded, overflow, unknown-price and non-open endpoints are refused instead of attempted; with no verified included endpoint the request fails closed. No paid exception is enabled. A request header may turn it on but never off.",
 		OrgOverridable: true,
 	},
 }

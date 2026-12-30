@@ -7,7 +7,6 @@ import (
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
-	"weave-os/router/internal/router/catalog"
 
 	"github.com/gin-gonic/gin"
 )
@@ -61,7 +60,7 @@ type routerModelList struct {
 	Data   []routerModelEntry `json:"data"`
 }
 
-func RouterModelsHandler() gin.HandlerFunc {
+func RouterModelsHandler(models func(context.Context, http.Header) []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		entries := make([]routerModelEntry, 0, 64)
 		seen := map[string]struct{}{}
@@ -76,11 +75,10 @@ func RouterModelsHandler() gin.HandlerFunc {
 			entries = append(entries, routerModelEntry{ID: id, Object: "model", OwnedBy: "paymentrequired"})
 		}
 		add(router.ModelAutomaticAlias)
-		for _, choice := range catalog.ModelChoices() {
-			if choice.Kind == catalog.ModelChoiceRouter {
-				continue
+		if models != nil {
+			for _, id := range models(c.Request.Context(), c.Request.Header) {
+				add(id)
 			}
-			add(choice.Model)
 		}
 		c.JSON(http.StatusOK, routerModelList{Object: "list", Data: entries})
 	}

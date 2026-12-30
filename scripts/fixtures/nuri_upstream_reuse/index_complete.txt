@@ -1,0 +1,7 @@
+Synthetic drift index for scripts/test_nuri_upstream_reuse.py.
+Format mirrors the path coverage appendix of docs/NURI-CHANGES-vs-UPSTREAM.md.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 0, modified 1, deleted 0]: `internal/providers/model_list_parse.go`
+- **Row 2** — 2 path(s) [added 2, modified 0, deleted 0]: `internal/modeldiscovery/compare.go`; `internal/sqlc/model_router.sql.go`

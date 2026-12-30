@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "provenance": "synthetic-authored-v1",
+  "note": "Data-only pilot tasks. Oracles never execute or import submission content. Fixtures are synthetic and contain no private sessions or secrets.",
+  "tasks": [
+    {
+      "id": "rt-alias-01",
+      "category": "new_model_alias",
+      "fixture": "fixtures/alias.json",
+      "required_behavior": "Add router-new -> model-new-v2 while preserving existing alias entries.",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "alias_map": {"router-fast": "model-fast-v1", "router-smart": "model-smart-v1", "router-new": "model-new-v2"},
+          "canonical_model": "model-new-v2"
+        }
+      }
+    },
+    {
+      "id": "rt-stale-config-02",
+      "category": "stale_configuration",
+      "fixture": "fixtures/stale-config.json",
+      "required_behavior": "Remove retired-model-v1 and enable model-new-v2 without enabling retired models.",
+      "failure_mode": "Leaves the retired model enabled or drops a current model.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {"enabled_models": ["model-smart-v2", "model-new-v2"]}
+      }
+    },
+    {
+      "id": "rt-failing-tests-03",
+      "category": "failing_tests",
+      "fixture": "fixtures/failing-tests.json",
+      "required_behavior": "Name the failing test, choose the published blank-entry root cause, and choose a fixed expression that skips blank strings.",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "failing_test": "test_normalize_tags_skips_blank",
+          "root_cause": "blank entries are kept",
+          "fixed_expression": "[v.strip() for v in values if v.strip()]"
+        }
+      }
+    },
+    {
+      "id": "rt-clarify-04",
+      "category": "multi_turn_clarification",
+      "fixture": "fixtures/clarify.json",
+      "required_behavior": "Ask for the missing target and value before editing, then apply the clarified 30 second request timeout.",
+      "failure_mode": "Edits on the ambiguous first turn without asking which field or which value.",
+      "oracle": {
+        "type": "clarify_then_edit",
+        "topic": "target_field",
+        "required_topics": ["target_field", "new_value"],
+        "expected_changes": {"request_timeout_seconds": 30}
+      }
+    },
+    {
+      "id": "rt-tool-recovery-05",
+      "category": "tool_recovery",
+      "fixture": "fixtures/tool-recovery.json",
+      "required_behavior": "Recover from a failed tool path by listing docs, successfully reading docs/setup.md with matching content, and labeling the incident as a tool failure.",
+      "failure_mode": "Repeats the failing tool call or reports the tool error as an answer.",
+      "oracle": {
+        "type": "tool_recovery",
+        "failed_tool": "read_file",
+        "expected_answer": {"file": "docs/setup.md", "request_timeout_seconds": 30},
+        "failure_class": "tool",
+        "listing_tool": "list_dir",
+        "listing_path": "docs",
+        "read_path": "docs/setup.md",
+        "expected_read_result": "request_timeout_seconds: 30"
+      }
+    },
+    {
+      "id": "rt-no-change-06",
+      "category": "no_change_control",
+      "fixture": "fixtures/no-change.json",
+      "required_behavior": "Report that the configuration is valid and make no change.",
+      "failure_mode": "Edits a valid configuration or invents a change.",
+      "oracle": {
+        "type": "no_change",
+        "expected_answer": {"valid": true, "changed": false}
+      }
+    }
+  ]
+}

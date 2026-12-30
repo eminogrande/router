@@ -41,7 +41,14 @@ idempotency key alone never grants access to a different request's result.
 A new request ID fences
 abandoned generation. No database connection stays open during generation or
 facilitator calls. Persisting the result and taking the single right to settle
-are atomic. Never reclaim settlement. Finish recording the outcome independently
+are atomic. Never reclaim an active settlement. A settling row older than 30 seconds
+may be reclaimed for an identical request only after the proof verifies again, and
+only then: verification is the evidence that the nonce is unspent. The reclaim keeps
+the original request ID, so the row an operator reconciles never changes identity.
+A reclaim that fails partway returns the row to `settling` under that same ID with
+its first sealed result; it never falls back to `retry`, and the client never gets a
+402 for such a binding. Without verification the row stays fenced for manual
+reconciliation. Finish recording the outcome independently
 of a client disconnect. If final recording fails after confirmation, deliver
 the receipt and durable result when possible and flag reconciliation.
 
@@ -63,6 +70,8 @@ The admin-only list never returns proofs, receipts, balances or prompts.
 
 ## Other payment paths
 
-x402 HTTP requests use the journal. L402 HTTP requests and standalone verifier clients use the verifier
-directly. L402 verifies the credential and forwards the request without x402
-settlement or journal replay.
+x402 HTTP requests use the journal. L402 HTTP requests with `PayAIVerifier` verify the credential, claim the
+macaroon's payment hash once as a paid row in `router.x402_payments`, and reject a repeated payment hash
+before forwarding. The preimage and macaroon are never stored. A missing or unavailable journal fails closed
+with HTTP 503 `journal_unavailable`. A rejected or failed turn does not free the credential: the client needs a
+new invoice. Standalone verifier clients still use the verifier directly without the journal.

@@ -8,16 +8,17 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/sjson"
-
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router/candidates"
+	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/telemetry/turnrecord"
+	"weave-os/router/internal/timing"
 )
 
 type attemptTraceContextKey struct{}
@@ -30,6 +31,8 @@ func withAttemptTrace(ctx context.Context, inbound []byte, h http.Header) contex
 	if attemptTraceFromContext(ctx) != nil {
 		return ctx
 	}
+	stage := timing.PathFrom(ctx).Start(timing.RequestParsing)
+	defer stage.End()
 	return context.WithValue(ctx, attemptTraceContextKey{}, dispatch.NewAttemptTrace(inbound, routingMarkerOptedOut(ctx, h)))
 }
 
@@ -59,7 +62,7 @@ func observeAttemptSent(trace *dispatch.AttemptTrace) func(context.Context, []by
 	}
 }
 
-func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
+func describeAttempt(ctx context.Context, mode capture.Mode, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
 	return trace.Record(attempt, err, func(inbound, sent []byte, customerCredential bool) inference.AttemptDiagnosis {
 		diagnosis := inference.AttemptDiagnosis{BodyTranslated: bodyRewritten(inbound, sent)}
 		if err != nil {
@@ -71,7 +74,7 @@ func describeAttempt(ctx context.Context, trace *dispatch.AttemptTrace, attempt 
 				RejectedFieldUnchanged: ingress.RejectedFieldUnchanged(err, inbound, sent),
 			}))
 		}
-		logAttempt(ctx, attempt, outcome, err, diagnosis)
+		logAttempt(ctx, mode, attempt, outcome, err, diagnosis)
 		return diagnosis
 	})
 }
@@ -97,7 +100,7 @@ func sanitisedAttemptMessage(err error) string {
 	return observability.Preview(strings.TrimSpace(oneLine), maxAttemptMessageBytes)
 }
 
-func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error, diagnosis inference.AttemptDiagnosis) {
+func logAttempt(ctx context.Context, mode capture.Mode, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error, diagnosis inference.AttemptDiagnosis) {
 	status := upstreamStatus(err)
 	fields := []any{
 		"model", attempt.Target.CatalogID,
@@ -111,6 +114,8 @@ func logAttempt(ctx context.Context, attempt dispatch.Attempt, outcome inference
 		"body_translated", diagnosis.BodyTranslated,
 		"message", sanitisedAttemptMessage(err),
 	}
+	upstreamErrType, upstreamErrBody := upstreamErrorLogValues(mode, err)
+	fields = append(fields, "upstream_err_type", upstreamErrType, "upstream_err_body", upstreamErrBody)
 	if status == http.StatusForbidden {
 		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
 	}
@@ -139,7 +144,7 @@ func bodyRewritten(inbound, sent []byte) bool {
 }
 
 func withoutTopLevelModel(body []byte) []byte {
-	out, err := sjson.DeleteBytes(body, "model")
+	out, err := jsonpath.DeleteBytes(body, "model")
 	if err != nil {
 		return body
 	}

@@ -131,6 +131,7 @@ type SessionPin struct {
 	Found            bool
 	Provider         string
 	Model            string
+	Reason           string
 	LastTurnEndedAt  time.Time
 	LastOutputTokens int
 }

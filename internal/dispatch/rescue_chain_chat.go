@@ -21,6 +21,7 @@ type ChatRescue struct {
 	CyberRetryArmed      *bool
 	PreOutputRescueArmed *bool
 
+	AttemptBuildErr   error
 	CyberRetryTarget  router.Decision
 	CyberRetryViable  bool
 	CodexRetryViable  bool
@@ -40,7 +41,11 @@ func (o *ChatRescue) ArmRescues(ctx context.Context) context.Context {
 }
 
 func (o *ChatRescue) DispatchPrimary(ctx context.Context) {
-	o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueArmed)
+	if o.AttemptBuildErr != nil {
+		o.WinnerIdx, o.ProxyErr = -1, o.AttemptBuildErr
+	} else {
+		o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueArmed)
+	}
 	if o.SubscriptionStatePaidTargetAttempted {
 		o.CodexRetryViable = false
 		o.ClaudeRetryViable = false
@@ -298,6 +303,7 @@ func (o *ChatRescue) Finish(ctx context.Context) {
 	}
 	o.FinalProvider = o.ServedProvider(o.Decision.Provider)
 	o.Decision.Provider = o.FinalProvider
-	o.FailoverUsed = o.FinalProvider != o.PrimaryProvider || o.CodexFailoverUsed || o.ClaudeFailoverUsed || o.SiblingFailoverUsed
-	o.FailoverAttempted = o.FailoverUsed || o.CodexRetryRan || o.ClaudeRetryRan || o.SiblingRescueRan
+	rescueRoute := o.FinalProvider != o.PrimaryProvider || o.CodexFailoverUsed || o.ClaudeFailoverUsed || o.SiblingFailoverUsed
+	o.FailoverUsed = o.ProxyErr == nil && rescueRoute
+	o.FailoverAttempted = rescueRoute || o.CodexRetryRan || o.ClaudeRetryRan || o.SiblingRescueRan
 }

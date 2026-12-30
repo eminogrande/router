@@ -1291,6 +1291,78 @@ func (q *Queries) GetTelemetryDashboardIndividualFacts(ctx context.Context, arg 
 	return items, nil
 }
 
+const getTelemetryDashboardPaidWalletPeople = `-- name: GetTelemetryDashboardPaidWalletPeople :many
+SELECT
+    p.payer::text AS person_id,
+    false AS linked,
+    p.payer::text AS display_name,
+    ''::text AS email,
+    MAX(t.timestamp)::timestamptz AS last_request_at
+FROM router.x402_payments p
+JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+WHERE p.state = 'paid'
+  AND p.payer IS NOT NULL
+  AND p.payer <> ''
+  AND t.span_type = 'router.upstream'
+  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+GROUP BY p.payer
+`
+
+type GetTelemetryDashboardPaidWalletPeopleRow struct {
+	PersonID      string
+	Linked        bool
+	DisplayName   string
+	Email         string
+	LastRequestAt pgtype.Timestamptz
+}
+
+// Paid x402 wallets appear in the people list as unlinked people named after
+// the wallet address. The turn itself stays attributed to the internal router
+// key's user in the facts and drill-down queries, so payers are listed here
+// only and their requests are never counted twice. router.x402_payments is
+// created by the payment edge at runtime; its shape for sqlc lives in
+// db/schema_extras/x402_payments.sql.
+//
+//	SELECT
+//	    p.payer::text AS person_id,
+//	    false AS linked,
+//	    p.payer::text AS display_name,
+//	    ''::text AS email,
+//	    MAX(t.timestamp)::timestamptz AS last_request_at
+//	FROM router.x402_payments p
+//	JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+//	WHERE p.state = 'paid'
+//	  AND p.payer IS NOT NULL
+//	  AND p.payer <> ''
+//	  AND t.span_type = 'router.upstream'
+//	  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+//	GROUP BY p.payer
+func (q *Queries) GetTelemetryDashboardPaidWalletPeople(ctx context.Context, installationID pgtype.UUID) ([]GetTelemetryDashboardPaidWalletPeopleRow, error) {
+	rows, err := q.db.Query(ctx, getTelemetryDashboardPaidWalletPeople, installationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTelemetryDashboardPaidWalletPeopleRow
+	for rows.Next() {
+		var i GetTelemetryDashboardPaidWalletPeopleRow
+		if err := rows.Scan(
+			&i.PersonID,
+			&i.Linked,
+			&i.DisplayName,
+			&i.Email,
+			&i.LastRequestAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTelemetryDashboardPeople = `-- name: GetTelemetryDashboardPeople :many
 WITH activity AS MATERIALIZED (
     SELECT
@@ -1307,17 +1379,29 @@ WITH activity AS MATERIALIZED (
 SELECT
     u.id::text AS person_id,
     true AS linked,
-    COALESCE(NULLIF(u.display_name, ''), u.email, '')::text AS display_name,
+    COALESCE(NULLIF(u.display_name, ''), NULLIF(u.email, ''), NULLIF(linked_activity.key_name, ''), NULLIF(subject_key.name, ''), '')::text AS display_name,
     COALESCE(u.email, '')::text AS email,
     linked_activity.last_request_at::timestamptz AS last_request_at
 FROM router.model_router_users u
 LEFT JOIN (
-    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at
+    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at, MAX(NULLIF(k.name, ''))::text AS key_name
     FROM activity a
+    LEFT JOIN router.model_router_api_keys k ON k.id = a.api_key_id
     WHERE a.router_user_id IS NOT NULL
     GROUP BY a.installation_id, a.router_user_id
 ) linked_activity ON linked_activity.installation_id = u.installation_id
     AND linked_activity.router_user_id = u.id
+LEFT JOIN LATERAL (
+    SELECT rk.name
+    FROM router.model_router_api_keys rk
+    WHERE u.credential_subject_id IS NOT NULL
+      AND rk.credential_subject_id = u.credential_subject_id
+      AND rk.installation_id = u.installation_id
+      AND rk.deleted_at IS NULL
+      AND NULLIF(rk.name, '') IS NOT NULL
+    ORDER BY rk.created_at, rk.id
+    LIMIT 1
+) subject_key ON TRUE
 WHERE u.deleted_at IS NULL
   AND ($1::uuid IS NULL OR u.installation_id = $1::uuid)
 UNION ALL
@@ -1345,6 +1429,12 @@ type GetTelemetryDashboardPeopleRow struct {
 // traffic without a router user (unlinked), with their latest request ever.
 // One telemetry scan feeds both halves; idle users would otherwise walk the
 // installation's full history once each.
+// A linked user with no display name or email is named after their routing
+// key: the key that carried their requests when they have any, otherwise a
+// live key sharing their credential subject in the same installation. The
+// subject lookup is bounded (LIMIT 1) so several keys still yield one row,
+// and it orders by creation time and key ID so equal timestamps still pick
+// one stable key.
 //
 //	WITH activity AS MATERIALIZED (
 //	    SELECT
@@ -1361,17 +1451,29 @@ type GetTelemetryDashboardPeopleRow struct {
 //	SELECT
 //	    u.id::text AS person_id,
 //	    true AS linked,
-//	    COALESCE(NULLIF(u.display_name, ''), u.email, '')::text AS display_name,
+//	    COALESCE(NULLIF(u.display_name, ''), NULLIF(u.email, ''), NULLIF(linked_activity.key_name, ''), NULLIF(subject_key.name, ''), '')::text AS display_name,
 //	    COALESCE(u.email, '')::text AS email,
 //	    linked_activity.last_request_at::timestamptz AS last_request_at
 //	FROM router.model_router_users u
 //	LEFT JOIN (
-//	    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at
+//	    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at, MAX(NULLIF(k.name, ''))::text AS key_name
 //	    FROM activity a
+//	    LEFT JOIN router.model_router_api_keys k ON k.id = a.api_key_id
 //	    WHERE a.router_user_id IS NOT NULL
 //	    GROUP BY a.installation_id, a.router_user_id
 //	) linked_activity ON linked_activity.installation_id = u.installation_id
 //	    AND linked_activity.router_user_id = u.id
+//	LEFT JOIN LATERAL (
+//	    SELECT rk.name
+//	    FROM router.model_router_api_keys rk
+//	    WHERE u.credential_subject_id IS NOT NULL
+//	      AND rk.credential_subject_id = u.credential_subject_id
+//	      AND rk.installation_id = u.installation_id
+//	      AND rk.deleted_at IS NULL
+//	      AND NULLIF(rk.name, '') IS NOT NULL
+//	    ORDER BY rk.created_at, rk.id
+//	    LIMIT 1
+//	) subject_key ON TRUE
 //	WHERE u.deleted_at IS NULL
 //	  AND ($1::uuid IS NULL OR u.installation_id = $1::uuid)
 //	UNION ALL
@@ -2720,6 +2822,44 @@ func (q *Queries) GetTelemetryTimeseriesWeeklyAll(ctx context.Context, arg GetTe
 		return nil, err
 	}
 	return items, nil
+}
+
+const hasX402PayerSchema = `-- name: HasX402PayerSchema :one
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns c
+        WHERE c.table_schema = 'router'
+          AND c.table_name = 'x402_payments'
+          AND c.column_name = required.column_name
+    )
+)
+`
+
+// The payment edge creates router.x402_payments at runtime and adds the
+// identity columns payer and paid_at to an older table in one upgrade step.
+// A router whose payment edge is disabled can still have that older table,
+// and the people list must not fail on it, so the probe requires every
+// column the payer list reads before the list reads them.
+//
+//	SELECT NOT EXISTS (
+//	    SELECT 1
+//	    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+//	    WHERE NOT EXISTS (
+//	        SELECT 1
+//	        FROM information_schema.columns c
+//	        WHERE c.table_schema = 'router'
+//	          AND c.table_name = 'x402_payments'
+//	          AND c.column_name = required.column_name
+//	    )
+//	)
+func (q *Queries) HasX402PayerSchema(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasX402PayerSchema)
+	var not_exists bool
+	err := row.Scan(&not_exists)
+	return not_exists, err
 }
 
 const insertRequestTelemetry = `-- name: InsertRequestTelemetry :exec

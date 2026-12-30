@@ -8,6 +8,7 @@ import (
 
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/sse"
+	"weave-os/router/internal/timing"
 	"weave-os/router/internal/translate"
 )
 
@@ -28,7 +29,9 @@ func claimFirstRoutedPrompt(ctx context.Context, s *Service, log *slog.Logger, a
 	if claimer == nil {
 		return false
 	}
+	stage := timing.PathFrom(ctx).Start(timing.Bookkeeping)
 	claimed, err := claimer.ClaimFirstRoutedPrompt(ctx, apiKeyID)
+	stage.End()
 	if err != nil {
 		log.Warn("Failed to claim first routed prompt", "err", err)
 		return false
@@ -44,6 +47,8 @@ func releaseUndeliveredFirstRoutedPrompt(ctx context.Context, s *Service, log *s
 	if claimer == nil {
 		return
 	}
+	stage := timing.PathFrom(ctx).Start(timing.Bookkeeping)
+	defer stage.End()
 	if err := claimer.ReleaseFirstRoutedPrompt(context.WithoutCancel(ctx), apiKeyID); err != nil {
 		log.Warn("Failed to release first routed prompt claim", "err", err)
 	}

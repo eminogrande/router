@@ -16,7 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/requestcontext"
 )
@@ -52,14 +52,19 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	id := c.Writer.Header().Get("X-Request-ID")
 	resource := cfg.PublicOrigin + r.URL.RequestURI()
 	binding := bindExact(r, resource, proof, body)
-	if _, handled := lookupExact(c, cfg.Journal, binding); handled {
+	rec, handled := lookupExact(c, cfg.Journal, binding)
+	if handled {
 		return
 	}
-	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body)
+	settledID := ""
+	if rec.settleAttempted {
+		settledID = rec.id
+	}
+	req, auth, payer, ok := authorizeExactPayment(c, cfg, v, proof, resource, body, settledID)
 	if !ok {
 		return
 	}
-	owned, err := cfg.Journal.claim(ctx, binding, payer, auth.Nonce, id)
+	owner, owned, err := cfg.Journal.claim(ctx, binding, payer, auth.Nonce, id)
 	if err != nil {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
@@ -80,11 +85,14 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 		}
 		return
 	}
-	result, ok := generateAuthorizedExact(c, cfg, req, auth, body, id)
+	result, ok := generateAuthorizedExact(c, cfg, req, auth, body, owner)
 	if !ok {
 		return
 	}
-	if !cfg.Journal.prepare(ctx, binding, id, result) {
+	if owner != id {
+		c.Header("X-Request-ID", owner)
+	}
+	if !cfg.Journal.prepare(ctx, binding, owner, result) {
 		exactError(c, 503, "journal_unavailable", "retry_same_request", nil, true)
 		return
 	}
@@ -97,10 +105,10 @@ func serveExact(c *gin.Context, cfg Config, v *PayAIVerifier, proof string) {
 	}
 	finishCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	if !cfg.Journal.finish(finishCtx, id, receipt) {
+	if !cfg.Journal.finish(finishCtx, owner, receipt) {
 		c.Header("X-Payment-Recovery", "reconciliation_required")
 	}
-	exactResult(c, exactRecord{id: id, receipt: receipt, result: result})
+	exactResult(c, exactRecord{id: owner, receipt: receipt, result: result})
 }
 
 func lookupExact(c *gin.Context, journal *PostgresJournal, binding exactRequest) (exactRecord, bool) {
@@ -113,6 +121,9 @@ func lookupExact(c *gin.Context, journal *PostgresJournal, binding exactRequest)
 	case "paid":
 		exactResult(c, rec)
 	case "settling":
+		if !rec.settlingAt.IsZero() && time.Since(rec.settlingAt) > settlingReclaimAge {
+			return rec, false
+		}
 		c.Header("X-Request-ID", rec.id)
 		exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
 	default:
@@ -151,13 +162,18 @@ func admitExactRequest(c *gin.Context, cfg Config) ([]byte, bool) {
 	return body, true
 }
 
-func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte) (facilitatorRequest, x402Authorization, string, bool) {
+func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, resource string, body []byte, settledID string) (facilitatorRequest, x402Authorization, string, bool) {
 	r := c.Request
 	req, auth, err := v.parseExact(proof)
-	target := gjson.GetBytes(req.PaymentPayload, "resource.url").String()
+	target := jsonpath.GetBytes(req.PaymentPayload, "resource.url").String()
 	if err != nil || (target != "" && target != resource && target != r.URL.RequestURI()) ||
 		!auth.validWindow(req.PaymentRequirements.MaxTimeoutSeconds, cfg.X402MaxTimeoutSeconds) ||
 		!validNonceExtension(r.Header, resource, body, auth.Nonce) {
+		if settledID != "" {
+			c.Header("X-Request-ID", settledID)
+			exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
+			return facilitatorRequest{}, x402Authorization{}, "", false
+		}
 		setChallengeHeaders(c, cfg)
 		exactError(c, 402, "invalid_payment", "check_payment", false, false)
 		return facilitatorRequest{}, x402Authorization{}, "", false
@@ -168,6 +184,11 @@ func authorizeExactPayment(c *gin.Context, cfg Config, v *PayAIVerifier, proof, 
 		return facilitatorRequest{}, x402Authorization{}, "", false
 	}
 	if err != nil || !strings.EqualFold(payer, auth.From) {
+		if settledID != "" {
+			c.Header("X-Request-ID", settledID)
+			exactError(c, 409, "settlement_unknown", "reconcile_payment", nil, false)
+			return facilitatorRequest{}, x402Authorization{}, "", false
+		}
 		setChallengeHeaders(c, cfg)
 		exactError(c, 402, "verification_declined", "check_payment", false, false)
 		return facilitatorRequest{}, x402Authorization{}, "", false
@@ -300,7 +321,7 @@ func hasExactOutput(path string, body []byte) bool {
 	if !json.Valid(body) {
 		return false
 	}
-	reply := gjson.ParseBytes(body)
+	reply := jsonpath.ParseBytes(body)
 	if !reply.IsObject() || reply.Get("error").Exists() || reply.Get("type").Str == "error" {
 		return false
 	}
@@ -315,8 +336,8 @@ func hasExactOutput(path string, body []byte) bool {
 	return false
 }
 
-func hasChatCompletionOutput(reply gjson.Result) bool {
-	nonblank := func(value gjson.Result) bool { return strings.TrimSpace(value.Str) != "" }
+func hasChatCompletionOutput(reply jsonpath.Result) bool {
+	nonblank := func(value jsonpath.Result) bool { return strings.TrimSpace(value.Str) != "" }
 	choices := reply.Get("choices")
 	if !choices.IsArray() {
 		return false
@@ -343,7 +364,7 @@ func hasChatCompletionOutput(reply gjson.Result) bool {
 	return false
 }
 
-func hasMessagesOutput(reply gjson.Result) bool {
+func hasMessagesOutput(reply jsonpath.Result) bool {
 	content := reply.Get("content")
 	if !content.IsArray() {
 		return false
