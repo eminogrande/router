@@ -18,15 +18,18 @@ billing class or a model list. The rules that matter most:
 2. **Package vs metered.** Access comes either from a package (daily quota, monthly fixed-request, per-API balance,
    Unlimited Plan) or from the prepaid balance (PAYG; no package required). PAYG excludes account-delivery packages
    and monthly fixed-request packages. The account's mode and package decide the models and the price, not the path.
+   The Unlimited Plan sells a day (24 h) or a week (7 days) of access with no daily or weekly request or token quota,
+   only rate limits; it is not a quota package.
 3. **Never pin a model list.** Discover it: `GET <base>/models` with the key, or the public
    `GET https://api.codefast.app/v1/models`, whose entries carry the `codefast_api_slug` of the API that serves each
    model. The list changes with mode and package.
 4. **No secrets in the repo.** Use `CODEFAST_API_KEY` from the host's secret mechanism and `"apiKey":
    "${CODEFAST_API_KEY}"`; never a literal key in a file, a commit, an issue or a log.
-5. **A `200` is not entitlement, and a `403` is not a transport error.** Unauthenticated probes only prove routing.
-   Before enabling a route, verify the account's mode and package for that API family, and keep automatic PAYG off
-   unless the operator asked for metered continuation. A `NO_ACTIVE_PACKAGE` / `payg_excluded` refusal stays
-   quarantined; do not retry it through another paid route.
+5. **A `200` is not entitlement.** Unauthenticated probes only prove routing. Before enabling a route, verify the
+   account's mode and package for that API family, and keep automatic PAYG off unless the operator asked for metered
+   continuation. Quarantine only the confirmed `403 NO_ACTIVE_PACKAGE` / `payg_excluded` refusal for that exact
+   account and route, and re-check it after an entitlement change (package activated or expired, mode switched, key
+   replaced); a generic `403`, `401` or transport failure is not a permanent exclusion.
 6. **Thinking metadata.** Custom Pi entries need `"reasoning": true` and a per-model `thinkingLevelMap` copied from
    Pi's installed catalogs; one map does not fit every model.
 7. **Do not move router constants from a client guide.** Router-side bases live in `internal/providers/codefast.go`;

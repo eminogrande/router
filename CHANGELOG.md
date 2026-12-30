@@ -11,7 +11,11 @@ Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIE
   Plan) from metered PAYG, which the published FAQ excludes account-delivery and monthly fixed-request packages from.
   The guide no longer pins a model list; it points at live discovery (`<base>/models`, and the public aggregate
   `GET https://api.codefast.app/v1/models`, whose entries carry the serving `codefast_api_slug`). The
-  `https://api.codefast.app/core/packages/unlimited*` paths the router uses are marked unpublished and unverified.
+  `https://api.codefast.app/core/packages/unlimited*` paths the router uses are marked unpublished and unverified,
+  and the Unlimited Plan is described as a day or week of access with no daily or weekly request or token quota, only
+  rate limits. A `403` quarantine is limited to the confirmed `NO_ACTIVE_PACKAGE` / `payg_excluded` case on that
+  exact account and route, with a re-check after an entitlement change; a generic `403`, `401` or transport failure is
+  not a permanent exclusion.
   Verified: public unauthenticated probes on 2026-12-30 (`/v1/models` 200 with 91 catalog entries; the published
   per-API bases 401 `API_KEY_REQUIRED`; the bare host 401 `TURNSTILE_REQUIRED`) and the published docs pages listed
   in the guide. UNVERIFIED: account entitlement, per-mode model lists, live requests, CI.

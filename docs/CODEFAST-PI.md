@@ -39,7 +39,7 @@ path. Pin the HTTPS host and the exact path, reject userinfo/query/fragment over
 | Gemini API | `google-generative-ai` | `https://api.codefast.app/gemini-api/v1` | Gemini balance package, or PAYG where supported | yes |
 | Grok API | `openai-completions` | `https://api.codefast.app/grok-api/v1` | Grok daily-quota package, or PAYG where supported | yes |
 | Image, GPT Image 2, Nano Banana 3, Video, Grok Imagine, Voice, Decision | per API | see `/en/docs` | package, or PAYG where supported | yes |
-| Unlimited Plan | `openai-completions` / `anthropic-messages` | `https://api.codefast.app/core/packages/unlimited/v1` and `https://api.codefast.app/core/packages/unlimited` (the paths the router uses) | package only, with a day/week allowance and rate limits; whether PAYG may continue on top is not stated in the published pages | **no** - not published; verify before use |
+| Unlimited Plan | `openai-completions` / `anthropic-messages` | `https://api.codefast.app/core/packages/unlimited/v1` and `https://api.codefast.app/core/packages/unlimited` (the paths the router uses) | package only: a day (24 h) or a week (7 days) of access with no daily or weekly request or token quota, only rate limits (5 concurrent requests, 35 requests per minute, 700,000 tokens per minute); whether PAYG may continue on top is not stated in the published pages | **no** - not published; verify before use |
 
 Notes:
 
@@ -61,13 +61,17 @@ Published rules from the packages FAQ and the modes guide:
 
 - **Package access** comes as a daily-quota package, a monthly fixed-request package, a non-expiring per-API balance
   package (Claude API Balance, Open Source API Balance, Decision, Gemini, Voice) or the Unlimited Plan. The package
-  sets the allowance and the model scope.
+  sets the duration, the allowance and the model scope: the daily-quota and fixed-request packages meter requests, the
+  balance packages meter tokens from a balance, and the Unlimited Plan sells a day (24 h) or a week (7 days) of access
+  with no daily or weekly request or token quota, only rate limits (5 concurrent requests, 35 requests per minute,
+  700,000 tokens per minute).
 - **Metered (PAYG)** is charged from the prepaid balance. "No package is required for pay-as-you-go usage", and the
   PAYG unit price matches the package price.
 - **PAYG exclusions**: "PAYG is available on supported APIs. Account-delivery packages and monthly fixed-request
-  packages are excluded." A package activated by an administrator is an account-delivery package; a request against
-  one is refused with `NO_ACTIVE_PACKAGE` and a `payg_excluded` reason (observed 2026-12-15 on the Claude route:
-  `payg_excluded: claude_max_manual_delivery`).
+  packages are excluded." A package activated by an administrator is an account-delivery package. On 2026-12-15 one
+  account's Claude route answered `403 NO_ACTIVE_PACKAGE` with `payg_excluded: true` and exclusion reason
+  `claude_max_manual_delivery`; that is a dated observation about one account and one route, not a rule about every
+  `403`.
 - **Automatic PAYG**: a package can keep charging the balance after its allowance runs out. Keep that switch off
   unless the operator asked for metered continuation.
 - **A mode is the route**: the mode is an account setting per API. The key and the base URL stay the same; the
@@ -209,11 +213,14 @@ env -u PI_REASONING_LEVEL pi --no-session --no-tools \
 
 - A route is enabled only after the account's mode and package are verified for that API family. A model list is not
   entitlement, and a metered request is not proof that a package covers it.
-- Keep an account-delivery (manual) package off PAYG. The published FAQ excludes account-delivery packages from PAYG,
-  and a request against one is refused with `NO_ACTIVE_PACKAGE` and a `payg_excluded` reason
-  (`claude_max_manual_delivery` observed 2026-12-15).
-- A refused route stays quarantined. Do not retry it through another paid route and do not read a `403` as a
-  transport failure worth retrying.
+- Quarantine a route only on a structured refusal of that exact account and route: `403 NO_ACTIVE_PACKAGE` with
+  `payg_excluded: true` and an exclusion reason, as observed on 2026-12-15 on one account's Claude route
+  (`claude_max_manual_delivery`, an account-delivery package, which the published FAQ excludes from PAYG).
+- That quarantine is not permanent. Re-check the route after an entitlement change (a package activated or expired, a
+  mode switched, a key replaced) before serving it again, and record the result on the issue.
+- A generic `403`, `401` or transport failure is not an exclusion and does not quarantine a route permanently. Report
+  it with the response body and re-check it; do not mark it excluded, and never silently retry a refused entitlement
+  through another paid route.
 - Keep package allowances bounded and automatic PAYG off unless the operator asked for metered continuation.
 
 ## Router handoff
