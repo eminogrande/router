@@ -73,8 +73,9 @@ function readProviderBlock(): ProviderBlock {
 	return result;
 }
 
-function cleanUrl(value: string | undefined): string | undefined {
-	const url = value?.trim();
+function cleanUrl(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const url = value.trim();
 	return url ? url : undefined;
 }
 
@@ -92,8 +93,9 @@ export function getLspPrefsPath(): string {
 	return path.join(getAgentDir(), ".x402_lsp.json");
 }
 
-function cleanKey(value: string | undefined): string | undefined {
-	const key = value?.trim();
+function cleanKey(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const key = value.trim();
 	return key && !/\s/.test(key) ? key : undefined;
 }
 
@@ -120,13 +122,20 @@ export function resolveRouterKey(): string | undefined {
 	return cleanKey(block.apiKey) ?? cleanKey(block.headers?.["X-Weave-Router-Key"]);
 }
 
-/** Non-secret static headers. Pi adds Authorization: Bearer from apiKey. */
-export function providerHeaders(role: Role): Record<string, string> {
-	return {
+/** Static headers plus the resolved router key. Pi adds Authorization: Bearer from apiKey. */
+export function providerHeaders(role: Role, key?: string): Record<string, string> {
+	const headers: Record<string, string> = {
 		"X-App": role === "subagent" ? "pi-subagent" : "pi",
 		// Inherited router wire protocol: the persistent X402 status replaces the badge.
 		"X-Weave-Routing-Marker": "off",
 	};
+	// Pin the resolved key so it overrides any stale X-Weave-Router-Key in the
+	// models.json provider block: Pi merges extension headers over that block, so
+	// the router-key header and the bearer credential stay one consistent key.
+	// Without a resolved key, emit no router-key header rather than an empty one.
+	const resolved = cleanKey(key);
+	if (resolved) headers["X-Weave-Router-Key"] = resolved;
+	return headers;
 }
 
 interface ModelSpec {

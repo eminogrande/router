@@ -26,7 +26,10 @@ Set `X402_ROUTER_KEY`, or store the key in
 `402-router` provider block (`~/.pi/agent/models.json`) is reused, so an install
 that already has that provider keeps one copy of the credential. Both
 `nuri_sk_*` and `rk_*` keys are supported and sent as
-`Authorization: Bearer <key>`. Keys are never printed by this package.
+`Authorization: Bearer <key>`. The same resolved key is sent as
+`X-Weave-Router-Key`, so it overrides a stale value in the Pi-written provider
+block and Pi sends one consistent credential. Keys are never printed by this
+package.
 
 ```bash
 export X402_ROUTER_KEY='your-key'

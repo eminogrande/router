@@ -86,6 +86,50 @@ test("passes an rk key through unchanged and honors a URL override", () => {
 	}
 });
 
+test("the resolved key overrides a stale router-key header from models.json", (t) => {
+	const restore = preserveEnv();
+	try {
+		const dir = isolatedAgentDir(t);
+		fs.writeFileSync(
+			path.join(dir, "models.json"),
+			JSON.stringify({
+				providers: { [PROVIDER_NAME]: { headers: { "X-Weave-Router-Key": "nuri_sk_stale_block_key" } } },
+			}),
+		);
+		process.env.X402_ROUTER_KEY = "rk_env_wins_test";
+		delete process.env.X402_PI_SUBAGENT;
+		const { pi, registrations } = harness();
+		assert.equal(registerX402(pi), true);
+		const config = registrations[0]!.config;
+		// One consistent credential: the router-key header matches the bearer key.
+		assert.equal(config.apiKey, "rk_env_wins_test");
+		assert.equal(config.headers["X-Weave-Router-Key"], "rk_env_wins_test");
+	} finally {
+		restore();
+	}
+});
+
+test("a block-sourced key is echoed in the router-key header to match the bearer key", (t) => {
+	const restore = preserveEnv();
+	try {
+		const dir = isolatedAgentDir(t);
+		fs.writeFileSync(
+			path.join(dir, "models.json"),
+			JSON.stringify({ providers: { [PROVIDER_NAME]: { apiKey: "nuri_sk_block_only_test" } } }),
+		);
+		delete process.env.X402_ROUTER_KEY;
+		delete process.env.X402_PI_SUBAGENT;
+		process.env.X402_ROUTER_KEY_FILE = path.join(os.tmpdir(), "x402-definitely-missing-key");
+		const { pi, registrations } = harness();
+		assert.equal(registerX402(pi), true);
+		const config = registrations[0]!.config;
+		assert.equal(config.apiKey, "nuri_sk_block_only_test");
+		assert.equal(config.headers["X-Weave-Router-Key"], "nuri_sk_block_only_test");
+	} finally {
+		restore();
+	}
+});
+
 test("does not register an unauthenticated main provider", (t) => {
 	const restore = preserveEnv();
 	try {
