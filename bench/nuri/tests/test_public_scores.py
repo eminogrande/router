@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from typing import Any
 import unittest
 from pathlib import Path
 
@@ -104,7 +105,6 @@ class PublicScoresTest(unittest.TestCase):
         flash["revision"] = "1214"
         glm = next(e for e in entries if e["model_id"] == "glm-5.4")
         glm["model_id"], glm["name"] = "unknown-source-id", "GLM 5.4"
-        kimi = next(e for e in entries if "kimi" in e["model_id"])
         report = self.report(self._snap("leads.json", entries))
         bad = row(report, "deepseek/deepseek-v4.1-flash")
         self.assertIn("revision_mismatch", bad["flags"])
@@ -180,6 +180,71 @@ class PublicScoresTest(unittest.TestCase):
         tiers = [p["tier"] for p in report["priority"]]
         self.assertEqual(tiers, sorted(tiers, key=ps.TIER_ORDER.index))
         self.assertTrue(all("reason" in p and p["public_rank"] is not None for p in report["priority"] if p["tier"] == "test_first"))
+
+    def _study(
+        self, name: str, source: str, when: str, benchmark: str, *scores: tuple[str, float], components: list[str] | None = None, **overrides: Any
+    ) -> Path:
+        snap = json.loads(BENCHLM.read_text())
+        snap["source"] = {**snap["source"], "name": source, "retrieved_at": when}
+        snap["task"] = {**snap["task"], "benchmark": benchmark}
+        if components is not None:
+            snap["task"]["components"] = components
+        template = next(e for e in snap["entries"] if e["model_id"] == "qwen4-max")
+        snap["entries"] = [{**template, "model_id": model_id, "name": model_id, "score": score, **overrides} for model_id, score in scores]
+        return self._snap(name, snap["entries"], source=snap["source"], task=snap["task"])
+
+    def test_older_same_source_snapshot_does_not_touch_fresh_ranks(self) -> None:
+        pair = (("qwen4-max", 74.5), ("glm-5.4", 67.8))
+        fresh = self._study("fresh.json", "benchlm", "2026-12-28", "BenchLM Coding", *pair)
+        old = self._study("old.json", "benchlm", "2025-11-28", "BenchLM Coding", ("qwen4-max", 99.9), ("glm-5.4", 99.9))
+        report = self.report(old, fresh)
+        qwen, glm = row(report, "qwen/qwen4-max"), row(report, "z-ai/glm-5.4")
+        self.assertEqual([(r["public_rank"], r["public_score"], r["public_source"]) for r in (qwen, glm)], [(1, 74.5, "benchlm"), (2, 67.8, "benchlm")])
+        for r in (qwen, glm):
+            self.assertNotIn("stale_evidence", r["flags"])
+            self.assertEqual(len(r["public"]), 2)  # both studies stay visible
+            stale = next(v for k, v in r["public"].items() if k.startswith("benchlm ("))
+            self.assertEqual((stale["score"], stale["rank"]), (99.9, None))
+            self.assertIn("stale_evidence", stale["flags"])
+        # An excluded observation of the first model leaves the second model's rank intact.
+        snap = json.loads(fresh.read_text())
+        snap["entries"][0]["revision"] = "1214"
+        report = self.report(old, self._snap("rev.json", snap["entries"], source=snap["source"], task=snap["task"]))
+        self.assertIn("revision_mismatch", row(report, "qwen/qwen4-max")["flags"])
+        self.assertIsNone(row(report, "qwen/qwen4-max")["public_rank"])
+        self.assertEqual(row(report, "z-ai/glm-5.4")["public_rank"], 1)
+
+    def test_one_model_studies_are_never_ranked_or_paired_together(self) -> None:
+        qwen, glm = ("qwen4-max", 74.5), ("glm-5.4", 67.8)
+        for second_source in ("benchlm", "other"):
+            first = self._study("a.json", "benchlm", "2026-12-28", "Bench A", qwen)
+            second = self._study("b.json", second_source, "2026-12-20", "Bench B", glm)
+            report = self.report(first, second)
+            ranks = {r["model_id"]: r["public_rank"] for r in report["domains"]["coding"]["rows"] if r["public_rank"] is not None}
+            self.assertEqual(ranks, {"qwen/qwen4-max": 1, "z-ai/glm-5.4": 1})
+            agreement = report["domains"]["coding"]["pairwise"]["public_score_vs_local_skill"]
+            self.assertEqual((agreement["groups"], agreement["tau"]), (2, None))
+            self.assertEqual([g["models"] for g in agreement["per_group"]], [1, 1])
+            self.assertEqual({(g["source"], g["benchmark"]) for g in agreement["per_group"]}, {("benchlm", "Bench A"), (second_source, "Bench B")})
+        # The same build in two studies with nothing in common is not a conflict either.
+        first = self._study("a.json", "benchlm", "2026-12-28", "Bench A", qwen)
+        second = self._study("b.json", "other", "2026-12-20", "Bench B", ("qwen4-max", 10.0), components=["other"])
+        report = self.report(first, second)
+        self.assertEqual(set(row(report, "qwen/qwen4-max")["flags"]) & {"conflict", "duplicate_benchmark"}, set())
+        self.assertEqual(row(report, "qwen/qwen4-max")["public_score"], 74.5)
+
+    def test_revision_substring_does_not_prove_the_build(self) -> None:
+        snap = json.loads(BENCHLM.read_text())
+        dated = next(e for e in snap["entries"] if e["model_id"] == "deepseek/deepseek-v4.1-flash-1214")
+        dated["revision"] = "121"
+        report = self.report(self._snap("rev.json", snap["entries"]))
+        self.assertIn("revision_mismatch", row(report, "deepseek/deepseek-v4.1-flash-1214")["flags"])
+
+    def test_unranked_public_model_outside_pool_stays_in_the_queue(self) -> None:
+        report = self.report(self._study("new.json", "benchlm", "2026-12-28", "Bench A", ("claude-opus-5-6", 70.0), budget=None))
+        item = next(p for p in report["priority"] if p["model_id"] == "claude-opus-5-6")
+        self.assertEqual((item["tier"], item["public_rank"]), ("catalog_review", None))
+        self.assertIn("settings_unknown", item["reason"])
 
     def test_never_writes_into_pool_directory(self) -> None:
         out = self.tmp / "pool"

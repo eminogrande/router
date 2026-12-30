@@ -58,7 +58,7 @@ FLAG_HELP = {
     "dated_variant": "Only a date or build number differs; evidence is for the other build.",
     "same_build_multiple_bindings": "One build behind several catalog bindings; skills stay per binding (#443).",
     "stale_evidence": "Snapshot older than --max-age-days at the report's as-of date.",
-    "conflict": "Sources disagree by more than --conflict-margin points.",
+    "conflict": "Sources disagree by more than --conflict-margin points, or one study lists the build twice; excluded from ranking.",
     "duplicate_benchmark": "Another source reports the same underlying benchmark; not independent confirmation.",
     "incompatible_settings": "Sources used different harness, reasoning effort or budget; scores are not comparable.",
     "settings_unknown": "Harness, reasoning effort or budget not reported.",
@@ -338,7 +338,7 @@ def resolve_identity(
     differing = set(re.split(r"[-/.]", own[1])) ^ set(re.split(r"[-/.]", stripped[hits[0]]))
     if differing:
         flags.add("dated_variant" if all(token.isdigit() for token in differing) else "variant_mismatch")
-    if revision and any(str(revision).lower() not in match.lower() for match in hits):
+    if revision and any(not re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(str(revision).lower()), match.lower()) for match in hits):
         flags.add("revision_mismatch")
     return {"kind": kind, "via": via, "stage": stage, "candidate": candidate, "matches": hits, "flags": sorted(flags)}
 
@@ -349,9 +349,17 @@ def resolve_identity(
 def _rank(entries: Sequence[Mapping[str, Any]]) -> None:
     """Assign competition ranks (1, 1, 3) in place by normalized score, ties by id.
 
-    Entries whose settings are unknown get no rank: a rank is only meaningful among
-    entries run under the same settings."""
-    ordered = sorted((e for e in entries if e["score"] is not None and not e["flags"] & {"settings_unknown"}), key=lambda e: (-e["score"], e["entry"]["model_id"]))
+    Runs after every flag is known: excluded entries (unknown settings, stale,
+    conflicting, invalid, identity review) leave the group first, and a build listed
+    twice in one group is a conflicting duplicate, so every copy is excluded."""
+    builds: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        builds.setdefault(entry["build"], []).append(entry)
+    for same in builds.values():
+        for dup in same[1:]:
+            for dup in same:
+                dup["flags"].add("conflict")
+    ordered = sorted((e for e in entries if e["score"] is not None and not e["flags"] & (EXCLUDED_FROM_STATS | {"unknown_build"})), key=lambda e: (-e["score"], e["entry"]["model_id"]))
     for entry in ordered:
         entry["rank"] = 1 + sum(1 for other in ordered if other["score"] > entry["score"])
         entry["below"] = sum(1 for other in ordered if other["score"] < entry["score"])
@@ -378,6 +386,42 @@ def _tau(pairs: Sequence[tuple[float, float]]) -> dict[str, Any]:
 
 def _settings_key(entry: Mapping[str, Any]) -> tuple[Any, Any, Any]:
     return tuple(entry.get(field) for field in SETTING_FIELDS)
+
+
+def _study_key(snap: Mapping[str, Any], entry: Mapping[str, Any]) -> tuple[str, ...]:
+    """One source, date, domain, benchmark, metric and settings: the only rows a rank is defined over."""
+    task, metric = snap["task"], snap["metric"]
+    return (
+        snap["source"]["name"],
+        snap["source"]["retrieved_at"],
+        task["domain"],
+        str(task.get("benchmark")),
+        metric["name"],
+        metric["direction"],
+        json.dumps(metric["scale"]),
+        json.dumps(sorted(map(str, task["components"]))),
+        json.dumps(_settings_key(entry)),
+    )
+
+
+def _grouped_tau(rows: Sequence[Mapping[str, Any]], field: str) -> dict[str, Any]:
+    """Kendall tau-a over public points, computed per study; two studies never form one pair.
+
+    With more than one study the aggregate tau is None and the per-study counts
+    stand in its place."""
+    groups: dict[tuple[str, ...], list[tuple[float, float]]] = {}
+    for row in rows:
+        if _number(row[field]) is not None:
+            groups.setdefault(tuple(row["public_study"]), []).append((row["public_score"], row[field]))
+    result = _tau([pair for pairs in groups.values() for pair in pairs])
+    result["groups"] = len(groups)
+    result["per_group"] = [
+        {"source": key[0], "retrieved_at": key[1], "benchmark": key[3], "settings": json.loads(key[8]), **_tau(pairs)}
+        for key, pairs in sorted(groups.items())
+    ]
+    if len(groups) > 1:
+        result["tau"] = None
+    return result
 
 
 def reconcile(
@@ -416,6 +460,8 @@ def reconcile(
                     "retrieved_at": source["retrieved_at"],
                     "domain": snap["task"]["domain"],
                     "components": list(snap["task"]["components"]),
+                    "study": _study_key(snap, entry),
+                    "build": stripped[identity["matches"][0]] if identity["matches"] else None,
                     "entry": entry,
                     "score": score,
                     "rank": None,
@@ -424,45 +470,34 @@ def reconcile(
                 }
             )
 
-    # Ranks within one source, domain and settings; a snapshot already fixes date,
-    # benchmark and metric. Entries with unknown settings are not ranked.
-    by_source_domain: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for item in flat:
-        by_source_domain.setdefault((item["source"], item["domain"], _settings_key(item["entry"])), []).append(item)
-    for entries in by_source_domain.values():
-        _rank(entries)
-
     # Cross-source checks per build key: conflicts, settings, duplicate benchmarks.
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in flat:
-        if item["identity"]["kind"] != "unknown_build":
-            key = stripped[item["identity"]["matches"][0]]
-            groups.setdefault((item["domain"], key), []).append(item)
+        if item["build"] is not None:
+            groups.setdefault((item["domain"], item["build"]), []).append(item)
     cross_source = []
     for (domain, key), items in sorted(groups.items()):
         for i, first in enumerate(items):
             for second in items[i + 1 :]:
-                if first["source"] == second["source"]:
+                # Scores are compared only within one benchmark: different studies,
+                # dates or sources never form a pair.
+                shared = sorted(set(first["components"]) & set(second["components"]))
+                if first["source"] == second["source"] or not (shared or first["study"][3] == second["study"][3]):
                     continue
                 record = {"domain": domain, "build": key, "sources": sorted((first["source"], second["source"]))}
-                shared = sorted(set(first["components"]) & set(second["components"]))
                 record["shared_components"] = shared
                 # ponytail: undeclared components cannot show independence.
                 record["independent"] = None if not first["components"] or not second["components"] else not shared
                 if shared:
                     first["flags"].add("duplicate_benchmark")
                     second["flags"].add("duplicate_benchmark")
-                if any(a is None or b is None for a, b in zip(_settings_key(first["entry"]), _settings_key(second["entry"]))):
-                    first["flags"].add("settings_unknown")
-                    second["flags"].add("settings_unknown")
                 if _settings_key(first["entry"]) != _settings_key(second["entry"]) and all(
                     a is not None and b is not None for a, b in zip(_settings_key(first["entry"]), _settings_key(second["entry"]))
                 ):
                     first["flags"].add("incompatible_settings")
                     second["flags"].add("incompatible_settings")
                     record["settings_conflict"] = True
-                known = [all(entry.get(field) is not None for field in SETTING_FIELDS) for entry in (first["entry"], second["entry"])]
-                record["comparable"] = all(known) and not record.get("settings_conflict")
+                record["comparable"] = all(entry.get(field) is not None for entry in (first["entry"], second["entry"]) for field in SETTING_FIELDS) and not record.get("settings_conflict")
                 if first["score"] is not None and second["score"] is not None and record["comparable"]:
                     record["scores"] = {first["source"]: first["score"], second["source"]: second["score"]}
                     record["difference"] = round(abs(first["score"] - second["score"]), 4)
@@ -471,6 +506,13 @@ def reconcile(
                         second["flags"].add("conflict")
                         record["conflict"] = True
                 cross_source.append(record)
+
+    # Ranks within one study, after every flag above is known.
+    by_study: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for item in flat:
+        by_study.setdefault(item["study"], []).append(item)
+    for entries in by_study.values():
+        _rank(entries)
 
     # Rows per domain: every pool model stays listed even with no public evidence.
     # Pool skill keys that are not overall summaries are domains.
@@ -494,17 +536,12 @@ def reconcile(
             skills = raw.get("skills", {})
             skill = _number(skills.get(domain))
             items = per_model.get(model_id, {}).get(domain, [])
-            # One comparable source per build: newest, then name. Never file order.
-            chosen = next(
-                (
-                    e
-                    for e in sorted(items, key=lambda e: (-int(e["retrieved_at"].replace("-", "")[:8]), e["source"]))
-                    if e["score"] is not None and e["rank"] is not None and not e["flags"] & EXCLUDED_FROM_STATS
-                ),
-                None,
-            )
+            # One usable observation per build: newest, then source and study. Never file order.
+            usable = [e for e in items if e["score"] is not None and e["rank"] is not None and not e["flags"] & EXCLUDED_FROM_STATS]
+            chosen = min(usable, key=lambda e: (-int(e["retrieved_at"].replace("-", "")[:8]), e["source"], e["study"]), default=None)
+            # Excluded observations stay under `public` with their flags; they do not taint the build.
             flags = set()
-            for item in items:
+            for item in usable or items:
                 flags |= set(item["flags"])
             if in_pool and not items:
                 flags.add("missing_public_score")
@@ -515,10 +552,13 @@ def reconcile(
             local_row = (local.get(model_id) or {}).get("domains", {}).get(domain, {})
             verified = local_row.get("verified_outcomes") or {}
             public = {}
-            for item in sorted(items, key=lambda e: e["source"]):
-                public[item["source"]] = {
+            for item in sorted(items, key=lambda e: (e["source"], e["retrieved_at"], e["study"], e["entry"]["model_id"])):
+                # Several studies of one source keep separate keys; none overwrites another.
+                label = item["source"] if sum(1 for e in items if e["source"] == item["source"]) == 1 else "%s (%s, %s)" % (item["source"], item["retrieved_at"], item["study"][3])
+                public[label] = {
                     "score": item["score"],
                     "rank": item["rank"],
+                    "flags": sorted(item["flags"]),
                     "evidence": item["entry"]["evidence"],
                     "confidence": CONFIDENCE[item["entry"]["evidence"]],
                     "revision": item["entry"].get("revision"),
@@ -534,6 +574,7 @@ def reconcile(
                     "public_score": chosen["score"] if chosen else None,
                     "public_rank": chosen["rank"] if chosen else None,
                     "public_source": chosen["source"] if chosen else None,
+                    "public_study": list(chosen["study"]) if chosen else None,
                     "public_percentile": round(chosen["below"] / chosen["group_size"], 4) if chosen else None,
                     "public_identity": chosen["identity"] if chosen else None,
                     "local_skill": skill,
@@ -549,16 +590,14 @@ def reconcile(
                 }
             )
         scored = [r for r in rows if r["public_score"] is not None]
-        public_vs_skill = [(r["public_score"], r["local_skill"]) for r in scored if r["local_skill"] is not None]
-        public_vs_fresh = [(r["public_score"], r["fresh_selections"]) for r in scored if _number(r["fresh_selections"]) is not None]
         skill_vs_verified = [(r["local_skill"], r["verified_mean_quality"]) for r in rows if r["local_skill"] is not None and r["verified_mean_quality"] is not None]
         domain_reports[domain] = {
             "rows": rows,
             "pairwise": {
-                "public_score_vs_local_skill": _tau(public_vs_skill),
-                "public_score_vs_fresh_selections": _tau(public_vs_fresh),
+                "public_score_vs_local_skill": _grouped_tau(scored, "local_skill"),
+                "public_score_vs_fresh_selections": _grouped_tau(scored, "fresh_selections"),
                 "local_skill_vs_verified_quality": _tau(skill_vs_verified),
-                "note": "Kendall tau-a over comparable pairs. Public points are not local probabilities and selection frequency is not correctness; a disagreement is a question, not a verdict.",
+                "note": "Kendall tau-a within one study (source, date, benchmark, metric, settings); with several studies the aggregate tau is null and per_group counts instead. Public points are not local probabilities and selection frequency is not correctness; a disagreement is a question, not a verdict.",
             },
             "cross_source": [r for r in cross_source if r["domain"] == domain],
         }
@@ -629,9 +668,14 @@ def _priority(domain_reports: Mapping[str, Any], settings: Mapping[str, Any]) ->
             if review:
                 tier, reason = "needs_review", "resolve identity first: " + ", ".join(review)
             elif rank is None:
-                if not row["in_pool"] or row["local_provenance"] == "measured":
+                if row["in_pool"] and row["local_provenance"] == "measured":
                     continue
-                tier, reason = "catalog_review", "no public %s score; local evidence is %s" % (domain, row["local_provenance"])
+                # A public model outside the pool stays in the queue even unranked (unknown settings).
+                tier, reason = "catalog_review", (
+                    "public %s score not ranked (%s); catalogue and add to the pool before testing" % (domain, ", ".join(row["flags"]) or "no usable source")
+                    if not row["in_pool"]
+                    else "no public %s score; local evidence is %s" % (domain, row["local_provenance"])
+                )
             elif not row["in_pool"]:
                 tier, reason = "test_first", "publicly ranked, not in the scorer pool; add before testing"
             elif rank <= settings["top_rank"] and row["local_provenance"] == "default":
@@ -733,8 +777,10 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 )
             )
         pairwise = domain_report["pairwise"]
-        lines += ["", "Pairwise agreement (Kendall tau-a, comparable pairs): public vs local skill %s (n=%s models); public vs fresh selections %s (n=%s); local skill vs verified quality %s (n=%s)."
+        lines += ["", "Pairwise agreement (Kendall tau-a within one study): public vs local skill %s (n=%s models); public vs fresh selections %s (n=%s); local skill vs verified quality %s (n=%s)."
                   % (_fmt(pairwise["public_score_vs_local_skill"]["tau"], 2), pairwise["public_score_vs_local_skill"]["models"], _fmt(pairwise["public_score_vs_fresh_selections"]["tau"], 2), pairwise["public_score_vs_fresh_selections"]["models"], _fmt(pairwise["local_skill_vs_verified_quality"]["tau"], 2), pairwise["local_skill_vs_verified_quality"]["models"])]
+        for group in pairwise["public_score_vs_local_skill"]["per_group"]:
+            lines.append("- Study %s (%s, %s): public vs local skill tau %s, n=%s models, %s pairs" % (group["source"], group["retrieved_at"], group["benchmark"], _fmt(group["tau"], 2), group["models"], group["pairs"]))
         for record in domain_report["cross_source"]:
             independence = "independent" if record["independent"] else "not independent, share %s" % ", ".join(record["shared_components"]) if record["independent"] is False else "independence unknown, components not declared"
             lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings differ or unknown)" if record["comparable"] is False else "one score invalid", independence))
