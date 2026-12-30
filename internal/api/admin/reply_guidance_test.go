@@ -289,6 +289,21 @@ func TestUpdateReplyGuidanceActionFirstIgnoresArbitraryInstallationIDAndIsolates
 	assert.Zero(t, repo.createCalls)
 }
 
+func TestUpdateReplyGuidanceActionFirstRejectsInvalidBodyBeforeCreating(t *testing.T) {
+	repo := newReplyGuidanceRepo()
+	engine, svc := replyGuidanceEngine(t, repo)
+	cookie := adminSession(t, svc)
+
+	for _, body := range []string{`{"mode":"sometimes"}`, `{"unrelated":true}`, `not-json`} {
+		t.Run(body, func(t *testing.T) {
+			rec := serveReplyGuidance(t, engine, http.MethodPut, body, cookie, nil)
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Zero(t, repo.createCalls)
+			assert.Empty(t, repo.updates)
+		})
+	}
+}
+
 func TestUpdateReplyGuidanceActionFirstRejectsWhenOverridesAreDisabled(t *testing.T) {
 	installation := &auth.Installation{
 		ID:            "admin-installation",

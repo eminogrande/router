@@ -80,6 +80,8 @@ The owner can toggle only `reply_guidance_action_first` for the authenticated ad
 
 `on` and `off` write a boolean override for just this key; `inherit` deletes just this key. Unrelated flag overrides are preserved, and the installation cache is invalidated so the next Auto request sees the change. When `ROUTER_FLAG_OVERRIDES_DISABLED=true`, GET reports `"overrides_disabled": true` and PUT returns `409 flag_overrides_disabled` without writing.
 
+The GET `mode` is the stored override, not the effective serving value. While `overrides_disabled` is `true`, serving uses the deployment default: an `"on"` mode means the stored override would apply once overrides are enabled, not that this request will receive guidance.
+
 ## Interfaces
 
 - `translate.EmitOptions.ReplyGuidance []string`

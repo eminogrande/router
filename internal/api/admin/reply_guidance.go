@@ -65,10 +65,6 @@ func GetReplyGuidanceActionFirstHandler(authSvc *auth.Service) gin.HandlerFunc {
 func UpdateReplyGuidanceActionFirstHandler(authSvc *auth.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		log := observability.FromGin(c)
-		installation, ok := resolveInstallation(c, authSvc)
-		if !ok {
-			return
-		}
 		var req updateReplyGuidanceActionFirstRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid request body."})
@@ -85,6 +81,10 @@ func UpdateReplyGuidanceActionFirstHandler(authSvc *auth.Service) gin.HandlerFun
 		case replyGuidanceModeInherit:
 		default:
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "mode must be on, off, or inherit."})
+			return
+		}
+		installation, ok := resolveInstallation(c, authSvc)
+		if !ok {
 			return
 		}
 		if err := authSvc.SetInstallationReplyGuidanceActionFirst(c.Request.Context(), installation.ExternalID, installation.ID, enabled); err != nil {
