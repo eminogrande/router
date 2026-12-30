@@ -57,6 +57,23 @@ from another provider. ``--catalog`` reads the catalog JSON that
 ids and prices); without it the actor falls back to the findings, the generated
 catalog file and the pool.
 
+Difficulty centre (#437, #455). ``difficulty_center`` scores a model from the
+graded holdout rows of an eval report as
+``sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b`` over the easy/mid/
+hard bands (equal reference weights, distinct prompts, the means over a band's
+graded rows). A valid graded zero is data; a throttled, errored, truncated
+(``finish_reason == "length"``) or ungraded row is missing. A band with fewer
+than ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
+the observed centre and keeps the previous or fallback value as provisional.
+``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
+answer counts only as far as the judges scored it. ``--measure`` skips models
+that already have a pool row, so a provisional row never graduates in a normal
+run; only a row measured for the first time can be written ``verified``.
+``--calibrate REPORT`` is the offline, advisory alternative: it scores an
+existing eval report against the pool and writes a comparison marked
+``candidate``/``adopted: false`` without touching the pool or the generated
+catalog. Adopting a candidate centre stays a reviewed edit of the pool.
+
 It never merges, tags or releases, never writes outside the checkout and never
 prints a credential. Every step fails closed: an edit it cannot make exactly,
 a listing it cannot trust or a measurement it cannot grade ends the run with a
@@ -579,6 +596,13 @@ def number(value: float) -> str:
     if text.endswith(".0"):
         text = text[:-2]
     return text
+
+
+def unit_interval(value: Any, name: str) -> float:
+    """A finite number in [0, 1]; bool, NaN, inf, strings and out-of-range values are rejected."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+        raise ValueError("%s must be a finite number in [0, 1], got %r" % (name, value))
+    return float(value)
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2029,38 +2053,60 @@ def difficulty_band(difficulty: float) -> str:
 def difficulty_center(
     report: Dict[str, Any], model_id: str, difficulties: Dict[str, float], previous_center: Optional[float] = None
 ) -> Optional[Dict[str, Any]]:
-    """Quality-weighted centre over a fixed balanced reference mix (#437).
+    """Quality-weighted centre over a fixed balanced reference mix (#437, #455).
 
-    Each difficulty band contributes its own quality-weighted mean, weighted by
-    its reference weight rather than by how many rows the run happened to grade in
-    it. A band with fewer than MIN_BAND_SAMPLES graded rows is missing evidence:
-    the observed centre is withheld and the previous centre is kept as a
-    provisional value. Successful rows and missing rows are counted separately.
+    Formula, with b over the easy/mid/hard bands, w_b the reference weight and
+    the means taken over a band's distinct graded prompts::
+
+        centre = sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b
+
+    Band means divide by the graded-row count, so a band's weight in the
+    result scales with its quality: a model graded 0.01 on hard prompts pulls
+    the centre toward easy, which the earlier per-band normalisation cancelled.
+    A valid graded zero is data (it counts as support and weighs nothing); a
+    throttled, errored, truncated (``finish_reason == "length"``) or ungraded
+    row is missing and never proves a band complete. Duplicate prompt ids
+    count once. A band needs MIN_BAND_SAMPLES graded prompts, else the
+    observed centre is withheld (``incomplete-bands``); so is an all-zero
+    denominator (``zero-quality``). The previous centre is then kept as a
+    provisional value.
     """
-    bands: Dict[str, Dict[str, float]] = {band: {"weighted": 0.0, "weight": 0.0} for band in BAND_ORDER}
+    bands: Dict[str, Dict[str, float]] = {band: {"q_d": 0.0, "q": 0.0, "n": 0.0} for band in BAND_ORDER}
     support = {band: 0 for band in BAND_ORDER}
     missing = {band: 0 for band in BAND_ORDER}
     domains: Dict[str, Dict[str, float]] = {}
-    for row in report.get("results") or []:
-        if row.get("model") != model_id or row.get("id") not in difficulties:
+    # ponytail: the last row for a prompt wins; a re-graded duplicate is the same prompt.
+    rows = {str(row.get("id")): row for row in report.get("results") or [] if row.get("model") == model_id}
+    for prompt_id, row in rows.items():
+        if prompt_id not in difficulties:
             continue
-        band = difficulty_band(difficulties[row["id"]])
-        quality = float(row.get("quality") or 0.0) if not row.get("error") else 0.0
+        difficulty = unit_interval(difficulties[prompt_id], "target_difficulty of %s" % prompt_id)
+        band = difficulty_band(difficulty)
         domain = str(row.get("domain") or "unlabelled")
         domain_row = domains.setdefault(domain, {"graded": 0.0, "missing": 0.0})
-        if quality <= 0.0:
+        quality = row.get("quality")
+        ungraded = row.get("error") or row.get("status") == 429 or row.get("finish_reason") == "length" or quality is None
+        quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
+        if ungraded:
             missing[band] += 1
             domain_row["missing"] += 1
             continue
-        bands[band]["weighted"] += quality * difficulties[row["id"]]
-        bands[band]["weight"] += quality
+        bands[band]["q_d"] += quality * difficulty
+        bands[band]["q"] += quality
+        bands[band]["n"] += 1.0
         support[band] += 1
         domain_row["graded"] += 1
-    supported = {band: support[band] >= MIN_BAND_SAMPLES for band in BAND_ORDER}
     observed = None
-    if all(supported.values()):
-        weighted = sum(REFERENCE_MIX[band] * bands[band]["weighted"] / bands[band]["weight"] for band in BAND_ORDER)
-        observed = round(weighted / sum(REFERENCE_MIX.values()), 4)
+    withheld: Optional[str] = None
+    if any(support[band] < MIN_BAND_SAMPLES for band in BAND_ORDER):
+        withheld = "incomplete-bands"
+    else:
+        numerator = sum(REFERENCE_MIX[b] * bands[b]["q_d"] / bands[b]["n"] for b in BAND_ORDER)
+        denominator = sum(REFERENCE_MIX[b] * bands[b]["q"] / bands[b]["n"] for b in BAND_ORDER)
+        if denominator <= 0.0:
+            withheld = "zero-quality"
+        else:
+            observed = round(numerator / denominator, 4)
     complete = observed is not None
     if complete:
         center, provenance = observed, "verified"
@@ -2073,10 +2119,53 @@ def difficulty_center(
         "observed": observed,
         "provenance": provenance,
         "complete": complete,
+        "withheld": withheld,
         "support": support,
         "missing": missing,
         "domains": {name: {"graded": int(v["graded"]), "missing": int(v["missing"])} for name, v in domains.items()},
     }
+
+
+def calibrate(root: Path, report_path: Path, out_path: Optional[Path]) -> int:
+    """Offline, advisory comparison of pool centres against an eval report (#455).
+
+    Reads the active pool and the holdout labels, scores every model in the
+    report with ``difficulty_center`` and reports the pool centre next to the
+    observed one. It writes nothing to the pool or the generated catalog: a
+    candidate centre is never marked adopted. Adoption stays a reviewed edit of
+    ``config/nuri-models.yaml``.
+    """
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    pool = Pool((root / POOL_PATH).read_text(encoding="utf-8"))
+    difficulties = holdout_difficulties(root)
+    models = sorted({str(row.get("model")) for row in report.get("results") or [] if row.get("model")})
+    rows: List[Dict[str, Any]] = []
+    for model_id in models:
+        previous = pool.block(model_id)
+        if previous is None:
+            continue
+        center = difficulty_center(report, model_id, difficulties, previous_center=pool_center(previous))
+        if center is None:
+            continue
+        rows.append(
+            {
+                "model_id": model_id,
+                "status": "candidate",
+                "adopted": False,
+                "pool_center": pool_center(previous),
+                "observed": center["observed"],
+                "withheld": center["withheld"],
+                "support": center["support"],
+                "missing": center["missing"],
+                "domains": center["domains"],
+            }
+        )
+    text = json.dumps(rows, indent=2) + "\n"
+    if out_path:
+        out_path.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return 0
 
 
 def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency: int, timeout: float) -> Dict[str, Any]:
@@ -2558,6 +2647,10 @@ def render_replay(rows: Sequence[Dict[str, Any]]) -> str:
 
 def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    if args.calibrate:
+        return calibrate(root, Path(args.calibrate), Path(args.calibrate_out) if args.calibrate_out else None)
+    if not args.findings:
+        raise ActorError("--findings is required unless --calibrate scores an existing eval report")
     findings = load_findings(Path(args.findings))
     confirmation = load_findings(Path(args.confirmation)) if args.confirmation else None
     constants = provider_constants(root)
@@ -2607,7 +2700,7 @@ def run(args: argparse.Namespace) -> int:
             if not center["complete"]:
                 notes.append(
                     "- `%s` keeps a %s difficulty centre of %s: graded support easy=%d mid=%d hard=%d "
-                    "(missing easy=%d mid=%d hard=%d) is incomplete, so the observed centre is withheld."
+                    "(missing easy=%d mid=%d hard=%d) is incomplete, so the observed centre is withheld%s."
                     % (
                         entry["model_id"],
                         center["provenance"],
@@ -2618,6 +2711,7 @@ def run(args: argparse.Namespace) -> int:
                         center["missing"]["easy"],
                         center["missing"]["mid"],
                         center["missing"]["hard"],
+                        " (every graded row scored zero)" if center["withheld"] == "zero-quality" else "",
                     )
                 )
             graded.append((entry, summary, center))
@@ -2707,7 +2801,7 @@ def run(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
-    parser.add_argument("--findings", required=True, help="findings JSON written by cmd/model-discovery --json")
+    parser.add_argument("--findings", help="findings JSON written by cmd/model-discovery --json")
     parser.add_argument("--confirmation", help="second findings JSON; a drop must appear in both to retire")
     parser.add_argument(
         "--providers",
@@ -2730,6 +2824,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--evidence-diff", help="write the stable identity evidence diff here")
     parser.add_argument("--replay-cases", help="JSON list of synthetic scorer cases for the paired centre replay")
     parser.add_argument("--replay-report", help="write the paired before/after scorer replay here")
+    parser.add_argument(
+        "--calibrate",
+        help="offline, advisory: score this eval report (bench/nuri/eval_model.py output) against the pool; writes nothing to the pool",
+    )
+    parser.add_argument("--calibrate-out", help="write the advisory calibration JSON here (default: stdout)")
     return parser
 
 

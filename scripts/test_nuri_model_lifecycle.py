@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
 import json
 import subprocess
@@ -12,6 +13,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -998,9 +1000,10 @@ class MeasurementTests(unittest.TestCase):
             report, "m", {"easy": 0.1, "easy2": 0.1, "hard": 0.9, "hard2": 0.9, "mid1": 0.5, "mid2": 0.6, "broken": 1.0}
         )
 
-        # Each band's own quality-weighted mean (hard: 0.9 with weights 0.5 and
-        # 1.0), averaged over the fixed mix. The errored row is missing, not support.
-        self.assertAlmostEqual((0.1 + 0.55 + 0.9) / 3, center["center"], places=4)
+        # Sum over bands of w_b * mean(q*d)_b over w_b * mean(q)_b. Hard's weak
+        # row pulls its own contribution down, so the centre is not the plain
+        # band average. The errored row is missing, not support.
+        self.assertAlmostEqual((0.1 + 0.55 + 0.675) / 2.75, center["center"], places=4)
         self.assertEqual("verified", center["provenance"])
         self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
         self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
@@ -1050,19 +1053,93 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual({"easy": 2, "mid": 2, "hard": 0}, kept["support"])
         self.assertEqual({"easy": 0, "mid": 0, "hard": 2}, kept["missing"])
 
-        # Truncated (quality 0) or ungraded (missing judge) hard rows count as
-        # missing, not as support.
+        # Truncated (finish_reason=length) or ungraded (missing judge) hard rows
+        # count as missing, not as support, and can never graduate a centre.
         truncated = copy.deepcopy(graded)
-        truncated["results"][4]["quality"] = 0.0
+        truncated["results"][4]["finish_reason"] = "length"
         truncated["results"][5].pop("quality")
         withheld = actor.difficulty_center(truncated, "m", difficulties, previous_center=0.85)
         self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual("incomplete-bands", withheld["withheld"])
         self.assertEqual(2, withheld["missing"]["hard"])
 
         # With every band supported the stale 0.85 graduates to the observed mix.
         graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
         self.assertEqual("verified", graduated["provenance"])
         self.assertAlmostEqual((0.15 + 0.95) / 2, graduated["center"], places=4)
+
+    def test_between_band_quality_moves_the_centre(self):
+        # Regression: per-band normalisation cancelled every between-band
+        # quality difference, so a model that fails hard tasks kept a 0.55 centre.
+        difficulties = {"e%d" % i: 0.15 for i in range(3)}
+        difficulties.update({"m%d" % i: 0.55 for i in range(3)})
+        difficulties.update({"h%d" % i: 0.95 for i in range(3)})
+
+        def report(qualities):
+            rows = []
+            for prompt, difficulty in sorted(difficulties.items()):
+                band = actor.difficulty_band(difficulty)
+                rows.append({"model": "m", "id": prompt, "quality": qualities[band], "error": None})
+            return {"results": rows}
+
+        perfect = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 1.0}), "m", difficulties)
+        self.assertEqual((0.55, "verified"), (perfect["center"], perfect["provenance"]))
+
+        weak_hard = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 0.01}), "m", difficulties)
+        # (1*0.15 + 1*0.55 + 1*0.0095) / (1 + 1 + 0.01)
+        self.assertAlmostEqual(0.7095 / 2.01, weak_hard["center"], places=4)
+        self.assertNotAlmostEqual(perfect["center"], weak_hard["center"], places=2)
+
+        # Every graded row scores zero: data, but nothing to weigh, so withheld.
+        zeros = actor.difficulty_center(report({"easy": 0.0, "mid": 0.0, "hard": 0.0}), "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous", "zero-quality"), (zeros["center"], zeros["provenance"], zeros["withheld"]))
+        self.assertEqual({"easy": 3, "mid": 3, "hard": 3}, zeros["support"])
+        self.assertIsNone(zeros["observed"])
+
+    def test_a_graded_zero_is_data_and_duplicates_do_not_add_support(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded_zero = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h1", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0]},
+            ]
+        }
+        # A judge that scored zero graded the answer: support, not missing.
+        center = actor.difficulty_center(graded_zero, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual(0, sum(center["missing"].values()))
+        self.assertAlmostEqual((0.3 + 1.1) / 4.0, center["center"], places=4)
+
+        # The same hard prompt graded three times is one prompt.
+        duplicated = {
+            "results": graded_zero["results"][:5] + [dict(graded_zero["results"][4], quality=1.0)] * 3
+        }
+        dup = actor.difficulty_center(duplicated, "m", difficulties)
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, dup["support"])
+        self.assertEqual("provisional-fallback", dup["provenance"])
+
+    def test_invalid_quality_and_difficulty_are_rejected(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def report(**overrides):
+            rows = [
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
+            ] + [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ("e1", "e2", "m1", "m2")]
+            rows[0].update(overrides)
+            return {"results": rows}
+
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5, "0.5"):
+            with self.subTest(quality=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(quality=bad), "m", difficulties)
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5):
+            with self.subTest(difficulty=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(), "m", dict(difficulties, h1=bad))
 
     def test_support_is_reported_by_difficulty_band_and_domain(self):
         report = {
@@ -1913,6 +1990,104 @@ class RunTests(unittest.TestCase):
             replay = json.loads((Path(work) / "replay.json").read_text(encoding="utf-8"))
             self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
             self.assertIn("### Paired offline replay through the real scorer", body)
+
+    def test_the_default_run_leaves_the_pool_byte_identical(self):
+        # The advisory calibration never runs by default: a plain run renders the
+        # same generated catalog as before #455 and does not touch the pool.
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[unbound("syn:large:text", (1.0, 2.0)), unbound("syn:large:vision", (3.0, 6.0))],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "synthetic",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(Path(work) / "body.md"),
+                ]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            self.assertEqual(
+                "62035f0428c55da3ae936081b570af8851d02c501e8e2305eecb86a82a804f08",
+                hashlib.sha256(generated.encode()).hexdigest(),
+            )
+
+    def calibration_root(self, work: Path, rows: List[Dict[str, Any]]) -> Tuple[Path, Path]:
+        root = self.build_root(work)
+        (root / actor.HOLDOUT_PATH).write_text(
+            "\n".join(
+                json.dumps({"id": i, "target_difficulty": d})
+                for i, d in (("e1", 0.15), ("e2", 0.15), ("m1", 0.55), ("m2", 0.55), ("h1", 0.95), ("h2", 0.95))
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        model_id = sorted(actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())[0]
+        report_path = Path(work) / "eval.json"
+        report_path.write_text(json.dumps({"results": [dict(row, model=model_id) for row in rows]}), encoding="utf-8")
+        return root, report_path
+
+    def test_offline_calibration_is_advisory_and_cannot_overwrite_the_pool(self):
+        graded = {"id": "x", "quality": 1.0, "error": None, "status": 200, "judge_scores": [1.0, 1.0, 1.0]}
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2")]
+        rows += [dict(graded, id=i, quality=0.02, judge_scores=[0.02, 0.02, 0.02]) for i in ("h1", "h2")]
+        # A re-graded duplicate of h2 is the same prompt, not more support; the
+        # re-grade (quality 1.0) replaces the first grade in the band mean.
+        rows.append(dict(graded, id="h2"))
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            generated_before = (root / actor.GENERATED_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            self.assertEqual(generated_before, (root / actor.GENERATED_PATH).read_bytes())
+            calibration = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(1, len(calibration))
+            row = calibration[0]
+            # Weak hard quality pulls the centre down; nothing is adopted.
+            self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, row["support"])
+            self.assertAlmostEqual((0.15 + 0.55 + (0.02 * 0.95 + 0.95) / 2) / (1 + 1 + 1.02 / 2), row["observed"], places=4)
+            self.assertEqual(("candidate", False), (row["status"], row["adopted"]))
+            pool = actor.Pool(pool_before.decode("utf-8"))
+            self.assertEqual(actor.pool_center(pool.block(row["model_id"])), row["pool_center"])
+
+    def test_offline_calibration_withholds_on_throttled_evidence(self):
+        rows = [
+            {"id": "nuri-001", "quality": 1.0, "error": None, "status": 200},
+            {"id": "nuri-002", "quality": 0.0, "error": "endpoint returned an error", "status": 429},
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            out = Path(work) / "calibration.json"
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+            self.assertEqual(0, code)
+            row = json.loads(out.read_text(encoding="utf-8"))[0]
+            self.assertEqual((None, "incomplete-bands", False), (row["observed"], row["withheld"], row["adopted"]))
 
     def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as work:
