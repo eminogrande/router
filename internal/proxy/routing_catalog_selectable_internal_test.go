@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
@@ -86,6 +87,27 @@ func TestSelectableModels_IsolatesInstallations(t *testing.T) {
 	assert.Contains(t, without1017, flashBuild1214)
 	assert.Equal(t, []string{flashBuild1214}, only1214, "an allowlist shows only its own models")
 	assert.Contains(t, svc.SelectableModels(base, http.Header{}), flashBuild1017, "another installation's settings never leak into a later request")
+}
+
+// The deployment holds a key only for one provider while the caller brings an
+// authorized Claude subscription, so the Anthropic-only model is reachable
+// through the subscription lane and must stay listed, like the /model picker.
+func TestSelectableModels_KeepsSubscriptionModelsWithoutDeploymentKey(t *testing.T) {
+	clients := dispatch.NewClients(map[string]providers.Client{
+		providers.ProviderAnthropic: &fakeClient{name: providers.ProviderAnthropic},
+	})
+	svc := NewRoutingCatalog(withHMMPorts(NewService(nil, clients, nil, nil, false, "", "", nil)).
+		WithDeploymentKeyedProviders(keyed(providers.ProviderFireworks)))
+	ctx := context.WithValue(selectionContext(), credentials.AnthropicSubscriptionContextKey{}, "sk-ant-oat01-synthetic-token")
+
+	models := svc.SelectableModels(ctx, http.Header{})
+
+	assert.Contains(t, models, forceOnlyMythos, "a model served only by the subscription provider stays listed")
+	assert.Contains(t, models, unmeasuredOpus, "a multi-route model with a reachable subscription route stays listed")
+	assert.Contains(t, models, flashBuild1214, "the keyed deployment provider keeps serving its own models")
+	assert.NotContains(t, models, "gpt-5.6-sol", "a provider with neither a deployment key nor the caller's subscription stays unreachable")
+	assert.NotContains(t, svc.SelectableModels(selectionContext(), http.Header{}), forceOnlyMythos,
+		"without the subscription the same model is unreachable again")
 }
 
 func TestSelectableModels_WithoutReachableProvidersListsNothing(t *testing.T) {
