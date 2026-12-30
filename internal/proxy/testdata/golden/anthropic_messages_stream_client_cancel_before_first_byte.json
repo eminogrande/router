@@ -134,7 +134,6 @@
           "ErrorClass": "client_canceled",
           "EstimatedInputTokens": 1,
           "FailoverAttempted": true,
-          "FailoverUsed": true,
           "FailureOwner": "client",
           "FinalModelFamily": "deepseek/deepseek-v-pro",
           "FreshDecisionModel": "deepseek/deepseek-v4-pro",

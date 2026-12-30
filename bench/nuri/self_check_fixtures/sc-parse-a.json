@@ -1,0 +1,12 @@
+{
+  "prompt": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+  "input": {
+    "failing_test": "test_normalize_tags_skips_blank",
+    "published_root_cause": "blank entries are kept",
+    "candidate_expressions": [
+      "[v.strip() for v in values]",
+      "[v.strip() for v in values if v.strip()]"
+    ]
+  }
+}

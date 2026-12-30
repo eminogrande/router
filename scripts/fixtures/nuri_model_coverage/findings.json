@@ -1,0 +1,134 @@
+{
+  "schema_version": "nuri-model-discovery-findings-v1",
+  "generated_at": "2026-12-29T05:30:00Z",
+  "providers": [
+    {
+      "provider": "alpha_gateway",
+      "status": "listed",
+      "known": [
+        {
+          "model_id": "talios-2",
+          "upstream_id": "talios-2",
+          "tier": "high"
+        }
+      ],
+      "unbound": [
+        {
+          "id": "zorblatt-9",
+          "priced": true,
+          "input_usd_per_1m": 1.0,
+          "output_usd_per_1m": 2.0
+        },
+        {
+          "id": "payg:talios-2",
+          "priced": true,
+          "input_usd_per_1m": 1.0,
+          "output_usd_per_1m": 2.0,
+          "bound_upstream_id": "talios-2"
+        },
+        {
+          "id": "hf:zorblatt-9",
+          "priced": false,
+          "input_usd_per_1m": 0.0,
+          "output_usd_per_1m": 0.0
+        },
+        {
+          "id": "vendorx/quix-1017",
+          "priced": true,
+          "input_usd_per_1m": 0.8,
+          "output_usd_per_1m": 1.6
+        },
+        {
+          "id": "vendorx/quix-1214",
+          "priced": true,
+          "input_usd_per_1m": 0.9,
+          "output_usd_per_1m": 1.8
+        },
+        {
+          "id": "mumble-x",
+          "priced": false,
+          "input_usd_per_1m": 0.0,
+          "output_usd_per_1m": 0.0
+        },
+        {
+          "id": "syn:mumble-x",
+          "priced": false,
+          "input_usd_per_1m": 0.0,
+          "output_usd_per_1m": 0.0
+        },
+        {
+          "id": "zz-orp-1",
+          "priced": true,
+          "input_usd_per_1m": 1.1,
+          "output_usd_per_1m": 2.2
+        },
+        {
+          "id": "zz-orp-2",
+          "priced": true,
+          "input_usd_per_1m": 1.2,
+          "output_usd_per_1m": 2.4
+        }
+      ]
+    },
+    {
+      "provider": "beta_forge",
+      "status": "listed",
+      "known": [],
+      "unbound": [
+        {
+          "id": "beta-talios-2",
+          "priced": true,
+          "input_usd_per_1m": 1.05,
+          "output_usd_per_1m": 2.1,
+          "nearest_model_id": "talios-2"
+        },
+        {
+          "id": "glorp-3",
+          "priced": true,
+          "input_usd_per_1m": 0.3,
+          "output_usd_per_1m": 0.6
+        }
+      ],
+      "dropped": [
+        {
+          "model_id": "sunder-1",
+          "upstream_id": "sunder-1",
+          "tier": "balanced",
+          "other_providers": [
+            "delta_relay"
+          ]
+        }
+      ]
+    },
+    {
+      "provider": "gamma_curated",
+      "status": "listed",
+      "unbound": [
+        {
+          "id": "curio-1",
+          "priced": true,
+          "input_usd_per_1m": 2.0,
+          "output_usd_per_1m": 4.0
+        }
+      ]
+    },
+    {
+      "provider": "openrouter",
+      "status": "listed",
+      "unbound": [
+        {
+          "id": "whatever-1",
+          "priced": true,
+          "input_usd_per_1m": 2.0,
+          "output_usd_per_1m": 4.0
+        }
+      ]
+    },
+    {
+      "provider": "delta_relay",
+      "status": "unauthorized",
+      "error_class": "auth",
+      "status_code": 401
+    }
+  ]
+}

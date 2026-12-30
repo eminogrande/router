@@ -1,8 +1,9 @@
-<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router. -->
 ---
 name: install-lsps
 description: Install language servers (gopls, typescript-language-server, pyright, rust-analyzer) and their prerequisite toolchains (Go, Node/npm, rustup) so the lsp tool works. Use when the user asks to enable or install LSP / language-server support, when lsp_enable reports a missing toolchain, or when the lsp tool reports no language server is installed.
 ---
+
+<!-- Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router. -->
 
 # Install LSPs
 

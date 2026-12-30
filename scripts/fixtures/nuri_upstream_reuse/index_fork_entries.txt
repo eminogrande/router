@@ -1,0 +1,5 @@
+Synthetic drift index: a fork-only file whose symbol upstream has since added.
+
+## Path coverage
+
+- **Row 1** — 1 path(s) [added 1, modified 0, deleted 0]: `internal/providers/fork_entries.go`

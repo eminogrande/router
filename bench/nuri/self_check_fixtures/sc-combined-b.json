@@ -1,0 +1,13 @@
+{
+  "prompt": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+  "input": {
+    "alias_map": {
+      "router-fast": "model-fast-v1"
+    },
+    "models": {
+      "model-smart-v2": true,
+      "model-legacy-v2": true
+    }
+  }
+}

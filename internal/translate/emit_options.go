@@ -33,6 +33,8 @@ type EmitOptions struct {
 
 	AppendWorkspaceSystem bool
 
+	ReplyGuidance []string
+
 	StripOutputConfigFormat bool
 
 	DowngradeGeminiValidatedToAuto bool

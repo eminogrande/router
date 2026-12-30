@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import functools
+import json
 import math
 import os
 import re
@@ -11,7 +13,8 @@ import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
-from typing import Any, Container, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Container, FrozenSet, Mapping, Sequence
 
 import httpx
 import numpy as np
@@ -56,6 +59,103 @@ COLLAPSE_SOFT_SHARE = 0.65
 # proportional to their own measured quality, so the preference stays data-driven.
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
+
+# Output length used to price a turn whose expected length Go cannot supply.
+# The scorer must not price an unknown reply as free, so it keeps a fixed
+# guess. Go sends the real length in `routing_knobs.expected_output_tokens`.
+DEFAULT_ESTIMATED_OUTPUT_TOKENS = 512
+
+# Capability variants are distinct models after #352: a ``:vision`` sibling of a
+# measured ``:text`` base is a separate candidate with its own price and its own
+# (still unmeasured) profile. The shared identity contract lives in
+# ``config/nuri-lifecycle.json`` next to ``nuri-models.yaml`` (#351, PR #374);
+# the scorer container mounts ``./config`` at ``/config`` the same way it reads
+# ``NURI_CAPABILITY_TABLE``. Tier suffixes such as ``:free`` are NOT variants:
+# those still fold into the base, exactly as before.
+#
+# The release image ships no ``/config`` mount, so the contract is projected
+# into ``capability_variants.json`` next to this module by
+# ``scripts/generate_scorer_contract.py`` and checked for drift in PR CI. The
+# mounted policy file wins when it is present and valid; the generated
+# resource is the fallback. There is no second hand-written token list.
+_LIFECYCLE_ENV = "NURI_LIFECYCLE_POLICY"
+_LIFECYCLE_DEFAULT = "/config/nuri-lifecycle.json"
+_LIFECYCLE_SCHEMA = "nuri-lifecycle-policy-v1"
+_CONTRACT_SCHEMA = "nuri-scorer-capability-variants-v1"
+_CONTRACT_RESOURCE = Path(__file__).resolve().parent / "capability_variants.json"
+_ACCOUNTS_RE = re.compile(r"^accounts/[^/]+/models/")
+
+
+def _compact(token: str) -> str:
+    """The lifecycle normalisation of a capability token (#352).
+
+    Same rule as the lifecycle actor's ``compact``: lowercase, separators
+    removed. ``multi-modal`` and ``multimodal`` are therefore one variant.
+    """
+    return re.sub(r"[^a-z0-9]", "", token.lower())
+
+
+def _policy_tokens(document: Any, schema: str) -> FrozenSet[str] | None:
+    """The capability-variant tokens of a contract document, or None.
+
+    None means "this document cannot be trusted": a missing or wrong schema, a
+    variant list that is not a non-empty list of non-empty names. A malformed
+    policy is refused as a whole, because a partially usable list would shrink
+    the variant set and silently let a variant inherit its base profile again.
+    """
+    if not isinstance(document, dict) or document.get("schema_version") != schema:
+        return None
+    variants = document.get("capability_variants")
+    if not isinstance(variants, list) or not variants:
+        return None
+    tokens = set()
+    for token in variants:
+        if not isinstance(token, str) or not token.strip():
+            return None
+        compacted = _compact(token)
+        if not compacted:
+            return None
+        tokens.add(compacted)
+    return frozenset(tokens)
+
+
+@functools.lru_cache(maxsize=8)
+def _mounted_variants(path: str, stamp: int) -> FrozenSet[str] | None:
+    """Capability-variant tokens of the mounted policy file, or None."""
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _policy_tokens(document, _LIFECYCLE_SCHEMA)
+
+
+@functools.lru_cache(maxsize=1)
+def _bundled_variants() -> FrozenSet[str]:
+    """Capability-variant tokens of the generated contract shipped with the image.
+
+    The resource is generated from ``config/nuri-lifecycle.json`` and checked
+    for drift in CI, so a broken resource is a build failure, not a runtime
+    surprise: it raises instead of silently folding variants into their base.
+    """
+    try:
+        document = json.loads(_CONTRACT_RESOURCE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError("scorer capability contract is unreadable: %s" % _CONTRACT_RESOURCE) from error
+    tokens = _policy_tokens(document, _CONTRACT_SCHEMA)
+    if tokens is None:
+        raise RuntimeError("scorer capability contract is invalid: %s" % _CONTRACT_RESOURCE)
+    return tokens
+
+
+def _variants() -> FrozenSet[str]:
+    """The capability-variant tokens this scorer resolves identities with."""
+    path = os.environ.get(_LIFECYCLE_ENV, _LIFECYCLE_DEFAULT)
+    try:
+        stamp = os.stat(path).st_mtime_ns
+    except OSError:
+        stamp = -1
+    tokens = _mounted_variants(path, stamp) if stamp >= 0 else None
+    return tokens if tokens is not None else _bundled_variants()
 
 
 def refusal_min_confidence() -> float:
@@ -181,15 +281,66 @@ def _candidate_names(candidate: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+@functools.lru_cache(maxsize=4096)
+def _name_parts(name: str, variants: FrozenSet[str]) -> tuple[str, tuple[str, ...]]:
+    """Split a model id into its base and its capability tags.
+
+    This is the lifecycle actor's ``model_parts`` rule for catalog-shaped ids:
+    keep the tags that name a capability variant (matched after the lifecycle
+    compaction, so ``:multi-modal`` is ``multimodal``) and fold every other
+    tag away, because a tier suffix such as ``:free`` labels a price tier of
+    the same model. The provider wrapper stripping the actor applies to
+    advertised upstream ids is not repeated here: the ids the scorer receives
+    are catalog ids that already carry their vendor path.
+    """
+    text = _ACCOUNTS_RE.sub("", name.strip()).lower()
+    base, *tags = text.split(":")
+    kept = tuple(_compact(tag) for tag in tags if _compact(tag) in variants)
+    return base, kept
+
+
 def _canonical_name(names: Sequence[str], table: Container[str]) -> str:
-    """Resolve a candidate id to its configured pool entry, ignoring variant suffixes."""
-    for name in names:
-        if name in table:
+    """Resolve a candidate id to its configured pool entry.
+
+    Go offers three ids per candidate: the roster alias, the catalog id (the
+    pool key the table is built from) and the provider's upstream wire
+    spelling. All three name the same model, but they need not spell it the
+    same way.
+
+    A capability-variant declaration on *any* of those ids fixes the
+    candidate's identity as that variant: an unmeasured variant then falls
+    through to the #197 cold-start default instead of inheriting the measured
+    base's profile, and a base-only spelling (typically the upstream wire id)
+    can never resolve a variant candidate. Ids that disagree about the variant
+    inherit nothing at all.
+
+    A tier suffix (``acme/large:free``) still folds into the base id, because
+    the suffix only labels a price tier of the same model, and an explicitly
+    configured id — including a disabled one — is returned verbatim so
+    restrictions keep working.
+    """
+    variants = _variants()
+    parts = [(name, _name_parts(name, variants)) for name in names if name]
+    declarations = {tags for _name, (_base, tags) in parts if tags}
+    if len(declarations) > 1:
+        # The ids disagree about which variant this candidate is.
+        return ""
+    declared = next(iter(declarations), ())
+    for name, (_base, tags) in parts:
+        # Only a spelling that declares the same variant may win outright.
+        if tags == declared and name in table:
             return name
-    for name in names:
-        base = name.split(":", 1)[0]
-        if base in table:
-            return base
+    for _name, (base, tags) in parts:
+        if declared and not tags:
+            # A base-only spelling never resolves a variant candidate.
+            continue
+        wanted = base + "".join(":" + tag for tag in tags)
+        if wanted in table:
+            return wanted
+        for entry in sorted(table):
+            entry_base, entry_tags = _name_parts(entry, variants)
+            if entry_tags == tags and entry_base == base:
+                return entry
     return ""
 
 
@@ -339,6 +490,7 @@ def score_candidates(
     route_count: int = 0,
     refusal_detected: bool = False,
     routing: RoutingPrefs | None = None,
+    expected_output_tokens: int = DEFAULT_ESTIMATED_OUTPUT_TOKENS,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties.
 
@@ -347,6 +499,10 @@ def score_candidates(
 
     `routing` carries the operator preferences from `config/nuri-models.yaml`.
     Each one can be switched off, in which case it leaves the decision untouched.
+
+    `expected_output_tokens` is the output length Go expects for this turn; the
+    cost estimate uses it, and a turn Go cannot size keeps the documented
+    fallback instead of being priced as free.
 
     Candidate set rule: the scorer ranks exactly what Go offers and adds
     nothing. It does not restrict ranking to the pool table. Go owns pool
@@ -359,6 +515,7 @@ def score_candidates(
     """
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
+    output_tokens = _usable_output_tokens(expected_output_tokens)
     normalized = normalize_candidates(candidates, table=table)
     if isinstance(table, CapabilityTable) and table.disabled:
         configured_ids = table.keys() | table.disabled
@@ -449,10 +606,9 @@ def score_candidates(
             quality = 0.55 * learned_quality + 0.45 * fit
         if refusal_detected and capability.refusal_only:
             quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
-        estimated_output_tokens = 512
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
-            + estimated_output_tokens * capability.output_usd
+            + output_tokens * capability.output_usd
         ) / 1_000_000
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
         speed_bonus = (
@@ -583,6 +739,25 @@ def _quality_price_bias(request: Mapping[str, Any]) -> float:
         return 0.5
 
 
+def _usable_output_tokens(value: Any) -> int:
+    """Return a usable output length, or the documented fallback.
+
+    Only a plain non-negative integer is a length. A bool is an integer in
+    Python but never a token count, and a missing, negative or malformed
+    value must not price a turn as free.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return DEFAULT_ESTIMATED_OUTPUT_TOKENS
+    return value
+
+
+def _expected_output_tokens(request: Mapping[str, Any]) -> int:
+    """Expected output length for this turn, as Go supplied it."""
+    knobs = request.get("routing_knobs")
+    value = knobs.get("expected_output_tokens") if isinstance(knobs, Mapping) else None
+    return _usable_output_tokens(value)
+
+
 def _embedding_from_payload(payload: Any) -> Sequence[float]:
     if isinstance(payload, Mapping):
         vector = payload.get("embedding")
@@ -705,6 +880,7 @@ class NuriScorer:
             route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
             routing=self.routing,
+            expected_output_tokens=_expected_output_tokens(request),
         )
 
     def _fallback(

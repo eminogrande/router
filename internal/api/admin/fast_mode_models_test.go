@@ -87,6 +87,9 @@ func (*fastModeInstallationRepo) UpdateShowModelSelectionReasoning(context.Conte
 func (*fastModeInstallationRepo) UpdateFlagOverrides(context.Context, string, string, flags.Overrides) error {
 	return errFastModeRepoNotUsed
 }
+func (*fastModeInstallationRepo) UpdateBoolFlagOverride(context.Context, string, string, flags.Key, *bool) error {
+	return errFastModeRepoNotUsed
+}
 
 type fastModeModelsBody struct {
 	Available []struct {

@@ -67,3 +67,61 @@ FROM router.model_router_inference_attempts
 WHERE installation_id = @installation_id::uuid
   AND request_id = @request_id::varchar
 ORDER BY operation_id, attempt_index;
+
+-- Final serving evidence for one installation over a time window, counted per
+-- recorded operation (request_id + operation_id), not per attempt or request.
+-- An operation is answered when any attempt was served, rescued only when a
+-- failed attempt has a lower attempt_index than the first served attempt, and
+-- unanswered when no attempt was served (skipped and aborted included).
+-- Window boundaries filter attempts, so an operation whose earlier attempts
+-- fall outside the window can read as answered without its rescue.
+-- name: GetInferenceAttemptOutcomes :one
+WITH attempts AS (
+    SELECT request_id, operation_id, attempt_index, outcome
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = @installation_id::uuid
+      AND created_at >= @from_time::timestamptz
+      AND created_at < @to_time::timestamptz
+),
+operations AS (
+    SELECT request_id, operation_id,
+           MIN(attempt_index) FILTER (WHERE outcome = 'served') AS first_served_index,
+           MIN(attempt_index) FILTER (WHERE outcome = 'failed') AS first_failed_index
+    FROM attempts
+    GROUP BY request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL
+                       AND first_failed_index IS NOT NULL
+                       AND first_failed_index < first_served_index)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NULL)::bigint AS unanswered_count
+FROM operations;
+
+-- Same aggregate across every installation. Operations are keyed by
+-- installation_id as well so two installations sharing a request_id and
+-- operation_id never collapse into one row.
+-- name: GetInferenceAttemptOutcomesAll :one
+WITH attempts AS (
+    SELECT installation_id, request_id, operation_id, attempt_index, outcome
+    FROM router.model_router_inference_attempts
+    WHERE installation_id = ANY (ARRAY(SELECT id FROM router.model_router_installations))
+      AND created_at >= @from_time::timestamptz
+      AND created_at < @to_time::timestamptz
+),
+operations AS (
+    SELECT installation_id, request_id, operation_id,
+           MIN(attempt_index) FILTER (WHERE outcome = 'served') AS first_served_index,
+           MIN(attempt_index) FILTER (WHERE outcome = 'failed') AS first_failed_index
+    FROM attempts
+    GROUP BY installation_id, request_id, operation_id
+)
+SELECT
+    COUNT(*)::bigint AS operation_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL)::bigint AS answered_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL
+                       AND first_failed_index IS NOT NULL
+                       AND first_failed_index < first_served_index)::bigint AS rescued_count,
+    COUNT(*) FILTER (WHERE first_served_index IS NULL)::bigint AS unanswered_count
+FROM operations;
