@@ -174,6 +174,40 @@ def valid_graded_row(row: Dict[str, Any], model: str) -> bool:
     return isinstance(prompt, str) and bool(prompt)
 
 
+def domain_evidence(reports: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Describe complete domain samples for review. Never combine runs or publish scores."""
+    result: Dict[str, Any] = {}
+    seen = set()
+    for report in reports:
+        if not usable_report(report):
+            continue
+        groups: Dict[Tuple[str, str], list] = {}
+        for row in report["results"]:
+            model, domain = row["model"], row.get("domain")
+            if domain in ("general", "coding", "reasoning", "tools"):
+                groups.setdefault((model, domain), []).append(row)
+        for key, rows in groups.items():
+            model, domain = key
+            if key in seen:
+                result.get(model, {}).pop(domain, None)
+                continue
+            seen.add(key)
+            if len(rows) < actor.MIN_SAMPLES or model in {j.strip() for j in report["judge_models"]}:
+                continue
+            if not all(valid_graded_row(r, model)
+                       and r.get("status", 200) == 200
+                       and r.get("finish_reason", "stop") in ("stop", "end_turn")
+                       and r["quality"] == sorted(r["judge_scores"])[1] for r in rows):
+                continue
+            if len({r["id"].strip() for r in rows if r["id"].strip()}) != len(rows):
+                continue
+            result.setdefault(model, {})[domain] = {
+                "graded": len(rows),
+                "mean": round(math.fsum(r["quality"] for r in rows) / len(rows), 6),
+            }
+    return {model: values for model, values in result.items() if values}
+
+
 def evaluation_evidence(reports: Sequence[Dict[str, Any]]) -> Tuple[set, Counter]:
     """Return proved model IDs and remaining failed/ungraded row counts.
 
@@ -387,6 +421,7 @@ def coverage(
             provider_skip[entry["provider"]] = entry["reason"]
 
     proofs, evaluation_review = evaluation_evidence(evaluation_reports or ())
+    domains = domain_evidence(evaluation_reports or ())
 
     def has_skills(model_id: str) -> bool:
         block = pool.block(model_id) if model_id else None
@@ -518,6 +553,8 @@ def coverage(
             "verified_served": None,
             "reason": offer.get("reason", ""),
         }
+        if offer["outcome"] == "measured" and offer.get("canonical_id") in domains:
+            row["domain_evidence"] = domains[offer["canonical_id"]]
         if endpoint_names:
             row["provider"] = endpoint
         row_entries.append((endpoint, row))

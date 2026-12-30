@@ -79,6 +79,25 @@ jobs:
           test -s "$work/findings-b.json"
           cat "$work/report-a.md"
 
+      - name: Summarize refresh candidates offline
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nuri-lifecycle"
+          jq -r '.providers[].provider' "$work/findings-a.json" | sort -u > "$work/endpoints.txt"
+          python3 scripts/nuri_model_coverage.py \
+            --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
+            --catalog "$work/catalog.json" --expected-endpoints "$work/endpoints.txt" \
+            --json-out "$work/coverage.json" --markdown-out "$work/coverage.md" || test $? = 2
+          {
+            echo '### Model refresh candidates'
+            echo 'Scope is the first listing. Counts are for review, with no evaluation reports attached. Existing scores are provisional.'
+            jq -r '"Inventory complete within scope: \(.complete)",
+              "Bound models for review: \([.evaluation_plan[] | select(.binding_planned == false)] | length)",
+              "Proposed models awaiting a binding: \([.evaluation_plan[] | select(.binding_planned)] | length)",
+              "Offers requiring identity review: \(.counts.needs_review)",
+              "Offers awaiting prices: \(.counts.unpriced)"' "$work/coverage.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # Release verification ends at discovery. Only these triggers can spend.
       - name: Run the actor
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -316,6 +316,38 @@ class CoverageReportTest(unittest.TestCase):
                     entry = next(e for e in result["evaluation_plan"] if e["model_id"] == "talios-2")
                     self.assertNotIn("review", entry)
 
+    def test_domain_means_require_one_complete_panel_and_distinct_prompts(self):
+        coding = [dict(eval_row(p), domain="coding") for p in ("a", "b", "c")]
+        tools = [dict(r, domain="tools", id="tool-" + r["id"]) for r in coding]
+        tools[0]["error"] = "timeout"
+        good = eval_report(coding + tools)
+        self.assertEqual({"talios-2": {"coding": {"graded": 3, "mean": 0.8}}},
+                         coverage.domain_evidence([good]))
+        for bad in (eval_report(coding[:2]), eval_report(coding + coding[:1]),
+                    eval_report(coding, dry_run=True), eval_report(coding, judges=("talios-2", "b", "c")),
+                    eval_report(coding + [dict(coding[0], id="d", selected_model="other")]),
+                    eval_report(coding + [dict(coding[0], id="d", status=429)]),
+                    eval_report(coding + [dict(coding[0], id="d", quality=1)]),
+                    eval_report(coding + [dict(coding[0], id="d", finish_reason="length")])):
+            self.assertEqual({}, coverage.domain_evidence([bad]))
+        self.assertEqual({}, coverage.domain_evidence([good, good]))
+        self.assertEqual({}, coverage.domain_evidence([eval_report(coding[:2]), eval_report(coding[2:])]))
+
+    def test_coverage_exposes_complete_domains_for_review_without_automatic_promotion(self):
+        rows = [dict(eval_row(p), domain="coding") for p in ("a", "b", "c")]
+        rows.append(dict(eval_row("d", error="timeout"), domain="tools"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "evaluation.json"
+            path.write_text(json.dumps(eval_report(rows)), encoding="utf-8")
+            code, report, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                       names=True, reports=[path])
+        self.assertEqual(0, code)
+        offer = next(o for o in report["offers"] if o["upstream_id"] == "talios-2"
+                     and o["provider"] == "alpha_gateway")
+        self.assertEqual({"coding": {"graded": 3, "mean": 0.8}}, offer["domain_evidence"])
+        self.assertIsNone(offer["verified_served"])
+        self.assertIn("talios-2", {e["model_id"] for e in report["evaluation_plan"]})
+
     def test_attributable_failures_keep_a_per_model_review(self):
         rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout")]
         with tempfile.TemporaryDirectory() as tmp:
