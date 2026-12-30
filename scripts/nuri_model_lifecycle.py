@@ -66,7 +66,8 @@ malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
 model), throttled, errored, truncated (``finish_reason == "length"``) or
 ungraded row is missing. A ``dry_run`` report is a mock and is refused before
 the pool is read. Older hand-written replays that omit ``status`` and
-``selected_model`` are read as making no claim. A band with fewer than
+``selected_model`` are read as making no claim, which cannot prove identity.
+A band with fewer than
 ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
 ``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
@@ -612,10 +613,11 @@ def unit_interval(value: Any, name: str) -> float:
 
 
 def result_rows(report: Any) -> List[Dict[str, Any]]:
-    """The ``results`` rows of an eval report; a mock or malformed report is a ValueError, never a crash (#455).
+    """The ``results`` rows of an eval report (#455).
 
+    A mock or malformed report is a ValueError, never a crash.
     ``bench/nuri/eval_model.py --dry-run`` writes a truthy ``dry_run`` and gives
-every row ``status: 200`` with a deterministic mock quality. Those rows are not
+    every row ``status: 200`` with a deterministic mock quality. Those rows are not
     evidence for any model, so the whole report is refused here, before the pool
     is read or anything is written. An absent or false ``dry_run`` is a real
     report or an older hand-written replay, which never carried the key.
@@ -655,14 +657,20 @@ def row_attributable(row: Dict[str, Any]) -> bool:
     """Whether a result row's grade belongs to the model it was requested for (#455).
 
     ``bench/nuri/eval_model.py`` records the requested model as ``model`` and the
-    model the router actually served as ``selected_model``. A string that differs
-    from ``model`` (a fallback, a reroute) graded another model and is never
-    verified support for this one, whatever its status or quality. An absent or
-    ``null`` ``selected_model`` makes no claim and is accepted: older hand-written
-    replays omit the key, and that is the one compatibility assumption here.
+    model the router actually served as ``selected_model``. A present
+    ``selected_model`` must be a nonempty string equal to ``model``: a different
+    string (a fallback, a reroute) graded another model, and an explicit ``null``
+    is what eval_model.py leaves when no answer was attributed. Neither is
+    verified support for this model, whatever status or quality the row carries.
+    Only an absent ``selected_model`` is accepted as making no claim: older
+    hand-written replays omit the key, and that is the one compatibility
+    assumption here. An omission cannot prove identity; it merely withholds
+    nothing.
     """
-    selected = row.get("selected_model")
-    return selected is None or selected == row.get("model")
+    if "selected_model" not in row:
+        return True
+    selected = row["selected_model"]
+    return isinstance(selected, str) and bool(selected) and selected == row.get("model")
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2125,13 +2133,15 @@ def difficulty_center(
     the centre toward easy, which the earlier per-band normalisation cancelled.
     A valid graded zero is data (it counts as support and weighs nothing); a
     refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
-    (``selected_model`` naming another model), throttled, errored, truncated
+    (a present ``selected_model`` that is not a nonempty string equal to
+    ``model``; ``null`` is missing), throttled, errored, truncated
     (``finish_reason == "length"``) or ungraded row is missing and never proves
     a band complete. Only an absent ``status`` or ``selected_model`` is read as
-    making no claim, for older hand-written replays. Duplicate prompt ids count
-    once. A band needs MIN_BAND_SAMPLES graded prompts, else the observed centre
-    is withheld (``incomplete-bands``); so is an all-zero denominator
-    (``zero-quality``). The previous centre is then kept as a provisional value.
+    making no claim, for older hand-written replays; an omission cannot prove
+    identity. Duplicate prompt ids count once. A band needs MIN_BAND_SAMPLES
+    graded prompts, else the observed centre is withheld
+    (``incomplete-bands``); so is an all-zero denominator (``zero-quality``).
+    The previous centre is then kept as a provisional value.
     A mock (``dry_run``) report or one that is not an object with a list of row
     objects is a ValueError.
     """

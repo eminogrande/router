@@ -1241,14 +1241,20 @@ class MeasurementTests(unittest.TestCase):
             }
 
         # eval_model.py records the model the router actually served as
-        # selected_model. A different string graded another model: with both hard
-        # rows rerouted the centre is withheld, whatever status, judge scores or
-        # quality the row still carries, instead of a perfect 0.55.
+        # selected_model. A present selected_model must be a nonempty string
+        # equal to model: another string graded another model, an explicit null
+        # is what eval_model.py leaves unattributed, and an empty string names
+        # nothing. With both hard rows failing that test the centre is withheld,
+        # whatever status, judge scores or quality the row still carries,
+        # instead of a perfect 0.55.
         withheld = ("provisional-previous", "incomplete-bands", None, 0.85)
         for extra in (
             {"selected_model": "fallback"},
             {"selected_model": "fallback", "status": 200},
             {"selected_model": "fallback", "status": 200, "judge_scores": [1.0, 1.0, 1.0]},
+            {"selected_model": None},
+            {"selected_model": None, "status": 200},
+            {"selected_model": "", "status": 200},
         ):
             with self.subTest(extra=extra):
                 center = actor.difficulty_center(
@@ -1274,17 +1280,12 @@ class MeasurementTests(unittest.TestCase):
             (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
         )
 
-        # selected_model equal to the requested model is the served shape. An
-        # absent or null selected_model makes no claim and is accepted: older
+        # selected_model equal to the requested model is the served shape. Only
+        # an absent selected_model makes no claim and is accepted: older
         # hand-written replays omit the key, and that is the one compatibility
-        # assumption.
+        # assumption. The omission cannot prove identity; it withholds nothing.
         served = ({"easy": 2, "mid": 2, "hard": 2}, "verified")
-        for extra in (
-            {"selected_model": "m", "status": 200},
-            {},
-            {"selected_model": None},
-            {"selected_model": None, "status": 200},
-        ):
+        for extra in ({"selected_model": "m", "status": 200}, {}):
             with self.subTest(extra=extra):
                 center = actor.difficulty_center(
                     report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
