@@ -121,7 +121,7 @@ sidecars/nuri-scorer/.venv/bin/python bench/nuri/domain_audit.py controls
 
 # difficulty centre withholding and the stock sampler (standard library)
 PATH=$HOME/sdk/go/bin:$PATH python3 -m unittest scripts.test_nuri_model_lifecycle
-cd bench/nuri && python3 -m unittest tests.test_eval_model
+(cd bench/nuri && python3 -m unittest tests.test_eval_model)
 
 # coverage sample plan on the frozen holdout, offline dry run
 python3 bench/nuri/eval_model.py --model deepseek/deepseek-v4.1-flash \
