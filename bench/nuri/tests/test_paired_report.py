@@ -204,6 +204,68 @@ class PairedReportTests(unittest.TestCase):
                 self.assertEqual(report["arms"]["candidate"]["unknown_serving_identity"], 1)
                 self.assertIn("unknown served model identity", " ".join(report["reasons"]))
 
+    def test_routing_alias_served_identities_fail_closed(self):
+        aliases = (
+            "auto",
+            "AUTO",
+            "Auto",
+            "weave-auto",
+            "Weave-Auto",
+            "402-router/auto",
+            "402-router/weave-auto",
+        )
+        for alias in aliases:
+            with self.subTest(alias=alias):
+                spec = specs()
+                inc = {t: "failed" for t, _, _ in spec if t != "s1"}
+                rows = make_rows(spec, inc=inc)
+                # Control: a concrete served model keeps the same evidence promotable.
+                report, code = build(rows)
+                self.assertEqual(report["decision"], "promote_candidate")
+                self.assertEqual(code, 0)
+                mutated = [dict(r) for r in rows]
+                next(r for r in mutated if r["policy"] == CAND)["served_model"] = alias
+                report, code = build(mutated)
+                self.assertEqual(report["decision"], "inconclusive")
+                self.assertEqual(code, 2)
+                self.assertEqual(report["arms"]["candidate"]["unknown_serving_identity"], 1)
+                self.assertIn("unknown served model identity", " ".join(report["reasons"]))
+
+    def test_auto_prefixed_concrete_served_model_is_not_a_routing_alias(self):
+        spec = specs()
+        inc = {t: "failed" for t, _, _ in spec if t != "s1"}
+        rows = make_rows(spec, inc=inc)
+        next(r for r in rows if r["policy"] == CAND)["served_model"] = "auto-served-open"
+        report, code = build(rows)
+        self.assertEqual(report["decision"], "promote_candidate")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["arms"]["candidate"]["unknown_serving_identity"], 0)
+
+    def test_empty_baseline_with_unknown_cost_does_not_block_promotion(self):
+        plan = make_plan()
+        spec = specs()
+        inc = {t: "failed" for t, _, _ in spec if t != "s1"}
+        rows = make_rows(spec, inc=inc)
+        cand_rows = [r for r in rows if r["policy"] == CAND]
+        inc_rows = [r for r in rows if r["policy"] == INC]
+        cand = paired_report.summarize_arm(CAND, cand_rows)
+        incumbent = paired_report.summarize_arm(INC, inc_rows)
+        baseline = paired_report.summarize_arm(BASE, [])
+        self.assertEqual(baseline.tasks, 0)
+        self.assertIsNone(baseline.cost_per_success)
+        comparison = paired_report.compare("candidate_vs_incumbent", cand, incumbent, plan)
+        decision, reasons = paired_report.decide(
+            {"candidate_vs_incumbent": comparison},
+            plan,
+            cand,
+            incumbent,
+            baseline,
+            cand_rows,
+            inc_rows,
+        )
+        self.assertEqual(decision, "promote_candidate")
+        self.assertNotIn("billing unverified", " ".join(reasons))
+
     def test_baseline_null_cost_fails_closed(self):
         inc = {t: "failed" for t, _, _ in specs() if t != "s1"}
         rows = make_rows(specs(), inc=inc)

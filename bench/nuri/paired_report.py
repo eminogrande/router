@@ -273,20 +273,39 @@ _IDENTITY_PLACEHOLDERS = {
     "n/a", "na", "none", "null", "unspecified", "unidentified", "missing",
     "not-reported", "not_reported", "not reported", "?", "-", "tbd",
 }
+_ROUTING_ALIASES = {"auto", "weave-auto"}
+
+
+def _routing_alias(normalized: str) -> bool:
+    """A router-owned alias, not the model that actually served the trial.
+
+    Exact aliases plus provider-prefixed forms such as "402-router/auto".
+    Concrete names that merely start with "auto-" are real model identities.
+    """
+    if normalized in _ROUTING_ALIASES:
+        return True
+    provider, separator, alias = normalized.rpartition("/")
+    return bool(separator) and bool(provider) and alias in _ROUTING_ALIASES
 
 
 def _unknown_identity(row: Mapping[str, Any]) -> bool:
     """A trial whose served model is an identity placeholder.
 
     The literal "unknown" and variants such as "unknown-model" or "n/a" all
-    mean the serving identity was not recorded; they are preserved and fail
-    closed rather than being treated as a real model name.
+    mean the serving identity was not recorded; routing aliases such as
+    "auto", "weave-auto" or "402-router/auto" name the router rather than
+    the model that answered. They are preserved and fail closed rather than
+    being treated as a real model name.
     """
     served = row.get("served_model")
     if not isinstance(served, str):
         return False
     normalized = served.strip().lower()
-    return normalized in _IDENTITY_PLACEHOLDERS or normalized.startswith("unknown")
+    return (
+        normalized in _IDENTITY_PLACEHOLDERS
+        or normalized.startswith("unknown")
+        or _routing_alias(normalized)
+    )
 
 
 @dataclass
@@ -829,7 +848,7 @@ def decide(
     if (
         cand_summary.cost_per_success is None
         or inc_summary.cost_per_success is None
-        or base_summary.cost_per_success is None
+        or (base_summary.tasks > 0 and base_summary.cost_per_success is None)
     ):
         reasons.append("cost per success unknown for candidate, incumbent or baseline; billing unverified")
         return "inconclusive", reasons
