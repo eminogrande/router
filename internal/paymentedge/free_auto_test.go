@@ -30,6 +30,12 @@ func TestFreeChatDoesNotExposeUpstreamErrors(t *testing.T) {
 	}
 }
 
+func TestFreeChatSponsorRosterStaysExactlyOperatorApproved(t *testing.T) {
+	approved := []string{"deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k3.1", "qwen/qwen4-max", "z-ai/glm-5.4"}
+	require.Equal(t, approved, freeChatModels("auto"))
+	require.Empty(t, freeChatModels("deepseek/deepseek-v4.1-flash-1214"), "ordinary included-plan eligibility is not sponsor authorization")
+}
+
 func TestFreeAutoDoesNotForceOneModelOrPassPayment(t *testing.T) {
 	db := &freeDB{tag: "UPDATE 1"}
 	const input = `{"model":"other","provider":"other","messages":[{"role":"user","content":"hello"}]}`

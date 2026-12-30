@@ -414,9 +414,14 @@ Expect one row. Monitor `reserved_usd_micros` on that row across restarts and re
 
 For an existing sponsor, **do not provision again**. Pause it during a controlled cutover.
 Preserve the UUID, key, lifetime cap and reservations. In one transaction change only the sponsor's
-model to `auto` and its installation allowlist to the exact set above. Require both policy switches
+model to `auto` and its installation allowlist to the exact set above. The approved sponsor set is
+exactly those four IDs: adding ordinary CodeFast Unlimited bindings elsewhere in the catalog does
+not expand it. A new sponsored model requires an explicit sponsor-roster declaration, operator
+approval and the matching exact allowlist change; ordinary included-plan eligibility is not sponsor
+authorization. Require both policy switches
 shown above and the header flag. Check the bound again before re-enabling. Legacy exact mode only
-works for one included model with a matching singleton allowlist. To roll back, pause first and
+works for one approved included model with a matching singleton allowlist. An unapproved included
+model is not eligible in either Auto or singleton mode. To roll back, pause first and
 preserve reservations; do not restore paid overflow.
 
 Before sending a test request, check sponsor eligibility without making a reservation. On a verified

@@ -39,7 +39,7 @@ func presentsSponsor(r *http.Request, key string) bool {
 }
 
 func freeChatModels(model string) []string {
-	ids := catalog.CodeFastModels()
+	ids := catalog.CodeFastSponsorModels()
 	if model == "auto" {
 		return ids
 	}
