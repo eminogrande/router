@@ -59,7 +59,7 @@ func guidanceSurfaces() []guidanceSurface {
 			routerStub := &fakeRouter{decision: router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-opus-4-8", Reason: "test"}}
 			svc := proxy.WithStrategyPorts(proxy.NewService(routerStub, dispatch.NewClients(map[string]providers.Client{providers.ProviderAnthropic: provider}), nil, nil, false, providers.ProviderAnthropic, "claude-haiku-4-5", nil), hmm.ServingPorts()).WithRetrySleep(noRetrySleep)
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
 			require.NoError(t, svc.ProxyMessages(ctx, body, rec, req))
 			require.Len(t, provider.proxyBodies, 1)
 			return provider.proxyBodies[0], routerStub
@@ -70,7 +70,7 @@ func guidanceSurfaces() []guidanceSurface {
 			routerStub := &fakeRouter{decision: router.Decision{Provider: providers.ProviderOpenRouter, Model: "deepseek/deepseek-v4-flash", Reason: "test"}}
 			svc := proxy.WithStrategyPorts(proxy.NewService(routerStub, dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenRouter: provider}), nil, nil, false, providers.ProviderOpenAI, "gpt-5.6-luna", nil), hmm.ServingPorts()).WithRetrySleep(noRetrySleep)
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 			require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
 			require.Len(t, provider.proxyBodies, 1)
 			return provider.proxyBodies[0], routerStub
@@ -82,7 +82,7 @@ func guidanceSurfaces() []guidanceSurface {
 			svc := proxy.WithStrategyPorts(proxy.NewService(routerStub, dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenAI: provider}), nil, nil, false, providers.ProviderOpenAI, "gpt-5.6-luna", nil), hmm.ServingPorts()).WithRetrySleep(noRetrySleep)
 			runCtx := context.WithValue(ctx, proxy.ClientIdentityContextKey{}, requestcontext.ClientIdentity{ClientApp: requestcontext.ClientAppCodex})
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
+			req := httptest.NewRequestWithContext(runCtx, http.MethodPost, "/v1/responses", nil)
 			require.NoError(t, svc.ProxyOpenAIResponses(runCtx, body, rec, req))
 			require.Len(t, provider.proxyBodies, 1)
 			return provider.proxyBodies[0], routerStub
