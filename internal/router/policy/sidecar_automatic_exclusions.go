@@ -3,6 +3,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -35,6 +36,15 @@ func (r *SidecarRouter) resolveWithoutAutomaticExclusions(req router.Request, re
 	withheld := automaticallyWithdrawnModels(resolved.Diagnostics)
 	if len(withheld) == 0 {
 		return resolved, nil, false
+	}
+	if len(req.Candidates.SafetyExcludedModels) > 0 {
+		req.Candidates.ExcludedModels = maps.Clone(req.Candidates.ExcludedModels)
+		if req.Candidates.ExcludedModels == nil {
+			req.Candidates.ExcludedModels = make(map[string]struct{}, len(req.Candidates.SafetyExcludedModels))
+		}
+		for model := range req.Candidates.SafetyExcludedModels {
+			req.Candidates.ExcludedModels[model] = struct{}{}
+		}
 	}
 	req.Candidates.AutomaticExcludedModels = nil
 	relaxed := r.resolver.Resolve(req)

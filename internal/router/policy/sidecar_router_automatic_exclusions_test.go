@@ -133,13 +133,14 @@ func TestSidecarRouterRelaxedRetryKeepsEveryHardExclusion(t *testing.T) {
 		rejectWhenOnlySidecarRejectedModelsRemain(lowGroupHaikuResult),
 	)
 
+	excludedModels := set(opus)
 	decision, err := sidecar.Route(context.Background(), router.Request{
 		HasImages:        true,
 		ImageCount:       1,
 		EnabledProviders: set(providers.ProviderAnthropic, providers.ProviderWafer, providers.ProviderAllModels),
 		Candidates: router.Candidates{
 			AutomaticExcludedModels:       set(automaticallyWithdrawnModel, "claude-sonnet-5", opus, olderSonnet, gpt41Mini, textOnlyModel),
-			ExcludedModels:                set(opus, olderSonnet),
+			ExcludedModels:                excludedModels,
 			SafetyExcludedModels:          set(olderSonnet),
 			UnsignedHistoryExcludedModels: set("claude-sonnet-5"),
 		},
@@ -152,6 +153,7 @@ func TestSidecarRouterRelaxedRetryKeepsEveryHardExclusion(t *testing.T) {
 		"the retry re-offers only the automatically withdrawn model; hard, safety, unsigned-history, image-ineligible and credential-less exclusions stay")
 	assert.Equal(t, automaticallyWithdrawnModel, decision.Model)
 	assert.Equal(t, []string{automaticallyWithdrawnModel, sidecarRejectedModel}, decision.Metadata.CandidateModels)
+	require.Equal(t, set(opus), excludedModels, "the relaxed retry must not mutate the caller's hard exclusions")
 }
 
 func TestSidecarRouterDoesNotRelaxAutomaticExclusionsForPolicyPinFailure(t *testing.T) {
