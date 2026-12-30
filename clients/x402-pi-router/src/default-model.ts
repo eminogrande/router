@@ -1,5 +1,5 @@
 // Adapted from Workweave Inc.'s Apache-2.0 pi-router; modified for 402 Router.
-/** Select x402-router/auto for new sessions unless the launch was explicit. */
+/** Select 402-router/auto for new sessions unless the launch was explicit. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AUTO_MODEL_ID, isSubagent, PROVIDER_NAME } from "./config.js";

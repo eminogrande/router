@@ -126,7 +126,7 @@ the probe step leaves the pool unchanged. [Issue #410](https://github.com/eminog
 whether partial probe failures can hide the only working route for a task. The candidate
 latency measurement still needs [independent verification](https://github.com/eminogrande/router/issues/38).
 
-**Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
+**Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `402-router/auto`, keeps
 sticky sessions, dispatches context-isolated subagents, shares language servers and compacts long tool loops.
 
 ## What we kept from upstream
