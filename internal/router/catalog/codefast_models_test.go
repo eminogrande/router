@@ -80,6 +80,18 @@ func TestCodeFastUnlimitedPrimaryBindingKeepsPaidListPricing(t *testing.T) {
 	}
 }
 
+func TestCodeFastSponsorRosterIsOnlyTheApprovedDeclarations(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{
+		"deepseek/deepseek-v4.1-flash",
+		"moonshotai/kimi-k3.1",
+		"qwen/qwen4-max",
+		"z-ai/glm-5.4",
+	}, CodeFastSponsorModels())
+	require.NotContains(t, CodeFastSponsorModels(), "deepseek/deepseek-v4.1-flash-1214")
+	require.Contains(t, CodeFastModels(), "deepseek/deepseek-v4.1-flash-1214")
+}
+
 // TestCodeFastUnlimitedBindsExactDeepSeek1214Build pins the exact included build on
 // the canonical dated model, not on the 1017 alias, and keeps the paid Fireworks price
 // as the reported primary price. #304.

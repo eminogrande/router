@@ -25,6 +25,57 @@ import (
 	"weave-os/router/internal/router/policy"
 )
 
+func TestExactIncludedBuildRoutesOrdinaryAutoWithoutSponsor(t *testing.T) {
+	const id = "deepseek/deepseek-v4.1-flash-1214"
+	enabled := map[string]struct{}{
+		providers.ProviderCodeFastUnlimitedOpenAI:    {},
+		providers.ProviderCodeFastUnlimitedAnthropic: {},
+		providers.ProviderFireworks:                  {},
+		providers.ProviderOpenRouter:                 {},
+	}
+	included := catalog.CodeFastModels()
+	resolver := policy.NewResolver(candidates.ModelSet(included), enabled, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
+	resolved := resolver.Resolve(router.Request{
+		RequestedModel:   "auto",
+		Candidates:       router.Candidates{AllowedModels: candidates.ModelSet(included)},
+		EnabledProviders: enabled,
+	})
+	var exact []policy.Candidate
+	for _, candidate := range resolved.Candidates {
+		if candidate.CatalogID == id {
+			exact = append(exact, candidate)
+		}
+	}
+	require.Len(t, exact, 1, "ordinary Auto sees the included model without sponsor context")
+	require.Equal(t, "deepseek-v4.1-flash-1214", exact[0].UpstreamID)
+	require.InDelta(t, 0.01, exact[0].InputUSDPer1M, 1e-9)
+	require.InDelta(t, 0.01, exact[0].OutputUSDPer1M, 1e-9)
+	var includedEndpoints []policy.Binding
+	for _, endpoint := range resolved.BindingsForCatalog(id) {
+		if providers.CodeFastBillingPool(endpoint.Provider) == providers.CodeFastPoolUnlimited {
+			includedEndpoints = append(includedEndpoints, endpoint)
+		}
+	}
+	require.Len(t, includedEndpoints, 2, "both included endpoints remain available")
+	for _, endpoint := range includedEndpoints {
+		require.Equal(t, "deepseek-v4.1-flash-1214", endpoint.UpstreamID)
+		require.Contains(t, []string{providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic}, endpoint.Provider)
+	}
+	bindings := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 router.Decision{Provider: providers.ProviderCodeFastUnlimitedOpenAI, Model: id},
+		DeploymentKeyedProviders: enabled,
+	})
+	require.Len(t, bindings, 2, "unlimited funding cannot fall back to Fireworks or another paid provider")
+	for _, binding := range bindings {
+		require.True(t, binding.CodeFastIncluded)
+		require.Equal(t, "deepseek-v4.1-flash-1214", binding.UpstreamID)
+		require.Equal(t, providers.CodeFastPoolUnlimited, providers.CodeFastBillingPool(binding.Provider))
+	}
+	price, ok := catalog.PrimaryPriceFor(id)
+	require.True(t, ok)
+	require.Equal(t, catalog.Pricing{InputUSDPer1M: 0.15, OutputUSDPer1M: 0.60, CacheReadMultiplier: 0.003 / 0.15}, price)
+}
+
 type sponsorReservation struct{ paymentedge.PostgresDB }
 
 func (sponsorReservation) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
@@ -44,7 +95,7 @@ func TestFreeChatNeverFallsBackToPaidBinding(t *testing.T) {
 		{"automatic", gateway, chosen, false, 1},
 		{"busy", gateway, chosen, true, 1},
 		{"another included model", gateway, "z-ai/glm-5.4", false, 1},
-		{"exact included build", gateway, "deepseek/deepseek-v4.1-flash-1214", false, 1},
+		{"unapproved included build", gateway, "deepseek/deepseek-v4.1-flash-1214", false, 0},
 		{"paid provider", paid, chosen, false, 0},
 		{"non-included model", gateway, "gpt-5.5", false, 0},
 	} {
@@ -74,12 +125,12 @@ func TestFreeChatNeverFallsBackToPaidBinding(t *testing.T) {
 			require.NotNil(t, fr.capturedReq)
 			require.Equal(t, "auto", fr.capturedReq.RequestedModel)
 			require.Equal(t, map[string]struct{}{gateway: {}}, fr.capturedReq.EnabledProviders)
-			require.Len(t, fr.capturedReq.Candidates.AllowedModels, len(catalog.CodeFastModels()))
-			require.Contains(t, fr.capturedReq.Candidates.AllowedModels, "deepseek/deepseek-v4.1-flash-1214")
-			roster := append(catalog.CodeFastModels(), "gpt-5.5")
+			require.Len(t, fr.capturedReq.Candidates.AllowedModels, 4)
+			require.NotContains(t, fr.capturedReq.Candidates.AllowedModels, "deepseek/deepseek-v4.1-flash-1214")
+			roster := append(catalog.CodeFastSponsorModels(), "gpt-5.5")
 			resolver := policy.NewResolver(candidates.ModelSet(roster), map[string]struct{}{gateway: {}, paid: {}}, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
 			resolved := resolver.Resolve(*fr.capturedReq)
-			require.Len(t, resolved.Candidates, len(catalog.CodeFastModels()))
+			require.Len(t, resolved.Candidates, 4)
 			for _, candidate := range resolved.Candidates {
 				require.Equal(t, gateway, candidate.Provider)
 				require.Contains(t, catalog.CodeFastModels(), candidate.CatalogID)

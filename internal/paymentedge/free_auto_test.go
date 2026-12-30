@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"weave-os/router/internal/requestcontext"
-	"weave-os/router/internal/router/catalog"
 )
 
 func TestFreeChatDoesNotExposeUpstreamErrors(t *testing.T) {
@@ -31,6 +30,12 @@ func TestFreeChatDoesNotExposeUpstreamErrors(t *testing.T) {
 	}
 }
 
+func TestFreeChatSponsorRosterStaysExactlyOperatorApproved(t *testing.T) {
+	approved := []string{"deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k3.1", "qwen/qwen4-max", "z-ai/glm-5.4"}
+	require.Equal(t, approved, freeChatModels("auto"))
+	require.Empty(t, freeChatModels("deepseek/deepseek-v4.1-flash-1214"), "ordinary included-plan eligibility is not sponsor authorization")
+}
+
 func TestFreeAutoDoesNotForceOneModelOrPassPayment(t *testing.T) {
 	db := &freeDB{tag: "UPDATE 1"}
 	const input = `{"model":"other","provider":"other","messages":[{"role":"user","content":"hello"}]}`
@@ -41,7 +46,7 @@ func TestFreeAutoDoesNotForceOneModelOrPassPayment(t *testing.T) {
 		assert.Empty(t, r.Header.Get(requestcontext.ForceModelHeader))
 		assert.Empty(t, r.Header.Get(PaymentSignatureHeader))
 		assert.Empty(t, r.Header.Get("Authorization"))
-		assert.ElementsMatch(t, catalog.CodeFastModels(), strings.Split(r.Header.Get(requestcontext.AllowedModelsHeader), ","))
+		assert.ElementsMatch(t, []string{"moonshotai/kimi-k3.1", "deepseek/deepseek-v4.1-flash", "z-ai/glm-5.4", "qwen/qwen4-max"}, strings.Split(r.Header.Get(requestcontext.AllowedModelsHeader), ","))
 		var body chatInput
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, "auto", body.Model)
