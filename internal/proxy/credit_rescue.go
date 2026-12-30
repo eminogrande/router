@@ -100,7 +100,7 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 	if len(credentials.ExternalKeysFromContext(ctx)) > 0 || credentials.CredentialsFromContext(ctx) != nil {
 		return siblings
 	}
-	remaining := p.s.keyedProvidersExcluding(p.s.excludedProvidersForRequest(ctx))
+	remaining := keyedProvidersExcluding(p.s, p.s.excludedProvidersForRequest(ctx))
 	delete(remaining, failed.Provider)
 	return p.repickAuto(ctx, strategy, req, failed, siblings, remaining)
 }
@@ -216,6 +216,9 @@ func automaticSibling(ctx context.Context, req router.Request, failed router.Dec
 }
 
 func rescueTargetAllowed(req router.Request, next router.Decision) bool {
+	if req.HasImages && !catalog.AcceptsImages(next.Model) {
+		return false
+	}
 	_, enabled := req.EnabledProviders[next.Provider]
 	if providers.CustomProtocol(next.Provider) != "" {
 		return enabled && slices.Contains(req.CustomBindings[next.Model], next.Provider)

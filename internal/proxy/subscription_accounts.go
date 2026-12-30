@@ -11,6 +11,7 @@ import (
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/observability/logsafe"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -133,6 +134,9 @@ func (l *accountLoop) writeAttemptHeaders() {
 	decision, header := l.decision, l.in.Writer.Header()
 	header.Set(requestcontext.HeaderRouterProvider, decision.Provider)
 	header.Set(requestcontext.HeaderRouterModel, decision.Model)
+	if p := l.in.Prelude; p != nil {
+		p.AttemptModel = decision.Model
+	}
 	header.Set(requestcontext.HeaderRouterContextWindow, strconv.Itoa(candidates.ContextWindow(decision.Model, decision.Provider)))
 	if l.attempt.Index > 0 {
 		header.Set(requestcontext.HeaderRouterFallbackFrom, l.in.Bindings[0].Provider)
@@ -248,7 +252,7 @@ func (l *accountLoop) recordServed(ctx, credentialCtx, bookkeepingCtx context.Co
 	}
 	if l.attempt.Index > 0 {
 		observability.FromContext(ctx).Info("dispatchWithFallback: succeeded on fallback",
-			"model", decision.Model,
+			logsafe.Attr("model", decision.Model),
 			"primary_provider", l.in.Bindings[0].Provider,
 			"final_provider", decision.Provider,
 			"attempt_index", l.attempt.Index)
@@ -278,7 +282,7 @@ func (l *accountLoop) rotationAfterFailure(bookkeepingCtx, credentialCtx, attemp
 
 func (l *accountLoop) prepareNextAccount(ctx context.Context, leased leasedAccount, attemptErr error) error {
 	if l.trace != nil {
-		describeAttempt(ctx, l.trace, l.attempt, inference.AttemptOutcomeFailed, attemptErr)
+		describeAttempt(ctx, l.s.effectiveCaptureMode(ctx), l.trace, l.attempt, inference.AttemptOutcomeFailed, attemptErr)
 		l.trace.BeginAttempt(l.attempt.Target, gatewayDeploymentBaseURL(l.attempt.Target.Provider, l.client), l.s.clock.Now())
 	}
 	l.lastSubscriptionErr = attemptErr
@@ -289,7 +293,7 @@ func (l *accountLoop) prepareNextAccount(ctx context.Context, leased leasedAccou
 		l.in.Prelude.Discard()
 	}
 	observability.FromContext(ctx).Warn("dispatchWithFallback: retrying with another subscription account",
-		"model", l.decision.Model,
+		logsafe.Attr("model", l.decision.Model),
 		"provider", l.decision.Provider,
 		"account_id", leased.lease.AccountID,
 		"same_binding_retry", leased.account+1,

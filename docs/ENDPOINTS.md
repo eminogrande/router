@@ -10,7 +10,7 @@
 | `POST /v1/route/chat/completions` | `/v1/route` for an OpenAI Chat Completions body ([docs](UPSTREAM_GATEWAY_SERVICE.md#request-handling)) |
 | `POST /v1/route/responses`     | `/v1/route` for an OpenAI Responses body ([docs](UPSTREAM_GATEWAY_SERVICE.md#request-handling)) |
 | `POST /v1/route/usage`         | Reports a compact route turn's served model and Anthropic or OpenAI `usage` with the `x-weave-route-token` header returned by the compact route-decision endpoint; updates session switch history only, `202 {"applied": bool}` ([docs](UPSTREAM_GATEWAY_SERVICE.md#request-handling)) |
-| `GET /v1/models` &nbsp;·&nbsp; `POST /v1/messages/count_tokens` | Anthropic passthrough |
+| `GET /v1/models` &nbsp;·&nbsp; `POST /v1/messages/count_tokens` | Anthropic passthrough. A routing key (`rk_…`) is not an Anthropic credential, so `GET /v1/models` answers it from the router's own catalog in the OpenAI list shape, with the auto model first (#349). The list names only the models that key's installation can route to (#359) |
 | `GET /livez` &nbsp;·&nbsp; `GET /startupz` | process responsive check + completed initialization |
 | `GET /health` &nbsp;·&nbsp; `GET /readyz` &nbsp;·&nbsp; `GET /validate` | responsive-check alias + dependency diagnostics + key check |
 | `POST /v1/client-events`       | Harness CLI's `off`/`on`/`uninstall` report, or the Claude Desktop proxy's one-time `connected` report (`harness` = `claude_code`/`codex`/`opencode`/`pi`/`copilot`/`claude_desktop`); logged + exported as `router.harness_lifecycle` (`connected` as `router.harness_connected`), nothing stored |
@@ -54,6 +54,37 @@ Routed non-stream responses include `x-router-cost-usd`,
 responses cannot carry the final cost in HTTP headers because headers flush
 before usage is known; stream clients should read the `weave_cost` object on
 the final Anthropic `message_delta` usage event.
+
+## Model switches
+
+On successful main-loop and tool-result responses, compare `x-router-model`
+with the session's previous served model. When the router knows the previous
+model and the base model changes, it adds `x-router-switch-reason` even with
+terminal markers disabled. For example, a headless Messages client might see
+
+```http
+x-router-switch-reason: no_pin
+x-router-switch-context: compact_continuation
+```
+
+The reason reports the planner's switch code (`no_pin`, `ev_positive`,
+`tier_upgrade`, `pin_model_missing`, `hmm_confident_upgrade`, `hmm_phase_change`,
+or `rescue_recovery`) when the fresh pick wins. `no_pin`
+means the planner had no active model pin. `rescue_recovery` means a rescue-born
+pin was released because the scorer picks a different model; it is released the
+same way as any soft planner switch. Other values are `session_pin`
+(including returning to a pin after rescue), `force_model`, `forced_pin_dropped`,
+`route_selection` (other selections), and `fallback` (a different model served
+in place of the original pick). `x-router-decision` retains the original decision.
+
+The optional context reports the Claude continuation prefix in Messages user
+history (`compact_continuation`), which may persist across turns, or an observed
+history reduction (`history_trimmed`). Neither signal establishes cache loss
+or why the pin was absent.
+
+First turns, effort-only changes, suggestion mode and side requests omit these
+headers. A stream that sends its HTTP headers before the first attempt also
+omits them, since a subsequent retry could change the serving model.
 
 ## OpenAI Responses inference
 

@@ -1,0 +1,207 @@
+{
+  "schema_version": "nuri-upstream-seams-v1",
+  "upstream_revision": "f2b3fff89",
+  "note": "What upstream already provides, so a fork change extends a seam instead of duplicating it. Paths and symbols are verified against the recorded upstream revision by scripts/test_nuri_upstream_reuse.py.",
+  "areas": [
+    {
+      "area": "discovery",
+      "label": "discovery",
+      "concern": "Model discovery",
+      "comparison": true,
+      "upstream_paths": [
+        "internal/providers/model_lister.go",
+        "internal/providers/model_list_parse.go"
+      ],
+      "symbols": [
+        { "name": "ModelLister", "path": "internal/providers/model_lister.go" },
+        { "name": "ParseModelIDs", "path": "internal/providers/model_list_parse.go" }
+      ],
+      "fork_only_paths": [
+        "internal/modeldiscovery/compare.go",
+        "cmd/model-discovery",
+        "scripts/nuri_model_lifecycle.py"
+      ],
+      "why_fork_specific": "Upstream lists model IDs only; the fork adds the advertised price per million (ModelListEntry, ModelEntryLister, ParseModelEntries) on the same seam."
+    },
+    {
+      "area": "alias_maps",
+      "label": "provider alias maps",
+      "concern": "Provider alias maps",
+      "comparison": false,
+      "upstream_paths": [
+        "internal/providers/provider.go",
+        "internal/router/catalog/provider_binding.go"
+      ],
+      "symbols": [
+        { "name": "ProviderFamilies", "path": "internal/providers/provider.go" },
+        { "name": "FamilyFor", "path": "internal/providers/provider.go" },
+        { "name": "AllProviders", "path": "internal/providers/provider.go" },
+        { "name": "APIKeyEnvVars", "path": "internal/providers/provider.go" },
+        { "name": "ProviderBinding", "path": "internal/router/catalog/provider_binding.go" }
+      ],
+      "fork_only_paths": [
+        "internal/providers/codefast.go",
+        "internal/providers/allmodels.go",
+        "internal/providers/custom.go"
+      ],
+      "why_fork_specific": "The fork registers providers upstream does not ship; the alias maps themselves stay upstream code."
+    },
+    {
+      "area": "model_choices",
+      "label": "model choices",
+      "concern": "Model choices",
+      "comparison": false,
+      "upstream_paths": ["internal/router/catalog/catalog.go"],
+      "symbols": [
+        { "name": "Models", "path": "internal/router/catalog/catalog.go" },
+        { "name": "Model", "path": "internal/router/catalog/catalog.go" },
+        { "name": "ModelID", "path": "internal/router/catalog/catalog.go" }
+      ],
+      "fork_only_paths": [
+        "internal/router/catalog/catalog_discovered.go",
+        "internal/router/catalog/endpoints.go"
+      ],
+      "why_fork_specific": "Upstream compiles its pool in; the fork adds discovered rows and endpoint bindings next to the same table."
+    },
+    {
+      "area": "credentials",
+      "label": "credentials",
+      "concern": "Credentials",
+      "comparison": false,
+      "upstream_paths": [
+        "internal/credentials/bindings.go",
+        "internal/credentials/credential_map.go",
+        "internal/requestcontext/credentials.go"
+      ],
+      "symbols": [
+        { "name": "GatewayProviders", "path": "internal/credentials/bindings.go" },
+        { "name": "CustomBindings", "path": "internal/credentials/bindings.go" },
+        { "name": "AliasedBindings", "path": "internal/credentials/bindings.go" },
+        { "name": "BuildCredentialsMap", "path": "internal/credentials/credential_map.go" }
+      ],
+      "fork_only_paths": [
+        "internal/provideraccounts/service.go",
+        "internal/auth/custom_endpoint.go"
+      ],
+      "why_fork_specific": "Upstream keys are deployment configuration; the fork adds per-installation provider accounts and custom endpoints on the same binding seam."
+    },
+    {
+      "area": "dispatch",
+      "label": "dispatch",
+      "concern": "Dispatch",
+      "comparison": false,
+      "upstream_paths": ["internal/dispatch/executor.go"],
+      "symbols": [
+        { "name": "Executor", "path": "internal/dispatch/executor.go" },
+        { "name": "NewExecutor", "path": "internal/dispatch/executor.go" },
+        { "name": "Attempt", "path": "internal/dispatch/executor.go" },
+        { "name": "Transport", "path": "internal/dispatch/executor.go" }
+      ],
+      "fork_only_paths": [
+        "internal/dispatch/attempt_trace.go",
+        "internal/dispatch/rescue_turn.go"
+      ],
+      "why_fork_specific": "The fork adds a rescue reserve, Auto re-gating and per-attempt traces around the upstream executor."
+    },
+    {
+      "area": "folding",
+      "label": "folding",
+      "concern": "Folding the same model across providers",
+      "comparison": true,
+      "upstream_paths": [],
+      "symbols": [],
+      "fork_only_paths": [
+        "internal/modeldiscovery/compare.go",
+        "cmd/model-discovery",
+        "scripts/nuri_model_coverage.py",
+        "scripts/nuri_model_lifecycle.py"
+      ],
+      "why_fork_specific": "Upstream has no multi-provider reconciliation and no pool lifecycle, so folding is fork-specific by construction."
+    },
+    {
+      "area": "selected_vs_served",
+      "label": "selected versus served",
+      "concern": "Selected versus served",
+      "comparison": true,
+      "upstream_paths": [
+        "internal/proxy/picked_model_notice.go",
+        "internal/proxy/picked_model_funding.go",
+        "internal/credentials/picked_model_funding.go",
+        "internal/proxy/managed_subscription_served.go"
+      ],
+      "symbols": [
+        { "name": "pickedModelNotice", "path": "internal/proxy/picked_model_notice.go" },
+        { "name": "withPickedModelFunding", "path": "internal/proxy/picked_model_funding.go" },
+        { "name": "withCallerModelFunding", "path": "internal/proxy/picked_model_funding.go" }
+      ],
+      "fork_only_paths": [
+        "internal/proxy/auto_endpoint_rescue.go",
+        "internal/proxy/reduced_reroute.go"
+      ],
+      "why_fork_specific": "The fork keeps the upstream notice and funding seams and adds endpoint rescue around them."
+    },
+    {
+      "area": "billing",
+      "label": "billing",
+      "concern": "Billing",
+      "comparison": true,
+      "upstream_paths": [
+        "internal/billing/service.go",
+        "internal/billing/prepaid.go",
+        "internal/billing/repo.go"
+      ],
+      "symbols": [
+        { "name": "Service", "path": "internal/billing/service.go" },
+        { "name": "NewService", "path": "internal/billing/service.go" }
+      ],
+      "fork_only_paths": [
+        "internal/paymentedge",
+        "internal/basewallet",
+        "internal/proxy/abandoned_turn_billing.go"
+      ],
+      "why_fork_specific": "internal/billing is byte-identical to upstream; the fork adds a payment edge beside it and never debits twice."
+    },
+    {
+      "area": "failover",
+      "label": "failover",
+      "concern": "Failover",
+      "comparison": true,
+      "upstream_paths": [
+        "internal/dispatch/executor.go",
+        "internal/dispatch/rescue_chain.go",
+        "internal/dispatch/fallback.go",
+        "internal/dispatch/failover_inputs.go"
+      ],
+      "symbols": [
+        { "name": "RescueChain", "path": "internal/dispatch/rescue_chain.go" },
+        { "name": "Fallback", "path": "internal/dispatch/fallback.go" }
+      ],
+      "fork_only_paths": [
+        "internal/dispatch/exhausted.go",
+        "internal/dispatch/auto_recovery.go",
+        "internal/proxy/credit_rescue.go"
+      ],
+      "why_fork_specific": "The fork's walk must visit every callable route; upstream stops earlier."
+    }
+  ],
+  "fork_specific": [
+    {
+      "area": "multi-provider reconciliation",
+      "paths": [
+        "cmd/model-discovery",
+        "internal/modeldiscovery",
+        "scripts/nuri_model_lifecycle.py"
+      ],
+      "why": "Upstream has no discovery CLI, coverage report or lifecycle actor to extend."
+    },
+    {
+      "area": "nuri measurement",
+      "paths": [
+        "sidecars/nuri-scorer",
+        "sidecars/nuri-embedder",
+        "bench/nuri"
+      ],
+      "why": "Upstream has no difficulty scorer, no embedder and no offline bench."
+    }
+  ]
+}

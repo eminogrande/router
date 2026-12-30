@@ -1,0 +1,69 @@
+{
+  "entries": [
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 12.0
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "glm-5.4",
+      "name": "GLM 5.4",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 4.0
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 9.0
+    }
+  ],
+  "metric": {
+    "direction": "lower",
+    "name": "error rate",
+    "scale": [
+      0,
+      100
+    ]
+  },
+  "schema_version": "nuri-public-scores-v1",
+  "source": {
+    "kind": "independent",
+    "name": "errbench",
+    "retrieved_at": "2026-12-15",
+    "url": "https://example.invalid/errbench"
+  },
+  "task": {
+    "benchmark": "ErrBench",
+    "components": [
+      "errbench-v2"
+    ],
+    "domain": "reasoning",
+    "harness": "nuri-harness-v3"
+  }
+}

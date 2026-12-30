@@ -116,8 +116,8 @@ func (fallbackDiagnostics) Trace(ctx context.Context) *dispatch.AttemptTrace {
 	return attemptTraceFromContext(ctx)
 }
 
-func (fallbackDiagnostics) Describe(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
-	return describeAttempt(ctx, trace, attempt, outcome, err)
+func (d fallbackDiagnostics) Describe(ctx context.Context, trace *dispatch.AttemptTrace, attempt dispatch.Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis {
+	return describeAttempt(ctx, d.s.effectiveCaptureMode(ctx), trace, attempt, outcome, err)
 }
 
 func (fallbackDiagnostics) AttributeAbort(trace *dispatch.AttemptTrace, err error) error {

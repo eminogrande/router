@@ -105,3 +105,46 @@ func TestPlanForwardsAvailableModels(t *testing.T) {
 	got := continuity.Plan(plannedSession(0), haikuFresh, in, planner.EVConfig{})
 	assert.Equal(t, planner.ReasonPinModelMissing, got.Reason)
 }
+
+func rescueSession(reason string) router.SessionView {
+	return router.SessionView{Pin: router.SessionPin{
+		Found:           true,
+		Provider:        providers.ProviderAnthropic,
+		Model:           "claude-opus-4-7",
+		Reason:          reason,
+		LastTurnEndedAt: time.Date(2026, 5, 12, 12, 0, 0, 0, time.UTC),
+	}}
+}
+
+func TestPlanSwitchesOutOfATemporaryRescuePin(t *testing.T) {
+	for _, reason := range []string{
+		"sibling_failover",
+		"early-stop-redo",
+		"cyber-refusal-retry",
+		"cyber-refusal-repin",
+		"policy_deadline_default_model",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			got := continuity.Plan(rescueSession(reason), haikuFresh, continuity.PlanInputs{AvailableModels: availableModels}, planner.EVConfig{})
+			assert.Equal(t, planner.OutcomeSwitch, got.Outcome)
+			assert.Equal(t, planner.ReasonRescueRecovery, got.Reason)
+		})
+	}
+}
+
+func TestPlanKeepsATemporaryRescuePinWhenTheFreshPickMatches(t *testing.T) {
+	got := continuity.Plan(rescueSession("sibling_failover"), router.Decision{Model: "claude-opus-4-7"}, continuity.PlanInputs{}, planner.EVConfig{})
+	assert.Equal(t, planner.OutcomeStay, got.Outcome)
+	assert.Equal(t, planner.ReasonSameModel, got.Reason)
+}
+
+func TestPlanDoesNotRescueANormalPin(t *testing.T) {
+	got := continuity.Plan(rescueSession("auto"), haikuFresh, continuity.PlanInputs{AvailableModels: availableModels}, planner.EVConfig{})
+	assert.NotEqual(t, planner.ReasonRescueRecovery, got.Reason)
+	assert.Equal(t, planner.OutcomeStay, got.Outcome)
+}
+
+func TestPlanFallsThroughToTheRankingWhenFreshModelIsEmpty(t *testing.T) {
+	got := continuity.Plan(rescueSession("sibling_failover"), router.Decision{}, continuity.PlanInputs{}, planner.EVConfig{})
+	assert.Equal(t, planner.OutcomeStay, got.Outcome)
+}

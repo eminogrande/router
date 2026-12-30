@@ -1,0 +1,140 @@
+{
+  "entries": [
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "openness": "weights-available",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": "v4.1-flash",
+      "score": 71.2
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 64.0
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "glm-5.4",
+      "name": "GLM 5.4",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 58.5
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "deepseek/deepseek-v4.1-flash-1214",
+      "name": "DeepSeek V4.1 Flash (1214)",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": "1214",
+      "score": 73.0
+    },
+    {
+      "budget": null,
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": null,
+      "model_id": "moonshotai/kimi-k3.1-pro-abliterated",
+      "name": "Kimi K3.1 Pro",
+      "openness": "unknown",
+      "reasoning_effort": null,
+      "reported_rank": null,
+      "revision": null,
+      "score": 69.9
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "newlab/nova-7",
+      "name": "Nova 7",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 80.0
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "minimax/minimax-m4",
+      "name": "MiniMax M4",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 150.0
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "estimate",
+      "harness": "nuri-harness-v3",
+      "model_id": "thinkingmachines/inkling-2-small",
+      "name": "Inkling 2 Small",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 61.0
+    }
+  ],
+  "metric": {
+    "direction": "higher",
+    "name": "score",
+    "scale": [
+      0,
+      100
+    ]
+  },
+  "schema_version": "nuri-public-scores-v1",
+  "source": {
+    "kind": "independent",
+    "name": "benchlm",
+    "retrieved_at": "2026-12-28",
+    "url": "https://benchlm.ai/coding"
+  },
+  "task": {
+    "benchmark": "BenchLM Coding",
+    "components": [
+      "swe-bench-verified",
+      "livecodebench"
+    ],
+    "domain": "coding",
+    "harness": "nuri-harness-v3"
+  }
+}

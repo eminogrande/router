@@ -13,6 +13,9 @@ import (
 )
 
 func openRouterOverflowEnabled(ctx context.Context) bool {
+	if workerIncludedOnly(ctx) {
+		return false
+	}
 	return flags.BoolOr(ctx, flags.KeySubscriptionExhaustedOpenRouterOnly, false)
 }
 

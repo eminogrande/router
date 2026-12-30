@@ -27,10 +27,6 @@ var syntheticModels = []Model{
 		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:thinkingmachines/Inkling-2-Mini",
 			Price: Pricing{InputUSDPer1M: 0.080, OutputUSDPer1M: 0.400, CacheReadMultiplier: 0.02 / 0.080}},
 	}},
-	{ID: "synthetic/ergo", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 524_288, MaxOutputTokens: 65_536, Providers: []ProviderBinding{
-		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:Amazon-FMR/Ergo",
-			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.000, CacheReadMultiplier: 0.03 / 1.000}},
-	}},
 	{ID: "synthetic/glm-5.3-flash", Source: SourceOpenSource, Tier: TierLow, ContextWindow: 524_288, MaxOutputTokens: 65_536, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:zai-org/GLM-5.3-Flash",
 			Price: Pricing{InputUSDPer1M: 0.150, OutputUSDPer1M: 0.500, CacheReadMultiplier: 0.04 / 0.150}},
@@ -39,4 +35,16 @@ var syntheticModels = []Model{
 		{Provider: providers.ProviderSynthetic, UpstreamID: "hf:openai/gpt-oss-120b",
 			Price: Pricing{InputUSDPer1M: 0.100, OutputUSDPer1M: 0.100, CacheReadMultiplier: 0.02 / 0.100}},
 	}},
+}
+
+func withSyntheticErgoBinding(models []Model) []Model {
+	for i := range models {
+		if models[i].ID != "amazon/ergo-1.0" {
+			continue
+		}
+		binding := ProviderBinding{Provider: providers.ProviderSynthetic, UpstreamID: "hf:Amazon-FMR/Ergo",
+			Price: Pricing{InputUSDPer1M: 1.000, OutputUSDPer1M: 3.000, CacheReadMultiplier: 0.03 / 1.000}}
+		models[i].Providers = append([]ProviderBinding{binding}, models[i].Providers...)
+	}
+	return models
 }

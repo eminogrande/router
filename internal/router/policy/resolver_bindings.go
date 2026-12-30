@@ -6,11 +6,25 @@ import (
 )
 
 func (r *Resolver) hasBinding(req router.Request, id string, providerSet, gateways map[string]struct{}) bool {
+	return len(r.bindingsFor(req, id, providerSet, gateways)) > 0
+}
+
+func (r *Resolver) bindingsFor(req router.Request, id string, providerSet, gateways map[string]struct{}) []catalog.IndexedBinding {
 	if len(gateways) > 0 {
-		return len(gatewayBindings(id, gateways, req.CustomBindings)) > 0
+		return gatewayBindings(id, gateways, req.CustomBindings)
 	}
-	allowedBindings, _ := r.providerBindings(id, providerSet, req)
-	return len(allowedBindings) > 0
+	allowedBindings, _ := r.providerBindings(id, providerSet, r.allowedProviders(providerSet), req)
+	return allowedBindings
+}
+
+func (r *Resolver) rejectsImages(req router.Request, id string, bindings []catalog.IndexedBinding) bool {
+	if len(bindings) == 0 || (req.ImageCount <= 0 && !req.HasImages) {
+		return false
+	}
+	if _, textOnly := r.imageLow[id]; textOnly {
+		return true
+	}
+	return len(imageEligibleBindings(bindings, req.ImageCount)) == 0
 }
 
 func imageEligibleBindings(bindings []catalog.IndexedBinding, imageCount int) []catalog.IndexedBinding {
@@ -55,39 +69,17 @@ func splitEffort(armID string) (string, string) {
 	return armID, ""
 }
 
-func gatewayBindings(id string, gateways map[string]struct{}, custom map[string][]string) []catalog.IndexedBinding {
-	aliased := make(map[string]struct{}, len(custom[id]))
-	for _, provider := range custom[id] {
-		if _, ok := gateways[provider]; ok {
-			aliased[provider] = struct{}{}
-		}
-	}
-	if len(aliased) == 0 {
+func (r *Resolver) providerSets(req router.Request) (enabled, policyAllowed map[string]struct{}) {
+	enabled = r.enabledProviders(req)
+	policyAllowed = r.policyAllowedFor(enabled, req.GatewayProviders)
+	return enabled, policyAllowed
+}
+
+func (r *Resolver) policyAllowedFor(providerSet, gateways map[string]struct{}) map[string]struct{} {
+	if len(gateways) > 0 {
 		return nil
 	}
-	return catalog.EnumerateBindingsWithCustom(id, aliased, custom)
-}
-
-func (r *Resolver) providerBindings(id string, providerSet map[string]struct{}, req router.Request) ([]catalog.IndexedBinding, ExclusionReason) {
-	preference := catalog.PreferredProviderFor(id, req.PreferredProvider, req.PlanProviders)
-	allowed := catalog.EnumerateBindingsWithCustomPreferring(id, r.allowedProviders(providerSet, preference.Provider), req.CustomBindings, preference)
-	if len(allowed) > 0 {
-		return allowed, ""
-	}
-	if len(catalog.EnumerateBindingsWithCustomPreferring(id, providerSet, req.CustomBindings, preference)) > 0 {
-		return nil, ExclusionProviderPolicy
-	}
-	return nil, ExclusionNoProvider
-}
-
-func (r *Resolver) allowedProviders(in map[string]struct{}, preferredProvider string) map[string]struct{} {
-	allowed := make(map[string]struct{}, len(in))
-	for provider := range in {
-		if r.providerPolicy.Allows(provider) || provider == preferredProvider {
-			allowed[provider] = struct{}{}
-		}
-	}
-	return allowed
+	return r.allowedProviders(providerSet)
 }
 
 func (r *Resolver) enabledProviders(req router.Request) map[string]struct{} {
@@ -95,6 +87,13 @@ func (r *Resolver) enabledProviders(req router.Request) map[string]struct{} {
 		return req.EnabledProviders
 	}
 	return r.available
+}
+
+func (r *Resolver) windowExclusionReason(req router.Request, id string, imageLimitExcluded bool, providerSet, gateways map[string]struct{}) ExclusionReason {
+	if imageLimitExcluded || r.rejectsImages(req, id, r.bindingsFor(req, id, providerSet, gateways)) {
+		return ExclusionImageLimit
+	}
+	return ExclusionContextWindow
 }
 
 func (r *Resolver) windowDecisive(req router.Request, diagnostics []Diagnostic, providerSet, gateways map[string]struct{}) bool {

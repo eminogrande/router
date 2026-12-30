@@ -2,6 +2,7 @@ package openai_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestModelsHandler_CodexShapeByClientApp(t *testing.T) {
@@ -108,4 +110,53 @@ func TestCodexCatalogHandler_ServesCatalogForClientVersion(t *testing.T) {
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/codex/models", nil))
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+type routerModelListBody struct {
+	Object string `json:"object"`
+	Data   []struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	} `json:"data"`
+}
+
+func listedModelIDs(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	require.Equal(t, http.StatusOK, rec.Code)
+	var listing routerModelListBody
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listing))
+	assert.Equal(t, "list", listing.Object)
+	ids := make([]string, 0, len(listing.Data))
+	for _, entry := range listing.Data {
+		assert.Equal(t, "model", entry.Object)
+		assert.Equal(t, "paymentrequired", entry.OwnedBy)
+		ids = append(ids, entry.ID)
+	}
+	return ids
+}
+
+func serveRouterModelList(t *testing.T, models func(context.Context, http.Header) []string) *httptest.ResponseRecorder {
+	t.Helper()
+	engine := gin.New()
+	engine.GET("/v1/models", openai.RouterModelsHandler(models))
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil))
+	return rec
+}
+
+func TestRouterModelsHandlerListsTheInstallationSelection(t *testing.T) {
+	calls := 0
+	rec := serveRouterModelList(t, func(context.Context, http.Header) []string {
+		calls++
+		return []string{"model-b", "model-a", "model-b", ""}
+	})
+
+	assert.Equal(t, []string{"auto", "model-b", "model-a"}, listedModelIDs(t, rec))
+	assert.Equal(t, 1, calls, "the inventory is read once per request")
+}
+
+func TestRouterModelsHandlerWithoutAnInventoryListsOnlyAuto(t *testing.T) {
+	assert.Equal(t, []string{"auto"}, listedModelIDs(t, serveRouterModelList(t, nil)))
 }

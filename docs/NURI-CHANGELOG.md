@@ -2,6 +2,107 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.46 — 2026-12-30: Optional Auto reply guidance and offline calibration
+
+- Three independent reply-guidance options for Auto requests are available and off by default; see [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md). No general gain is proven.
+- Since 402-v0.3.45 the work is offline evidence checks and a balanced difficulty calibration (#455).
+
+The scoring pool is unchanged, nothing is activated, and no production claim is made.
+
+## 402-v0.3.45 — 2026-12-30: Upstream sync, offline task pilot and domain audit
+
+- Upstream sync (#447) includes failover on dial timeout, causal HMM history and API key cache invalidation.
+- Added an offline synthetic repository task pilot (#445).
+- Added an offline domain audit (#446).
+
+This release does not change the deployed scoring profiles, and no classifier candidate is activated.
+
+## 402-v0.3.44 — 2026-12-30: Chat fallback and subscription routing
+
+- Auto can try another route when the first model cannot represent a Chat Completions or Responses request. The fallback keeps the request's tool history and checks the serving provider's credentials and billing rules (#438).
+- Both CodeFast Unlimited endpoints can now receive requests for DeepSeek V4.1 Flash 1214. The catalog keeps the 1017 and 1214 builds separate. The provider may return a generic model name, so a successful request alone cannot confirm the exact build (#440).
+- Sponsored free chat retains its four approved models. Existing sponsors need no allowlist change.
+
+The scoring profiles from 402-v0.3.43 remain in use. No database migration or scorer restart is required.
+
+## 402-v0.3.43 — 2026-12-30: Incremental open-model calibration
+
+- Added three open-model profiles for existing bindings and refreshed six profiles from complete general and coding samples. Aligned four fallback price pairs with the catalog. Reasoning, tool and refusal-only measurements remain pending.
+- The [coverage report](NURI-MODEL-COVERAGE.md) distinguishes provisional profiles and reports graded domain means separately. The lifecycle workflow summarizes candidates from its existing listings without extra inference.
+
+The profile update preserves routing preferences, rescue, credentials and billing rules. No migration or difficulty retraining is required.
+
+## 402-v0.3.42 — 2026-12-29: Model inventory and refresh checks
+
+- The refresh tools account for advertised provider IDs, group aliases deterministically and keep distinct builds and capability variants separate (#374, #403, #407).
+- Operators can verify individual provider and model observations against a frozen inventory and review eight refresh steps in the [checklist](NURI-REFRESH-CHECKLIST.md). Missing observations or a dry run block promotion (#414, #415).
+- The post-release workflow stops after discovery. Scheduled and manual runs can still start measurement and open a review PR (#419).
+- The self-hosted `/ui/health` page is a read-only, admin-only Health view of release, readiness, recorded serving outcomes, catalog bindings and the exact eight checklist steps; missing evidence stays unknown (#412).
+
+Serving weights, model pool, credentials and fallback rules are unchanged. No migration or sidecar update is required.
+
+## 402-v0.3.41 — 2026-12-29: A routing key can list the router's models
+
+- `GET /v1/models` was wired as an Anthropic passthrough, so it forwarded the
+  client credential to Anthropic. A routing key (`rk_…`) is not an Anthropic
+  credential, so every OpenAI client that called `models.list()` with a routing
+  key failed before its first turn (#349). A routing key now gets the router's
+  own catalog in the OpenAI list shape, with the auto model first. Anthropic
+  credentials and Codex clients keep their existing paths.
+
+No migration, Compose, model pool or sidecar change. Verified in CI: full test
+suite, race detector on core packages, smoke replay, legacy runtime
+compatibility, inference boundary, architecture ratchet and secret scan.
+
+## 402-v0.3.40 — 2026-12-29: Dashboard telemetry stops timing out
+
+- The five dashboard telemetry aggregations (facts, active users, people,
+  drill-down, individual facts) ran under the proxy's 1.5 s per-operation
+  budget, which also covers the pool wait. The Spend tab issues sixteen of
+  them at once against a six-connection pool, so most queued past the budget
+  and answered 500 while one card rendered and the next failed (#343). They
+  now run on an 8 s budget under the 10 s admin request timeout, and the
+  handlers log the underlying error so the next 500 names its cause.
+- The dashboard aggregations moved from `internal/postgres/telemetry.go` to
+  `internal/postgres/telemetry_dashboard.go`, so the file shrinks instead of
+  growing past its size limit.
+
+No migration, Compose, model pool or sidecar change. Verified in CI: full
+test suite, race detector on core packages, smoke replay, inference
+boundary, architecture ratchet and secret scan.
+
+## 402-v0.3.39 — 2026-12-28: Upstream sync, one Amazon Ergo, lifecycle for every provider
+
+- Upstream `weave-os/router` main is merged through `77b7e3210` (33 commits).
+  The fork keeps every Nuri behavior; upstream's security and
+  credential-isolation fixes are taken in full: log redaction (`logsafe`),
+  customer-funded siblings after subscription exhaustion, the registry path
+  fix, cortexagents origin validation, policyclient ID token expiry,
+  benchmark pin middleware and screenshot fitting. Makora is retired
+  everywhere, following upstream #3360; the fork's last Makora binding is
+  removed, so `deepseek/deepseek-v4.1-flash` prices from Fireworks.
+- Amazon Ergo is one model. Synthetic's `hf:Amazon-FMR/Ergo` and OpenRouter's
+  `amazon/ergo-1.0` are the same weights (Hugging Face card "Amazon Ergo",
+  `amazon-ergo-open-weight-license`). The `synthetic/ergo` row is gone and
+  Synthetic serves `amazon/ergo-1.0`; the pool entry follows at the
+  Synthetic price.
+- The unattended model lifecycle follows every connected provider except
+  OpenRouter, binds every advertised model id, folds the same model across
+  providers and route variants, retires ids a provider dropped in two
+  listings, and never takes a price from another provider or another model
+  family. An existing calibrated pool row is never rewritten by a
+  three-sample measurement, and a retirement needs the confirmation listing.
+- The daily lifecycle job can open its pull request (repository Actions
+  permission) and no longer pins `minimax,openai_gateway`.
+- A new skill, `.agents/skills/model-catalog-sync`, carries the scan, fold,
+  pool, regenerate, verify and deploy steps with the pitfalls seen here.
+
+No migration, Compose or sidecar change. The model pool changes
+(`config/nuri-models.yaml`), so the host updater treats this as a stack
+change and asks for operator review before applying. Verified on the branch:
+full test suite, scorer tests, architecture ratchet against upstream main,
+inference boundary, secret scan and the lifecycle actor's 47 unit tests.
+
 ## 402-v0.3.38 — 2026-12-22: Reduce oversized histories, name the overflow, see third-party compaction
 
 - An auto-routed request whose history exceeds every model window is now

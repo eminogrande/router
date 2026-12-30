@@ -23,11 +23,29 @@ func withDiscovered(models []Model) []Model {
 		if dropped, ok := retiredBindings[model.ID]; ok {
 			model.Providers = withoutProviders(model.Providers, dropped)
 		}
-		model.Providers = append(model.Providers, discoveredBindings[model.ID]...)
+		model.Providers = insertDiscovered(model.Providers, discoveredBindings[model.ID])
 		if len(model.Providers) == 0 {
 			continue
 		}
 		out = append(out, model)
 	}
 	return append(out, discoveredModels...)
+}
+
+func insertDiscovered(providers, extra []ProviderBinding) []ProviderBinding {
+	if len(extra) == 0 {
+		return providers
+	}
+	at := len(providers)
+	for index, binding := range providers {
+		if binding.SubscriptionOverflowOnly {
+			at = index
+			break
+		}
+	}
+	out := make([]ProviderBinding, 0, len(providers)+len(extra))
+	out = append(out, providers[:at]...)
+	out = append(out, extra...)
+	out = append(out, providers[at:]...)
+	return out
 }

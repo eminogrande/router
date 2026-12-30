@@ -22,7 +22,7 @@ const UnscorableHMMStickyReason = "hmm_no_user_boundary_sticky"
 
 func (t SessionTurn) Route(ctx context.Context, res *TurnRoute) (TurnRoute, error) {
 	pin := t.Pin
-	t.Request.Session.Pin = router.SessionPin{Found: t.PinFound, Provider: pin.Provider, Model: pin.Model, LastTurnEndedAt: pin.LastTurnEndedAt, LastOutputTokens: pin.LastOutputTokens}
+	t.Request.Session.Pin = router.SessionPin{Found: t.PinFound, Provider: pin.Provider, Model: pin.Model, Reason: pin.Reason, LastTurnEndedAt: pin.LastTurnEndedAt, LastOutputTokens: pin.LastOutputTokens}
 	req := t.Request
 	stage1 := EvaluateStage1(req, pin, t.PinFound)
 	bypassPin := !res.AuthoritativePerTurn && stage1.Escalation.Escalate

@@ -7,14 +7,22 @@ import (
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/observability/logsafe"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/subscriptions"
+	"weave-os/router/internal/timing"
 )
 
 func (b *Brokerage) AuthorizeFunding(ctx, admissionCtx context.Context, attemptCreds *requestcontext.Credentials, target inference.Target, codexToken, claudeToken string) error {
+	stage := timing.PathFrom(ctx).Start(timing.Credentials)
+	defer stage.End()
 	pool, compatible := SubscriptionPoolForModel(target)
 	provider, model := target.Provider, target.CatalogID
+	if err := AuthorizeWorkerIncludedAttempt(ctx, target); err != nil {
+		observability.FromContext(ctx).Warn("Refused an attempt outside the worker's verified included endpoints", "provider", provider, "model", model)
+		return err
+	}
 	if billing.WeaveCreditsDeniedFromContext(ctx) && !CustomerFunded(attemptCreds) {
 		return WeaveCreditsRefusal(ctx)
 	}
@@ -39,7 +47,7 @@ func (b *Brokerage) AuthorizeFunding(ctx, admissionCtx context.Context, attemptC
 	}
 	refusal := ClientAppRefusalFunding{paidFallbackCounts: ClientAppRefusalPaidFallback(ctx), poolRefused: ClaudePoolRefusesClientApp(ctx), clientApp: requestcontext.ClientIdentityFrom(ctx).ClientApp}
 	if err := b.AuthorizeSubscriptionAPI(admissionCtx, pool, target, codexToken, claudeToken, refusal); err != nil {
-		observability.FromContext(ctx).Warn("Blocked API inference without subscription quota-exhaustion evidence", "model", model, "provider", provider, "subscription_provider", pool, "err", err)
+		observability.FromContext(ctx).Warn("Blocked API inference without subscription quota-exhaustion evidence", "model", model, "provider", provider, "subscription_provider", pool, "err", logsafe.Error(err))
 		return err
 	}
 	return nil

@@ -9,8 +9,10 @@ import (
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
 	"weave-os/router/internal/telemetry"
@@ -234,8 +236,20 @@ func controlModelApplies(requestedModel string) bool {
 	return router.CanonicalRoutingModel(requestedModel) == router.ModelAutomatic
 }
 
+func readmitClientPick(ctx context.Context, req router.Request, model string) router.Request {
+	if !auth.ClientModelPassthroughFrom(ctx) || router.IsRoutingModel(req.RequestedModel) {
+		return req
+	}
+	if model != catalog.CurrentModelID(req.RequestedModel) || compatibilityExcludesModel(req, model) {
+		return req
+	}
+	return candidates.ReadmitForcedContextEstimate(req, model)
+}
+
 func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router.Request) (router.Decision, error) {
-	req.RequestedModel = passthroughServedModel(ctx, req)
+	modelID := passthroughServedModel(ctx, req)
+	req = readmitClientPick(ctx, req, modelID)
+	req.RequestedModel = modelID
 	if !modelPermittedByAllowlist(ctx, req.RequestedModel) || !modelInRequestSubset(ctx, req.RequestedModel) || !catalog.PermittedBy(req.ProductEligibility, req.RequestedModel) {
 		return router.Decision{}, fmt.Errorf("requested model %q is not allowed: %w", req.RequestedModel, router.ErrAllowlistEmptiesPool)
 	}
@@ -264,18 +278,18 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 		}, nil
 	}
 
+	availableProviders := req.EnabledProviders
+	if availableProviders == nil {
+		availableProviders = s.credentials.KeyedProviders
+	}
 	model, found := catalog.ByID(req.RequestedModel)
-	if !found {
+	if !found && !installedEndpointBinding(req, availableProviders) {
 		return router.Decision{}, &PassthroughModelUnknownError{
 			Model:                    req.RequestedModel,
 			RoutingPolicyPassthrough: auth.RoutingPassthroughFrom(ctx) && !auth.ClientModelPassthroughFrom(ctx),
 		}
 	}
 
-	availableProviders := req.EnabledProviders
-	if availableProviders == nil {
-		availableProviders = s.credentials.KeyedProviders
-	}
 	if availableProviders == nil {
 		if model.PrimaryProvider() == "" {
 			return router.Decision{}, fmt.Errorf("requested model %q has no available provider: %w", req.RequestedModel, router.ErrNoEligibleProvider)
@@ -296,4 +310,9 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 		Model:    req.RequestedModel,
 		Reason:   blindExperimentPublicDecisionReason,
 	}, nil
+}
+
+func installedEndpointBinding(req router.Request, available map[string]struct{}) bool {
+	binding, found := catalog.ResolveBindingWithCustomPreferring(req.RequestedModel, available, req.CustomBindings, catalog.PreferredProviderFor(req.RequestedModel, req.PreferredProvider, req.PlanProviders))
+	return found && providers.CustomProtocol(binding.Provider) != ""
 }

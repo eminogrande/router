@@ -10,10 +10,11 @@ import (
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/translate"
 )
 
-const ReasonEarlyStopRedo = "early-stop-redo"
+const ReasonEarlyStopRedo = sessionpin.ReasonRescueEarlyStopRedo
 
 const markerReasonEarlyStop = "re-served after an early stop"
 
@@ -87,6 +88,7 @@ func (s *Service) redoEarlyStop(ctx context.Context, redo dispatch.EarlyStopRedo
 	redo.Log.Warn("Early-stop redo failed before output; serving the stopped response",
 		"redo_model", redo.Target.Model, "upstream_status", upstreamStatus(err), "err", err)
 	redo.Served.Restore(stopped)
+	redo.Prelude.AttemptModel = stopped.Decision.Model
 	redo.Prelude.Discard()
 	clear(redo.Header)
 	maps.Copy(redo.Header, header)

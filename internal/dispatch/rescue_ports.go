@@ -51,6 +51,7 @@ type RescueRouting interface {
 	AutoRescue(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision) []router.Decision
 	OverflowRescueDecisions(ctx context.Context, failed router.Decision) []router.Decision
 	SiblingRescueAllowed(ctx context.Context, gatewayHeld bool) bool
+	AutoRescueAllowed(ctx context.Context) bool
 	GatewaySiblingAllowed(ctx context.Context, sibling router.Decision) bool
 	NoteRescueReadmission(ctx context.Context, failed, rescuer router.Decision)
 	EarlyStopRedoTarget(ctx context.Context, served router.Decision) (router.Decision, bool)
@@ -66,8 +67,8 @@ type RescueRouting interface {
 }
 
 type RescueFunding interface {
+	SiblingFundingAllowedAfterPrimary(ctx context.Context) bool
 	WithSiblingFunding(ctx context.Context, decision router.Decision) context.Context
-	PaidRescueDecisions(ctx context.Context, candidates []router.Decision) []router.Decision
 	PaidRescueContext(ctx context.Context, model string) context.Context
 	PaidFallbackForbidden(ctx context.Context, model string) bool
 	PaidFallbackForbiddenOnProvider(ctx context.Context, provider, model string) bool

@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/observability"
 	"weave-os/router/internal/providers"
@@ -47,7 +47,7 @@ func (a *AutoRecovery) providers() map[string]string {
 func providerKeyRejected(err error) bool {
 	var response *providers.UpstreamErrorResponse
 	return errors.As(err, &response) && response.Status == http.StatusUnauthorized &&
-		!response.BodyCapped && gjson.ValidBytes(response.Body) && gjson.GetBytes(response.Body, "error.code").Str == "invalid_api_key"
+		!response.BodyCapped && jsonpath.ValidBytes(response.Body) && jsonpath.GetBytes(response.Body, "error.code").Str == "invalid_api_key"
 }
 
 func (a *AutoRecovery) observe(ctx context.Context, attempt Attempt, err error) {
@@ -150,6 +150,9 @@ func (c *RescueChain) trySiblings(ctx context.Context, order []router.Decision, 
 		}
 		left = 0
 		if overflow || c.Auto == nil || preludeCommitted(c.PreludeBuf) || !c.canExtendAuto() {
+			return
+		}
+		if !c.Routing.AutoRescueAllowed(ctx) {
 			return
 		}
 		order = c.Auto.takeNext(ctx)

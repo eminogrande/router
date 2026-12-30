@@ -1,0 +1,8 @@
+Synthetic drift index exercising brace expansion, globs, a directory prefix and
+the root marker, exactly as the real path coverage appendix writes them.
+
+## Path coverage
+
+- **Row 1** — 2 path(s) [added 2, modified 0, deleted 0]: `internal/api/admin/{keys.go,config*.go}`
+- **Row 2** — 1 path(s) [added 1, modified 0, deleted 0]: `internal/dispatch/` (1)
+- **Row 3** — 1 path(s) [added 0, modified 1, deleted 0]: `./` (1)

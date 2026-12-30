@@ -56,15 +56,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ROUTER_INTERNAL_SERVICE_TOKEN: ${{ secrets.NURI_INTERNAL_SERVICE_TOKEN }}
-          NURI_OPERATOR_TOKEN: ${{ secrets.NURI_OPERATOR_TOKEN }}
           NURI_BASE_URL: https://auto.paymentrequired.com
         run: |
           set -uo pipefail
           test -n "$ROUTER_INTERNAL_SERVICE_TOKEN" || { echo "repository secret NURI_INTERNAL_SERVICE_TOKEN is not set" >&2; exit 2; }
-          test -n "$NURI_OPERATOR_TOKEN" || { echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2; exit 2; }
           work="$RUNNER_TEMP/nuri-lifecycle"
           mkdir -p "$work"
           gh label create model-discovery --description "A provider offers a model the catalog does not bind, or dropped one" --color 0E8A16 --force
+          # The catalog the actor binds against: model ids, per-provider upstream ids and prices.
+          go run ./cmd/model-discovery --catalog-json "$work/catalog.json"
+          test -s "$work/catalog.json"
           # Two listings a few minutes apart: a binding a provider dropped in
           # both is retired, one that appears in only one is left alone.
           go run ./cmd/model-discovery --router-url "$NURI_BASE_URL" \
@@ -78,19 +79,42 @@ jobs:
           test -s "$work/findings-b.json"
           cat "$work/report-a.md"
 
-      - name: Run the actor
-        env:
-          WEAVE_ROUTER_KEY: ${{ secrets.NURI_OPERATOR_TOKEN }}
-          NURI_BASE_URL: https://auto.paymentrequired.com
-          # The operator's only input. OpenRouter is not on it: it resells every
-          # model it can reach, and the pool carries only chosen models.
-          NURI_LIFECYCLE_PROVIDERS: minimax,openai_gateway
+      - name: Summarize refresh candidates offline
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/nuri-lifecycle"
+          jq -r '.providers[].provider' "$work/findings-a.json" | sort -u > "$work/endpoints.txt"
+          python3 scripts/nuri_model_coverage.py \
+            --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
+            --catalog "$work/catalog.json" --expected-endpoints "$work/endpoints.txt" \
+            --json-out "$work/coverage.json" --markdown-out "$work/coverage.md" || test $? = 2
+          {
+            echo '### Model refresh candidates'
+            echo 'Scope is the first listing. Counts are for review, with no evaluation reports attached. Existing scores are provisional.'
+            jq -r '"Inventory complete within scope: \(.complete)",
+              "Bound models for review: \([.evaluation_plan[] | select(.binding_planned == false)] | length)",
+              "Proposed models awaiting a binding: \([.evaluation_plan[] | select(.binding_planned)] | length)",
+              "Offers requiring identity review: \(.counts.needs_review)",
+              "Offers awaiting prices: \(.counts.unpriced)"' "$work/coverage.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Release verification ends at discovery. Only these triggers can spend.
+      - name: Run the actor
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          WEAVE_ROUTER_KEY: ${{ secrets.NURI_OPERATOR_TOKEN }}
+          NURI_BASE_URL: https://auto.paymentrequired.com
+          # Optional allowlist; empty follows every listed provider except OpenRouter, which the
+          # operator drops because it resells every model it can reach.
+          NURI_LIFECYCLE_PROVIDERS: ${{ vars.NURI_LIFECYCLE_PROVIDERS }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nuri-lifecycle"
+          test -n "$WEAVE_ROUTER_KEY" || { echo "repository secret NURI_OPERATOR_TOKEN is not set" >&2; exit 2; }
           python3 scripts/nuri_model_lifecycle.py \
             --findings "$work/findings-a.json" --confirmation "$work/findings-b.json" \
-            --providers "$NURI_LIFECYCLE_PROVIDERS" \
+            --catalog "$work/catalog.json" \
+            --providers "${NURI_LIFECYCLE_PROVIDERS:-}" \
             --measure --router-url "$NURI_BASE_URL/v1/chat/completions" \
             --report "$work/body.md"
           if [ -z "$(git status --porcelain)" ]; then
@@ -141,7 +165,7 @@ jobs:
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
             git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
             if ! git merge-base --is-ancestor "origin/$branch" origin/paymentrequired && [ -n "$open_pr" ]; then
-              echo "::$error::origin/$branch carries commits that are not on paymentrequired and its pull request #$open_pr is open"
+              echo "::error::origin/$branch carries commits that are not on paymentrequired and its pull request #$open_pr is open"
               exit 1
             fi
           fi

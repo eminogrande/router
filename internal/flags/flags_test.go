@@ -267,15 +267,15 @@ func TestAuthoritativeDowngradeControlsAreOrgOverridable(t *testing.T) {
 }
 
 func TestRegistryVersionTracksRegistryMembership(t *testing.T) {
-	const membershipAtVersion42 = "c8ebee574a4a0723cf33e24d1afcf4a5e7fa560dd313b2ece5ff05351f8ead19"
+	const membershipAtVersion45 = "734084807fd3a99ae3a86b437ddfbf7e5a1e1e50622661e03b7a08c1d80e7746"
 	keys := make([]string, 0, len(flags.Registry))
 	for _, def := range flags.Registry {
 		keys = append(keys, string(def.Key))
 	}
 	sort.Strings(keys)
 	digest := sha256.Sum256([]byte(strings.Join(keys, "\n")))
-	require.Equal(t, 42, flags.RegistryVersion, "re-pin the membership digest for the new RegistryVersion")
-	assert.Equal(t, membershipAtVersion42, hex.EncodeToString(digest[:]),
+	require.Equal(t, 45, flags.RegistryVersion, "re-pin the membership digest for the new RegistryVersion")
+	assert.Equal(t, membershipAtVersion45, hex.EncodeToString(digest[:]),
 		"Registry membership changed: bump flags.RegistryVersion (currently %d) and re-pin this digest", flags.RegistryVersion)
 }
 
@@ -294,6 +294,49 @@ func TestOverridesOverlayReplacesOnlyLayeredKeys(t *testing.T) {
 	assert.Equal(t, map[flags.Key]string{flags.KeyEscalationActiveClassifier: "none"}, layered.Strings)
 	assert.Nil(t, layered.Floats)
 	assert.True(t, stored.Bools[flags.KeyPlannerEnabled], "overlay must not mutate the stored overrides")
+}
+
+func TestOverlayRequestKeepsStoredGuardsOnAndLayersEverythingElse(t *testing.T) {
+	stored := flags.Overrides{
+		Bools:   map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true, flags.KeyPlannerEnabled: true},
+		Strings: map[flags.Key]string{flags.KeyEscalationActiveClassifier: "xgb"},
+	}
+	layered := stored.OverlayRequest(flags.Overrides{
+		Bools:   map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false, flags.KeyPlannerEnabled: false},
+		Strings: map[flags.Key]string{flags.KeyEscalationActiveClassifier: "none"},
+	})
+
+	assert.Equal(t, map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true, flags.KeyPlannerEnabled: false}, layered.Bools,
+		"the stored guard stays on while the unrelated override follows the request")
+	assert.Equal(t, map[flags.Key]string{flags.KeyEscalationActiveClassifier: "none"}, layered.Strings)
+	assert.True(t, stored.Bools[flags.KeyPlannerEnabled], "overlay must not mutate the stored overrides")
+
+	tightened := flags.Overrides{}.OverlayRequest(flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true}})
+	assert.True(t, tightened.Bools[flags.KeyWorkerIncludedSubscriptionOnly], "a request may switch the guard on for itself")
+
+	untouched := flags.Overrides{Bools: map[flags.Key]bool{flags.KeySiblingFailover: true}}.
+		Overlay(flags.Overrides{Bools: map[flags.Key]bool{flags.KeySiblingFailover: false}})
+	assert.False(t, untouched.Bools[flags.KeySiblingFailover], "the plain overlay keeps replacing every layered key")
+}
+
+func TestGuardOnReadsTheStoredOptInUnderARelaxedRequestOverlay(t *testing.T) {
+	stored := flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true}}
+	relaxed := flags.WithRequestOverlay(context.Background(), stored, flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false}})
+	assert.True(t, flags.GuardOn(relaxed, flags.KeyWorkerIncludedSubscriptionOnly))
+	assert.False(t, flags.BoolOr(relaxed, flags.KeyWorkerIncludedSubscriptionOnly, false), "the plain reading alone would be relaxed")
+
+	assert.False(t, flags.GuardOn(context.Background(), flags.KeyWorkerIncludedSubscriptionOnly), "off by default")
+	assert.False(t, flags.GuardOn(flags.WithOverrides(context.Background(), stored), flags.KeySiblingFailover), "ordinary flags keep the plain reading")
+	assert.True(t, flags.GuardOn(flags.WithOverrides(context.Background(), stored), flags.KeyWorkerIncludedSubscriptionOnly))
+}
+
+func TestOnceOnStaysOnNamesOnlyRegisteredOrgOverridableBools(t *testing.T) {
+	for key := range flags.OnceOnStaysOn {
+		def, ok := flags.Lookup(key)
+		require.True(t, ok, "key %q is registered", key)
+		assert.Equal(t, flags.KindBool, def.Kind, key)
+		assert.True(t, def.OrgOverridable, key)
+	}
 }
 
 func TestOverridesDigestIsContentAddressed(t *testing.T) {

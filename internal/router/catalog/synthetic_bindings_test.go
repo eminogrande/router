@@ -24,7 +24,6 @@ var syntheticFixedUpstreamIDs = map[string]struct{}{
 	"hf:thinkingmachines/Inkling-2-Mini":      {},
 	"hf:Amazon-FMR/Ergo":                      {},
 	"hf:openai/gpt-oss-120b":                  {},
-	"hf:zai-org/GLM-5.3-Flash":                {},
 }
 
 var syntheticCatalogIDs = []string{
@@ -34,7 +33,7 @@ var syntheticCatalogIDs = []string{
 	"synthetic/glm-4.7-flash",
 	"synthetic/qwen3.8-27b",
 	"synthetic/inkling-2-mini",
-	"synthetic/ergo",
+	"amazon/ergo-1.0",
 	"synthetic/glm-5.3-flash",
 	"synthetic/gpt-oss-120b",
 }

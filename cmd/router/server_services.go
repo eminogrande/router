@@ -7,6 +7,7 @@ import (
 )
 
 func serverServices(proxySvc *proxy.Service, ingressFormats ingress.Formats) server.Services {
+	routingCatalog := proxy.NewRoutingCatalog(proxySvc)
 	return server.Services{
 		Messages:                  proxySvc,
 		Passthrough:               proxySvc,
@@ -21,6 +22,7 @@ func serverServices(proxySvc *proxy.Service, ingressFormats ingress.Formats) ser
 		CodexImages:               proxy.NewCodexImages(proxySvc).ForwardWithCallerCredential,
 		CodexModelCatalog:         proxySvc.CodexModelCatalog,
 		CodexSelectionCatalog:     proxySvc.CodexSelectionCatalog,
+		SelectableModels:          routingCatalog.SelectableModels,
 		ModelPreparer:             proxySvc,
 		ClassifierThreads:         proxySvc,
 		ClassifierThreadAdmission: proxySvc,
@@ -30,7 +32,7 @@ func serverServices(proxySvc *proxy.Service, ingressFormats ingress.Formats) ser
 			return proxy.ParseAllowedModelsHeader(raw, installationAllowed, routeDecisionAliases, gatewayModelAliases)
 		},
 		ResolveModelName:     proxy.ResolveModelName,
-		RoutingCatalog:       proxy.NewRoutingCatalog(proxySvc),
+		RoutingCatalog:       routingCatalog,
 		UpstreamModels:       proxy.DispatchEngine(proxySvc),
 		UpstreamModelEntries: proxy.DispatchEngine(proxySvc),
 		InferencePlans:       proxy.DispatchEngine(proxySvc),

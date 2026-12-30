@@ -34,8 +34,8 @@ type findingsBinding struct {
 type findingsUnbound struct {
 	ID             string  `json:"id"`
 	Priced         bool    `json:"priced"`
-	InputUSDPer1M  float64 `json:"input_usd_per_1m,omitempty"`
-	OutputUSDPer1M float64 `json:"output_usd_per_1m,omitempty"`
+	InputUSDPer1M  float64 `json:"input_usd_per_1m"`
+	OutputUSDPer1M float64 `json:"output_usd_per_1m"`
 	NearestModelID string  `json:"nearest_model_id,omitempty"`
 	BoundUpstream  string  `json:"bound_upstream_id,omitempty"`
 }

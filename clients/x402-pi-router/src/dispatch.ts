@@ -7,7 +7,7 @@
  * per task: true context isolation, reuses pi's own agent loop, and an
  * independent router session. We layer X402 routing on top by loading this
  * same extension in each child (`-e <self>`) with X402_PI_SUBAGENT=1, so the
- * child registers the `x402-router` provider and a
+ * child registers the `402-router` provider and a
  * "subagent:" session id. Only the final assistant text comes back to the
  * parent — intermediate tool output stays in the child, keeping the main
  * context tiny.

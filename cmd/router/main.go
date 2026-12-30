@@ -291,15 +291,6 @@ func main() {
 	}
 
 	{
-		makoraBaseURL := config.GetOr("MAKORA_BASE_URL", openaiCompatProvider.MakoraBaseURL)
-		registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
-			providers.ProviderMakora, "Makora", "MAKORA_API_KEY", makoraBaseURL, byokOnly,
-			func(key, baseURL string) providers.Client {
-				return openaiCompatProvider.NewClientWithModelIDMap(key, baseURL, upstreamIDsForProvider(providers.ProviderMakora), openaiCompatProvider.WithModelListHTTPClient(discoveryHTTPClient))
-			})
-	}
-
-	{
 		togetherBaseURL := config.GetOr("TOGETHER_BASE_URL", openaiCompatProvider.TogetherBaseURL)
 		registerDeploymentKeyedProvider(providerMap, envKeyedProviders, logger,
 			providers.ProviderTogether, "Together", "TOGETHER_API_KEY", togetherBaseURL, byokOnly,
@@ -607,6 +598,9 @@ func main() {
 		panic(err)
 	}
 	ccWorkspaceSystemAppend := config.GetOr("ROUTER_CC_WORKSPACE_SYSTEM_APPEND", "false") == "true"
+	replyGuidanceActionFirst := config.GetOr("ROUTER_REPLY_GUIDANCE_ACTION_FIRST", "false") == "true"
+	replyGuidanceTerse := config.GetOr("ROUTER_REPLY_GUIDANCE_TERSE", "false") == "true"
+	replyGuidanceMinimalChanges := config.GetOr("ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES", "false") == "true"
 	bandSwapEnabled := config.GetOr("ROUTER_BAND_SWAP", "false") == "true"
 	turnSignalCaptureEnabled := config.GetOr("ROUTER_TURN_SIGNAL_CAPTURE_ENABLED", "true") == "true"
 
@@ -852,6 +846,7 @@ func main() {
 		flags.KeySubscriptionPlanAwareRouting:         boolDefault(false),
 		flags.KeyClaudeEnterpriseOnly:                 boolDefault(true),
 		flags.KeySubscriptionExhaustedOpenRouterOnly:  boolDefault(false),
+		flags.KeyWorkerIncludedSubscriptionOnly:       boolDefault(false),
 		flags.KeyPlanUserClusterLists:                 boolDefault(false),
 		flags.KeyTurnSignalCapture:                    boolDefault(turnSignalCaptureEnabled),
 		flags.KeyPlannerEnabled:                       boolDefault(continuityConfig.PlannerEnabled),
@@ -868,6 +863,9 @@ func main() {
 		flags.KeyCCAutonomySystemAppend:               boolDefault(ccAutonomySystemAppend),
 		flags.KeyEarlyStopRedo:                        string(earlyStopRedo),
 		flags.KeyCCWorkspaceSystemAppend:              boolDefault(ccWorkspaceSystemAppend),
+		flags.KeyReplyGuidanceActionFirst:             boolDefault(replyGuidanceActionFirst),
+		flags.KeyReplyGuidanceTerse:                   boolDefault(replyGuidanceTerse),
+		flags.KeyReplyGuidanceMinimalChanges:          boolDefault(replyGuidanceMinimalChanges),
 		flags.KeyCommittedStreamArmDemotion:           boolDefault(committedStreamArmDemotion),
 		flags.KeyRescuedFailureArmDemotion:            boolDefault(rescuedFailureArmDemotion),
 		flags.KeyTransientRateLimit:                   boolDefault(transientRateLimit),
@@ -879,6 +877,7 @@ func main() {
 		flags.KeyCyberRefusalRepin:                    boolDefault(cyberRefusalRepin),
 		flags.KeyCyberRefusalRetry:                    boolDefault(cyberRefusalRetry),
 		flags.KeyCyberRefusalFallback:                 cyberRefusalFallbackModel,
+		flags.KeyInstallationDefaultModel:             string(router.ModelAutomatic),
 		flags.KeyAnthropicServerFallback:              boolDefault(anthropicServerSideFallback),
 	}, hardPinExplore, ccOrchToolsCrossVendor, escapeNormalize, continuityConfig.Planner))
 
@@ -915,6 +914,7 @@ func main() {
 	ingressFormats.OpenAIResponsesBroad, ingressFormats.EscapeNormalize = openAIResponsesBroad, escapeNormalize
 	ingressFormats.CCOrchToolsCrossVendor, ingressFormats.CCTaskToolsCrossVendor = ccOrchToolsCrossVendor, ccTaskToolsCrossVendor
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
+	ingressFormats.ReplyGuidanceActionFirst, ingressFormats.ReplyGuidanceTerse, ingressFormats.ReplyGuidanceMinimalChanges = replyGuidanceActionFirst, replyGuidanceTerse, replyGuidanceMinimalChanges
 	seatUsage := postgres.NewSeatUsageRepo(pool)
 	errorJournal := newErrorJournalStore(pool, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)
@@ -1047,6 +1047,7 @@ func main() {
 	waitForKeepWarm := startSubscriptionKeepWarm(processCtx, subscriptionRuntime, logger)
 	egressProbe.prepare(processCtx, logger, providerMap, envKeyedProviders, initializedOrigins)
 	logger.Info("Router startup initialization complete")
+	startProfiling(processCtx, logger)
 	serverFeatures := withContentCaptureMode(withRepositoryQueries(withVersionDetails(withCredentialPorts(withModelDiscovery(withEnvServerConfig(withHMMAdminPorts(server.Features{
 		SeatUsage:                seatUsage,
 		SubscriptionLogins:       subscriptionLogins,
@@ -1075,7 +1076,7 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr:              address,
-		Handler:           withFreeChat(server.WithClientPathPrefixes(engine), pool),
+		Handler:           withFreeChat(middleware.WithBenchmarkPin(server.WithClientPathPrefixes(engine), servingAdmission, authSvc), pool),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
@@ -1108,14 +1109,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	drainServer(shutdownCtx, srv, logger, waitForKeepWarm)
-	emitterCtx, emitterCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer emitterCancel()
-	if err := emitter.Shutdown(emitterCtx); err != nil {
-		logger.Warn("OTel emitter shutdown incomplete", "err", err)
-	}
-	apmCtx, apmCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer apmCancel()
-	apm.ShutdownWithContext(apmCtx)
+	flushTelemetry(emitter, logger)
 }
 
 func subscriptionCandidateSignal(snapshot usage.Snapshot, now time.Time) subscriptions.CandidateSignal {

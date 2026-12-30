@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,15 +32,17 @@ const (
 )
 
 type options struct {
-	out       string
-	jsonPath  string
-	routerURL string
-	providers []string
-	repo      string
-	apiBase   string
-	token     string
-	now       time.Time
-	getenv    func(string) string
+	out         string
+	jsonPath    string
+	catalogJSON string
+	imageCount  int
+	routerURL   string
+	providers   []string
+	repo        string
+	apiBase     string
+	token       string
+	now         time.Time
+	getenv      func(string) string
 }
 
 type outcome int
@@ -84,6 +87,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
+	if opts.catalogJSON != "" {
+		return writeCatalogJSON(opts.catalogJSON, opts.imageCount)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	return discover(ctx, opts, stdout, stderr)
@@ -94,6 +100,16 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	flags.SetOutput(io.Discard)
 	out := flags.String("out", "-", "report path, - for stdout")
 	jsonPath := flags.String("json", "", "findings JSON path; empty writes no findings file")
+	catalogJSON := flags.String("catalog-json", "", "write the checkout's catalog as JSON to this path and exit; no router call")
+	var imageCount int
+	flags.Func("check-images", "check a positive image count against offline catalog limits", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return errors.New("--check-images requires a positive image count")
+		}
+		imageCount = n
+		return nil
+	})
 	routerURL := flags.String("router-url", defaultRouterURL, "base URL of the running router that owns the provider credentials")
 	providersFlag := flags.String("providers", "", "comma-separated providers to check; empty checks every configured provider")
 	repo := flags.String("github-repo", defaultRepo, "owner/name for issue filing; empty disables")
@@ -105,6 +121,9 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	if flags.NArg() > 0 {
 		return options{}, errors.New("unexpected positional arguments")
 	}
+	if imageCount > 0 && strings.TrimSpace(*catalogJSON) == "" {
+		return options{}, errors.New("--check-images requires --catalog-json")
+	}
 	token := getenv("GITHUB_TOKEN")
 	if *tokenStdin {
 		payload, err := io.ReadAll(os.Stdin)
@@ -114,15 +133,17 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 		token = strings.TrimSpace(string(payload))
 	}
 	return options{
-		out:       *out,
-		jsonPath:  strings.TrimSpace(*jsonPath),
-		routerURL: strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
-		providers: splitProviders(*providersFlag),
-		repo:      strings.TrimSpace(*repo),
-		apiBase:   *apiBase,
-		token:     strings.TrimSpace(token),
-		now:       time.Now().UTC(),
-		getenv:    getenv,
+		out:         *out,
+		jsonPath:    strings.TrimSpace(*jsonPath),
+		catalogJSON: strings.TrimSpace(*catalogJSON),
+		imageCount:  imageCount,
+		routerURL:   strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
+		providers:   splitProviders(*providersFlag),
+		repo:        strings.TrimSpace(*repo),
+		apiBase:     *apiBase,
+		token:       strings.TrimSpace(token),
+		now:         time.Now().UTC(),
+		getenv:      getenv,
 	}, nil
 }
 
