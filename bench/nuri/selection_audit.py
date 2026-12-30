@@ -161,6 +161,8 @@ def _freshness(measured_at: Any, stale_after_days: int, as_of: Any) -> str:
     except (TypeError, ValueError):
         return "unknown"
     age = (_timestamp(as_of) - measured).days
+    if age < 0:
+        return "unknown"
     return "stale" if age > stale_after_days else "fresh"
 
 
@@ -230,16 +232,20 @@ def profile_diagnostic(
     learned = skill if skill is not None else capability.capability
     counts = metadata.get("grade_counts") or {}
     grade_count = counts.get(domain)
-    has_measurement_provenance = bool(measured_at) and isinstance(grade_count, int) and grade_count > 0
+    valid_grade_count = isinstance(grade_count, int) and not isinstance(grade_count, bool) and grade_count > 0
+    has_measurement_provenance = valid_grade_count and freshness in {"fresh", "stale"}
+    verified = has_measurement_provenance and freshness == "fresh"
     if known is None:
         origin = "default"
     elif profile_key != str(candidate.get("roster_id") or ""):
         origin = "borrowed"
+    elif skill is None:
+        origin = "aggregate_fallback"
     elif has_measurement_provenance:
         origin = "measured"
     else:
         origin = "configured"
-    state = "stale" if freshness == "stale" else "unverified" if origin in {"configured", "measured"} and freshness != "fresh" else origin
+    state = "stale" if freshness == "stale" else "unverified" if origin in {"configured", "measured"} and not verified else origin
     return {
         "catalog_id": candidate.get("catalog_id"),
         "model_revision": candidate.get("upstream_id"),
@@ -572,8 +578,8 @@ def evaluation_queue(profiles: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     """Deduplicate work by revision, binding, domain and missing evidence."""
     queued: dict[tuple[Any, ...], dict[str, Any]] = {}
     for profile in profiles:
-        missing_domain = profile["value_origin"] in {"default", "borrowed"}
-        unverified = profile["grade_count"] is None or profile["freshness"] in {"unknown", "stale"}
+        missing_domain = profile["value_origin"] in {"default", "borrowed", "aggregate_fallback"}
+        unverified = profile["value_state"] in {"unverified", "stale"}
         if not missing_domain and not unverified:
             continue
         reasons = []
@@ -581,6 +587,8 @@ def evaluation_queue(profiles: Sequence[Mapping[str, Any]]) -> list[dict[str, An
             reasons.append("missing_domain_skill")
         if profile["grade_count"] is None:
             reasons.append("grade_count_unavailable")
+        elif not isinstance(profile["grade_count"], int) or isinstance(profile["grade_count"], bool) or profile["grade_count"] <= 0:
+            reasons.append("grade_count_invalid")
         if profile["freshness"] in {"unknown", "stale"}:
             reasons.append("freshness_" + profile["freshness"])
         binding = profile["binding"]
@@ -733,10 +741,13 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         "```sh",
         "sidecars/nuri-scorer/.venv/bin/python bench/nuri/selection_audit.py --write-evidence",
+        "sidecars/nuri-scorer/.venv/bin/python bench/nuri/selection_audit.py --json > bench/nuri/evidence/selection_audit.json",
         "sidecars/nuri-scorer/.venv/bin/python -m pytest -q bench/nuri/tests/test_selection_audit.py",
         "```",
         "",
         "Offline, feature-only embeddings; 300 frozen holdout prompts then eight Go tasks; no live route was observed.",
+        "`--json` writes the full report, including every per-turn candidate factor, to stdout; the redirected JSON remains untracked.",
+        "Decision rows and `baseline.accounting` are simulated replay bookkeeping, not serving or credential evidence. `planned_binding` is not an actual serving route, and no credentials or live inference are used.",
         "",
         "## Domain classification",
         "",
@@ -787,10 +798,14 @@ def main() -> int:
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--write-evidence", action="store_true")
+    parser.add_argument("--json", action="store_true", help="write the full audit report to stdout")
     args = parser.parse_args()
     report = build_report(args.catalog, args.config)
     if args.write_evidence:
         REPORT_MD.write_text(render_markdown(report), encoding="utf-8")
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
     target = report["sensitivity"]["catalog_id"]
     print(json.dumps({
         "prompts": len(report["baseline"]["decisions"]),

@@ -1,8 +1,13 @@
+import io
+import json
 import sys
 import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import selection_audit as audit
@@ -46,6 +51,57 @@ class SelectionAuditTest(unittest.TestCase):
         stale = audit.profile_diagnostic(candidate, self.table, "coding", profile_metadata=metadata, stale_after_days=10, as_of=as_of)
         self.assertEqual((fresh["value_origin"], fresh["grade_count"]), ("measured", 3))
         self.assertEqual(stale["value_state"], "stale")
+
+    def test_missing_domain_skill_with_provenance_queues_measurement(self):
+        candidate = audit.offered_bindings(self.catalog)[0][0]
+        key = candidate["roster_id"]
+        table = dict(self.table)
+        table[key] = replace(table[key], skills={})
+        metadata = {key: {"measured_at": {"coding": "2026-12-29T00:00:00Z"}, "grade_counts": {"coding": 3}}}
+        as_of = datetime(2026, 12, 30, tzinfo=timezone.utc)
+
+        profile = audit.profile_diagnostic(candidate, table, "coding", profile_metadata=metadata, as_of=as_of)
+        queue = audit.evaluation_queue([profile])
+
+        self.assertEqual(profile["value_origin"], "aggregate_fallback")
+        self.assertFalse(profile["domain_skill_configured"])
+        self.assertEqual(queue[0]["proposed_action"], "measure_domain_skill")
+        self.assertIn("missing_domain_skill", queue[0]["reasons"])
+
+    def test_invalid_provenance_does_not_verify_existing_skill(self):
+        candidate = audit.offered_bindings(self.catalog)[0][0]
+        key = candidate["roster_id"]
+        as_of = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        cases = [
+            (0, "2026-12-29T00:00:00Z"),
+            (True, "2026-12-29T00:00:00Z"),
+            (-1, "2026-12-29T00:00:00Z"),
+            (3, "2026-12-31T00:00:00Z"),
+            (3, "not-a-date"),
+        ]
+        for grade_count, measured_at in cases:
+            with self.subTest(grade_count=grade_count, measured_at=measured_at):
+                metadata = {key: {"measured_at": {"coding": measured_at}, "grade_counts": {"coding": grade_count}}}
+                profile = audit.profile_diagnostic(candidate, self.table, "coding", profile_metadata=metadata, as_of=as_of)
+                queue = audit.evaluation_queue([profile])
+                self.assertEqual(profile["value_origin"], "configured")
+                self.assertEqual(profile["value_state"], "unverified")
+                self.assertEqual(queue[0]["proposed_action"], "verify_existing_quality_evidence")
+
+    def test_json_cli_emits_full_per_turn_factors(self):
+        output = io.StringIO()
+        with (
+            mock.patch.object(audit, "build_report", return_value=self.report),
+            mock.patch.object(sys, "argv", ["selection_audit.py", "--json"]),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(audit.main(), 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(len(payload["baseline"]["decisions"]), 308)
+        factors = payload["baseline"]["decisions"][0]["candidates"]
+        self.assertEqual(len(factors), 5)
+        self.assertIn("ranking_quality", factors[0])
+        self.assertIn("selection_reason", factors[0])
 
     def test_last_route_availability_and_credential_boundary(self):
         provider = self.catalog["audit"]["binding_provider"]
