@@ -444,6 +444,31 @@ class SettingsParserTests(unittest.TestCase):
             {self.UNALLOWED},
         )
 
+    def test_service_extension_environment_is_not_read_as_the_server_environment(self) -> None:
+        # The minimal shape of the fixture test above, independent of the production
+        # Compose file: with the extension first, the direct child is the second
+        # `environment:` under `server:` and must still be the one that is read.
+        decoy = (
+            "    x-metadata:\n"
+            "      environment:\n"
+            '        PORT: "8080"\n'
+        )
+        direct = f"    environment:\n      {self.UNALLOWED}: synthetic\n"
+        for label, body in (
+            ("extension first", decoy + direct),
+            ("environment first", direct + decoy),
+        ):
+            with self.subTest(label=label):
+                compose = (
+                    "services:\n"
+                    "  server:\n"
+                    "    image: synthetic\n"
+                    + body
+                    + "    ports:\n"
+                    '      - "127.0.0.1:8080:8080"\n'
+                )
+                self.assertEqual(server_settings(compose), {self.UNALLOWED})
+
     def test_malformed_environment_shapes_raise(self) -> None:
         for label, body in (
             ("list style", "      - PORT=8080\n"),
