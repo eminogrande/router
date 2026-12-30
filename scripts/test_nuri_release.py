@@ -360,6 +360,28 @@ class ComposeTests(unittest.TestCase):
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
         self.assertIn("ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS: ${ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS:-}", compose)
 
+    def test_rate_limit_cooldown_keeps_the_router_default(self) -> None:
+        # Production has always run the router's built-in rate-limit cooldown: the
+        # deploy Compose file used to set 120 under a name the binary never read
+        # (#526). Correcting the name must not turn that never-effective value into
+        # the production default, so the Compose file declares the setting with
+        # no deploy-side default and the binary's value applies unless the
+        # environment file overrides it under the correct name. An empty value is
+        # "unset" to the router (parseEnvInt).
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        self.assertIn("ROUTER_RATE_LIMIT_COOLDOWN_SECONDS: ${ROUTER_RATE_LIMIT_COOLDOWN_SECONDS:-}", compose)
+        self.assertNotIn("ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS", compose)
+        default = re.search(
+            r"DefaultRateLimitCooldownSeconds\s*=\s*(\d+)",
+            (REPO / "internal" / "dispatch" / "throttling.go").read_text(),
+        )
+        self.assertIsNotNone(default, "the router no longer declares DefaultRateLimitCooldownSeconds")
+        self.assertEqual(
+            default.group(1), "45",
+            "the router's built-in rate-limit cooldown changed; the release notes must "
+            "say so, because production runs this value",
+        )
+
     @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
     def test_sponsor_settings_and_revision(self) -> None:
         compose = REPO / "deploy/nuri/docker-compose.prod.yml"

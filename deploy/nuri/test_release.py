@@ -1,5 +1,7 @@
 """Offline release-pull tests. No Docker, credentials, server or network."""
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -149,6 +151,60 @@ class ReleaseTest(unittest.TestCase):
         self.env['ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS'] = 'synthetic-5'
         release.sync(TAG)
         self.assertEqual(self.running, IMAGE)
+
+    def test_retired_setting_is_dropped_and_named_not_refused(self):
+        # A release may retire a setting it used to declare (the misspelled
+        # ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS, #526). The running
+        # container still carries it, whatever the environment file says, and
+        # no operator edit can remove it: Compose cannot unset a key and the
+        # installed Compose file keeps injecting it. Refusing on it would block
+        # the release for good, so the updater drops a retired setting, names
+        # it in the journal without its value, and keeps it on the rollback.
+        self.live['ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'] = '120'
+        self.env['ROUTER_RATE_LIMIT_COOLDOWN_SECONDS'] = ''
+        journal = io.StringIO()
+        with contextlib.redirect_stdout(journal):
+            release.sync(TAG)
+        self.assertEqual(self.running, IMAGE)
+        self.assertEqual(len(self.attempts()), 1)
+        served = self.overrides[0]['environment']
+        self.assertNotIn('ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS', served)
+        self.assertEqual(served['ROUTER_RATE_LIMIT_COOLDOWN_SECONDS'], '')
+        self.assertIn('ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS', journal.getvalue())
+        self.assertNotIn('120', journal.getvalue())
+
+    def test_rollback_restores_a_retired_setting(self):
+        # The rollback snapshot is the environment the server ran with, retired
+        # settings included: dropping one for the candidate never loses it.
+        self.live['ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'] = '120'
+        self.env['ROUTER_RATE_LIMIT_COOLDOWN_SECONDS'] = ''
+        self.failed = 'bad-sha'
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            release.sync(TAG)
+        self.assertEqual(len(self.overrides), 2, 'the candidate, then the rollback')
+        self.assertNotIn('ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS', self.overrides[0]['environment'])
+        self.assertEqual(self.overrides[1]['environment']['ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'], '120')
+        self.assertEqual(self.running, OLD)
+
+    def test_setting_the_release_never_declared_is_still_refused(self):
+        # Retirement is an explicit list; a live setting the release does not
+        # declare and did not retire is a private override and still refuses.
+        self.live['ROUTER_SYNTHETIC_LOCAL_OVERRIDE'] = 'synthetic'
+        with self.assertRaises(RuntimeError) as refused:
+            release.sync(TAG)
+        self.assertIn('ROUTER_SYNTHETIC_LOCAL_OVERRIDE', str(refused.exception))
+        self.assertFalse(self.attempts())
+
+    def test_retired_setting_still_declared_by_the_release_is_not_dropped(self):
+        # A name on the retirement list that the release still declares is a
+        # value difference like any other; the guard is not an allow-list.
+        self.env['ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'] = 'synthetic-release'
+        self.live['ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'] = 'synthetic-live'
+        with self.assertRaises(RuntimeError) as refused:
+            release.sync(TAG)
+        self.assertIn('ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS', str(refused.exception))
+        self.assertNotIn('synthetic', str(refused.exception))
+        self.assertFalse(self.attempts())
 
     def test_unsafe_stack_content_is_refused(self):
         self.stack_mode = 0o666
