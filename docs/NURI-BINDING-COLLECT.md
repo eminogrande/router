@@ -1,5 +1,5 @@
 Created: 2026-12-29
-Last edited: 2026-12-29
+Last edited: 2026-12-30
 
 # Nuri binding evidence collector
 
@@ -23,7 +23,7 @@ python3 scripts/nuri_binding_collect.py \
 
 The fixture plan has four bindings: three are requestable and one
 (`gamma_curated/delta-2`) has no catalog id to request. The preview reports
-`projected_calls: 3`, `cost_bound_usd: null`, one row flagged
+`projected_calls: 3`, `cost_bound_usd: null`, one projected row flagged
 `attribution: catalog_id_differs` (`alpha_gateway/zorblatt-9`: its wire id
 `zorblatt-9` differs from the catalog id `alpha_gateway/zorblatt-9` the router
 is asked for) and a deterministic `preview_sha256`. The same command on a clean
@@ -33,7 +33,8 @@ checkout always prints the same hash.
 
 1. Build the plan: `scripts/nuri_model_coverage.py --endpoint-names`
    (#403) then `scripts/nuri_binding_probe.py --coverage … --json-out plan.json`
-   (#382). Plans never supply a URL, a credential or a model of their own.
+   (#382). No URL or credential comes from the plan; the model sent is the
+   plan row's catalog id, which the `preview_sha256` covers.
 2. Run the preview with the exact scope and limits of the intended run:
 
    ```sh
@@ -97,13 +98,20 @@ checkout always prints the same hash.
   the request, a catalog alias or a 200; it only records the headers. Exact
   service is therefore decided later by the verifier's comparison.
 - Record fields: `binding`, `snapshot_sha256`, `generated_at` (UTC),
-  `http`, `latency_ms`, `served`, `empty` (HTTP 200 without a non-blank answer,
-  else `null`) and `error_class` (`timeout` or `null` only). No token and no
-  request or response content is stored.
+  `http`, `latency_ms`, `served`, `empty` (HTTP 200 without non-blank string
+  answer text, else `null`; a truthy non-string `content`, `reasoning` or
+  `reasoning_content` value is not answer text and reads as `empty: true`) and
+  `error_class` (`timeout` or `null` only). No token and no request or
+  response content is stored.
 - Stop conditions (records made before the stop are kept, exit `0`):
   `payment_required` on the first 402, `spend_unknown` when a 200 has no valid
   `x-router-cost-usd`, `max_cost` when the cumulative cost reaches the cap,
-  `max_calls`, `deadline`, or `completed`. A 429 or 5xx is recorded and the run
+  `max_calls`, `deadline`, `cancelled` or `completed`. An interrupt (Ctrl-C)
+  stops probing further bindings, writes the records already made and exits `0`
+  with `stopped_because: cancelled`, exactly like the other bounded stops; the
+  interrupted probe itself leaves no record, and a malformed plan row (a
+  non-object row or a non-object `requested` field) is refused as an input
+  error before anything is called. A 429 or 5xx is recorded and the run
   continues to the next allowed binding. `max_cost` is a **stop threshold, not
   a hard spend cap**: cumulative spend is checked after each 200, so the single
   call that reaches the threshold is itself paid for and can push total spend

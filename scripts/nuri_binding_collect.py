@@ -13,8 +13,9 @@ run on another. Anything missing is exit 1 with nothing called.
 
 Transport is the operator's own router: ``ROUTER_BASE_URL`` (https, or http on
 loopback) and ``ROUTER_TOKEN`` (the routing key the nightly loop already uses).
-No URL, credential or model comes from the plan file, redirects are refused and
-the only credential sent is that one token. Each probe is one small
+No URL or credential comes from the plan; the model sent is the plan row's
+catalog id, which ``preview_sha256`` covers. Redirects are refused and the only
+credential sent is that one token. Each probe is one small
 non-streaming ``/v1/chat/completions`` request narrowed with
 ``x-weave-allowed-models`` to the binding's catalog id.
 
@@ -30,7 +31,9 @@ cost stops the run (the cap can no longer be enforced), as do 402, the call
 cap, the deadline and the cost cap. The cost cap is a stop threshold, not a
 hard spend limit: cumulative spend is checked after each 200, so the call that
 reaches the threshold is paid for and may overshoot it. The records report the
-true cumulative spend. Records made before a stop are kept.
+true cumulative spend. Records made before a stop are kept. An interrupt
+(Ctrl-C) stops the run the same way: probing ends, the records already made
+are written with ``stopped_because: cancelled`` and the process exits 0.
 
 Records hold no token and no request or response content: only ``binding``,
 ``snapshot_sha256``, ``generated_at``, ``http``, ``latency_ms``, ``served``,
@@ -38,8 +41,8 @@ Records hold no token and no request or response content: only ``binding``,
 set here; any connection failure is http 0, which the verifier also reads as
 ``timeout``).
 
-Exit codes: 0 preview written, or live run finished (stopped by a limit or
-completed); 1 usage or input error, nothing called.
+Exit codes: 0 preview written, or live run finished (stopped by a limit, an
+interrupt, or completed); 1 usage or input error, nothing called.
 """
 
 from __future__ import annotations
@@ -57,7 +60,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 PLAN_SCHEMA = "nuri-binding-evidence-v1"
@@ -108,6 +111,10 @@ def load_plan(path: Path) -> Dict[str, Any]:
     rows = doc.get("bindings")
     if not isinstance(rows, list) or not rows:
         raise InputError("plan has no bindings")
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("requested"), dict):
+            raise InputError("plan bindings must be objects with a requested object; "
+                             "regenerate the plan with scripts/nuri_binding_probe.py")
     return {"snapshot": digest, "bindings": rows}
 
 
@@ -189,8 +196,9 @@ def answered(body: bytes) -> bool:
     """Whether the response body holds any non-blank answer text.
 
     Malformed JSON, a non-object document, a non-list ``choices``, a missing or
-    non-dict ``choices[0].message`` and empty text all read as not answered. No
-    exception escapes: a malformed 200 body is a record, not an abort.
+    non-dict ``choices[0].message``, non-string text and empty text all read as
+    not answered. No exception escapes: a malformed 200 body is a record, not
+    an abort.
     """
     try:
         doc = json.loads(body)
@@ -205,7 +213,8 @@ def answered(body: bytes) -> bool:
         message = choice.get("message")
         if not isinstance(message, dict):
             return False
-        return any(str(message.get(k) or "").strip() for k in ("content", "reasoning", "reasoning_content"))
+        return any(isinstance(message.get(k), str) and message[k].strip()
+                   for k in ("content", "reasoning", "reasoning_content"))
     except (ValueError, AttributeError, IndexError, KeyError, TypeError):
         return False
 
@@ -224,7 +233,7 @@ def serve(headers: Dict[str, str]) -> Optional[Dict[str, str]]:
 
 
 def probe(url: str, token: str, row: Dict[str, Any], snapshot: str, timeout: float, transport: Transport,
-          clock: Callable[[], float], now: Callable[[], str]) -> Dict[str, Any]:
+          clock: Callable[[], float], now: Callable[[], str]) -> Tuple[Dict[str, Any], Dict[str, str]]:
     body = json.dumps({"model": row["request_model"], "max_tokens": MAX_TOKENS,
                        "messages": [{"role": "user", "content": PROMPT}]}).encode()
     request = urllib.request.Request(url + PROBE_PATH, data=body, method="POST", headers={
@@ -251,29 +260,33 @@ def collect(plan: Dict[str, Any], projection: Dict[str, Any], limits: Dict[str, 
             transport: Transport, clock: Callable[[], float], now: Callable[[], str], log) -> Dict[str, Any]:
     rows = projection["projected"]
     started, spent, samples, stop = clock(), 0.0, [], "completed"
-    for row in rows:
-        if len(samples) >= int(limits["max_calls"]):
-            stop = "max_calls"
-            break
-        remaining = limits["deadline_seconds"] - (clock() - started)
-        if remaining <= 0:
-            stop = "deadline"
-            break
-        sample, headers = probe(url, token, row, plan["snapshot"], min(60.0, remaining), transport, clock, now)
-        samples.append(sample)
-        log("probe %s http %s" % (sample["binding"], sample["http"]))
-        if sample["http"] == 402:
-            stop = "payment_required"
-            break
-        if sample["http"] == 200:
-            cost = cost_of(headers)
-            if cost is None:
-                stop = "spend_unknown"
+    try:
+        for row in rows:
+            if len(samples) >= int(limits["max_calls"]):
+                stop = "max_calls"
                 break
-            spent += cost
-            if spent >= limits["max_cost_usd"]:
-                stop = "max_cost"
+            remaining = limits["deadline_seconds"] - (clock() - started)
+            if remaining <= 0:
+                stop = "deadline"
                 break
+            sample, headers = probe(url, token, row, plan["snapshot"], min(60.0, remaining), transport, clock, now)
+            samples.append(sample)
+            log("probe %s http %s" % (sample["binding"], sample["http"]))
+            if sample["http"] == 402:
+                stop = "payment_required"
+                break
+            if sample["http"] == 200:
+                cost = cost_of(headers)
+                if cost is None:
+                    stop = "spend_unknown"
+                    break
+                spent += cost
+                if spent >= limits["max_cost_usd"]:
+                    stop = "max_cost"
+                    break
+    except KeyboardInterrupt:
+        stop = "cancelled"
+        log("interrupted: keeping %d record(s); remaining bindings not called" % len(samples))
     return {"samples": samples, "collection": {
         "stopped_because": stop, "calls": len(samples), "cost_usd": round(spent, 6),
         "max_calls": int(limits["max_calls"]), "deadline_seconds": limits["deadline_seconds"],
