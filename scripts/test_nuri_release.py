@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -18,35 +19,148 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "nuri-release.sh"
 
 
+# Frozen pre-NEW_SETTINGS baseline: the server environment keys released Compose
+# files already declared before NEW_SETTINGS existed (48 - 11 = 37 keys). New
+# settings MUST be listed in NEW_SETTINGS in deploy/nuri/release.py, never here.
+INITIAL_SERVER_SETTINGS: frozenset[str] = frozenset({
+    "ALLMODELS_API_KEY",
+    "DATABASE_URL",
+    "EXTERNAL_KEY_ENCRYPTION_KEY",
+    "FIREWORKS_API_KEY",
+    "MINIMAX_API_KEY",
+    "OPENAI_GATEWAY_BASE_URL",
+    "OPENAI_GATEWAY_TOKEN",
+    "OPENROUTER_API_KEY",
+    "PORT",
+    "PUBSUB_EMULATOR_HOST",
+    "PUBSUB_PROJECT_ID",
+    "PUBSUB_SUBSCRIPTION_ROUTER_INVALIDATION",
+    "PUBSUB_TOPIC_ROUTER_INVALIDATION",
+    "ROUTER_ADMIN_PASSWORD",
+    "ROUTER_DEFAULT_BASELINE_MODEL",
+    "ROUTER_DEFAULT_STRATEGY",
+    "ROUTER_DEPLOYMENT_MODE",
+    "ROUTER_FREE_CHAT_KEY",
+    "ROUTER_FREE_CHAT_MODEL",
+    "ROUTER_INTERNAL_BEARER",
+    "ROUTER_INTERNAL_ROUTER_KEY",
+    "ROUTER_INTERNAL_SERVICE_TOKEN",
+    "ROUTER_L402_ENABLED",
+    "ROUTER_L402_MACAROON_SECRET",
+    "ROUTER_PAYMENT_EDGE_ENABLED",
+    "ROUTER_POLICY_DEADLINE_DEFAULT_MODEL",
+    "ROUTER_POLICY_DEADLINE_FALLBACK",
+    "ROUTER_POLICY_SIDECARS",
+    "ROUTER_POLICY_SIDECAR_AUTH",
+    "ROUTER_POLICY_SIDECAR_TIMEOUT_MS",
+    "ROUTER_SESSION_PIN_ENABLED",
+    "ROUTER_UI_ENABLED",
+    "ROUTER_X402_AMOUNT",
+    "ROUTER_X402_FACILITATOR_URL",
+    "ROUTER_X402_PAY_TO",
+    "SYNTHETIC_API_KEY",
+    "TOGETHER_API_KEY",
+})
+
+
 def release_settings(source: str, name: str) -> set[str]:
     """One of the updater's settings sets, parsed from deploy/nuri/release.py."""
-    block = re.search(rf"^{name} = \{{(.*?)\}}", source, re.S | re.M).group(1)
-    return set(re.findall(r"'([A-Z0-9_]+)'", block))
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        raise ValueError(f"cannot parse updater source: {error}") from error
+    found: list[ast.expr] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+            found.append(node.value)
+    if len(found) != 1:
+        raise ValueError(f"expected one top-level {name} assignment, found {len(found)}")
+    value = found[0]
+    if not isinstance(value, ast.Set):
+        raise ValueError(f"{name} must be a set literal")
+    if not value.elts:
+        raise ValueError(f"{name} must not be empty")
+    settings: set[str] = set()
+    for element in value.elts:
+        if not (isinstance(element, ast.Constant) and isinstance(element.value, str)):
+            raise ValueError(f"{name} entries must be string constants")
+        if not element.value:
+            raise ValueError(f"{name} entries must not be empty")
+        settings.add(element.value)
+    return settings
 
 
 def server_settings(compose: str) -> set[str]:
     """Environment settings the Compose file declares for the server service."""
     lines = compose.splitlines()
-    start = lines.index("  server:") + 1
-    end = next(i for i in range(start, len(lines))
-               if lines[i] and not lines[i].startswith("    "))
-    service = lines[start:end]
-    environment = service.index("    environment:") + 1
-    settings: set[str] = set()
-    for line in service[environment:]:
-        if not line.startswith("      "):
-            break
-        match = re.match(r"      ([A-Z][A-Z0-9_]+):", line)
+
+    def indentation(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    def ignored(line: str) -> bool:
+        return not line.strip() or line.lstrip().startswith("#")
+
+    server_start = None
+    server_indent = 0
+    for index, line in enumerate(lines):
+        if ignored(line):
+            continue
+        match = re.match(r"^(\s*)server:\s*(?:#.*)?$", line)
         if match:
-            settings.add(match.group(1))
+            server_start = index
+            server_indent = len(match.group(1))
+            break
+    if server_start is None:
+        raise ValueError("compose file does not declare a server service")
+
+    server_end = len(lines)
+    for index in range(server_start + 1, len(lines)):
+        line = lines[index]
+        if ignored(line):
+            continue
+        if indentation(line) <= server_indent:
+            server_end = index
+            break
+
+    environment_start = None
+    environment_indent = 0
+    for index in range(server_start + 1, server_end):
+        line = lines[index]
+        if ignored(line):
+            continue
+        match = re.match(r"^(\s*)environment:\s*(?:#.*)?$", line)
+        if match:
+            environment_start = index
+            environment_indent = len(match.group(1))
+            break
+    if environment_start is None:
+        raise ValueError("compose server service does not declare an environment mapping")
+
+    settings: set[str] = set()
+    for line in lines[environment_start + 1:]:
+        if ignored(line):
+            continue
+        if indentation(line) <= environment_indent:
+            break
+        match = re.match(r"^\s+([A-Z][A-Z0-9_]+):(?:\s.*)?$", line)
+        if not match:
+            raise ValueError(f"unsupported server environment entry: {line.strip()!r}")
+        settings.add(match.group(1))
+    if not settings:
+        raise ValueError("compose server environment declares no settings")
     return settings
 
 
 def unallowed_new_settings(compose: str, updater: str) -> set[str]:
     """Server settings the Compose file declares that the updater may refuse."""
-    shipped = release_settings(updater, "SHIPPED_SETTINGS")
     allowed = release_settings(updater, "NEW_SETTINGS")
-    return server_settings(compose) - shipped - allowed
+    return server_settings(compose) - INITIAL_SERVER_SETTINGS - allowed
 
 
 CHANGELOG = """# 402 Router changelog
@@ -143,12 +257,23 @@ class ComposeTests(unittest.TestCase):
     def test_every_setting_a_release_adds_is_allowed_to_be_new(self) -> None:
         # A setting the release declares and the running container does not have
         # yet must be allowed, or the host refuses to install a release that only
-        # adds a setting. The shipped baseline is checked in beside the allowlist,
-        # so this runs in a depth-1 release checkout with no git history.
+        # adds a setting. The frozen baseline lives in this test, so this runs in
+        # a depth-1 release checkout with no git history.
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
         updater = (REPO / "deploy/nuri/release.py").read_text()
-        self.assertEqual(unallowed_new_settings(compose, updater), set(),
-                         "the updater must allow every setting the release adds")
+        allowed = release_settings(updater, "NEW_SETTINGS")
+        self.assertTrue(
+            INITIAL_SERVER_SETTINGS.isdisjoint(allowed),
+            "INITIAL_SERVER_SETTINGS must stay disjoint from NEW_SETTINGS in "
+            "deploy/nuri/release.py; settings already in the frozen baseline "
+            "must not be listed in NEW_SETTINGS",
+        )
+        self.assertEqual(
+            unallowed_new_settings(compose, updater),
+            set(),
+            "every setting the release adds must be listed in NEW_SETTINGS in "
+            "deploy/nuri/release.py",
+        )
 
     def test_local_overrides_come_from_the_environment_file(self) -> None:
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
@@ -178,6 +303,112 @@ class ComposeTests(unittest.TestCase):
         for key in ("ROUTER_FREE_CHAT_KEY", "ROUTER_FREE_CHAT_MODEL"):
             self.assertEqual(server["environment"][key], env[key])
         self.assertEqual(server["build"]["args"]["ROUTER_SHA"], env["ROUTER_SHA"])
+
+
+class SettingsParserTests(unittest.TestCase):
+    UNALLOWED = "ROUTER_SYNTHETIC_UNALLOWED"
+
+    @staticmethod
+    def compose_with_server_environment(environment_body: str) -> str:
+        return (
+            "services:\n"
+            "  server:\n"
+            "    image: synthetic\n"
+            "    environment:\n"
+            + environment_body
+            + "    ports:\n"
+            '      - "127.0.0.1:8080:8080"\n'
+            "  other:\n"
+            "    image: synthetic\n"
+        )
+
+    def test_removing_a_new_setting_from_the_allowlist_fails_the_guard(self) -> None:
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        key = "ROUTER_SUBSCRIPTION_POOLS_ENABLED"
+        block = re.search(r"^NEW_SETTINGS = \{(.*?)\}", updater, re.S | re.M)
+        self.assertIsNotNone(block)
+        assert block is not None
+        trimmed_body = re.sub(rf"['\"]{key}['\"],?[ \t]*", "", block.group(1))
+        self.assertNotIn(key, trimmed_body)
+        trimmed = updater[:block.start(1)] + trimmed_body + updater[block.end(1):]
+        self.assertIn(key, release_settings(updater, "NEW_SETTINGS"))
+        self.assertNotIn(key, release_settings(trimmed, "NEW_SETTINGS"))
+        self.assertEqual(
+            unallowed_new_settings(compose, trimmed),
+            {key},
+            "deleting a key from NEW_SETTINGS must fail the guard",
+        )
+
+    def test_comments_and_blank_lines_do_not_hide_server_settings(self) -> None:
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        database = (
+            "      DATABASE_URL: postgres://router:${ROUTER_POSTGRES_PASSWORD}"
+            "@postgres:5432/router?sslmode=disable"
+        )
+        port = '      PORT: "8080"'
+        anchor = f"    environment:\n{database}\n{port}"
+        self.assertEqual(compose.count(anchor), 1)
+        for label, injected in (
+            ("blank line", "\n"),
+            ("column-zero comment", "# comment inside server environment\n"),
+            ("indented comment", "    # comment inside server environment\n"),
+        ):
+            with self.subTest(label=label):
+                modified = compose.replace(
+                    anchor,
+                    "    environment:\n"
+                    + injected
+                    + f"      {self.UNALLOWED}: synthetic\n"
+                    + f"{database}\n{port}",
+                )
+                self.assertEqual(
+                    unallowed_new_settings(modified, updater),
+                    {self.UNALLOWED},
+                )
+
+    def test_malformed_environment_shapes_raise(self) -> None:
+        for label, body in (
+            ("list style", "      - PORT=8080\n"),
+            ("unrecognized mapping", "      not-a-mapping\n"),
+            ("empty", ""),
+            ("comments only", "      # only a comment\n"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    server_settings(self.compose_with_server_environment(body))
+        with self.subTest(label="inline environment"):
+            compose = (
+                "services:\n"
+                "  server:\n"
+                "    environment: {PORT: \"8080\"}\n"
+                "    ports:\n"
+                '      - "8080:8080"\n'
+            )
+            with self.assertRaises(ValueError):
+                server_settings(compose)
+        with self.subTest(label="missing server"):
+            with self.assertRaises(ValueError):
+                server_settings("services:\n  other:\n    image: synthetic\n")
+
+    def test_release_settings_parses_double_quoted_entries(self) -> None:
+        source = 'NEW_SETTINGS = {"CODEFAST_API_KEY", "ROUTER_SUBSCRIPTION_POOLS_ENABLED"}\n'
+        self.assertEqual(
+            release_settings(source, "NEW_SETTINGS"),
+            {"CODEFAST_API_KEY", "ROUTER_SUBSCRIPTION_POOLS_ENABLED"},
+        )
+
+    def test_release_settings_rejects_missing_or_malformed_definitions(self) -> None:
+        for label, source in (
+            ("missing", "OTHER = {'A'}\n"),
+            ("not a set literal", "NEW_SETTINGS = frozenset({'A'})\n"),
+            ("empty", "NEW_SETTINGS = set()\n"),
+            ("empty string", "NEW_SETTINGS = {''}\n"),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    release_settings(source, "NEW_SETTINGS")
 
 
 class HistoryFreeSettingsGuardTests(unittest.TestCase):
