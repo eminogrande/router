@@ -335,6 +335,80 @@ func (q *Queries) UpdateModelRouterInstallationAllowedModels(ctx context.Context
 	return result.RowsAffected(), nil
 }
 
+const updateModelRouterInstallationBoolFlagOverride = `-- name: UpdateModelRouterInstallationBoolFlagOverride :execrows
+UPDATE router.model_router_installations
+SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb)
+        || jsonb_build_object($1::text, $2::boolean),
+    updated_at = NOW()
+WHERE id = $3::uuid
+  AND external_id = $4::varchar
+  AND deleted_at IS NULL
+`
+
+type UpdateModelRouterInstallationBoolFlagOverrideParams struct {
+	FlagKey    string
+	Value      bool
+	ID         uuid.UUID
+	ExternalID string
+}
+
+// Sets one boolean key in the sparse per-installation flag override object,
+// preserving unrelated keys, scoped to an external_id to prevent cross-tenant
+// updates. Bumps updated_at so caches and dashboards see the change.
+//
+//	UPDATE router.model_router_installations
+//	SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb)
+//	        || jsonb_build_object($1::text, $2::boolean),
+//	    updated_at = NOW()
+//	WHERE id = $3::uuid
+//	  AND external_id = $4::varchar
+//	  AND deleted_at IS NULL
+func (q *Queries) UpdateModelRouterInstallationBoolFlagOverride(ctx context.Context, arg UpdateModelRouterInstallationBoolFlagOverrideParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateModelRouterInstallationBoolFlagOverride,
+		arg.FlagKey,
+		arg.Value,
+		arg.ID,
+		arg.ExternalID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateModelRouterInstallationClearFlagOverride = `-- name: UpdateModelRouterInstallationClearFlagOverride :execrows
+UPDATE router.model_router_installations
+SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb) - $1::text,
+    updated_at = NOW()
+WHERE id = $2::uuid
+  AND external_id = $3::varchar
+  AND deleted_at IS NULL
+`
+
+type UpdateModelRouterInstallationClearFlagOverrideParams struct {
+	FlagKey    string
+	ID         uuid.UUID
+	ExternalID string
+}
+
+// Removes one key from the sparse per-installation flag override object,
+// preserving unrelated keys and returning the flag to deployment defaults,
+// scoped to an external_id to prevent cross-tenant updates. Bumps updated_at.
+//
+//	UPDATE router.model_router_installations
+//	SET flag_overrides = COALESCE(flag_overrides, '{}'::jsonb) - $1::text,
+//	    updated_at = NOW()
+//	WHERE id = $2::uuid
+//	  AND external_id = $3::varchar
+//	  AND deleted_at IS NULL
+func (q *Queries) UpdateModelRouterInstallationClearFlagOverride(ctx context.Context, arg UpdateModelRouterInstallationClearFlagOverrideParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateModelRouterInstallationClearFlagOverride, arg.FlagKey, arg.ID, arg.ExternalID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateModelRouterInstallationContentCaptureMode = `-- name: UpdateModelRouterInstallationContentCaptureMode :execrows
 UPDATE router.model_router_installations
 SET content_capture_mode = $1,

@@ -7,8 +7,16 @@ import (
 )
 
 func CodeFastModels() []string {
+	return codeFastIncludedModels(Models)
+}
+
+func CodeFastSponsorModels() []string {
+	return codeFastIncludedModels(codefastModels)
+}
+
+func codeFastIncludedModels(models []Model) []string {
 	var ids []string
-	for _, m := range Models {
+	for _, m := range models {
 		for _, binding := range m.Providers {
 			if binding.CodeFastIncluded && providers.CodeFastBillingPool(binding.Provider) == providers.CodeFastPoolUnlimited {
 				ids = append(ids, m.ID)

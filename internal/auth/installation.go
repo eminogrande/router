@@ -78,4 +78,5 @@ type InstallationRepository interface {
 	UpdateHideTerminalSurfaces(ctx context.Context, externalID, id string, hide bool) error
 	UpdateShowModelSelectionReasoning(ctx context.Context, externalID, id string, show bool) error
 	UpdateFlagOverrides(ctx context.Context, externalID, id string, overrides flags.Overrides) error
+	UpdateBoolFlagOverride(ctx context.Context, externalID, id string, key flags.Key, value *bool) error
 }

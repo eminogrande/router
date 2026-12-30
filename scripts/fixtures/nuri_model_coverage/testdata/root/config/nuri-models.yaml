@@ -1,0 +1,21 @@
+schema_version: nuri_live_pool_v1
+
+models:
+  talios-2:
+    enabled: true
+    provider: alpha_gateway
+    tier: high
+    skills:
+      coding: 0.8
+      reasoning: 0.7
+      overall_win_rate: 0.75
+    input_usd: 1.0
+    output_usd: 2.0
+
+  sunder-1:
+    enabled: true
+    provider: beta_forge
+    tier: balanced
+    capability: 0.5
+    input_usd: 0.5
+    output_usd: 1.0

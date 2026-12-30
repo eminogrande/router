@@ -123,6 +123,9 @@ export const api = {
       return request<ReportSummaryResponse>(`/metrics/report-summary?${params.toString()}`);
     },
   },
+  health: {
+    overview: () => request<HealthOverview>("/health", { cache: "no-store" }),
+  },
   subscriptionPool: () => request<SubscriptionPoolResponse>("/subscription-pool"),
   providerAccounts: () => request<ProviderAccountsResponse>("/provider-accounts"),
   paidWallets: () => request<PaidWalletsResponse>("/paid-wallets", { cache: "no-store" }),
@@ -371,4 +374,65 @@ export interface ReportSummaryResponse {
   savings_usd: number;
   total_cost_usd: number;
   total_tokens: number;
+}
+
+export interface HealthOverview {
+  generated_at: string;
+  release: {
+    display: string;
+    commit_short: string;
+    build_time: string;
+    serving_policy_release_id: string;
+    serving_policy_sha256: string;
+    schema_version: number | null;
+    serving_source: { target: string; activation_id: string; selection_set_sha256: string } | null;
+    last_policy_refresh: string | null;
+    policy_polling: boolean;
+  };
+  readiness: { status: string; checked_at: string };
+  catalog: {
+    model_count: number;
+    binding_count: number;
+    catalog_providers: string[];
+    configured_providers: string[];
+    unconfigured_providers: string[];
+    models: {
+      model: string;
+      provider: string;
+      providers: string[];
+      image_input: string;
+      tool_quality: string;
+      bindings: {
+        provider: string;
+        upstream_id: string;
+        priced: boolean;
+        alias: boolean;
+        configured: boolean;
+      }[];
+    }[];
+  };
+  endpoints: {
+    status: string;
+    configured: number;
+    by_provider: Record<string, number>;
+    alias_count: number;
+    custom_hosts: number;
+  };
+  outcomes: {
+    status: string;
+    from: string;
+    to: string;
+    recorded_operations: number;
+    answered: number;
+    rescued: number;
+    unanswered: number;
+  };
+  checklist_command: string;
+  steps: {
+    id: string;
+    label: string;
+    status: string;
+    command?: string;
+    next_action?: string;
+  }[];
 }

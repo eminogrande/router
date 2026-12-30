@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/providers"
 )
@@ -32,7 +32,7 @@ func ForbiddenReason(err error) string {
 	if providers.IsUpstreamProviderBillingBlocked(err) {
 		return "billing"
 	}
-	detail := gjson.ParseBytes(e.Body)
+	detail := jsonpath.ParseBytes(e.Body)
 	if child := detail.Get("error"); child.IsObject() {
 		detail = child
 	}
@@ -43,7 +43,7 @@ func ForbiddenReason(err error) string {
 	if reason == "policy" {
 		return reason
 	}
-	if gjson.ValidBytes(e.Body) {
+	if jsonpath.ValidBytes(e.Body) {
 		if strings.EqualFold(detail.Get("code").Str, "invalid_api_key") {
 			return "provider_key"
 		}
@@ -66,7 +66,7 @@ func gatewayDenial(body []byte) bool {
 		strings.HasPrefix(http.DetectContentType(body), "text/html") && !strings.Contains(text, "caller")
 }
 
-func modelAccessFailure(detail gjson.Result) bool {
+func modelAccessFailure(detail jsonpath.Result) bool {
 	switch strings.ToLower(detail.Get("code").Str) {
 	case "model_access_denied", "model_permission_denied":
 		return true
