@@ -7,6 +7,10 @@ import (
 	"weave-os/router/internal/sse"
 )
 
+func drainThink(s *thinkTagSplitter, onThinking, onProse func(string) error) error {
+	return routeThinkSegments(s.Drain(), onThinking, onProse)
+}
+
 func (t *ResponsesWriter) feedThinkContent(content string) error {
 	t.thinkFed = true
 	return feedThink(&t.thinkSplitter, content, t.appendThinkSegment, t.appendProseSegment)
@@ -34,6 +38,13 @@ func (t *ResponsesWriter) flushThinkSplitter() error {
 	}
 	t.thinkFed = false
 	return flushThink(&t.thinkSplitter, t.appendThinkSegment, t.appendProseSegment)
+}
+
+func (t *ResponsesWriter) drainThinkSplitter() error {
+	if !t.thinkFed {
+		return nil
+	}
+	return drainThink(&t.thinkSplitter, t.appendThinkSegment, t.appendProseSegment)
 }
 
 func (t *ResponsesWriter) routeChatDeltaContent(delta jsonpath.Result) error {
@@ -119,10 +130,34 @@ func (t *ResponsesToAnthropicWriter) flushThinkSplitter() error {
 	}
 	t.thinkFed = false
 	oi := t.thinkOI
-	return flushThink(&t.thinkSplitter,
+	err := flushThink(&t.thinkSplitter,
 		func(seg string) error { return t.appendThinkSegment(oi, seg) },
 		func(seg string) error { return t.appendProseSegment(oi, seg) },
 	)
+	t.thinkSplitter = thinkTagSplitter{}
+	return err
+}
+
+func (t *ResponsesToAnthropicWriter) drainThinkSplitter() error {
+	if !t.thinkFed {
+		return nil
+	}
+	oi := t.thinkOI
+	return drainThink(&t.thinkSplitter,
+		func(seg string) error { return t.appendThinkSegment(oi, seg) },
+		func(seg string) error { return t.appendProseSegment(oi, seg) },
+	)
+}
+
+func (t *ResponsesToAnthropicWriter) beginThinkItem(oi int) error {
+	if t.thinkFed && oi != t.thinkOI {
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
+	}
+	t.thinkOI = oi
+	t.thinkFed = true
+	return nil
 }
 
 func (t *ResponsesToAnthropicWriter) emitDoneOnlyMessage(item jsonpath.Result) error {
@@ -170,7 +205,9 @@ func (t *ResponsesToOpenAIChatWriter) emitContentDelta(oi int, text string) erro
 		return nil
 	}
 	t.streamedItems[oi] = struct{}{}
-	t.thinkOI, t.thinkFed = oi, true
+	if err := t.beginThinkItem(oi); err != nil {
+		return err
+	}
 	if err := t.lifecycle.Output(0); err != nil {
 		return err
 	}
@@ -198,10 +235,34 @@ func (t *ResponsesToOpenAIChatWriter) flushThinkSplitter() error {
 	}
 	t.thinkFed = false
 	oi := t.thinkOI
-	return flushThink(&t.thinkSplitter,
+	err := flushThink(&t.thinkSplitter,
 		func(seg string) error { return t.emitReasoningDelta(oi, seg) },
 		func(seg string) error { return t.emitContentTextDelta(seg) },
 	)
+	t.thinkSplitter = thinkTagSplitter{}
+	return err
+}
+
+func (t *ResponsesToOpenAIChatWriter) drainThinkSplitter() error {
+	if !t.thinkFed {
+		return nil
+	}
+	oi := t.thinkOI
+	return drainThink(&t.thinkSplitter,
+		func(seg string) error { return t.emitReasoningDelta(oi, seg) },
+		func(seg string) error { return t.emitContentTextDelta(seg) },
+	)
+}
+
+func (t *ResponsesToOpenAIChatWriter) beginThinkItem(oi int) error {
+	if t.thinkFed && oi != t.thinkOI {
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
+	}
+	t.thinkOI = oi
+	t.thinkFed = true
+	return nil
 }
 
 func (t *SSETranslator) appendTextDelta(text string) error {
@@ -233,16 +294,30 @@ func (t *SSETranslator) flushThinkSplitter() error {
 	return flushThink(&t.thinkSplitter, t.appendThinkingDelta, t.appendTextDelta)
 }
 
+func (t *AnthropicSSETranslator) drainThinkSplitter() error {
+	return drainThink(&t.splitter, t.appendThinking, t.appendContentText)
+}
+
 func writeAnthropicTextBlocks(jw *jsonWriter, item jsonpath.Result) {
+	var splitter thinkTagSplitter
+	var segments []thinkSegment
 	item.Get("content").ForEach(func(_, part jsonpath.Result) bool {
-		if part.Get("type").String() != "output_text" {
+		if responsesContentType(part.Get("type").String()) != responsesOutputText {
 			return true
 		}
-		thinking, prose := splitLeadingThink(part.Get("text").String())
-		writeAnthropicBlock(jw, "thinking", thinking)
-		writeAnthropicBlock(jw, "text", prose)
+		if text := part.Get("text").String(); text != "" {
+			segments = append(segments, splitter.Feed(text)...)
+		}
 		return true
 	})
+	segments = append(segments, splitter.Flush()...)
+	for _, seg := range segments {
+		blockType := "text"
+		if seg.kind == segThinking {
+			blockType = "thinking"
+		}
+		writeAnthropicBlock(jw, blockType, seg.text)
+	}
 }
 
 func writeAnthropicBlock(jw *jsonWriter, blockType, text string) {
@@ -258,26 +333,133 @@ func writeAnthropicBlock(jw *jsonWriter, blockType, text string) {
 }
 
 func appendResponsesMessageParts(item jsonpath.Result, text, reasoning *strings.Builder) {
+	var splitter thinkTagSplitter
+	var segments []thinkSegment
 	item.Get("content").ForEach(func(_, part jsonpath.Result) bool {
-		if part.Get("type").String() == "output_text" {
-			thinking, prose := splitLeadingThink(part.Get("text").String())
-			reasoning.WriteString(thinking)
-			text.WriteString(prose)
+		if responsesContentType(part.Get("type").String()) != responsesOutputText {
+			return true
+		}
+		if raw := part.Get("text").String(); raw != "" {
+			segments = append(segments, splitter.Feed(raw)...)
 		}
 		return true
 	})
+	segments = append(segments, splitter.Flush()...)
+	for _, seg := range segments {
+		if seg.kind == segThinking {
+			reasoning.WriteString(seg.text)
+			continue
+		}
+		text.WriteString(seg.text)
+	}
 }
 
-func appendAnthropicTextBlock(block jsonpath.Result, textParts, thinkingParts *[]string) {
+func appendAnthropicTextBlock(splitter *thinkTagSplitter, block jsonpath.Result, textParts, thinkingParts *[]string) {
 	raw := block.Get("text").String()
 	if raw == "" {
 		return
 	}
-	thinking, prose := splitLeadingThink(raw)
-	if thinking != "" {
-		*thinkingParts = append(*thinkingParts, thinking)
+	appendThinkSegments(splitter.Feed(raw), textParts, thinkingParts)
+}
+
+func appendAnthropicTextBlockSegments(splitter *thinkTagSplitter, textParts, thinkingParts *[]string) {
+	appendThinkSegments(splitter.Flush(), textParts, thinkingParts)
+}
+
+func (t *ResponsesToAnthropicWriter) finishTerminalTurn(resp jsonpath.Result, data []byte) error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
 	}
-	if prose != "" {
-		*textParts = append(*textParts, prose)
+	if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() && responsesResponseHasUsableOutput(resp) {
+		if err := t.emitTerminalOutput(resp); err != nil {
+			return err
+		}
+	}
+	if err := t.settleTools(resp); err != nil {
+		return err
+	}
+	if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() {
+		t.captureFinalResponse(data)
+		return t.emitEmptyCompletion()
+	}
+	t.markOutputProgress()
+	if err := t.lifecycle.Terminal(); err != nil {
+		return err
+	}
+	t.captureFinalResponse(data)
+	return nil
+}
+
+func (t *ResponsesToOpenAIChatWriter) finishTerminalTurn(resp jsonpath.Result) error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
+	if !t.lifecycle.OutputStarted() && responsesResponseHasUsableOutput(resp) {
+		if !t.hasPendingOutput() && !terminalResponseHasAnswer(resp) {
+			t.captureFinalResponse(resp)
+			return t.emitEmptyCompletion()
+		}
+		if err := t.emitTerminalOutput(resp); err != nil {
+			return err
+		}
+	}
+	if err := t.settleTools(resp); err != nil {
+		return err
+	}
+	if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() {
+		t.captureFinalResponse(resp)
+		return t.emitEmptyCompletion()
+	}
+	t.markOutputProgress()
+	if err := t.lifecycle.Terminal(); err != nil {
+		return err
+	}
+	t.captureFinalResponse(resp)
+	return nil
+}
+
+func terminalResponseHasAnswer(resp jsonpath.Result) bool {
+	found := false
+	resp.Get("output").ForEach(func(_ jsonpath.Result, item jsonpath.Result) bool {
+		typ := responsesItemType(item.Get("type").String())
+		if typ == responsesFunctionCallItem {
+			if item.Get("name").String() != "" {
+				found = true
+				return false
+			}
+			return true
+		}
+		if typ != responsesMessageItem {
+			return true
+		}
+		var text strings.Builder
+		for _, part := range item.Get("content").Array() {
+			if responsesContentType(part.Get("type").String()) == responsesOutputText {
+				text.WriteString(part.Get("text").String())
+			}
+		}
+		if text.Len() == 0 {
+			return true
+		}
+		_, prose := splitLeadingThink(text.String())
+		if prose != "" {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func appendThinkSegments(segments []thinkSegment, textParts, thinkingParts *[]string) {
+	for _, seg := range segments {
+		if seg.text == "" {
+			continue
+		}
+		if seg.kind == segThinking {
+			*thinkingParts = append(*thinkingParts, seg.text)
+			continue
+		}
+		*textParts = append(*textParts, seg.text)
 	}
 }

@@ -350,6 +350,9 @@ func (t *SSETranslator) handleMessageDelta(data []byte) error {
 		if err := t.handleContentBlockStop(); err != nil {
 			return err
 		}
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
 	}
 	recordOutputLimit(t.usageSink, rawStopReason == "max_tokens")
 	finishReason := reconciledChatToolFinish(mapStopReason(rawStopReason), t.toolIdx)

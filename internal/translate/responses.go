@@ -1597,11 +1597,14 @@ func (t *ResponsesWriter) translateChunk(raw []byte) error {
 		if err := t.flushThinkSplitter(); err != nil {
 			return err
 		}
+		if !responsesHasOutputOrCap(t.hasUpstreamOutput, t.finishReason) {
+			if t.lifecycle.OutputStarted() {
+				return emptyCompletionOpenAIError()
+			}
+			return nil
+		}
 		if err := t.closeOpenItems(); err != nil {
 			return err
-		}
-		if !responsesHasOutputOrCap(t.lifecycle.OutputStarted(), t.finishReason) {
-			return nil
 		}
 		if t.completedEmitted {
 			return nil
@@ -1735,6 +1738,9 @@ func (t *ResponsesWriter) appendToolCall(idx int, tc jsonpath.Result) error {
 	}
 	if _, opened := t.toolItems[idx]; opened {
 		return nil
+	}
+	if err := t.drainThinkSplitter(); err != nil {
+		return err
 	}
 	if err := t.flushReasoning(); err != nil {
 		return err

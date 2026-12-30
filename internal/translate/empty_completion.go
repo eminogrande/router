@@ -69,11 +69,6 @@ func chatMessageHasUsableOutput(choice jsonpath.Result) bool {
 	return false
 }
 
-func chatCompletionHasReasoningOutput(body []byte) bool {
-	reasoning := jsonpath.GetBytes(body, "choices.0.message.reasoning_content")
-	return reasoning.Type == jsonpath.String && reasoning.String() != ""
-}
-
 func chatContentHasText(content jsonpath.Result) bool {
 	return chatContentText(content) != ""
 }

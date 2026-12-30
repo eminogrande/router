@@ -68,10 +68,11 @@ func writeOpenAIMessageFromAnthropic(jw *jsonWriter, content jsonpath.Result, le
 	var toolCallBlocks []AcceptedToolCall
 	var issues []toolcheck.Issue
 
+	var splitter thinkTagSplitter
 	content.ForEach(func(index, block jsonpath.Result) bool {
 		switch block.Get("type").String() {
 		case "text":
-			appendAnthropicTextBlock(block, &textParts, &thinkingParts)
+			appendAnthropicTextBlock(&splitter, block, &textParts, &thinkingParts)
 		case "thinking":
 			if t := block.Get("thinking").String(); t != "" {
 				thinkingParts = append(thinkingParts, t)
@@ -89,6 +90,8 @@ func writeOpenAIMessageFromAnthropic(jw *jsonWriter, content jsonpath.Result, le
 		}
 		return true
 	})
+
+	appendAnthropicTextBlockSegments(&splitter, &textParts, &thinkingParts)
 
 	jw.Key("content")
 	if len(textParts) > 0 {

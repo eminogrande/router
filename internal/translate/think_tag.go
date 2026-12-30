@@ -109,6 +109,29 @@ func runeStartAtOrBefore(s string, cut int) int {
 	return cut
 }
 
+func (s *thinkTagSplitter) Drain() []thinkSegment {
+	switch s.state {
+	case thScanningOpen:
+		text := s.lead.String() + s.accum.String()
+		s.lead.Reset()
+		s.accum.Reset()
+		if text == "" {
+			return nil
+		}
+		return []thinkSegment{{kind: segText, text: text}}
+	case thInsideThink:
+		if s.tail.Len() == 0 {
+			return nil
+		}
+		text := s.tail.String()
+		s.tail.Reset()
+		return []thinkSegment{{kind: segThinking, text: text}}
+	case thPassthrough:
+		return nil
+	}
+	return nil
+}
+
 func (s *thinkTagSplitter) Flush() []thinkSegment {
 	var segments []thinkSegment
 	switch s.state {

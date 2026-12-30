@@ -293,24 +293,7 @@ func (t *ResponsesToAnthropicWriter) translateResponsesEvent(raw []byte) error {
 			errType, msg := responsesFailureFromResponse(resp)
 			return t.emitStreamErrorEvent(errType, msg)
 		}
-		if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() && responsesResponseHasUsableOutput(resp) {
-			if err := t.emitTerminalOutput(resp); err != nil {
-				return err
-			}
-		}
-		if err := t.settleTools(resp); err != nil {
-			return err
-		}
-		if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() {
-			t.captureFinalResponse(data)
-			return t.emitEmptyCompletion()
-		}
-		t.markOutputProgress()
-		if err := t.lifecycle.Terminal(); err != nil {
-			return err
-		}
-		t.captureFinalResponse(data)
-		return nil
+		return t.finishTerminalTurn(resp, data)
 	default:
 	}
 	return nil
@@ -330,6 +313,9 @@ func (t *ResponsesToAnthropicWriter) handleOutputItemAdded(data []byte) error {
 		}
 		if _, emitted := t.emittedTools[oi]; emitted {
 			return nil
+		}
+		if err := t.drainThinkSplitter(); err != nil {
+			return err
 		}
 		index := t.blockIdx
 		t.blockIdx++
@@ -352,7 +338,9 @@ func (t *ResponsesToAnthropicWriter) handleTextDelta(data []byte) error {
 	if delta == "" {
 		return nil
 	}
-	t.thinkOI, t.thinkFed = oi, true
+	if err := t.beginThinkItem(oi); err != nil {
+		return err
+	}
 	if err := feedThink(&t.thinkSplitter, delta,
 		func(seg string) error { return t.appendThinkSegment(oi, seg) },
 		func(seg string) error { return t.appendProseSegment(oi, seg) },

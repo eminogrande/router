@@ -283,25 +283,7 @@ func (t *ResponsesToOpenAIChatWriter) translateEvent(raw []byte) error {
 			errType, msg := responsesFailureFromResponse(resp)
 			return t.emitStreamError(errType, msg)
 		}
-
-		if !t.lifecycle.OutputStarted() && responsesResponseHasUsableOutput(resp) {
-			if err := t.emitTerminalOutput(resp); err != nil {
-				return err
-			}
-		}
-		if err := t.settleTools(resp); err != nil {
-			return err
-		}
-		if !t.lifecycle.OutputStarted() && !t.hasPendingOutput() {
-			t.captureFinalResponse(resp)
-			return t.emitEmptyCompletion()
-		}
-		t.markOutputProgress()
-		if err := t.lifecycle.Terminal(); err != nil {
-			return err
-		}
-		t.captureFinalResponse(resp)
-		return nil
+		return t.finishTerminalTurn(resp)
 	default:
 	}
 	return nil
@@ -468,7 +450,8 @@ func (t *ResponsesToOpenAIChatWriter) finalizeBuffered() error {
 		t.log().Error("ResponsesToOpenAIChat: translate failed", "err", err)
 		return t.finalizeError()
 	}
-	if !chatMessageHasUsableOutput(jsonpath.GetBytes(chat, "choices.0.message")) && !chatCompletionHasReasoningOutput(chat) {
+	finishReason := jsonpath.GetBytes(chat, "choices.0.finish_reason").String()
+	if !chatMessageHasUsableOutput(jsonpath.GetBytes(chat, "choices.0.message")) && !responsesHasOutputOrCap(false, finishReason) {
 		t.log().Error("ResponsesToOpenAIChat: upstream returned an empty completion",
 			"request_model", t.requestModel)
 		recordOutputLimit(t.usageSink, responsesOutputLimitReached(resp))
@@ -540,6 +523,9 @@ func (t *ResponsesToOpenAIChatWriter) emitReasoningDelta(oi int, text string) er
 func (t *ResponsesToOpenAIChatWriter) emitToolCall(oi int) error {
 	if _, emitted := t.emittedTools[oi]; emitted {
 		return nil
+	}
+	if err := t.drainThinkSplitter(); err != nil {
+		return err
 	}
 	entry, _ := t.toolLedger.Entry(oi)
 	call := entry.Accept(t.toolValidator)

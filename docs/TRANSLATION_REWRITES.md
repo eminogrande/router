@@ -55,28 +55,45 @@ whitespace) into thinking; mid-prose tags pass through. It streams thinking as
 it arrives and holds back at most a close-tag-length tail.
 
 The split is model-agnostic: any model may narrate its reasoning inline in the
-content channel, so every translated response path applies it for every model,
-streaming and non-streaming, on the Anthropic Messages, OpenAI Chat and OpenAI
-Responses client formats. Leading whitespace before an open tag is dropped; when
-no open tag follows it is answer text and survives. A fenced code block that
-quotes the tag does not lead the content, so it stays text.
+content channel, so no per-model list gates it. It applies on the Anthropic
+Messages, OpenAI Chat and OpenAI Responses client formats for Chat and
+Responses upstreams, streaming and non-streaming, with the path exceptions
+listed below. Leading whitespace before an open tag is dropped; when no open tag
+follows it is answer text and survives. A fenced code block that quotes the tag
+does not lead the content, so it stays text.
 
 Scope of the split:
 
-- Streaming splits only the initial tagged block of the answer. Once the close
-  tag is seen, or the first text proves not to be a tag, the rest of the stream
-  passes through as answer text. A buffered response runs the split per text
-  block or content part, so a tag that leads a later block is split too.
+- Split state is per message. Streaming keeps one splitter per output item, so a
+  later Responses message item recognizes its own leading block; once the close
+  tag is seen, or the first text of an item proves not to be a tag, the rest of
+  that item passes through as answer text. A buffered response feeds every text
+  part of one message through one splitter, so the result depends on the joined
+  text and not on where the upstream cut the parts.
+- Held bytes are resolved before a boundary that ends the text: before a tool
+  item or tool block opens, before a finish chunk, and before the terminal
+  transition. A capped stream that omits `response.output_item.done` still
+  finishes, and a valid tool call is never dropped by pending answer bytes.
 - A reasoning-only turn stays out of the visible answer on every client format,
   and each client keeps its own terminal shape. OpenAI Responses turns it into a
-  retryable empty completion. Anthropic Messages emits a thinking-only block with
-  `stop_reason: "end_turn"`. OpenAI Chat emits HTTP 200 with no answer text
-  (`content: null` when buffered, no content delta when streaming), the thinking
-  in `reasoning_content` and `finish_reason: "stop"`.
+  retryable empty completion, counting actual answer or tool output and never a
+  routing badge. Anthropic Messages emits a thinking-only block with
+  `stop_reason: "end_turn"`. OpenAI Chat with a Responses upstream turns a
+  buffered turn into a retryable empty completion while nothing is committed; a
+  streamed turn has already committed its `reasoning_content` deltas, so it
+  finishes with HTTP 200, no answer text and `finish_reason: "stop"` instead of
+  replaying. An output-limit (`length`) turn is never turned into an empty
+  completion.
 - Same-format raw passthrough (chat→chat, messages→messages,
   responses→responses) forwards upstream bytes unchanged and is not split. That
   includes the Seed-style tool-call rewrite below: `SeedToolCallChatWriter`
   rewrites only the tool markup and releases any `<think>` text verbatim.
+- Anthropic upstream → OpenAI Chat client is split, but that path carries no
+  blank-answer guard: a reasoning-only turn ends as HTTP 200 with no answer
+  text, `reasoning_content` and `finish_reason: "stop"`, the shape a native
+  thinking-only Anthropic turn already had.
+- Gemini upstream → OpenAI Chat client is not split: `gemini_stream.go` and
+  `gemini_response.go` forward text parts unchanged.
 
 Some OpenAI-compatible upstreams stream a tool call as Seed-style
 `<seed:tool_call>` text and end with `finish_reason: "stop"`.
