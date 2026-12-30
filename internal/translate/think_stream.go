@@ -176,11 +176,11 @@ func (t *ResponsesToOpenAIChatWriter) emitContentDelta(oi int, text string) erro
 	}
 	return feedThink(&t.thinkSplitter, text,
 		func(seg string) error { return t.emitReasoningDelta(oi, seg) },
-		func(seg string) error { return t.emitContentTextDelta(oi, seg) },
+		func(seg string) error { return t.emitContentTextDelta(seg) },
 	)
 }
 
-func (t *ResponsesToOpenAIChatWriter) emitContentTextDelta(oi int, text string) error {
+func (t *ResponsesToOpenAIChatWriter) emitContentTextDelta(text string) error {
 	if text == "" {
 		return nil
 	}
@@ -200,7 +200,7 @@ func (t *ResponsesToOpenAIChatWriter) flushThinkSplitter() error {
 	oi := t.thinkOI
 	return flushThink(&t.thinkSplitter,
 		func(seg string) error { return t.emitReasoningDelta(oi, seg) },
-		func(seg string) error { return t.emitContentTextDelta(oi, seg) },
+		func(seg string) error { return t.emitContentTextDelta(seg) },
 	)
 }
 

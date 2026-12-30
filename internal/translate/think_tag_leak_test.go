@@ -40,11 +40,11 @@ func chatContentFrame(content string) string {
 	})
 }
 
-func chatStopFrame(reason string) string {
+func chatStopFrame() string {
 	return chatFrame(map[string]any{
 		"choices": []any{map[string]any{
 			"delta":         map[string]any{},
-			"finish_reason": reason,
+			"finish_reason": "stop",
 		}},
 		"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
 	})
@@ -97,7 +97,7 @@ func TestThinkLeak_AnthropicMessagesStreaming_AnyModel(t *testing.T) {
 	feedChat(t, w,
 		chatContentFrame("<think>let me think about the list</think>"),
 		chatContentFrame("The answer is 42."),
-		chatStopFrame("stop"),
+		chatStopFrame(),
 	)
 	require.NoError(t, w.Finalize())
 
@@ -116,7 +116,7 @@ func TestThinkLeak_AnthropicMessagesStreaming_ReasoningOnly(t *testing.T) {
 
 	feedChat(t, w,
 		chatContentFrame("<think>I only deliberated and gave no answer</think>"),
-		chatStopFrame("stop"),
+		chatStopFrame(),
 	)
 	require.NoError(t, w.Finalize())
 
@@ -201,7 +201,7 @@ func TestThinkLeak_AnthropicMessagesStreaming_FencedCodePreserved(t *testing.T) 
 
 	feedChat(t, w,
 		chatContentFrame(content),
-		chatStopFrame("stop"),
+		chatStopFrame(),
 	)
 	require.NoError(t, w.Finalize())
 
@@ -221,7 +221,7 @@ func TestThinkLeak_AnthropicMessagesStreaming_WholeResponseIsCodeBlock(t *testin
 
 	feedChat(t, w,
 		chatContentFrame(content),
-		chatStopFrame("stop"),
+		chatStopFrame(),
 	)
 	require.NoError(t, w.Finalize())
 
@@ -291,7 +291,7 @@ func TestThinkLeak_ResponsesClientFromChatUpstream_Streaming(t *testing.T) {
 
 	_, err := w.Write([]byte("data: " + chatContentFrame("<think>plan the answer</think>visible answer") + "\n\n"))
 	require.NoError(t, err)
-	_, err = w.Write([]byte("data: " + chatStopFrame("stop") + "\n\n"))
+	_, err = w.Write([]byte("data: " + chatStopFrame() + "\n\n"))
 	require.NoError(t, err)
 	_, err = w.Write([]byte("data: [DONE]\n\n"))
 	require.NoError(t, err)
@@ -312,7 +312,7 @@ func TestThinkLeak_ResponsesClientReasoningOnly_IsRetryableEmptyCompletion(t *te
 
 	_, err := w.Write([]byte("data: " + chatContentFrame("<think>only thoughts</think>") + "\n\n"))
 	require.NoError(t, err)
-	_, err = w.Write([]byte("data: " + chatStopFrame("stop") + "\n\n"))
+	_, err = w.Write([]byte("data: " + chatStopFrame() + "\n\n"))
 	require.ErrorIs(t, err, providers.ErrUpstreamEmptyCompletion)
 	_, text := collectResponsesDeltas(rec.Body.String())
 	assert.Empty(t, text)
