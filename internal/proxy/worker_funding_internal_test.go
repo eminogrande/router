@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
@@ -14,6 +15,7 @@ import (
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/translate"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +124,15 @@ func TestWorkerStrictBindingsFallBackInsideTheIncludedPool(t *testing.T) {
 	assert.Equal(t, providers.ProviderFireworks, relaxed[0].Provider, "defaults are unchanged without the flag")
 }
 
+func TestWorkerStrictSponsoredBindingStaysInsideTheIncludedEndpoints(t *testing.T) {
+	ctx := requestcontext.WithChatSponsor(workerStrictContext(), catalog.CodeFastSponsorModels())
+	svc := workerService(t, providers.ProviderCodeFastUnlimitedOpenAI)
+	sponsored := svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderCodeFastUnlimitedOpenAI})
+	assert.Equal(t, []string{providers.ProviderCodeFastUnlimitedOpenAI}, providerNames(sponsored), "the sponsored included endpoint is still served")
+	assert.Empty(t, svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderFireworks}),
+		"a sponsor decision on a metered endpoint is refused")
+}
+
 func TestWorkerStrictBindingsRefuseEveryMeteredSurvivor(t *testing.T) {
 	svc := workerService(t, providers.ProviderFireworks, providers.ProviderOpenRouter, providers.ProviderCodeFastPAYGOpenAI)
 	ctx := workerStrictContext()
@@ -130,6 +141,66 @@ func TestWorkerStrictBindingsRefuseEveryMeteredSurvivor(t *testing.T) {
 	}
 	assert.Empty(t, svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderCodeFastUnlimitedOpenAI}),
 		"an included endpoint without a deployment key is not authorized")
+}
+
+func TestWorkerStrictRescueWalkNeverEnumeratesAMeteredEndpoint(t *testing.T) {
+	svc := siblingService(
+		providers.ProviderCodeFastUnlimitedOpenAI,
+		providers.ProviderCodeFastUnlimitedAnthropic,
+		providers.ProviderFireworks,
+		providers.ProviderOpenRouter,
+	)
+	md := &router.RoutingMetadata{
+		CandidateModels: []string{"moonshotai/kimi-k3.1", "deepseek/deepseek-v4-pro", "claude-opus-4-8"},
+		CandidateProviders: map[string]string{
+			"moonshotai/kimi-k3.1":     providers.ProviderFireworks,
+			"deepseek/deepseek-v4-pro": providers.ProviderFireworks,
+			"claude-opus-4-8":          providers.ProviderAnthropic,
+		},
+	}
+	failed := router.Decision{
+		Provider: providers.ProviderCodeFastUnlimitedOpenAI,
+		Model:    "moonshotai/kimi-k3.1",
+		Metadata: md,
+	}
+	ctx := workerStrictContext()
+	siblings := svc.siblingFailoverDecisions(ctx, failed)
+	require.NotEmpty(t, siblings, "the rescue walk still enumerates open-model candidates")
+	for _, decision := range siblings {
+		for _, binding := range svc.resolveBindingsForDispatch(ctx, decision) {
+			assert.Contains(t, []string{providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic}, binding.Provider,
+				"rescue for %s must enumerate a verified included endpoint, never %s", decision.Model, binding.Provider)
+		}
+	}
+	for _, metered := range []string{providers.ProviderFireworks, providers.ProviderOpenRouter} {
+		bindings := svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "moonshotai/kimi-k3.1", Provider: metered})
+		assert.Equal(t, []string{providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic}, providerNames(bindings),
+			"a metered decision recovers inside the included pool instead of dialing %s", metered)
+	}
+	assert.NotEmpty(t, svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "moonshotai/kimi-k3.1", Provider: providers.ProviderCodeFastUnlimitedOpenAI}),
+		"the included endpoint of the same model is the authorized rescue route")
+	assert.Empty(t, svc.resolveBindingsForDispatch(ctx, router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}),
+		"a rescued open model with no verified included endpoint stays uncallable")
+}
+
+func TestWorkerStrictHandoverSummaryRefusesAMeteredTargetBeforeDialing(t *testing.T) {
+	env, err := translate.ParseAnthropic([]byte(sampleConversation))
+	require.NoError(t, err)
+	fake := &fakeHandoverProvider{respBody: canonicalAnthropicResponse, respStatus: http.StatusOK}
+	summarizer := newTestSummarizer(t, fake, "", 200*time.Millisecond)
+	authorize := func(ctx context.Context, target inference.Target) error {
+		return credentials.AuthorizeWorkerIncludedAttempt(ctx, target)
+	}
+	ctx := dispatch.WithAuthorization(workerStrictContext(), authorize)
+
+	_, _, err = summarizer.Summarize(ctx, env, router.Request{})
+	require.Error(t, err)
+	assert.Zero(t, fake.calls, "a metered summary target is refused before the client is dialed")
+
+	relaxed := dispatch.WithAuthorization(context.Background(), authorize)
+	_, _, err = summarizer.Summarize(relaxed, env, router.Request{})
+	require.NoError(t, err, "with the guard off the same summary is served")
+	assert.Equal(t, 1, fake.calls)
 }
 
 func workerTarget(provider, model string) inference.Target {

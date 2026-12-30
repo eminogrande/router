@@ -296,6 +296,49 @@ func TestOverridesOverlayReplacesOnlyLayeredKeys(t *testing.T) {
 	assert.True(t, stored.Bools[flags.KeyPlannerEnabled], "overlay must not mutate the stored overrides")
 }
 
+func TestOverlayRequestKeepsStoredGuardsOnAndLayersEverythingElse(t *testing.T) {
+	stored := flags.Overrides{
+		Bools:   map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true, flags.KeyPlannerEnabled: true},
+		Strings: map[flags.Key]string{flags.KeyEscalationActiveClassifier: "xgb"},
+	}
+	layered := stored.OverlayRequest(flags.Overrides{
+		Bools:   map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false, flags.KeyPlannerEnabled: false},
+		Strings: map[flags.Key]string{flags.KeyEscalationActiveClassifier: "none"},
+	})
+
+	assert.Equal(t, map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true, flags.KeyPlannerEnabled: false}, layered.Bools,
+		"the stored guard stays on while the unrelated override follows the request")
+	assert.Equal(t, map[flags.Key]string{flags.KeyEscalationActiveClassifier: "none"}, layered.Strings)
+	assert.True(t, stored.Bools[flags.KeyPlannerEnabled], "overlay must not mutate the stored overrides")
+
+	tightened := flags.Overrides{}.OverlayRequest(flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true}})
+	assert.True(t, tightened.Bools[flags.KeyWorkerIncludedSubscriptionOnly], "a request may switch the guard on for itself")
+
+	untouched := flags.Overrides{Bools: map[flags.Key]bool{flags.KeySiblingFailover: true}}.
+		Overlay(flags.Overrides{Bools: map[flags.Key]bool{flags.KeySiblingFailover: false}})
+	assert.False(t, untouched.Bools[flags.KeySiblingFailover], "the plain overlay keeps replacing every layered key")
+}
+
+func TestGuardOnReadsTheStoredOptInUnderARelaxedRequestOverlay(t *testing.T) {
+	stored := flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true}}
+	relaxed := flags.WithRequestOverlay(context.Background(), stored, flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false}})
+	assert.True(t, flags.GuardOn(relaxed, flags.KeyWorkerIncludedSubscriptionOnly))
+	assert.False(t, flags.BoolOr(relaxed, flags.KeyWorkerIncludedSubscriptionOnly, false), "the plain reading alone would be relaxed")
+
+	assert.False(t, flags.GuardOn(context.Background(), flags.KeyWorkerIncludedSubscriptionOnly), "off by default")
+	assert.False(t, flags.GuardOn(flags.WithOverrides(context.Background(), stored), flags.KeySiblingFailover), "ordinary flags keep the plain reading")
+	assert.True(t, flags.GuardOn(flags.WithOverrides(context.Background(), stored), flags.KeyWorkerIncludedSubscriptionOnly))
+}
+
+func TestOnceOnStaysOnNamesOnlyRegisteredOrgOverridableBools(t *testing.T) {
+	for key := range flags.OnceOnStaysOn {
+		def, ok := flags.Lookup(key)
+		require.True(t, ok, "key %q is registered", key)
+		assert.Equal(t, flags.KindBool, def.Kind, key)
+		assert.True(t, def.OrgOverridable, key)
+	}
+}
+
 func TestOverridesDigestIsContentAddressed(t *testing.T) {
 	first, err := flags.ParseOverrides([]byte(`{"turn_signal_capture_enabled":false,"task_arm_experiment_treatment_pct":25}`))
 	require.NoError(t, err)

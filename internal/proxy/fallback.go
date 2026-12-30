@@ -58,7 +58,7 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 			return nil
 		}
 		binding, _ := catalog.BindingFor(decision.Model, decision.Provider)
-		return s.workerIncludedBindings(ctx, decision.Model, []catalog.ProviderBinding{binding})
+		return workerIncludedBindings(ctx, decision.Model, []catalog.ProviderBinding{binding})
 	}
 	req := dispatch.BindingRequest{
 		Decision:           decision,
@@ -76,14 +76,7 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 		req.CustomerKeyedProviders = credentials.UsableBYOKProviders(ctx)
 	}
 	bindings := dispatch.OrderedBindings(req)
-	return s.workerIncludedBindings(ctx, decision.Model, bindings)
-}
-
-func (s *Service) workerIncludedBindings(ctx context.Context, model string, bindings []catalog.ProviderBinding) []catalog.ProviderBinding {
-	if !workerIncludedOnly(ctx) {
-		return bindings
-	}
-	return dispatch.IncludedOnlyBindings(model, bindings)
+	return bindings
 }
 
 func flushBufferedIfPresent(w http.ResponseWriter, err error) {

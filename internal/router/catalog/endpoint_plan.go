@@ -1,8 +1,6 @@
 package catalog
 
 import (
-	"slices"
-
 	"weave-os/router/internal/providers"
 )
 
@@ -15,12 +13,11 @@ const (
 )
 
 func EndpointPlanForBinding(binding ProviderBinding) EndpointPlan {
-	unlimited := providers.CodeFastBillingPool(binding.Provider) == providers.CodeFastPoolUnlimited
-	if unlimited && !binding.CodeFastIncluded {
-		return EndpointPlanUnknown
-	}
-	if unlimited {
+	if bindingIsCodeFastIncluded(binding) {
 		return EndpointPlanIncluded
+	}
+	if providers.CodeFastBillingPool(binding.Provider) == providers.CodeFastPoolUnlimited {
+		return EndpointPlanUnknown
 	}
 	if binding.Price.InputUSDPer1M <= 0 && binding.Price.OutputUSDPer1M <= 0 {
 		return EndpointPlanUnknown
@@ -38,20 +35,13 @@ func BindingIsVerifiedIncluded(modelID, provider string) bool {
 }
 
 func VerifiedIncludedOpenModels() []string {
-	var ids []string
+	var open []Model
 	for _, model := range Models {
-		if model.Source != SourceOpenSource {
-			continue
-		}
-		for _, binding := range model.Providers {
-			if EndpointPlanForBinding(binding) == EndpointPlanIncluded {
-				ids = append(ids, model.ID)
-				break
-			}
+		if model.Source == SourceOpenSource {
+			open = append(open, model)
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	return codeFastIncludedModels(open)
 }
 
 func VerifiedIncludedProviders() map[string]struct{} {

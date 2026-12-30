@@ -334,9 +334,8 @@ var Registry = []Definition{
 	},
 	{
 		Key:            KeyWorkerIncludedSubscriptionOnly,
-		EnvVar:         "ROUTER_WORKER_INCLUDED_SUBSCRIPTION_ONLY",
 		Kind:           KindBool,
-		Description:    "Strict worker funding guard (owner routing, review by 2027-06-30): serve only open-source models on verified included subscription endpoints across every attempt, retry, rescue, handover and auxiliary inference. Metered, PAYG, Codex, credit-funded, overflow, unknown-price and non-open endpoints are refused instead of attempted. Off by default; with no verified included endpoint the request fails closed. No paid exception is enabled by this flag.",
+		Description:    "Strict worker funding guard (owner routing, review by 2027-06-30): per-installation opt-in that serves an Auto worker only on open-source models through verified included subscription endpoints. Metered, PAYG, Codex, credit-funded, overflow, unknown-price and non-open endpoints are refused instead of attempted; with no verified included endpoint the request fails closed. No paid exception is enabled. A request header may turn it on but never off.",
 		OrgOverridable: true,
 	},
 }

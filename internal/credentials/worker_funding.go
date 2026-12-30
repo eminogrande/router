@@ -13,7 +13,7 @@ import (
 var ErrWorkerIncludedSubscriptionOnly = errors.New("worker Auto is limited to open models on verified included subscription endpoints")
 
 func WorkerIncludedSubscriptionOnly(ctx context.Context) bool {
-	return flags.BoolOr(ctx, flags.KeyWorkerIncludedSubscriptionOnly, false)
+	return flags.GuardOn(ctx, flags.KeyWorkerIncludedSubscriptionOnly)
 }
 
 func AuthorizeWorkerIncludedAttempt(ctx context.Context, target inference.Target) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"weave-os/router/internal/credentials"
+	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/router/catalog"
 )
 
@@ -29,6 +30,13 @@ func workerIncludedModelSet() map[string]struct{} {
 		out[id] = struct{}{}
 	}
 	return out
+}
+
+func workerIncludedBindings(ctx context.Context, model string, bindings []catalog.ProviderBinding) []catalog.ProviderBinding {
+	if !workerIncludedOnly(ctx) {
+		return bindings
+	}
+	return dispatch.IncludedOnlyBindings(model, bindings)
 }
 
 func workerIncludedOnly(ctx context.Context) bool {

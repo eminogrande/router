@@ -52,6 +52,19 @@ func TestAuthorizeFunding_StrictWorkerModeRefusesEveryNonIncludedEndpoint(t *tes
 	}
 }
 
+func TestAuthorizeWorkerIncludedAttempt_StoredGuardSurvivesARelaxedRequestOverlay(t *testing.T) {
+	stored := flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: true}}
+	relaxed := flags.WithRequestOverlay(context.Background(), stored, flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false}})
+
+	require.ErrorIs(t, credentials.AuthorizeWorkerIncludedAttempt(relaxed, inference.Target{Provider: providers.ProviderFireworks, CatalogID: "moonshotai/kimi-k3.1"}),
+		credentials.ErrWorkerIncludedSubscriptionOnly, "the stored opt-in must survive a request overlay that names the flag as off")
+	assert.True(t, credentials.WorkerIncludedSubscriptionOnly(relaxed))
+
+	requestOnly := flags.WithRequestOverlay(context.Background(), flags.Overrides{}, flags.Overrides{Bools: map[flags.Key]bool{flags.KeyWorkerIncludedSubscriptionOnly: false}})
+	require.NoError(t, credentials.AuthorizeWorkerIncludedAttempt(requestOnly, inference.Target{Provider: providers.ProviderFireworks, CatalogID: "moonshotai/kimi-k3.1"}),
+		"with nothing stored the request keeps today's default")
+}
+
 func TestAuthorizeWorkerIncludedAttempt_IsOffByDefault(t *testing.T) {
 	assert.False(t, credentials.WorkerIncludedSubscriptionOnly(context.Background()))
 	assert.True(t, credentials.WorkerIncludedSubscriptionOnly(strictWorkerCtx()))

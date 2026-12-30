@@ -284,6 +284,20 @@ func (o Overrides) Overlay(top Overrides) Overrides {
 	}
 }
 
+var OnceOnStaysOn = map[Key]struct{}{
+	KeyWorkerIncludedSubscriptionOnly: {},
+}
+
+func (o Overrides) OverlayRequest(top Overrides) Overrides {
+	effective := o.Overlay(top)
+	for key := range OnceOnStaysOn {
+		if o.Bools[key] {
+			effective.Bools[key] = true
+		}
+	}
+	return effective
+}
+
 func overlayValues[V any](base, top map[Key]V) map[Key]V {
 	if len(base) == 0 && len(top) == 0 {
 		return nil
@@ -462,6 +476,17 @@ func BoolOr(ctx context.Context, key Key, deploymentDefault bool) (value bool) {
 		return v
 	}
 	return deploymentDefault
+}
+
+func GuardOn(ctx context.Context, key Key) bool {
+	if BoolOr(ctx, key, false) {
+		return true
+	}
+	if _, guarded := OnceOnStaysOn[key]; !guarded {
+		return false
+	}
+	stored, _ := StoredOverridesFromContext(ctx)
+	return stored.Bools[key]
 }
 
 func IntOr(ctx context.Context, key Key, deploymentDefault int) (value int) {
