@@ -10,26 +10,32 @@ your available open-weight models. The selected provider generates the answer.
 
 ## Vision and mission
 
+**Reliability comes first. If even one authorized, funded route can answer the original request,
+Auto must keep trying until one answers or every callable route has failed.**
+A route is a model served through a particular provider endpoint.
+Quality, speed, cost and diversity help choose what to try first. None should prevent the last
+working route from answering.
+
 **Our vision is “connect and forget.”** Point your agent at one endpoint and get back to building.
-Providers can slow down, lose connectivity or exhaust their credits between two requests.
-Availability is a property of this attempt. The same provider may be the best choice again on the next turn.
+These are the rules we use to review changes to Auto.
 
-**Our mission is to finish every task that a compatible, authorized model can complete.** Auto should handle
-the whole decision inside the router.
+1. **Keep trying before output starts.** If the preferred route fails, try the other bindings and models,
+   including those outside the initial ranking. Start each attempt from the original request. Preserve its
+   instructions, images and tools. Shorten older history only when no route can take it in full.
+   A text reply that ignores an attached image does not count as success.
+2. **Keep temporary failures temporary.** Even an unlimited plan can return a rate limit. A timeout,
+   a 429 or a failed model listing alone must never switch off a provider or erase a model's scores.
+   If a route moves later in the order, keep it available as a last resort and reconsider it on later turns.
+3. **Respect the caller's limits.** Use only credentials and funding authorized for each attempt.
+   Never silently upgrade to paid access. Respect cancellation and deadlines. Once answer bytes or a tool
+   call reach the client, do not replay the turn. Account for the answer once against the route that served it.
+4. **Make providers interchangeable.** Adding a compatible provider should take configuration alone.
+   Adding twenty failing routes must never prevent an existing working route from answering.
 
-1. **Keep the session alive.** Your agent sends one request. If a provider runs out of credit, stops responding
-   or returns no usable answer, the router should retry the same task with the next suitable model and provider
-   on the same client connection. Keep trying while a safe route remains within your time and spending limits.
-   Keep the original request for the whole turn. Each retry should start from that source. Only shorten older
-   history when no eligible route can take it in full. Keep the original goal, instructions and latest request intact.
-2. **Choose for the job.** A quick edit and a difficult debugging session need different strengths. Choose among
-   the available models that meet the task’s quality requirements, then weigh price and speed.
-3. **Make providers interchangeable.** Adding a compatible provider or model should take configuration alone.
-   Changing a name should never change a routing decision. Adding twenty offline routes to three working
-   routes should still leave the agent with an answer.
-
-**Where we are today.** Auto can switch routes before an answer starts. [Recovery with one working route](https://github.com/eminogrande/router/issues/230)
-is the test we use. Once an agent has received text or acted on a tool call, a blind retry can duplicate output or actions.
+**How we check this.** Before accepting a routing change, [test with one working route](.agents/skills/model-catalog-sync/SKILL.md#reliability-check).
+Move the working route to last place, then take it offline too. Expect one usable answer and one settlement
+in the first case, a clear failure and no charge in the second. [Recovery with changing providers](https://github.com/eminogrande/router/issues/230)
+tracks the wider test matrix. See [current routing limits](#what-we-added) for known gaps.
 
 We build on the upstream Go proxy and keep fork changes small so updates stay easy to merge.
 See the [agent blueprint](docs/agent-blueprint/README.md) for the contribution workflow.
@@ -65,7 +71,7 @@ See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollbac
 
 | Problem we hit | What we changed |
 | --- | --- |
-| Rate limits on a single provider | The pool spans several providers; included subscription capacity is used first, metered overflow second. |
+| Rate limits on a single provider | Auto can try other funded routes. Metered overflow requires authorization. |
 | Refusals from aligned models | Abliterated models are in the pool but eligible only on a turn that carries a refusal signal. |
 | Routing collapsed onto one model | An anti-collapse dampener charges a model for share above an even split, and a model above 60% share yields to a healthy peer. |
 | No way to pay per call | A payment edge admits x402 v2, Lightning L402/MPP or a `nuri_sk_*` token before inference. |
@@ -100,6 +106,9 @@ router operator; the selected upstream model still needs its own credential.
 
 **Open-model pool.** See [the current configuration](config/nuri-models.yaml) for enabled models, provider
 mappings, skills and prices. A model also needs a compatible, authorized route in the Go proxy.
+After provider changes or upstream merges, use the [model review checklist](.agents/skills/model-catalog-sync/SKILL.md)
+to check coverage, test failover and verify which model answered. The [review tracker](https://github.com/eminogrande/router/issues/390)
+lists the remaining automation and benchmark work.
 
 **Routing limits.** Image requests need an image-capable model. The scorer currently excludes models with a
 measured win rate of zero. Refusal-only models require an explicit signal such as
@@ -112,7 +121,9 @@ A malformed configuration update leaves the last valid pool in place.
 failing probes, re-enable after three passing ones), re-measure the pool, retrain into a new immutable artifact
 version when new labelled rows appear, promote only when the 300-prompt holdout gate and the 50 ms p95 route budget
 pass, and roll back when the daily health test fails or a collapse warning persists for two days.
-An HTTP 402 during probing stops the run before updating failure streaks or scores. The candidate
+An HTTP 402 during probing stops the run before updating failure streaks or scores. If every probe fails,
+the probe step leaves the pool unchanged. [Issue #410](https://github.com/eminogrande/router/issues/410) tracks
+whether partial probe failures can hide the only working route for a task. The candidate
 latency measurement still needs [independent verification](https://github.com/eminogrande/router/issues/38).
 
 **Pi plugin.** `clients/x402-pi-router` (`@paymentrequired/x402-pi-router`) registers `x402-router/auto`, keeps
@@ -294,8 +305,10 @@ Authorization: L402 <base64-macaroon>:<hex-preimage>
 
 The `Payment` scheme is accepted as well. The macaroon must be packet-serialized, its identifier must contain the
 invoice's 32-byte `payment_hash`, its HMAC chain must root at `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)`
-must equal that hash. Third-party caveats are rejected. The router verifies only: it mints no invoice and no macaroon,
-so a client needs one issued with our secret.
+must equal that hash. Third-party caveats are rejected. Each payment hash is redeemed once: the first accepted
+request records it in the payment journal, and replaying the same macaroon and preimage returns HTTP 402. A
+missing or unavailable journal fails closed with HTTP 503. The router verifies only: it mints no invoice and no
+macaroon, so a client needs one issued with our secret.
 
 ### Access tokens instead
 

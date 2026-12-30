@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 const (
@@ -108,6 +109,12 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 			serveExact(c, cfg, verifier, payment.Credential)
 			return true
 		}
+		if verifier, ok := cfg.Verifier.(*PayAIVerifier); ok && payment.Rail == RailL402 {
+			if serveL402(c, cfg, verifier, payment) {
+				return true
+			}
+			continue
+		}
 		c.Request.Header.Del(PaymentSignatureHeader)
 		receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
 		if err != nil {
@@ -123,6 +130,41 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 		return true
 	}
 	return false
+}
+
+func serveL402(c *gin.Context, cfg Config, verifier *PayAIVerifier, payment Payment) bool {
+	paymentHash, err := verifier.verifyL402(payment.Credential)
+	if err != nil {
+		return false
+	}
+	if cfg.Journal == nil {
+		writeJournalUnavailable(c)
+		return true
+	}
+	id := c.Writer.Header().Get("X-Request-ID")
+	if id == "" {
+		id = uuid.NewString()
+		c.Header("X-Request-ID", id)
+	}
+	claimed, err := cfg.Journal.claimL402(c.Request.Context(), paymentHash, id)
+	if err != nil {
+		writeJournalUnavailable(c)
+		return true
+	}
+	if !claimed {
+		return false
+	}
+	c.Request.Header.Del(PaymentSignatureHeader)
+	injectInternalRouterKey(c.Request, "", cfg.InternalRouterKey)
+	c.Request.Header.Set(PaymentRailHeader, payment.Rail)
+	c.Header(PaymentRailHeader, payment.Rail)
+	c.Next()
+	return true
+}
+
+func writeJournalUnavailable(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "journal_unavailable"})
 }
 
 func protectedPath(path string) bool {

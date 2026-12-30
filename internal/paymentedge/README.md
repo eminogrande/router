@@ -63,6 +63,8 @@ The admin-only list never returns proofs, receipts, balances or prompts.
 
 ## Other payment paths
 
-x402 HTTP requests use the journal. L402 HTTP requests and standalone verifier clients use the verifier
-directly. L402 verifies the credential and forwards the request without x402
-settlement or journal replay.
+x402 HTTP requests use the journal. L402 HTTP requests with `PayAIVerifier` verify the credential, claim the
+macaroon's payment hash once as a paid row in `router.x402_payments`, and reject a repeated payment hash
+before forwarding. The preimage and macaroon are never stored. A missing or unavailable journal fails closed
+with HTTP 503 `journal_unavailable`. A rejected or failed turn does not free the credential: the client needs a
+new invoice. Standalone verifier clients still use the verifier directly without the journal.
