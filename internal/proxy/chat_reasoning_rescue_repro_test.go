@@ -20,20 +20,19 @@ import (
 	"weave-os/router/internal/translate"
 )
 
-// Synthetic reproduction for #426 (test-only, delivered via go test -overlay).
+// Synthetic regression for #426.
 //
 // Scenario: an Auto turn on /v1/chat/completions carries an Auto reasoning
 // intent ("reasoning_effort":"auto"). Auto ranks a model with no reasoning
-// support (gemini-2.0-flash, Google-only binding) first, and a callable
-// OpenAI-compatible sibling second. Building the primary attempt fails in
-// translate.ApplyReasoningIntent with ErrReasoningIncompatible before any
-// upstream call. chat_turn_dispatch.go returns that attemptBuildErr before
-// ChatRescue exists, so the sibling is never tried and the caller gets 502.
-// messages_turn_dispatch.go feeds the same error into MessagesRescue
-// (AttemptBuildErr) and the walk reaches the sibling.
+// support (google/gemma-4-26b-a4b-it, a Google-only Gemini-family binding)
+// first, and a callable OpenAI-compatible sibling second. Building the primary
+// attempt fails in translate.ApplyReasoningIntent with
+// ErrReasoningIncompatible before any upstream call. The chat turn must carry
+// that failure into ChatRescue so the sibling serves, exactly as
+// messages_turn_dispatch.go feeds it into MessagesRescue (AttemptBuildErr).
 const incompatiblePrimary = "google/gemma-4-26b-a4b-it" // Gemini family, no reasoning levels in the catalog
 
-func TestChatAutoReasoningBuildErrorSkipsRescue_UnlikeMessages(t *testing.T) {
+func TestChatAutoReasoningBuildErrorReachesSiblingLikeMessages(t *testing.T) {
 	pool := backupPool(t, 3).choices
 	alt := pool[1] // an OpenAI-compatible open-source model with a routable binding
 	primary := router.Decision{Provider: providers.ProviderGoogle, Model: incompatiblePrimary}
@@ -102,7 +101,7 @@ func TestChatAutoReasoningBuildErrorSkipsRescue_UnlikeMessages(t *testing.T) {
 		rec, err := turn("/v1/chat/completions", `{"model":"auto","max_tokens":64,"stream":true,"reasoning_effort":"auto",`+
 			`"messages":[{"role":"user","content":"hi"}]}`)
 		if err != nil {
-			t.Fatalf("BUG #426 reproduced: chat path returned before ChatRescue: err=%v (incompatible=%v) status=%d body=%s",
+			t.Fatalf("the chat path must carry the intrinsic build failure into the rescue walk: err=%v (incompatible=%v) status=%d body=%s",
 				err, errors.Is(err, translate.ErrReasoningIncompatible), rec.Code, rec.Body.String())
 		}
 		require.Equal(t, http.StatusOK, rec.Code)
