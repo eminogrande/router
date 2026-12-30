@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import pathlib
 import tempfile
 import unittest
@@ -75,6 +74,15 @@ class CollectLabelsTest(unittest.TestCase):
         finally:
             collect_labels.capture_is_full = original_capture
             collect_labels.sample_turns = original_sample
+
+    def test_router_aliases_cover_current_and_historical_auto_names(self):
+        pool = {"vendor/model-a": {"difficulty_center": 0.5}}
+        for alias in ("402-router/auto", "x402-router/auto", "weave-auto", "weave/auto", "auto", ""):
+            self.assertEqual(collect_labels.normalize_model(alias, pool), ("", None), alias)
+        self.assertEqual(
+            collect_labels.models_of({"routed_models": ["402-router/auto", "vendor/model-a", "402-router/auto"]}),
+            ["vendor/model-a"],
+        )
 
 
 if __name__ == "__main__":

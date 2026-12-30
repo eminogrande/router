@@ -30,7 +30,7 @@ async function selectForSession(options: { argv?: string[]; provider?: string; m
 	return { selected, auto };
 }
 
-test("new sessions select x402-router/auto", async () => {
+test("new sessions select 402-router/auto", async () => {
 	const { selected, auto } = await selectForSession();
 	assert.deepEqual(selected, [auto]);
 });
