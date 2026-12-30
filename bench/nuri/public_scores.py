@@ -332,7 +332,7 @@ def resolve_identity(model_id: str, name: Optional[str], index: Mapping[str, Seq
 
 def _rank(entries: Sequence[Mapping[str, Any]]) -> None:
     """Assign competition ranks (1, 1, 3) in place by normalized score, ties by id."""
-    ordered = sorted((e for e in entries if e["score"] is not None), key=lambda e: (-e["score"], e["model_id"]))
+    ordered = sorted((e for e in entries if e["score"] is not None), key=lambda e: (-e["score"], e["entry"]["model_id"]))
     for entry in ordered:
         entry["rank"] = 1 + sum(1 for other in ordered if other["score"] > entry["score"])
 
@@ -437,7 +437,9 @@ def reconcile(
                     first["flags"].add("incompatible_settings")
                     second["flags"].add("incompatible_settings")
                     record["settings_conflict"] = True
-                if first["score"] is not None and second["score"] is not None:
+                known = [all(entry.get(field) is not None for field in SETTING_FIELDS) for entry in (first["entry"], second["entry"])]
+                record["comparable"] = all(known) and not record.get("settings_conflict")
+                if first["score"] is not None and second["score"] is not None and record["comparable"]:
                     record["scores"] = {first["source"]: first["score"], second["source"]: second["score"]}
                     record["difference"] = round(abs(first["score"] - second["score"]), 4)
                     if record["difference"] > settings["conflict_margin"]:
@@ -468,7 +470,8 @@ def reconcile(
             skills = raw.get("skills", {})
             skill = _number(skills.get(domain))
             items = per_model.get(model_id, {}).get(domain, [])
-            chosen = next((e for e in items if e["score"] is not None), None)
+            # An ambiguous alias matches several builds; its score belongs to none of them.
+            chosen = next((e for e in items if e["score"] is not None and "ambiguous_alias" not in e["flags"]), None)
             flags = set()
             for item in items:
                 flags |= set(item["flags"])
@@ -704,7 +707,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         lines += ["", "Pairwise agreement (Kendall tau-a, comparable pairs): public vs local skill %s (n=%s models); public vs fresh selections %s (n=%s); local skill vs verified quality %s (n=%s)."
                   % (_fmt(pairwise["public_score_vs_local_skill"]["tau"], 2), pairwise["public_score_vs_local_skill"]["models"], _fmt(pairwise["public_score_vs_fresh_selections"]["tau"], 2), pairwise["public_score_vs_fresh_selections"]["models"], _fmt(pairwise["local_skill_vs_verified_quality"]["tau"], 2), pairwise["local_skill_vs_verified_quality"]["models"])]
         for record in domain_report["cross_source"]:
-            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "one score invalid", "independent" if record["independent"] else "share %s (not independent)" % ", ".join(record["shared_components"])))
+            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings differ or unknown)" if record["comparable"] is False else "one score invalid", "independent" if record["independent"] else "share %s (not independent)" % ", ".join(record["shared_components"])))
     if report["unknown_builds"]:
         lines += ["", "## Unknown builds", "", "| Source | Public name | Domain | Score | Flags |", "| --- | --- | --- | ---: | --- |"]
         for item in report["unknown_builds"]:
