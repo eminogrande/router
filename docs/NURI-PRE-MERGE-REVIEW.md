@@ -9,8 +9,12 @@ no session data or patches, changes no scores and never merges anything.
 
 The helper is `bench/nuri/pre_merge_review.py`. Reviews are imported manually:
 the operator copies only the structured review record from an independent
-session. Keep reviewers outside Auto, including rescue sessions, because a
-reviewer served through Auto is rejected as fallback.
+session. Keep reviewers outside Auto, including rescue sessions: `served_by`
+must be a non-empty string, and any value whose tokens (split on
+non-alphanumeric characters, case-insensitive) include `auto` — `auto`,
+`weave-auto`, `402-router/auto`, `auto-rescue`, `weave-auto-rescue`,
+`auto/anything` and similar — is rejected as fallback. A missing or non-string
+`served_by` is rejected the same way.
 
 ## Review bundle
 
@@ -44,27 +48,35 @@ reviewer served through Auto is rejected as fallback.
 
 A `reviews` entry records reviewer identity, independence, the exact revision,
 task and rubric versions, the decision (`approve`, `request_changes`, `reject`
-or `abstain`) and evidence. An optional review-level `findings` list carries
-`defect_category`, `evidence`, `infrastructure_failure`, `regression_ref`,
-`fix_ref`, `finding_id` and `status` (`open` or `withdrawn`, with an optional
-`withdraws` finding id). A finding without a defect category or evidence is
-dropped and listed under `rejected_findings`.
+or `abstain`) and evidence. Revisions must be an exact 40-character hexadecimal
+commit id (`^[0-9a-fA-F]{40}$`); anything else is an input error. Uppercase hex
+is accepted and lowercased before comparison. Identity, family, duplicate and
+expected-reviewer matching is case-insensitive. An optional review-level
+`findings` list carries `defect_category`, `evidence`, `infrastructure_failure`,
+`regression_ref`, `fix_ref`, `finding_id` and `status` (`open` or `withdrawn`,
+with an optional `withdraws` finding id). A finding without a defect category
+or evidence is dropped and listed under `rejected_findings`.
 
 Rejected evidence stays visible:
 
-- `self_review` — the reviewer identity is the author identity.
-- `not_independent` — `independent` is not `true` or the reviewer family is the
-  author family.
+- `self_review` — the reviewer identity is the author identity
+  (case-insensitive), or `served_by` matches the author identity.
+- `not_independent` — `independent` is not `true`, the reviewer family is the
+  author family (case-insensitive), or `served_by` matches the author family.
 - `auto_fallback` — the reviewer was served through Auto (including rescue
-  aliases such as `weave-auto`).
+  aliases such as `weave-auto`), or `served_by` is missing or not a non-empty
+  string.
 - `stale_revision` — the review applies to a different revision.
 - `version_mismatch` — the task or rubric version differs from the target.
-- `duplicate` — the same reviewer already reviewed that revision.
+- `duplicate` — the same reviewer (case-insensitive) already reviewed that
+  revision.
 - `missing_metadata` / `missing_evidence` — required fields are missing.
 
 An expected reviewer with no record abstains (`missing_reviewer`) and stays
-visible in `visible_abstains`. An accepted reviewer that abstains also stays
-visible. The gate does not clear on absent evidence.
+visible in `visible_abstains`. An expected reviewer whose record was rejected,
+or who abstains, also counts as missing expected evidence: the gate abstains
+and never clears on absent or refused evidence. An accepted reviewer that
+abstains stays visible.
 
 The bundle may also carry the privacy policy fields `opt_out` (boolean),
 `retention_days` (non-negative integer) and `deletion`
@@ -112,6 +124,12 @@ requires an operator adjudication; unadjudicated disagreements stay in
 is listed in `adjudication_conflicts`. A declared judge with no graded verdict
 is listed in `uncalibrated_judges`.
 
+Adjudications are validated strictly: `rubric_version` is required and must be
+a non-empty string; every adjudication needs a non-empty `rationale`; a
+duplicate adjudication for the same case or an adjudication for an unknown case
+is an input error; and the adjudicator must not match the review author or any
+reviewer identity (case-insensitive).
+
 ## Gate
 
 `build_report` combines the review bundle and the optional calibration into one
@@ -128,8 +146,12 @@ Infrastructure failures are counted separately from product defects and stay
 visible without being counted as product defects. Repeated comments with the
 same defect category, evidence and regression reference collapse into one
 finding with `repeats` and `repeats_collapsed`, so a repeated comment is never
-counted as a separate defect. A withdrawn finding leaves `open` and appears
-under `withdrawn`.
+counted as a separate defect. When a product defect and an infrastructure
+failure collapse together, the product defect wins regardless of order. A
+finding only becomes withdrawn when its own `status` is `withdrawn` or another
+finding withdraws it by id; an open finding that carries a `withdraws` target
+keeps its open status and still withdraws the referenced finding. A withdrawn
+finding leaves `open` and appears under `withdrawn`.
 
 ## Operator steps
 
@@ -143,7 +165,10 @@ python3 bench/nuri/pre_merge_review.py \
 
 Exit codes: `0` cleared, `2` blocked or abstain (fail-closed), `1` input
 error. Without `--json-out` the report prints to standard output. The report is
-deterministic for identical input.
+deterministic for identical input. All input and output paths are resolved
+(including symlink and hardlink equivalence) before anything is written: if
+`--json-out` or `--markdown-out` collides with `--review-bundle`,
+`--calibration` or each other, the run exits `1` without writing anything.
 
 Offline tests:
 

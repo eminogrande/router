@@ -15,7 +15,9 @@ Review rules:
 - A review must carry reviewer identity, independence, exact revision, task
   and rubric versions, decision and evidence.
 - Self-review (same identity or same tool family), non-independent reviews and
-  reviewers served through Auto (including rescue) are rejected.
+  reviewers served through Auto (including rescue) are rejected; identity,
+  family and duplicate matching is case-insensitive.
+- Revisions must be exact 40-character hexadecimal commit ids.
 - Stale revisions, version mismatches and duplicate reviewers are rejected.
 - Findings must carry a defect category and evidence; malformed findings are
   dropped and stay visible. Repeated comments collapse to one defect.
@@ -26,7 +28,8 @@ Calibration rules:
 - A case's ground truth comes from a reproducible test and outranks any judge
   vote or adjudication.
 - Judge disagreement requires an operator adjudication; unadjudicated
-  disagreement blocks clearance.
+  disagreement blocks clearance. Adjudications need a non-empty rationale and
+  an adjudicator distinct from the author and every reviewer.
 - Strict-format failures, false passes and false failures are reported by
   domain with sample counts.
 
@@ -41,6 +44,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -56,7 +61,17 @@ DECISIONS = frozenset({"approve", "request_changes", "reject", "abstain"})
 CASE_KINDS = frozenset({"executable_ground_truth", "plausible_incorrect", "strict_format_failure"})
 VERDICTS = frozenset({"pass", "fail", "abstain"})
 STATUSES = frozenset({"open", "withdrawn"})
-AUTO_ALIASES = frozenset({"auto", "weave-auto", "auto-candidate", "auto-current"})
+SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
+AUTO_TOKEN = "auto"
+AUTO_SPLIT = re.compile(r"[^a-z0-9]+")
+META_FIELDS = (
+    "reviewer_id",
+    "reviewer_family",
+    "revision",
+    "task_version",
+    "rubric_version",
+    "decision",
+)
 
 
 class ReviewInputError(ValueError):
@@ -107,8 +122,20 @@ def load_calibration(path: Path) -> dict:
     return data
 
 
+def _served_tokens(served_by: str) -> list[str]:
+    return [token for token in AUTO_SPLIT.split(served_by.strip().casefold()) if token]
+
+
 def _is_auto(served_by: Any) -> bool:
-    return isinstance(served_by, str) and served_by.strip().lower() in AUTO_ALIASES
+    if not isinstance(served_by, str) or not served_by.strip():
+        return True
+    return AUTO_TOKEN in _served_tokens(served_by)
+
+
+def _canonical_revision(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+        raise ReviewInputError(f"{label} must be an exact 40-character hexadecimal commit id")
+    return value.lower()
 
 
 def _validate_policy(source: Mapping[str, Any]) -> dict:
@@ -174,9 +201,10 @@ def _validate_target(bundle: Mapping[str, Any]) -> dict:
     target = bundle.get("target")
     if not isinstance(target, Mapping):
         raise ReviewInputError("bundle target must be an object")
-    for field in ("revision", "task_id", "task_version", "rubric_version"):
+    for field in ("task_id", "task_version", "rubric_version"):
         if not _nonempty(target.get(field)):
             raise ReviewInputError(f"bundle target missing {field}")
+    revision = _canonical_revision(target.get("revision"), "bundle target revision")
     author = bundle.get("author")
     if not isinstance(author, Mapping) or not _nonempty(author.get("identity")):
         raise ReviewInputError("bundle author missing identity")
@@ -184,7 +212,7 @@ def _validate_target(bundle: Mapping[str, Any]) -> dict:
     if not isinstance(family, str):
         raise ReviewInputError("bundle author family must be a string")
     return {
-        "revision": target["revision"].strip(),
+        "revision": revision,
         "task_id": target["task_id"].strip(),
         "task_version": target["task_version"].strip(),
         "rubric_version": target["rubric_version"].strip(),
@@ -193,15 +221,20 @@ def _validate_target(bundle: Mapping[str, Any]) -> dict:
     }
 
 
+def _served_reason(served_by: Any, target: Mapping[str, Any]) -> str | None:
+    if _is_auto(served_by):
+        return "auto_fallback"
+    normalized = served_by.strip().casefold()
+    if normalized == target["author_identity"].casefold():
+        return "self_review"
+    author_family = target["author_family"].casefold()
+    if author_family and normalized == author_family:
+        return "not_independent"
+    return None
+
+
 def _rejection_reason(entry: Mapping[str, Any], target: Mapping[str, Any]) -> str | None:
-    for field_name in (
-        "reviewer_id",
-        "reviewer_family",
-        "revision",
-        "task_version",
-        "rubric_version",
-        "decision",
-    ):
+    for field_name in META_FIELDS:
         if not _nonempty(entry.get(field_name)):
             return "missing_metadata"
     if not _nonempty(entry.get("evidence")):
@@ -209,15 +242,18 @@ def _rejection_reason(entry: Mapping[str, Any], target: Mapping[str, Any]) -> st
     decision = entry["decision"].strip()
     if decision not in DECISIONS:
         return "missing_metadata"
-    if entry["reviewer_id"].strip() == target["author_identity"]:
+    revision = _canonical_revision(entry["revision"], "review revision")
+    if entry["reviewer_id"].strip().casefold() == target["author_identity"].casefold():
         return "self_review"
     if entry.get("independent") is not True:
         return "not_independent"
-    if target["author_family"] and entry["reviewer_family"].strip() == target["author_family"]:
+    author_family = target["author_family"].casefold()
+    if author_family and entry["reviewer_family"].strip().casefold() == author_family:
         return "not_independent"
-    if _is_auto(entry.get("served_by")):
-        return "auto_fallback"
-    if entry["revision"].strip() != target["revision"]:
+    served_reason = _served_reason(entry.get("served_by"), target)
+    if served_reason:
+        return served_reason
+    if revision != target["revision"]:
         return "stale_revision"
     if entry["task_version"].strip() != target["task_version"]:
         return "version_mismatch"
@@ -243,7 +279,8 @@ def validate_reviews(bundle: Mapping[str, Any]) -> dict:
     abstains: list[dict] = []
     rejected_findings: list[dict] = []
     seen_reviewers: set[tuple[str, str]] = set()
-    present_ids: set[str] = set()
+    accepted_ids: set[str] = set()
+    abstained_ids: set[str] = set()
 
     for index, entry in enumerate(raw_reviews):
         if not isinstance(entry, Mapping):
@@ -251,8 +288,6 @@ def validate_reviews(bundle: Mapping[str, Any]) -> dict:
             continue
         reviewer_id = entry.get("reviewer_id")
         reviewer_label = reviewer_id.strip() if _nonempty(reviewer_id) else None
-        if reviewer_label:
-            present_ids.add(reviewer_label)
         reason = _rejection_reason(entry, target)
         if reason is not None:
             rejected.append({"index": index, "reviewer_id": reviewer_label, "reason": reason})
@@ -260,12 +295,15 @@ def validate_reviews(bundle: Mapping[str, Any]) -> dict:
         decision = entry["decision"].strip()
         if decision == "abstain":
             abstains.append({"reviewer_id": reviewer_label, "reason": "reviewer_abstained"})
+            abstained_ids.add(reviewer_label.casefold())
             continue
-        key = (reviewer_label, entry["revision"].strip())
+        revision = _canonical_revision(entry["revision"], "review revision")
+        key = (reviewer_label.casefold(), revision)
         if key in seen_reviewers:
             rejected.append({"index": index, "reviewer_id": reviewer_label, "reason": "duplicate"})
             continue
         seen_reviewers.add(key)
+        accepted_ids.add(reviewer_label.casefold())
         valid_findings: list[dict] = []
         raw_findings = entry.get("findings", [])
         if not isinstance(raw_findings, list) or len(raw_findings) > MAX_ITEMS:
@@ -285,8 +323,8 @@ def validate_reviews(bundle: Mapping[str, Any]) -> dict:
                 "index": index,
                 "reviewer_id": reviewer_label,
                 "reviewer_family": entry["reviewer_family"].strip(),
-                "served_by": str(entry.get("served_by") or "").strip(),
-                "revision": entry["revision"].strip(),
+                "served_by": entry["served_by"].strip(),
+                "revision": revision,
                 "task_version": entry["task_version"].strip(),
                 "rubric_version": entry["rubric_version"].strip(),
                 "decision": decision,
@@ -295,12 +333,15 @@ def validate_reviews(bundle: Mapping[str, Any]) -> dict:
             }
         )
 
+    missing_expected = False
     for expected_id in raw_expected:
         expected = expected_id.strip()
-        if expected not in present_ids:
+        if expected.casefold() in abstained_ids:
+            missing_expected = True
+            continue
+        if expected.casefold() not in accepted_ids:
+            missing_expected = True
             abstains.append({"reviewer_id": expected, "reason": "missing_reviewer"})
-
-    missing_expected = any(item["reason"] == "missing_reviewer" for item in abstains)
     if not accepted:
         decision = "abstain"
     elif any(item["decision"] in ("request_changes", "reject") for item in accepted):
@@ -334,8 +375,14 @@ def _fingerprint(finding: Mapping[str, Any]) -> str:
 
 
 def attach_findings(validation: Mapping[str, Any], bundle: Mapping[str, Any] | None = None) -> dict:
-    source = bundle if bundle is not None else validation
-    policy = _validate_policy(source if isinstance(source, Mapping) else {})
+    if bundle is not None:
+        source = bundle
+    else:
+        stored = validation.get("policy") if isinstance(validation, Mapping) else None
+        if not isinstance(stored, Mapping):
+            raise ReviewInputError("attach_findings needs a bundle or a validation carrying policy")
+        source = stored
+    policy = _validate_policy(source)
     target = validation["target"]
     base = {
         "revision": target["revision"],
@@ -368,10 +415,9 @@ def attach_findings(validation: Mapping[str, Any], bundle: Mapping[str, Any] | N
         reviewer_id = review_entry["reviewer_id"]
         for finding in review_entry.get("findings", []):
             fp = _fingerprint(finding)
-            status = finding["status"]
-            if status == "withdrawn" or finding.get("withdraws"):
-                if finding.get("withdraws"):
-                    withdrawal_targets.append((finding["withdraws"], reviewer_id))
+            if finding.get("withdraws"):
+                withdrawal_targets.append((finding["withdraws"], reviewer_id))
+            if finding["status"] == "withdrawn":
                 existing = by_fingerprint.get(fp)
                 if existing is not None:
                     if existing["status"] == "open":
@@ -393,6 +439,9 @@ def attach_findings(validation: Mapping[str, Any], bundle: Mapping[str, Any] | N
             existing = by_fingerprint.get(fp)
             if existing is not None:
                 existing["repeats"] += 1
+                existing["infrastructure_failure"] = (
+                    existing["infrastructure_failure"] and finding["infrastructure_failure"]
+                )
                 if existing["status"] == "open":
                     base["counts"]["repeats_collapsed"] += 1
                 continue
@@ -448,7 +497,12 @@ def _judge_domain_entry() -> dict:
     return {"samples": 0, "agreed": 0, "agreement_rate": 0.0, "false_passes": 0, "false_failures": 0}
 
 
-def calibrate_judges(data: Mapping[str, Any]) -> dict:
+def calibrate_judges(
+    data: Mapping[str, Any],
+    *,
+    author_identity: str | None = None,
+    reviewer_ids: Sequence[str] | None = None,
+) -> dict:
     if not isinstance(data, Mapping) or data.get("schema") != CALIBRATION_SCHEMA:
         raise ReviewInputError(f"calibration must declare schema {CALIBRATION_SCHEMA}")
     raw_judges = data.get("judges")
@@ -463,8 +517,8 @@ def calibrate_judges(data: Mapping[str, Any]) -> dict:
     if len(set(judges)) != len(judges):
         raise ReviewInputError("judges must be unique")
     rubric_version = data.get("rubric_version")
-    if rubric_version is not None and not _nonempty(rubric_version):
-        raise ReviewInputError("rubric_version must be a non-empty string")
+    if not _nonempty(rubric_version):
+        raise ReviewInputError("calibration rubric_version must be a non-empty string")
     raw_cases = data.get("cases")
     if not isinstance(raw_cases, list) or len(raw_cases) > MAX_CASES:
         raise ReviewInputError("cases must be a bounded list")
@@ -473,18 +527,34 @@ def calibrate_judges(data: Mapping[str, Any]) -> dict:
         raise ReviewInputError("adjudications must be a bounded list")
 
     adjudications: dict[str, dict] = {}
+    adjudicator_norms: set[str] = set()
+    author_norm = (author_identity or "").strip().casefold()
+    for item in reviewer_ids or ():
+        if isinstance(item, str) and item.strip():
+            adjudicator_norms.add(item.strip().casefold())
     for entry in raw_adjudications:
         if not isinstance(entry, Mapping):
             raise ReviewInputError("adjudication must be an object")
         case_id = entry.get("case_id")
         adjudicator = entry.get("adjudicator_id")
         decision = entry.get("decision")
+        rationale = entry.get("rationale")
         if not _nonempty(case_id) or not _nonempty(adjudicator) or decision not in ("pass", "fail"):
             raise ReviewInputError("adjudication needs case_id, adjudicator_id and pass/fail decision")
-        adjudications[case_id.strip()] = {
+        if not isinstance(rationale, str) or not rationale.strip():
+            raise ReviewInputError("adjudication rationale must be a non-empty string")
+        normalized_case = case_id.strip()
+        if normalized_case in adjudications:
+            raise ReviewInputError(f"duplicate adjudication for case: {normalized_case}")
+        adjudicator_norm = adjudicator.strip().casefold()
+        if author_norm and adjudicator_norm == author_norm:
+            raise ReviewInputError("adjudicator must not match the review author identity")
+        if adjudicator_norm in adjudicator_norms:
+            raise ReviewInputError("adjudicator must not match a reviewer identity")
+        adjudications[normalized_case] = {
             "adjudicator_id": adjudicator.strip(),
             "decision": decision,
-            "rationale": str(entry.get("rationale") or "").strip(),
+            "rationale": rationale.strip(),
         }
 
     judge_stats = {
@@ -601,6 +671,10 @@ def calibrate_judges(data: Mapping[str, Any]) -> dict:
             if domain_entry["samples"]:
                 domain_entry["agreement_rate"] = domain_entry["agreed"] / domain_entry["samples"]
 
+    for case_id in adjudications:
+        if case_id not in seen_cases:
+            raise ReviewInputError(f"adjudication references unknown case: {case_id}")
+
     uncalibrated = [jid for jid in judges if judge_stats[jid]["samples"] == 0]
     totals = {
         "cases": len(cases_report),
@@ -626,7 +700,22 @@ def calibrate_judges(data: Mapping[str, Any]) -> dict:
 def build_report(bundle: Mapping[str, Any], calibration: Mapping[str, Any] | None = None) -> dict:
     validation = validate_reviews(bundle)
     findings = attach_findings(validation, bundle)
-    calibration_report = calibrate_judges(calibration) if calibration is not None else None
+    reviewer_ids = []
+    for entry in bundle.get("reviews", []):
+        if isinstance(entry, Mapping) and _nonempty(entry.get("reviewer_id")):
+            reviewer_ids.append(entry["reviewer_id"].strip())
+    for expected_id in bundle.get("expected_reviewers", []):
+        if isinstance(expected_id, str) and expected_id.strip():
+            reviewer_ids.append(expected_id.strip())
+    calibration_report = (
+        calibrate_judges(
+            calibration,
+            author_identity=validation["target"]["author_identity"],
+            reviewer_ids=reviewer_ids,
+        )
+        if calibration is not None
+        else None
+    )
     target = validation["target"]
     blocking_reasons: list[str] = []
     if validation["decision"] == "changes_requested":
@@ -748,6 +837,34 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _paths_equivalent(left: Path, right: Path) -> bool:
+    left = Path(left)
+    right = Path(right)
+    try:
+        if left.exists() and right.exists():
+            return os.path.samefile(left, right)
+    except OSError:
+        pass
+    return left.resolve() == right.resolve()
+
+
+def _check_output_paths(args: argparse.Namespace) -> str | None:
+    labeled = [
+        ("--review-bundle", args.review_bundle),
+        ("--calibration", args.calibration),
+        ("--json-out", args.json_out),
+        ("--markdown-out", args.markdown_out),
+    ]
+    paths = [(label, Path(value)) for label, value in labeled if value is not None]
+    for i in range(len(paths)):
+        for j in range(i + 1, len(paths)):
+            label_i, path_i = paths[i]
+            label_j, path_j = paths[j]
+            if _paths_equivalent(path_i, path_j):
+                return f"{label_i} and {label_j} resolve to the same path; refusing to write"
+    return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--review-bundle", required=True, type=Path)
@@ -755,6 +872,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args(argv)
+    collision = _check_output_paths(args)
+    if collision is not None:
+        print(f"error: {collision}", file=sys.stderr)
+        return 1
     try:
         bundle = load_bundle(args.review_bundle)
         calibration = load_calibration(args.calibration) if args.calibration else None
