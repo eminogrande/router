@@ -74,6 +74,19 @@ the observed centre and keeps the previous or fallback value as provisional.
 answer counts only as far as the judges scored it. ``--measure`` skips models
 that already have a pool row, so a provisional row never graduates in a normal
 run; only a row measured for the first time can be written ``verified``.
+
+Measurement sample (#384). ``measure`` passes ``--sample coverage`` to
+``bench/nuri/eval_model.py``, so the ``--limit`` budget (default 12) is planned
+across the coding/reasoning/tools/general domains and the easy/mid/hard bands
+instead of ``expected_tier``; the tier round-robin missed the mid band entirely
+and left every new centre provisional. Band coverage outranks the per-domain
+remainder target, each band x domain cell takes evenly spaced positions across
+its difficulty range so an equally graded sample is not easy-biased, and an
+unlabelled row is spent only after every labelled row in every domain. The
+report's ``sampling`` block lists the selected ids and the planned band/domain
+counts with any shortfall, and the pull request body repeats them as a plan,
+never as graded support. The default ``balanced`` sample and the latency
+baselines are unchanged.
 ``--calibrate REPORT`` is the offline, advisory alternative: it scores an
 existing eval report against the pool and writes a comparison marked
 ``candidate``/``adopted: false`` without touching the pool or the generated
@@ -2276,6 +2289,10 @@ def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency
             str(report_path),
             "--limit",
             str(limit),
+            # #384: every domain and every #437 difficulty band in the sample,
+            # so a first measurement can support all three bands (#455).
+            "--sample",
+            "coverage",
             "--concurrency",
             str(concurrency),
             "--timeout",
@@ -2428,6 +2445,7 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
             "Speed is relative to the fastest model this run measured; a single-model run keeps"
             " the 0.5 default until the daily pool measurement rewrites it."
         )
+        lines += render_sampling(measurements)
         lines.append("")
     if result.get("folded"):
         lines += [
@@ -2499,6 +2517,44 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
     lines += notes
     lines.append("")
     return "\n".join(lines)
+
+
+def render_sampling(measurements: Sequence[Dict[str, Any]]) -> List[str]:
+    """The sample plan of each measurement: ids, band and domain coverage.
+
+    A plan is what the holdout labels imply before any answer. It is never
+    graded support; the table above and the pool comment carry that. A fixture
+    or limit that cannot meet a target is reported as a shortfall (#384).
+    """
+    lines = ["", "Planned sample, not graded: the holdout prompts each measurement asked.", ""]
+    shown = False
+    for entry in measurements:
+        sampling = entry.get("sampling")
+        if not isinstance(sampling, dict) or sampling.get("mode") != "coverage":
+            continue
+        shown = True
+        planned = sampling.get("planned") or {}
+        bands = planned.get("bands") or {}
+        domains = planned.get("domains") or {}
+        lines.append(
+            "- `%s`: %s prompt(s) of limit %s; easy %s / mid %s / hard %s (minimum %s); %s%s"
+            % (
+                entry["model_id"],
+                len(sampling.get("selected_ids") or []),
+                sampling.get("limit"),
+                bands.get("easy", {}).get("selected", 0),
+                bands.get("mid", {}).get("selected", 0),
+                bands.get("hard", {}).get("selected", 0),
+                bands.get("easy", {}).get("minimum", MIN_BAND_SAMPLES),
+                ", ".join("%s %s of %s" % (name, cell.get("selected", 0), cell.get("target", 0)) for name, cell in domains.items()),
+                "; ids: " + ", ".join("`%s`" % prompt_id for prompt_id in sampling.get("selected_ids") or [])
+                if sampling.get("selected_ids")
+                else "",
+            )
+        )
+        for shortfall in sampling.get("shortfalls") or []:
+            lines.append("  - shortfall: %s" % shortfall)
+    return lines if shown else []
 
 
 def restore_pool_row(pool: Pool, model_id: str, previous: Optional[List[str]]) -> None:
@@ -2762,7 +2818,7 @@ def run(args: argparse.Namespace) -> int:
             raise ActorError("measurement needs WEAVE_ROUTER_KEY; the actor never measures without the router key")
         difficulties = holdout_difficulties(root)
         measured_on = str(findings.get("generated_at", ""))[:10] or "on an unrecorded date"
-        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Any]] = []
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
@@ -2805,16 +2861,18 @@ def run(args: argparse.Namespace) -> int:
                         " (every graded row scored zero)" if center["withheld"] == "zero-quality" else "",
                     )
                 )
-            graded.append((entry, summary, center))
+            # Carry this model's own sample plan; the second loop below must
+            # not read the last attempted model's report (#384).
+            graded.append((entry, summary, center, report.get("sampling")))
         fastest = min(
             (
                 float(summary["latency_ms"]["p50_ms"])
-                for _entry, summary, _center in graded
+                for _entry, summary, _center, _sampling in graded
                 if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
             ),
             default=None,
         )
-        for entry, summary, center in graded:
+        for entry, summary, center, sampling in graded:
             p50 = (summary.get("latency_ms") or {}).get("p50_ms")
             speed = DEFAULT_SPEED_SCORE
             if fastest and p50 and len(graded) > 1:
@@ -2832,6 +2890,7 @@ def run(args: argparse.Namespace) -> int:
                     "center": center["center"],
                     "center_evidence": center,
                     "speed": speed,
+                    "sampling": sampling,
                 }
             )
     elif result["offer"]:

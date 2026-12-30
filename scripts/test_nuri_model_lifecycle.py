@@ -980,6 +980,97 @@ class FoldingTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_the_coverage_sample_supports_every_band_where_the_tier_sample_could_not(self):
+        # #384 before/after, offline: the real frozen holdout, the real sampler,
+        # and synthetic grades for the prompts each sample planned. The legacy
+        # tier round-robin at limit 12 plans no mid prompt, so #455 withholds the
+        # centre forever; the coverage sample plans every band and domain.
+        holdout = REPO / "bench" / "nuri" / "holdout"
+        difficulties = actor.holdout_difficulties(REPO)
+        self.assertGreater(len(difficulties), 200)
+        pool_models = sorted(actor.Pool((REPO / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())
+        target = pool_models[0]
+
+        def sample(mode):
+            with tempfile.TemporaryDirectory() as work:
+                out = Path(work) / "dry.json"
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        str(REPO / "bench" / "nuri" / "eval_model.py"),
+                        "--dry-run",
+                        "--sample",
+                        mode,
+                        "--model",
+                        target,
+                        "--config",
+                        str(REPO / actor.POOL_PATH),
+                        "--prompts",
+                        str(holdout / "prompts.jsonl"),
+                        "--limit",
+                        "12",
+                        "--output",
+                        str(out),
+                    ],
+                    cwd=str(REPO),
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                report = json.loads(out.read_text(encoding="utf-8"))
+            return report
+
+        def graded(ids):
+            # Synthetic grades only; the prompt labels are the real ones.
+            return {
+                "results": [
+                    {"model": "m", "id": prompt_id, "quality": 0.8, "status": 200, "selected_model": "m", "domain": "coding"}
+                    for prompt_id in ids
+                ]
+            }
+
+        legacy = sample("balanced")
+        self.assertEqual("balanced", legacy["sampling"]["mode"])
+        legacy_ids = legacy["sampling"]["selected_ids"]
+        before = actor.difficulty_center(graded(legacy_ids), "m", difficulties)
+        self.assertEqual({"easy": 8, "mid": 0, "hard": 4}, before["support"])
+        self.assertEqual((None, "incomplete-bands", False), (before["observed"], before["withheld"], before["complete"]))
+
+        covered = sample("coverage")
+        plan = covered["sampling"]
+        ids = plan["selected_ids"]
+        self.assertEqual(12, len(set(ids)))
+        self.assertEqual([], plan["shortfalls"])
+        self.assertEqual({domain: 3 for domain in actor.SKILL_ORDER}, {d: c["selected"] for d, c in plan["planned"]["domains"].items()})
+        after = actor.difficulty_center(graded(ids), "m", difficulties)
+        self.assertEqual({"easy": 4, "mid": 2, "hard": 6}, after["support"])
+        self.assertTrue(after["complete"])
+        self.assertEqual("verified", after["provenance"])
+        self.assertIsNotNone(after["observed"])
+        # Repeating the plan changes nothing.
+        self.assertEqual(ids, sample("coverage")["sampling"]["selected_ids"])
+
+    def test_the_body_reports_the_plan_as_planned_and_a_shortfall_as_a_shortfall(self):
+        entry = {"model_id": "vendor/known", "sampling": {
+            "mode": "coverage", "limit": 12, "selected_ids": ["p-1", "p-2"],
+            "planned": {
+                "bands": {"easy": {"minimum": 2, "selected": 2}, "mid": {"minimum": 2, "selected": 1}, "hard": {"minimum": 2, "selected": 2}},
+                "domains": {domain: {"target": 3, "selected": 1} for domain in actor.SKILL_ORDER},
+            },
+            "shortfalls": ["band mid: planned 1 of minimum 2"],
+        }}
+        lines = actor.render_sampling([entry])
+        text = "\n".join(lines)
+        self.assertIn("Planned sample, not graded", text)
+        self.assertIn("easy 2 / mid 1 / hard 2 (minimum 2)", text)
+        self.assertIn("shortfall: band mid: planned 1 of minimum 2", text)
+        self.assertIn("`p-1`, `p-2`", text)
+        self.assertNotIn("graded support", text)
+        # A legacy report without a plan adds nothing to the body.
+        self.assertEqual([], actor.render_sampling([{"model_id": "vendor/known"}]))
+        self.assertEqual([], actor.render_sampling([{"model_id": "vendor/known", "sampling": {"mode": "balanced"}}]))
+
     def test_summary_refuses_a_model_without_enough_graded_samples(self):
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 2, "mean_quality": 0.8, "overall_win_rate": 0.8}}}, "m"))
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 5, "mean_quality": 0.0, "overall_win_rate": 0.0}}}, "m"))
@@ -2095,15 +2186,27 @@ class RunTests(unittest.TestCase):
             encoding="utf-8",
         )
         (root / actor.EVAL_PATH).write_text(
-            "import json, sys\n"
+            "import json, os, sys\n"
             "args = sys.argv[1:]\n"
             "model = args[args.index('--model') + 1]\n"
             "path = args[args.index('--output') + 1]\n"
+            "argv_path = os.environ.get('TEST_EVAL_ARGV')\n"
+            "argv_path and json.dump(args, open(argv_path, 'w'))\n"
             "json.dump({'models': {model: {'succeeded': 3, 'requests': 3, 'mean_quality': 0.8,\n"
             "  'overall_win_rate': 0.8, 'skill_win_rates': {'coding': 0.9, 'general': 0.7},\n"
             "  'latency_ms': {'p50_ms': 1200.0}}}, 'results': [\n"
             "  {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None},\n"
-            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None}]}, open(path, 'w'))\n",
+            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None}],\n"
+            "  'sampling': {'mode': 'coverage', 'limit': 12, 'selected_ids': ['nuri-001', 'nuri-002'],\n"
+            "   'planned': {'bands': {'easy': {'minimum': 2, 'selected': 1, 'available': 1},\n"
+            "     'mid': {'minimum': 2, 'selected': 0, 'available': 0},\n"
+            "     'hard': {'minimum': 2, 'selected': 1, 'available': 1}},\n"
+            "    'domains': {'coding': {'target': 3, 'selected': 1, 'available': 1},\n"
+            "     'reasoning': {'target': 3, 'selected': 1, 'available': 1},\n"
+            "     'tools': {'target': 3, 'selected': 0, 'available': 0},\n"
+            "     'general': {'target': 3, 'selected': 0, 'available': 0}}},\n"
+            "   'shortfalls': ['band mid: planned 0 of minimum 2', 'domain tools: planned 0 of target 3'],\n"
+            "   'complete': False, 'note': 'planned from holdout labels; not graded'}}, open(path, 'w'))\n",
             encoding="utf-8",
         )
         return root
@@ -2112,6 +2215,8 @@ class RunTests(unittest.TestCase):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"
         self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
         with tempfile.TemporaryDirectory() as work:
+            os.environ["TEST_EVAL_ARGV"] = str(Path(work) / "argv.json")
+            self.addCleanup(os.environ.pop, "TEST_EVAL_ARGV", None)
             root = self.build_root(Path(work))
             findings_path = Path(work) / "findings.json"
             findings_path.write_text(
@@ -2165,6 +2270,14 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+            # #384: the measurement samples every domain and difficulty band,
+            # and the body reports that plan as planned, never as graded.
+            argv = json.loads(Path(os.environ["TEST_EVAL_ARGV"]).read_text(encoding="utf-8"))
+            self.assertEqual("coverage", argv[argv.index("--sample") + 1])
+            self.assertEqual("12", argv[argv.index("--limit") + 1])
+            self.assertIn("Planned sample, not graded", body)
+            self.assertIn("easy 1 / mid 0 / hard 1", body)
+            self.assertIn("band mid: planned 0 of minimum 2", body)
             # One easy and one hard graded row: hard support is below the band
             # minimum, so the observed centre is withheld and the row keeps the
             # provisional fallback while staying enabled (#437).
@@ -2176,6 +2289,116 @@ class RunTests(unittest.TestCase):
             replay = json.loads((Path(work) / "replay.json").read_text(encoding="utf-8"))
             self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
             self.assertIn("### Paired offline replay through the real scorer", body)
+
+    def test_each_measured_model_keeps_its_own_plan_and_a_failed_last_model_leaks_nothing(self):
+        # #384 review: the second loop read report.get("sampling") from the last
+        # attempted model, so two measured models shared one plan and a failed
+        # last model's plan stood in for both. Each model carries its own plan.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        # Offers are sorted by model id, so vendor/two is attempted last.
+        os.environ["TEST_FAKE_FAIL"] = "vendor/two"
+        self.addCleanup(os.environ.pop, "TEST_FAKE_FAIL", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, os, sys
+args = sys.argv[1:]
+model = args[args.index("--model") + 1]
+path = args[args.index("--output") + 1]
+failed = os.environ.get("TEST_FAKE_FAIL") == model
+sampling = {
+    "mode": "coverage",
+    "limit": 12,
+    "selected_ids": ["plan-" + model, "shared"],
+    "planned": {
+        "bands": {b: {"minimum": 2, "selected": 1, "available": 1} for b in ("easy", "mid", "hard")},
+        "domains": {d: {"target": 3, "selected": 1, "available": 1} for d in ("coding", "reasoning", "tools", "general")},
+    },
+    "shortfalls": [],
+    "complete": True,
+    "note": "planned from holdout labels; not graded",
+}
+report = {
+    "models": {
+        model: {
+            "succeeded": 0 if failed else 3,
+            "requests": 3,
+            "mean_quality": 0.0 if failed else 0.8,
+            "overall_win_rate": None if failed else 0.8,
+            "skill_win_rates": {"coding": 0.9, "general": 0.7},
+            "latency_ms": {"p50_ms": 1000.0},
+        }
+    },
+    "results": [
+        {"model": model, "id": "nuri-001", "quality": 1.0, "error": None},
+        {"model": model, "id": "nuri-002", "quality": 0.6, "error": None},
+    ],
+    "sampling": sampling,
+}
+json.dump(report, open(path, "w"))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-One", (1.0, 2.0), nearest="vendor/one"),
+                                    unbound("Vendor-Two", (1.0, 2.0), nearest="vendor/two"),
+                                    unbound("Vendor-Three", (1.0, 2.0), nearest="vendor/three"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--confirmation",
+                        str(findings_path),
+                        "--providers",
+                        "minimax",
+                        "--measure",
+                        "--router-url",
+                        "https://router.invalid/v1/chat/completions",
+                        "--gofmt",
+                        "",
+                        "--report",
+                        str(report_path),
+                    ]
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual(2, json.loads(stdout.getvalue())["offered"])
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("Planned sample, not graded", body)
+            plan_lines = {
+                line.split("`")[1]: line for line in body.splitlines() if line.startswith("- `") and "prompt(s)" in line
+            }
+            self.assertEqual({"vendor/one", "vendor/three"}, set(plan_lines))
+            self.assertIn("plan-vendor/one", plan_lines["vendor/one"])
+            self.assertNotIn("plan-vendor/three", plan_lines["vendor/one"])
+            self.assertIn("plan-vendor/three", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/one", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/two", body)
+            self.assertIn("`vendor/two` could not be measured yet", body)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertIn("vendor/one", pool.model_ids())
+            self.assertIn("vendor/three", pool.model_ids())
+            self.assertNotIn("vendor/two", pool.model_ids())
 
     def test_the_default_run_leaves_the_pool_byte_identical(self):
         # The advisory calibration never runs by default: a plain run renders the

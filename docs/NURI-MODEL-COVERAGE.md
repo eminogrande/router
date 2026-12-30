@@ -120,6 +120,27 @@ Now each difficulty band (`easy` < 0.45, `mid` 0.45 to 0.70, `hard` >= 0.70, on 
 
 The pool comment and the pull request table record provenance next to the #425/#392 values: `verified` (every band supported), `provisional-previous` (incomplete; the row keeps its existing centre) or `provisional-fallback` (incomplete and no previous centre; the row keeps 0.55). The route stays `enabled: true` in every case; the rescue walk and funding are untouched. A new model graduates from a stale prior on the first run that supports every band.
 
+### Measurement sample (#384)
+
+A band needs two graded prompts, so a sample that plans no mid prompt can never produce a verified centre. Before #384 the lifecycle measured with `bench/nuri/eval_model.py`'s tier round-robin (`--sample balanced`), which at its `--limit 12` default planned 8 easy, 0 mid and 4 hard prompts and not one tools-domain prompt: every newly measured model kept a provisional centre forever. `measure()` now passes `--sample coverage`, which plans the sample from the holdout labels instead of `expected_tier`:
+
+- the budget stays `--limit` (lifecycle default 12) and is split evenly over the four domains (`coding`, `reasoning`, `tools`, `general`), the remainder to the domains in that order; the band requirement is always `MIN_BAND_SAMPLES` = 2 per band and is never lowered to fit a small limit;
+- each pick goes first to a domain nothing has covered yet (so all four domains are covered from limit 4 when the fixture allows), then to a band below its 2-prompt requirement, then to the largest remaining domain shortfall; band coverage outranks the per-domain remainder target, because the difficulty centre needs every band;
+- each band x domain cell then takes its prompts at evenly spaced positions across that cell's difficulty range, so an equally graded sample is not biased toward the easiest prompts of a band; selection depends on ids and labels only, never on input order, and never repeats a prompt id, so a plan repeats exactly;
+- a prompt whose `target_difficulty` is not a number in [0, 1] is unlabelled: the bounds are compared before any float conversion, so a huge int is unlabelled rather than an overflow; an unlabelled row never stands for a band and is spent only after every labelled row, in every domain.
+
+On the frozen 300-prompt holdout at limit 12 the plan is 3 prompts each of coding, reasoning, tools and general, banded easy 4 / mid 2 / hard 6 (before: easy 8 / mid 0 / hard 4, and coding 6, reasoning 4, general 2, tools 0). At limit 6 it is easy 2 / mid 2 / hard 2 across all four domains; at limit 4 it covers all four domains with easy 1 / mid 1 / hard 2 and reports the band shortfalls it cannot meet. Every eval report carries `sampling`: `mode`, `limit`, `selected_ids` and, in coverage mode, `planned.bands` / `planned.domains` counts, `shortfalls` and `complete`. These are **planned** counts from labels before any answer, never graded support; graded support stays in `results` and in the pool comment. The pull request body lists the plan and its ids under "Planned sample, not graded". A tiny or partial fixture, or a limit below 6, reports its shortfalls (`band mid: planned 0 of minimum 2`, `domain tools: planned 0 of target 1`) instead of implying coverage; a shortfall does not fail the run and does not change the exclusion or score gates.
+
+The general evaluation and the latency baselines are unchanged: `--sample` defaults to `balanced`, `latency.balanced_sample` and `baseline.py` are untouched, and no prompt id, provider or model name is hardcoded in the sampler. Offline plan, no network and no spend:
+
+```sh
+python3 bench/nuri/eval_model.py --model <pool-model-id> --dry-run --sample coverage --limit 12 \
+  --output /tmp/plan.json
+python3 -c "import json;print(json.load(open('/tmp/plan.json'))['sampling'])"
+python3 -m unittest scripts.test_nuri_model_lifecycle.MeasurementTests -v
+(cd bench/nuri && python3 -m unittest tests.test_eval_model -v)
+```
+
 Paired replay: pass `--replay-report PATH` (and optionally `--replay-cases CASES.json`) to score four synthetic held-out cases, hard, easy, tools and escalation, through the real `sidecars/nuri-scorer` `score_candidates` with the pool before and after the run. The replay reports which model the scorer ranked first and its quality term. It has no answers to grade, so it cannot show a better choice; a weight or policy change needs a graded matched replay first. The replay runs on stdlib and `pyyaml` only.
 
 Advisory calibration: `--calibrate REPORT.json` scores an existing `bench/nuri/eval_model.py` report against the active pool and prints `candidate`/`adopted: false` rows to stdout. `--calibrate-out PATH` writes them to a file it creates exclusively, so an existing path (the pool, the input report, a directory, a symlink or a hard link to any of these) is refused with one error and nothing behind it changes.
@@ -140,4 +161,5 @@ Rollback: revert the pull request that changed the pool row; the previous centre
 - By default, provider prefixes in canonical IDs use opaque labels, so plan `model_id` values need a local `--endpoint-names` run before they can be used as evaluation targets. Upstream IDs and binding strings remain literal for reconciliation. Treat reports as local operator data and do not publish a named plan.
 - Prices marked `estimated` are inherited from the same provider only; re-check when the provider publishes a price.
 - Numeric pool skills without a passing `--evaluation-report` are only `provisional`, never `measured`. The report proves a graded model revision, not a live endpoint; the incremental evaluation plan is offline advice, not a scheduler or spending authorization.
+- The coverage sample plans coverage, it cannot create it: a holdout missing a band or a domain reports a shortfall, and a refused or rerouted answer still leaves the band unsupported. A budget below 6 cannot meet the 2-per-band requirement and reports that instead of lowering it; band coverage wins over the per-domain remainder, so a small limit can report a domain shortfall next to complete bands. Raising `--limit` raises the measurement budget one prompt per unit; it does not authorize extra spend beyond the standing #279 authorization.
 - Operator action on `FAIL`: fix the conflicting or missing rows in the snapshot or catalog, or correct the expected endpoint list if it is wrong, then rerun before any lifecycle edit. Operator action on `needs_review`, unexpected endpoints or global-only conflicts: decide by hand; the report neither binds nor enables anything.
