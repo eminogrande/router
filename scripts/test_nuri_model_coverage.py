@@ -25,6 +25,19 @@ def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def eval_row(prompt, model="talios-2", selected="talios-2", scores=(0.8, 0.9, 0.7), quality=0.8, error=None):
+    return {"id": prompt, "model": model, "selected_model": selected, "judge_scores": list(scores),
+            "quality": quality, "error": error}
+
+
+def eval_report(rows, judges=("j1", "j2", "j3"), **extra):
+    document = {"schema_version": "nuri-model-evaluation-v1", "dry_run": False,
+                "judge_models": list(judges), "models": {"talios-2": {"succeeded": 3}},
+                "results": rows}
+    document.update(extra)
+    return document
+
+
 SCOPE_ENDPOINTS = ["alpha_gateway", "beta_forge", "delta_relay", "gamma_curated", "openrouter"]
 
 
@@ -226,29 +239,32 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual([("endpoint-01", "b")], coverage.missing_outcomes(rows, expected))
 
     def test_copied_skills_are_provisional_until_an_offline_report_proves_the_exact_id(self):
-        def report(rows):
-            return {"schema_version": "nuri-model-evaluation-v1", "dry_run": False,
-                    "judge_models": ["j1", "j2", "j3"], "models": {"talios-2": {"succeeded": 3}},
-                    "results": rows}
-
-        def row(prompt, model="talios-2", selected="talios-2", scores=(0.8, 0.9, 0.7), quality=0.8, error=None):
-            return {"id": prompt, "model": model, "selected_model": selected, "judge_scores": list(scores),
-                    "quality": quality, "error": error}
-
-        good = [row("p1"), row("p2"), row("p3")]
+        good = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
         invalid = {
-            "dry_run": {**report(good), "dry_run": True},
+            "dry_run": {**eval_report(good), "dry_run": True},
             "no_results": {"schema_version": "nuri-model-evaluation-v1", "dry_run": False,
+                           "judge_models": ["j1", "j2", "j3"],
                            "models": {"talios-2": {"succeeded": 3, "overall_win_rate": 0.8}}},
-            "wrong_selected": report([row("p%d" % i, selected="payg:talios-2") for i in (1, 2, 3)]),
-            "working_alias_only": report([row("p%d" % i, model="payg:talios-2", selected="payg:talios-2")
-                                          for i in (1, 2, 3)]),
-            "duplicate_prompts": report([row("p1")] * 3),
-            "two_scores": report([row("p%d" % i, scores=(0.8, 0.9)) for i in (1, 2, 3)]),
-            "bad_score": report([row("p%d" % i, scores=(0.8, 1.2, 0.7)) for i in (1, 2, 3)]),
-            "bool_score": report([row("p%d" % i, scores=(True, 0.9, 0.7)) for i in (1, 2, 3)]),
-            "errored_prompt": report([row("p1"), row("p2"), row("p3", error="timeout")]),
-            "two_prompts": report([row("p1"), row("p2")]),
+            "duplicate_judges": eval_report(good, judges=("j1", "j1", "j2")),
+            "blank_judge": eval_report(good, judges=("j1", " ", "j2")),
+            "two_judges": eval_report(good, judges=("j1", "j2")),
+            "four_judges": eval_report(good, judges=("j1", "j2", "j3", "j4")),
+            "complete_false": {**eval_report(good), "complete": False},
+            "incomplete_true": {**eval_report(good), "incomplete": True},
+            "failed_status": {**eval_report(good), "status": "failed"},
+            "incomplete_status": {**eval_report(good), "status": "incomplete"},
+            "wrong_selected": eval_report([eval_row("p%d" % i, selected="payg:talios-2") for i in (1, 2, 3)]),
+            "working_alias_only": eval_report([eval_row("p%d" % i, model="payg:talios-2", selected="payg:talios-2")
+                                               for i in (1, 2, 3)]),
+            "duplicate_prompts": eval_report([eval_row("p1")] * 3),
+            "two_scores": eval_report([eval_row("p%d" % i, scores=(0.8, 0.9)) for i in (1, 2, 3)]),
+            "bad_score": eval_report([eval_row("p%d" % i, scores=(0.8, 1.2, 0.7)) for i in (1, 2, 3)]),
+            "bool_score": eval_report([eval_row("p%d" % i, scores=(True, 0.9, 0.7)) for i in (1, 2, 3)]),
+            "nan_quality": eval_report([eval_row("p%d" % i, quality=float("nan")) for i in (1, 2, 3)]),
+            "huge_score": eval_report([eval_row("p%d" % i, scores=(10 ** 400, 0.9, 0.7)) for i in (1, 2, 3)]),
+            "huge_quality": eval_report([eval_row("p%d" % i, quality=10 ** 400) for i in (1, 2, 3)]),
+            "errored_prompt": eval_report([eval_row("p1"), eval_row("p2"), eval_row("p3", error="timeout")]),
+            "two_prompts": eval_report([eval_row("p1"), eval_row("p2")]),
         }
         with tempfile.TemporaryDirectory() as tmp:
             for name, document in invalid.items():
@@ -262,7 +278,8 @@ class CoverageReportTest(unittest.TestCase):
                     self.assertEqual("provisional", by[("alpha_gateway", "talios-2")]["outcome"])
                     self.assertIn("talios-2", {e["model_id"] for e in result["evaluation_plan"]})
             good_path = Path(tmp) / "good.json"
-            good_path.write_text(json.dumps(report(good)), encoding="utf-8")
+            good_path.write_text(json.dumps({**eval_report(good), "complete": True, "status": "complete"}),
+                                 encoding="utf-8")
             code, result, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
                                               names=True, reports=[good_path])
         self.assertEqual(0, code)
@@ -271,6 +288,60 @@ class CoverageReportTest(unittest.TestCase):
         self.assertEqual("measured", by[("beta_forge", "beta-talios-2")]["outcome"])
         self.assertNotIn("talios-2", {e["model_id"] for e in result["evaluation_plan"]})
         self.assertIn("Incremental evaluation plan", markdown)
+
+    def test_evidence_is_not_pooled_across_unlike_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, prompts in (("a", ("p1", "p2")), ("b", ("p3", "p4"))):
+                path = Path(tmp) / (name + ".json")
+                path.write_text(json.dumps(eval_report([eval_row(p) for p in prompts])), encoding="utf-8")
+                paths.append(path)
+            code, pooled, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                       names=True, reports=paths)
+            self.assertEqual(0, code)
+            by = {(r["provider"], r["upstream_id"]): r for r in pooled["offers"]}
+            self.assertEqual("provisional", by[("alpha_gateway", "talios-2")]["outcome"])
+            self.assertIn("talios-2", {e["model_id"] for e in pooled["evaluation_plan"]})
+            single = Path(tmp) / "single.json"
+            single.write_text(json.dumps(eval_report([eval_row("p%d" % i) for i in (1, 2, 3)])), encoding="utf-8")
+            code, proved, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                       names=True, reports=[single])
+        self.assertEqual(0, code)
+        by = {(r["provider"], r["upstream_id"]): r for r in proved["offers"]}
+        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+
+    def test_partial_report_keeps_measured_model_visible_for_review(self):
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout"),
+                eval_row("p5", scores=())]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "partial.json"
+            path.write_text(json.dumps(eval_report(rows)), encoding="utf-8")
+            code, result, markdown = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                              names=True, reports=[path])
+        self.assertEqual(0, code)
+        by = {(r["provider"], r["upstream_id"]): r for r in result["offers"]}
+        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+        entry = next(e for e in result["evaluation_plan"] if e["model_id"] == "talios-2")
+        self.assertEqual("measured", entry["evidence"])
+        self.assertIn("2 failed or ungraded", entry["review"])
+        self.assertIn("2 failed or ungraded", markdown)
+        self.assertNotIn("Every eligible active listed bound canonical model has verified", markdown)
+
+    def test_markdown_avoids_full_verified_claim_without_eligible_rows_or_on_incomplete_report(self):
+        base = {"complete": True, "offers": [], "endpoints": [], "counts": {}, "problems": [],
+                "evaluation_plan": []}
+        empty = coverage.render_markdown(base)
+        self.assertIn("No eligible active listed bound canonical models", empty)
+        self.assertNotIn("Every eligible", empty)
+        incomplete = coverage.render_markdown({**base, "complete": False})
+        self.assertIn("completeness problems", incomplete)
+        self.assertNotIn("Every eligible", incomplete)
+        one = dict(base, offers=[{"endpoint": "endpoint-01", "upstream_id": "m", "outcome": "measured",
+                                  "listed": True, "binding": "m", "reason": ""}],
+                   endpoints=[{"endpoint": "endpoint-01", "listing": "listed", "offers": 1}],
+                   counts={"measured": 1})
+        verified = coverage.render_markdown(one)
+        self.assertIn("Every eligible active listed bound canonical model has verified evaluation evidence.", verified)
 
     def test_evaluation_plan_deduplicates_aliases_keeps_builds_and_flags_refusal_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -302,7 +373,12 @@ class CoverageReportTest(unittest.TestCase):
         self.assertIn("vendorx/quix-1017", by_model)
         self.assertIn("vendorx/quix-1214", by_model)
         self.assertEqual("unknown", by_model["static-9"]["evidence"])
-        self.assertIn("| `talios-2` | provisional | yes |", markdown)
+        self.assertFalse(by_model["talios-2"]["binding_planned"])
+        self.assertTrue(by_model["alpha_gateway/zorblatt-9"]["binding_planned"])
+        self.assertFalse(by_model["static-9"]["binding_planned"])
+        self.assertIn("| `static-9` | unknown | bound |", markdown)
+        self.assertIn("| `talios-2` | provisional | bound | yes |", markdown)
+        self.assertIn("| `alpha_gateway/zorblatt-9` | unknown | planned (unbound) |", markdown)
 
     def test_report_is_read_only(self):
         before = {p: p.read_bytes() for p in ROOT.rglob("*") if p.is_file()}

@@ -100,46 +100,94 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+FAILED_REPORT_STATUSES = {
+    "incomplete", "failed", "error", "partial", "cancelled", "canceled", "aborted", "timeout",
+    "timed_out", "running",
+}
+COMPLETE_REPORT_STATUSES = {"complete", "completed", "ok", "success", "succeeded", "passed"}
+
+
 def unit_score(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
-    return math.isfinite(value) and 0.0 <= value <= 1.0
+    try:
+        return math.isfinite(value) and 0.0 <= value <= 1.0
+    except (OverflowError, ValueError, TypeError):
+        return False
 
 
-def evaluation_proofs(reports: Sequence[Dict[str, Any]]) -> Dict[str, set]:
-    """Model IDs proved by explicit offline evaluation reports.
+def usable_report(document: Any) -> bool:
+    """A report envelope must explicitly exclude dry runs, incomplete states and bad judge panels."""
+    if not isinstance(document, dict) or document.get("schema_version") != EVALUATION_SCHEMA:
+        return False
+    if document.get("dry_run") is not False:
+        return False
+    if "complete" in document and document.get("complete") is not True:
+        return False
+    if document.get("incomplete") is True or document.get("failed") is True:
+        return False
+    if "status" in document:
+        status = document.get("status")
+        if not isinstance(status, str):
+            return False
+        token = status.strip().lower()
+        if token in FAILED_REPORT_STATUSES or token not in COMPLETE_REPORT_STATUSES:
+            return False
+    judges = document.get("judge_models")
+    if not isinstance(judges, list) or len(judges) != 3:
+        return False
+    if any(not isinstance(judge, str) or not judge.strip() for judge in judges):
+        return False
+    if len({judge.strip() for judge in judges}) != 3:
+        return False
+    rows = document.get("results")
+    return isinstance(rows, list) and bool(rows)
 
-    A report counts only when ``dry_run`` is explicitly false and its
-    per-prompt results pass every check. Aggregate ``models`` summaries are
-    score-only claims and never count.
+
+def valid_graded_row(row: Dict[str, Any], model: str) -> bool:
+    if row.get("selected_model") != model or row.get("error"):
+        return False
+    scores = row.get("judge_scores")
+    if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(score) for score in scores):
+        return False
+    if not unit_score(row.get("quality")):
+        return False
+    prompt = row.get("id")
+    return isinstance(prompt, str) and bool(prompt)
+
+
+def evaluation_evidence(reports: Sequence[Dict[str, Any]]) -> Tuple[set, Counter]:
+    """Return proved model IDs and remaining failed/ungraded row counts.
+
+    At least ``MIN_SAMPLES`` unique valid prompts must be graded for the exact
+    model inside ONE usable report; prompts from unlike runs are never pooled.
+    Aggregate ``models`` summaries are score-only claims and never count. A
+    report with some failed or ungraded rows may still prove a model on three
+    valid prompts, but those remaining rows are counted for plan review.
     """
-    graded: Dict[str, set] = {}
+    proved: set = set()
+    review: Counter = Counter()
     for document in reports:
-        if not isinstance(document, dict) or document.get("schema_version") != EVALUATION_SCHEMA:
+        if not usable_report(document):
             continue
-        if document.get("dry_run") is not False:
-            continue
-        rows = document.get("results")
-        if not isinstance(rows, list) or not rows:
-            continue
-        for row in rows:
+        per_model: Dict[str, Dict[str, Any]] = {}
+        for row in document["results"]:
             if not isinstance(row, dict):
                 continue
             model = row.get("model")
-            if not isinstance(model, str) or not model or row.get("selected_model") != model:
+            if not isinstance(model, str) or not model:
                 continue
-            if row.get("error"):
-                continue
-            scores = row.get("judge_scores")
-            if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(s) for s in scores):
-                continue
-            if not unit_score(row.get("quality")):
-                continue
-            prompt = row.get("id")
-            if not isinstance(prompt, str) or not prompt:
-                continue
-            graded.setdefault(model, set()).add(prompt)
-    return {model: prompts for model, prompts in graded.items() if len(prompts) >= actor.MIN_SAMPLES}
+            state = per_model.setdefault(model, {"prompts": set(), "bad": 0})
+            if valid_graded_row(row, model):
+                state["prompts"].add(row["id"])
+            else:
+                state["bad"] += 1
+        for model, state in per_model.items():
+            if len(state["prompts"]) >= actor.MIN_SAMPLES:
+                proved.add(model)
+            if state["bad"]:
+                review[model] += state["bad"]
+    return proved, review
 
 
 def validate_expected_endpoints(names: Sequence[Any], source: Any) -> List[str]:
@@ -320,7 +368,7 @@ def coverage(
         if "model" not in entry:
             provider_skip[entry["provider"]] = entry["reason"]
 
-    proofs = evaluation_proofs(evaluation_reports or ())
+    proofs, evaluation_review = evaluation_evidence(evaluation_reports or ())
 
     def has_skills(model_id: str) -> bool:
         block = pool.block(model_id) if model_id else None
@@ -421,7 +469,7 @@ def coverage(
                 problems.append({"kind": "endpoint_absent", "endpoint": name,
                                  "reason": "configured in the catalog or pool but absent from the discovery snapshot"})
     row_entries: List[Tuple[str, Dict[str, Any]]] = []
-    plan_sources: Dict[str, set] = {}
+    plan_sources: Dict[str, Dict[Tuple[str, str], bool]] = {}
     for (endpoint, upstream), offer in sorted(offers.items()):
         if not offer.get("outcome"):
             problems.append({"kind": "missing_outcome", "endpoint": endpoint, "upstream_id": upstream,
@@ -435,7 +483,7 @@ def coverage(
         if canonical and offer["listed"] and offer.get("binding") and offer["outcome"] in (
             "measured", "provisional", "unknown", "verified_fold"
         ):
-            plan_sources.setdefault(canonical, set()).add((endpoint, upstream))
+            plan_sources.setdefault(canonical, {})[(endpoint, upstream)] = bool(offer.get("planned", False))
         namespace, sep, suffix = canonical.partition("/")
         if not endpoint_names and sep and namespace in labels:
             canonical = labels[namespace] + "/" + suffix
@@ -471,19 +519,24 @@ def coverage(
         items: List[Dict[str, Any]] = []
         for canonical in sorted(plan_sources):
             state = evidence(canonical)
-            if state == "measured":
+            review_count = evaluation_review.get(canonical, 0)
+            if state == "measured" and not review_count:
                 continue
             sources = plan_sources[canonical]
             if scope_endpoints is not None:
-                sources = {pair for pair in sources if pair[0] in scope_endpoints}
+                sources = {pair: planned for pair, planned in sources.items() if pair[0] in scope_endpoints}
             if not sources:
                 continue
-            items.append({
+            item: Dict[str, Any] = {
                 "model_id": display(canonical),
                 "evidence": state,
                 "refusal_only": refusal_only(canonical),
+                "binding_planned": all(sources.values()),
                 "upstream_ids": sorted({upstream for _endpoint, upstream in sources}),
-            })
+            }
+            if review_count:
+                item["review"] = "%d failed or ungraded result(s) remain in the evaluation report" % review_count
+            items.append(item)
         return sorted(items, key=lambda item: (item["model_id"], item["upstream_ids"]))
 
     endpoint_entries: List[Tuple[str, Dict[str, Any]]] = []
@@ -639,20 +692,38 @@ def render_markdown(report: Dict[str, Any]) -> str:
                     problem["reason"]))
     plan = report.get("evaluation_plan") or []
     lines += ["", "## Incremental evaluation plan", ""]
+    if report.get("complete") is False:
+        lines += [
+            "Coverage has completeness problems; this plan and its evidence do not certify all active models.",
+            "",
+        ]
     if plan:
         lines += [
             "Offline targets only: running an evaluation is a separate operator action."
             " A graded report proves the model revision, not that an endpoint serves it.",
+            "Planned-only entries are proposed bindings, not active serving targets; failed or ungraded"
+            " results remain marked for review.",
             "",
-            "| Model | Evidence | Refusal only | Offered IDs |",
-            "| --- | --- | --- | --- |",
+            "| Model | Evidence | Binding | Refusal only | Offered IDs | Review |",
+            "| --- | --- | --- | --- | --- | --- |",
         ]
         for item in plan:
-            lines.append("| `%s` | %s | %s | %s |" % (
-                item["model_id"], item["evidence"], "yes" if item["refusal_only"] else "no",
-                ", ".join("`%s`" % upstream for upstream in item["upstream_ids"])))
+            lines.append("| `%s` | %s | %s | %s | %s | %s |" % (
+                item["model_id"], item["evidence"],
+                "planned (unbound)" if item.get("binding_planned") else "bound",
+                "yes" if item["refusal_only"] else "no",
+                ", ".join("`%s`" % upstream for upstream in item["upstream_ids"]),
+                item.get("review", "")))
     else:
-        lines.append("No unverified active listed canonical models; every active model has verified evaluation evidence.")
+        eligible = [row for row in report["offers"]
+                    if row.get("listed") and row.get("binding")
+                    and row.get("outcome") in ("measured", "provisional", "unknown", "verified_fold")]
+        if not eligible:
+            lines.append("No eligible active listed bound canonical models to evaluate.")
+        elif report.get("complete") is False:
+            lines.append("Coverage has completeness problems; this report does not certify that every active model is verified.")
+        else:
+            lines.append("Every eligible active listed bound canonical model has verified evaluation evidence.")
     lines += [
         "",
         "Listed, eligible and verified served are separate facts per offer in the JSON."
