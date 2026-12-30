@@ -433,3 +433,35 @@ func TestPrefilter_AdvisorOutrankingAppliesOnlyWhenRequested(t *testing.T) {
 	assert.Equal(t, []string{"claude-opus-4-8"}, applied.AdvisorOutranking)
 	assert.Contains(t, applied.Excluded, "claude-opus-4-8")
 }
+
+// An installed endpoint model the catalog does not declare carries no image
+// capability, so normal selection must not offer it on a vision turn (#120).
+// Declared models keep their own capability, and a text turn is unaffected.
+func TestExcludeUndeclaredMediaModels(t *testing.T) {
+	const (
+		undeclared   = "vendor/sole-text"
+		imageCapable = "minimax/minimax-m4"
+		textOnly     = "qwen/qwen3-235b-a22b-2507"
+	)
+	available := map[string]struct{}{undeclared: {}, imageCapable: {}, textOnly: {}}
+	require.False(t, catalog.AcceptsImages(textOnly), "test premise: %s is text-only", textOnly)
+
+	t.Run("a vision turn drops the undeclared model", func(t *testing.T) {
+		excluded, removed := candidates.ExcludeUndeclaredMediaModels(1, nil, available)
+		assert.Equal(t, []string{undeclared}, removed)
+		assert.Equal(t, map[string]struct{}{undeclared: {}}, excluded)
+	})
+
+	t.Run("a text turn keeps the undeclared model", func(t *testing.T) {
+		excluded, removed := candidates.ExcludeUndeclaredMediaModels(0, nil, available)
+		assert.Nil(t, excluded)
+		assert.Empty(t, removed)
+	})
+
+	t.Run("existing exclusions are preserved copy-on-write", func(t *testing.T) {
+		existing := map[string]struct{}{"already-excluded": {}}
+		excluded, removed := candidates.ExcludeUndeclaredMediaModels(2, existing, map[string]struct{}{undeclared: {}, "already-excluded": {}})
+		assert.Equal(t, []string{undeclared}, removed)
+		assert.Equal(t, map[string]struct{}{"already-excluded": {}, undeclared: {}}, excluded)
+	})
+}
