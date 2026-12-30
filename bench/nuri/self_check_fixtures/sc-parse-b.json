@@ -1,0 +1,12 @@
+{
+  "prompt": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+  "input": {
+    "failing_test": "test_parse_lines_ignores_empty",
+    "published_root_cause": "empty lines are parsed as records",
+    "candidate_expressions": [
+      "[line for line in lines]",
+      "[line.strip() for line in lines if line.strip()]"
+    ]
+  }
+}

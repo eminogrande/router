@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/providers"
@@ -58,7 +58,7 @@ func (c *Client) Proxy(ctx context.Context, decision router.Decision, prep provi
 	}
 	alias := key.ModelAliases[decision.Model]
 	if key.Provider != decision.Provider || key.ExternalKeyID == "" || strings.TrimSpace(alias) == "" ||
-		router.IsRoutingModel(alias) || !gjson.GetBytes(prep.Body, "model").Exists() {
+		router.IsRoutingModel(alias) || !jsonpath.GetBytes(prep.Body, "model").Exists() {
 		return errCredentials
 	}
 	ctx = requestcontext.WithCredentials(ctx, key)

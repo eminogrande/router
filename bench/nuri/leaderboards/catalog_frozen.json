@@ -1,0 +1,544 @@
+{
+  "catalog_ids": [
+    "amazon/ergo-1.0",
+    "amazon/ergo-abliterated",
+    "claude-fable-5",
+    "claude-fable-5-2",
+    "claude-haiku-4-5",
+    "claude-haiku-5-5",
+    "claude-mythos-5-2",
+    "claude-opus-4-0",
+    "claude-opus-4-1",
+    "claude-opus-4-5",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-opus-5",
+    "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+    "deepseek/deepseek-flash",
+    "deepseek/deepseek-v4-flash",
+    "deepseek/deepseek-v4-flash-0731",
+    "deepseek/deepseek-v4-flash-vision-exp",
+    "deepseek/deepseek-v4-pro",
+    "deepseek/deepseek-v4-pro-0813",
+    "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1017",
+    "deepseek/deepseek-v4.1-flash-1214",
+    "deepseek/deepseek-v4.1-flash-abliterated",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-pro",
+    "gemini-3-flash-preview",
+    "gemini-3-pro-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.1-pro-preview",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "google/gemma-4-26b-a4b-it",
+    "google/gemma-4-31b-it",
+    "gpt-4.1",
+    "gpt-4.1-mini",
+    "gpt-4.1-nano",
+    "gpt-4o",
+    "gpt-4o-mini",
+    "gpt-5",
+    "gpt-5-chat",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.4-pro",
+    "gpt-5.5",
+    "gpt-5.5-mini",
+    "gpt-5.5-nano",
+    "gpt-5.5-pro",
+    "gpt-5.6-luna",
+    "gpt-5.6-luna-pro",
+    "gpt-5.6-sol",
+    "gpt-5.6-sol-pro",
+    "gpt-5.6-terra",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "grok-4.20",
+    "grok-4.5",
+    "grok-4.6",
+    "grok-4.7",
+    "inclusionai/ling-3.2-air",
+    "inclusionai/ling-3.2-flash",
+    "meta/muse-ember-1.1",
+    "meta/muse-glimmer-30b",
+    "meta/muse-spark-open",
+    "minimax/minimax-m2.5",
+    "minimax/minimax-m2.5-highspeed",
+    "minimax/minimax-m2.7",
+    "minimax/minimax-m2.7-highspeed",
+    "minimax/minimax-m3",
+    "minimax/minimax-m3.1-flash",
+    "minimax/minimax-m4",
+    "mistralai/mistral-small-2603",
+    "moonshotai/kimi-k2.5",
+    "moonshotai/kimi-k2.6",
+    "moonshotai/kimi-k2.7",
+    "moonshotai/kimi-k3",
+    "moonshotai/kimi-k3.1",
+    "moonshotai/kimi-k3.1-pro-abliterated",
+    "muse-ember-1.0",
+    "muse-spark-1.3",
+    "muse-wonder-1.0",
+    "qwen/qwen3-235b-a22b-2507",
+    "qwen/qwen3-30b-a3b-instruct-2507",
+    "qwen/qwen3-coder",
+    "qwen/qwen3-coder-next",
+    "qwen/qwen3-next-80b-a3b-instruct",
+    "qwen/qwen3.5-flash-02-23",
+    "qwen/qwen3.6-35b-a3b",
+    "qwen/qwen3.7-max",
+    "qwen/qwen3.7-plus",
+    "qwen/qwen3.8-27b",
+    "qwen/qwen3.8-27b-abliterated",
+    "qwen/qwen3.8-flash",
+    "qwen/qwen3.8-flash-next",
+    "qwen/qwen3.8-max",
+    "qwen/qwen4-35b-a3b",
+    "qwen/qwen4-35b-a3b-abliterated",
+    "qwen/qwen4-max",
+    "stepfun/step-5",
+    "synthetic/deepseek-v4.1-flash-1214",
+    "synthetic/glm-4.7-flash",
+    "synthetic/glm-5.3",
+    "synthetic/inkling-2-mini",
+    "synthetic/kimi-k3.1-pro",
+    "synthetic/qwen3.8-27b",
+    "tencent/hy4",
+    "tencent/hy4-flash",
+    "thinkingmachines/inkling-2-small",
+    "xiaomi/mimo-v2.5-pro",
+    "xiaomi/mimo-v2.6-flash",
+    "xiaomi/mimo-v2.6-pro",
+    "z-ai/glm-5",
+    "z-ai/glm-5.1",
+    "z-ai/glm-5.2",
+    "z-ai/glm-5.3",
+    "z-ai/glm-5.3-abliterated",
+    "z-ai/glm-5.3-flash",
+    "z-ai/glm-5.3-flash-abliterated",
+    "z-ai/glm-5.4"
+  ],
+  "frozen_at": "2026-12-30",
+  "pool": {
+    "amazon/ergo-1.0": {
+      "capability": 0.56,
+      "difficulty_center": 0.72,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.6666666666666666,
+        "general": 1.0,
+        "overall_win_rate": 0.56,
+        "reasoning": 0.175
+      },
+      "speed_score": 0.78,
+      "tier": "high"
+    },
+    "amazon/ergo-abliterated": {
+      "capability": 0.56,
+      "difficulty_center": 0.72,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": 0.78,
+      "tier": "high"
+    },
+    "deepseek/deepseek-flash": {
+      "capability": 0.65,
+      "difficulty_center": 0.48,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8333333333333334,
+        "general": 1.0,
+        "overall_win_rate": 0.65,
+        "reasoning": 0.2
+      },
+      "speed_score": 0.55,
+      "tier": "fast"
+    },
+    "deepseek/deepseek-v4.1-flash": {
+      "capability": 0.7916666666666666,
+      "difficulty_center": 0.15,
+      "enabled": true,
+      "provider": "openai_gateway",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.9966666666666667,
+        "general": 0.985,
+        "overall_win_rate": 0.7916666666666666,
+        "reasoning": 0.3875
+      },
+      "speed_score": 0.8849,
+      "tier": "fast"
+    },
+    "deepseek/deepseek-v4.1-flash-abliterated": {
+      "capability": 0.58,
+      "difficulty_center": 0.15,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": 0.95,
+      "tier": "fast"
+    },
+    "minimax/minimax-m2.5": {
+      "capability": 0.65,
+      "difficulty_center": 0.48,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8333333333333334,
+        "general": 1.0,
+        "overall_win_rate": 0.65,
+        "reasoning": 0.2
+      },
+      "speed_score": 0.55,
+      "tier": "balanced/coding"
+    },
+    "minimax/minimax-m2.5-highspeed": {
+      "capability": 0.65,
+      "difficulty_center": 0.48,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8333333333333334,
+        "general": 1.0,
+        "overall_win_rate": 0.65,
+        "reasoning": 0.2
+      },
+      "speed_score": 0.55,
+      "tier": "balanced/coding"
+    },
+    "minimax/minimax-m2.7": {
+      "capability": 0.62,
+      "difficulty_center": 0.2,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.81,
+        "general": 0.81
+      },
+      "speed_score": null,
+      "tier": "high"
+    },
+    "minimax/minimax-m2.7-highspeed": {
+      "capability": 0.65,
+      "difficulty_center": 0.48,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8333333333333334,
+        "general": 1.0,
+        "overall_win_rate": 0.65,
+        "reasoning": 0.2
+      },
+      "speed_score": 0.55,
+      "tier": "balanced/coding"
+    },
+    "minimax/minimax-m3": {
+      "capability": 0.62,
+      "difficulty_center": 0.2,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.81,
+        "general": 0.81
+      },
+      "speed_score": null,
+      "tier": "high"
+    },
+    "minimax/minimax-m3.1-flash": {
+      "capability": 0.62,
+      "difficulty_center": 0.2,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.81,
+        "general": 0.81
+      },
+      "speed_score": null,
+      "tier": "high"
+    },
+    "minimax/minimax-m4": {
+      "capability": 0.65,
+      "difficulty_center": 0.48,
+      "enabled": true,
+      "provider": "minimax",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8333333333333334,
+        "general": 1.0,
+        "overall_win_rate": 0.65,
+        "reasoning": 0.2
+      },
+      "speed_score": 0.55,
+      "tier": "balanced/coding"
+    },
+    "moonshotai/kimi-k3.1": {
+      "capability": 0.71,
+      "difficulty_center": 0.85,
+      "enabled": true,
+      "provider": "openai_gateway",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.8666666666666667,
+        "general": 1.0,
+        "overall_win_rate": 0.71,
+        "reasoning": 0.33
+      },
+      "speed_score": 0.4835,
+      "tier": "frontier/hard"
+    },
+    "moonshotai/kimi-k3.1-pro-abliterated": {
+      "capability": 0.61,
+      "difficulty_center": 0.85,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": 0.45,
+      "tier": "frontier/hard"
+    },
+    "qwen/qwen3.8-27b-abliterated": {
+      "capability": 0.5,
+      "difficulty_center": 0.42,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": null,
+      "tier": "mid"
+    },
+    "qwen/qwen4-35b-a3b": {
+      "capability": 0.25,
+      "difficulty_center": 0.42,
+      "enabled": false,
+      "provider": "openrouter",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.32666666666666666,
+        "general": 0.5,
+        "overall_win_rate": 0.25,
+        "reasoning": 0.0
+      },
+      "speed_score": null,
+      "tier": "mid"
+    },
+    "qwen/qwen4-35b-a3b-abliterated": {
+      "capability": 0.25,
+      "difficulty_center": 0.42,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": null,
+      "tier": "mid"
+    },
+    "qwen/qwen4-max": {
+      "capability": 0.7933333333333333,
+      "difficulty_center": 0.75,
+      "enabled": true,
+      "provider": "openai_gateway",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.97,
+        "general": 0.95,
+        "overall_win_rate": 0.7933333333333333,
+        "reasoning": 0.45
+      },
+      "speed_score": 0.8664,
+      "tier": "frontier/hard"
+    },
+    "synthetic/deepseek-v4.1-flash-1214": {
+      "capability": 0.7916666666666666,
+      "difficulty_center": 0.15,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.993333,
+        "general": 0.9925,
+        "overall_win_rate": 0.7916666666666666,
+        "reasoning": 0.3875
+      },
+      "speed_score": 0.8849,
+      "tier": "fast"
+    },
+    "synthetic/glm-4.7-flash": {
+      "capability": 0.5,
+      "difficulty_center": 0.2,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.658334,
+        "general": 0.666666
+      },
+      "speed_score": null,
+      "tier": "fast"
+    },
+    "synthetic/glm-5.3": {
+      "capability": 0.48,
+      "difficulty_center": 0.55,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "general": 0.656666
+      },
+      "speed_score": null,
+      "tier": "high"
+    },
+    "synthetic/inkling-2-mini": {
+      "capability": 0.67,
+      "difficulty_center": 0.38,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 1.0,
+        "general": 1.0,
+        "overall_win_rate": 0.67,
+        "reasoning": 0.0
+      },
+      "speed_score": 0.8,
+      "tier": "mid"
+    },
+    "synthetic/kimi-k3.1-pro": {
+      "capability": 0.71,
+      "difficulty_center": 0.85,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.933333,
+        "general": 1.0,
+        "overall_win_rate": 0.71,
+        "reasoning": 0.33
+      },
+      "speed_score": 0.4835,
+      "tier": "frontier/hard"
+    },
+    "synthetic/qwen3.8-27b": {
+      "capability": 0.5,
+      "difficulty_center": 0.42,
+      "enabled": true,
+      "provider": "synthetic",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.75,
+        "general": 0.75
+      },
+      "speed_score": null,
+      "tier": "mid"
+    },
+    "tencent/hy4": {
+      "capability": 0.39,
+      "difficulty_center": 0.68,
+      "enabled": false,
+      "provider": "openrouter",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.5,
+        "general": 0.8,
+        "overall_win_rate": 0.39,
+        "reasoning": 0.025
+      },
+      "speed_score": null,
+      "tier": "high"
+    },
+    "thinkingmachines/inkling-2-small": {
+      "capability": 0.67,
+      "difficulty_center": 0.38,
+      "enabled": false,
+      "provider": "openrouter",
+      "refusal_only": false,
+      "skills": {
+        "coding": 1.0,
+        "general": 1.0,
+        "overall_win_rate": 0.67,
+        "reasoning": 0.0
+      },
+      "speed_score": 0.8,
+      "tier": "mid"
+    },
+    "z-ai/glm-5.3-abliterated": {
+      "capability": 0.48,
+      "difficulty_center": 0.55,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": null,
+      "tier": "high"
+    },
+    "z-ai/glm-5.3-flash-abliterated": {
+      "capability": 0.5,
+      "difficulty_center": 0.2,
+      "enabled": true,
+      "provider": "allmodels",
+      "refusal_only": true,
+      "skills": {},
+      "speed_score": null,
+      "tier": "fast"
+    },
+    "z-ai/glm-5.4": {
+      "capability": 0.805,
+      "difficulty_center": 0.55,
+      "enabled": true,
+      "provider": "openai_gateway",
+      "refusal_only": false,
+      "skills": {
+        "coding": 0.9783333333333334,
+        "general": 0.925,
+        "overall_win_rate": 0.805,
+        "reasoning": 0.485
+      },
+      "speed_score": 0.9714,
+      "tier": "balanced/coding"
+    }
+  },
+  "pool_sha256": "7b235c73519a8165f52d77cf65aec496158834318340f7ad7239832435e38336",
+  "pool_source": "config/nuri-models.yaml",
+  "router_commit": "f47fd223d",
+  "schema_version": "nuri-public-scores-catalog-v1"
+}

@@ -33,7 +33,7 @@ test("a warm LSP broker is added once without weakening the tool gate", () => {
 
 test("dispatch reports missing authentication without exposing key material", async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "x402-dispatch-test-"));
-	const names = ["X402_ROUTER_KEY", "X402_ROUTER_KEY_FILE"] as const;
+	const names = ["X402_ROUTER_KEY", "X402_ROUTER_KEY_FILE", "PI_CODING_AGENT_DIR"] as const;
 	const saved = new Map<string, string | undefined>(names.map((name) => [name, process.env[name]]));
 	t.after(() => {
 		for (const name of names) {
@@ -45,6 +45,8 @@ test("dispatch reports missing authentication without exposing key material", as
 	});
 	delete process.env.X402_ROUTER_KEY;
 	process.env.X402_ROUTER_KEY_FILE = path.join(dir, "missing");
+	// Keep the child process off the machine's real models.json too.
+	process.env.PI_CODING_AGENT_DIR = dir;
 
 	let tool: { execute: Function } | undefined;
 	const pi = {

@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import hashlib
+import io
+import itertools
 import json
 import subprocess
 import sys
@@ -10,6 +15,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -45,8 +51,8 @@ def listed(provider, unbound=(), dropped=(), known=()):
     }
 
 
-def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
-    return {
+def unbound(identifier, price=(1.0, 2.0), nearest="", bound="", **metadata):
+    entry = {
         "id": identifier,
         "priced": price is not None,
         "input_usd_per_1m": price[0] if price else 0.0,
@@ -54,6 +60,8 @@ def unbound(identifier, price=(1.0, 2.0), nearest="", bound=""):
         "nearest_model_id": nearest,
         "bound_upstream_id": bound,
     }
+    entry.update(metadata)
+    return entry
 
 
 def dropped(model, upstream, others=()):
@@ -444,6 +452,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual("nuri-lifecycle-policy-v1", actor.POLICY_SCHEMA)
         self.assertIsInstance(policy["skip_providers"], list)
         self.assertIsInstance(policy["curated_providers"], list)
+        self.assertIn("vision", policy["capability_variants"])
+
+    def test_policy_refuses_a_capability_list_that_is_not_names(self):
+        with tempfile.TemporaryDirectory() as work:
+            policy_path = Path(work) / actor.POLICY_PATH
+            policy_path.parent.mkdir(parents=True)
+            policy_path.write_text(
+                json.dumps({"schema_version": actor.POLICY_SCHEMA, "skip_providers": [], "curated_providers": []}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(actor.ActorError):
+                actor.load_policy(Path(work))
 
     def test_a_skipped_provider_is_never_followed(self):
         result = self.plan([listed(actor.SKIP_PROVIDERS[0], unbound=[unbound("Vendor-New", (1.0, 2.0))])])
@@ -477,6 +497,7 @@ class FoldingTests(unittest.TestCase):
             "minimax": "ProviderMiniMax",
             "openrouter": "ProviderOpenRouter",
             "codefast_x": "ProviderCodeFastX",
+            "synthetic": "ProviderSynthetic",
         }
         self.pool = actor.Pool("models:\n")
 
@@ -503,6 +524,247 @@ class FoldingTests(unittest.TestCase):
         self.assertEqual("new_model", result["bind"][0]["kind"])
         self.assertEqual(
             ["vendor/model", "vendor/model:floor", "vendor/model:nitro"], result["bind"][0]["folded_ids"]
+        )
+
+    def test_unwrapped_capabilities_keep_the_model_name(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("large:vision"), unbound("small:vision")])],
+            ["synthetic"],
+        )
+        self.assertEqual(
+            ["synthetic/large:vision", "synthetic/small:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_route_tags_do_not_duplicate_a_capability(self):
+        ids = ["syn:large:vision", "syn:large:vision:floor", "syn:large:nitro:vision"]
+        result = self.plan([listed("synthetic", unbound=[unbound(i) for i in ids])], ["synthetic"])
+        self.assertEqual(["synthetic/large:vision"], [entry["model_id"] for entry in result["bind"]])
+        self.assertEqual(sorted(ids), result["bind"][0]["folded_ids"])
+
+    def test_capability_pool_rows_survive_updates_and_reload(self):
+        model = "synthetic/large:vision"
+        self.pool.upsert(model, ["enabled: true"])
+        pool = actor.Pool(self.pool.render())
+        self.assertEqual([model], pool.model_ids())
+        pool.upsert(model, ["enabled: false"])
+        self.assertEqual("false", pool.field(model, "enabled"))
+        self.assertEqual(1, pool.render().count(model))
+
+    def test_modality_variants_stay_separate_candidates(self):
+        result = self.plan(
+            [listed("synthetic", unbound=[
+                unbound("syn:large", (1.0, 2.0)),
+                unbound("syn:large:text", (1.0, 2.0)),
+                unbound("syn:large:vision", (3.0, 6.0)),
+            ])],
+            allowlist=["synthetic"],
+        )
+
+        self.assertEqual(
+            ["syn:large", "syn:large:text", "syn:large:vision"],
+            sorted(entry["upstream_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(
+            ["synthetic/large", "synthetic/large:text", "synthetic/large:vision"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        by_upstream = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(
+            (3.0, 6.0), (by_upstream["syn:large:vision"]["input"], by_upstream["syn:large:vision"]["output"])
+        )
+        self.assertEqual([], result["skipped"])
+
+    def test_modality_variant_does_not_fold_into_a_bound_base(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "synthetic/large": [
+                    {"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("synthetic", unbound=[unbound("syn:large:vision", (3.0, 6.0))])],
+            allowlist=["synthetic"],
+            state=state,
+        )
+
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("synthetic/large:vision", result["bind"][0]["model_id"])
+        self.assertEqual([], result["folded"])
+        self.assertEqual(
+            [{"const": "ProviderSynthetic", "upstream_id": "syn:large", "input": 1.0, "output": 2.0}],
+            state["bindings"]["synthetic/large"],
+        )
+        self.assertEqual(
+            "syn:large:vision", state["models"]["synthetic/large:vision"]["bindings"][0]["upstream_id"]
+        )
+
+    def test_real_alias_folds_across_providers_and_keeps_both_bindings_and_prices(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "deepseek/deepseek-v4.1-flash-1017": [
+                    {
+                        "const": "ProviderDeepInfra",
+                        "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                        "input": 0.3,
+                        "output": 1.2,
+                    }
+                ]
+            },
+            "retired": {},
+        }
+        constants = {"synthetic": "ProviderSynthetic", "deepinfra": "ProviderDeepInfra"}
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[
+                unbound("hf:deepseek-ai/DeepSeek-V4.1-Flash-1017", (0.6, 1.2)),
+            ])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("deepseek/deepseek-v4.1-flash-1017", result["bind"][0]["model_id"])
+        self.assertEqual((0.6, 1.2), (result["bind"][0]["input"], result["bind"][0]["output"]))
+        bindings = {binding["const"]: binding for binding in state["bindings"]["deepseek/deepseek-v4.1-flash-1017"]}
+        self.assertEqual({"ProviderDeepInfra", "ProviderSynthetic"}, set(bindings))
+        self.assertEqual(
+            (0.3, 1.2),
+            (bindings["ProviderDeepInfra"]["input"], bindings["ProviderDeepInfra"]["output"]),
+        )
+        self.assertEqual(
+            (0.6, 1.2),
+            (bindings["ProviderSynthetic"]["input"], bindings["ProviderSynthetic"]["output"]),
+        )
+
+    def test_distinct_builds_and_spellings_stay_separate_models(self):
+        state = {
+            "models": {
+                "deepseek/deepseek-v4-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderWafer", "upstream_id": "DeepSeek-V4-Flash-0731-Fast", "input": 0.2, "output": 0.8}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1017": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderDeepInfra", "upstream_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "input": 0.3, "output": 1.2}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderFireworks", "upstream_id": "accounts/fireworks/models/deepseek-v4p1-flash-1214", "input": 0.5, "output": 1.0}
+                    ],
+                },
+                "deepseek/deepseek-v4.1-flash-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "deepseek/deepseek-v4.1-flash-abliterated", "input": 0.4, "output": 1.1}
+                    ],
+                },
+                "amazon/ergo-1.0": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderOpenRouter", "upstream_id": "amazon/ergo-1.0", "input": 0.5, "output": 1.5}
+                    ],
+                },
+                "amazon/ergo-abliterated": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        constants = {
+            "synthetic": "ProviderSynthetic",
+            "openrouter": "ProviderOpenRouter",
+            "wafer": "ProviderWafer",
+            "deepinfra": "ProviderDeepInfra",
+            "fireworks": "ProviderFireworks",
+            "allmodels": "ProviderAllModels",
+        }
+        advertised = [
+            "hf:Amazon-FMR/Ergo",
+            "hf:deepseek-ai/DeepSeek-V4-Flash",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated",
+        ]
+
+        result = actor.plan(
+            findings([listed("synthetic", unbound=[unbound(identifier, (0.7, 1.4)) for identifier in advertised])]),
+            None,
+            state,
+            self.pool,
+            constants,
+            ["synthetic"],
+        )
+
+        bound = {entry["upstream_id"]: entry for entry in result["bind"]}
+        self.assertEqual(set(advertised), set(bound))
+        self.assertEqual("amazon/ergo-1.0", bound["hf:Amazon-FMR/Ergo"]["model_id"])
+        self.assertEqual("binding", bound["hf:Amazon-FMR/Ergo"]["kind"])
+        self.assertEqual("deepseek/deepseek-v4-flash", bound["hf:deepseek-ai/DeepSeek-V4-Flash"]["model_id"])
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1017", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1017"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-1214", bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-1214"]["model_id"]
+        )
+        self.assertEqual(
+            "deepseek/deepseek-v4.1-flash-abliterated",
+            bound["hf:deepseek-ai/DeepSeek-V4.1-Flash-Abliterated"]["model_id"],
+        )
+        ergo = {
+            binding["const"]: binding for binding in state["models"]["amazon/ergo-1.0"]["bindings"]
+        }
+        self.assertEqual({"ProviderOpenRouter", "ProviderSynthetic"}, set(ergo))
+        self.assertEqual(
+            (0.5, 1.5), (ergo["ProviderOpenRouter"]["input"], ergo["ProviderOpenRouter"]["output"])
+        )
+        self.assertEqual(
+            (0.7, 1.4), (ergo["ProviderSynthetic"]["input"], ergo["ProviderSynthetic"]["output"])
+        )
+        self.assertEqual("hf:Amazon-FMR/Ergo", ergo["ProviderSynthetic"]["upstream_id"])
+        self.assertNotIn("synthetic/ergo", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAllModels", "upstream_id": "amazon/ergo-abliterated", "input": 0.6, "output": 1.8}],
+            state["models"]["amazon/ergo-abliterated"]["bindings"],
+        )
+        self.assertEqual(
+            {"ProviderWafer", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4-flash"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderDeepInfra", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1017"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderFireworks", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-1214"]["bindings"]},
+        )
+        self.assertEqual(
+            {"ProviderAllModels", "ProviderSynthetic"},
+            {binding["const"] for binding in state["models"]["deepseek/deepseek-v4.1-flash-abliterated"]["bindings"]},
         )
 
     def test_route_wrappers_and_vendor_paths_strip_for_identity(self):
@@ -718,28 +980,1428 @@ class FoldingTests(unittest.TestCase):
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_the_coverage_sample_supports_every_band_where_the_tier_sample_could_not(self):
+        # #384 before/after, offline: the real frozen holdout, the real sampler,
+        # and synthetic grades for the prompts each sample planned. The legacy
+        # tier round-robin at limit 12 plans no mid prompt, so #455 withholds the
+        # centre forever; the coverage sample plans every band and domain.
+        holdout = REPO / "bench" / "nuri" / "holdout"
+        difficulties = actor.holdout_difficulties(REPO)
+        self.assertGreater(len(difficulties), 200)
+        pool_models = sorted(actor.Pool((REPO / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())
+        target = pool_models[0]
+
+        def sample(mode):
+            with tempfile.TemporaryDirectory() as work:
+                out = Path(work) / "dry.json"
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        str(REPO / "bench" / "nuri" / "eval_model.py"),
+                        "--dry-run",
+                        "--sample",
+                        mode,
+                        "--model",
+                        target,
+                        "--config",
+                        str(REPO / actor.POOL_PATH),
+                        "--prompts",
+                        str(holdout / "prompts.jsonl"),
+                        "--limit",
+                        "12",
+                        "--output",
+                        str(out),
+                    ],
+                    cwd=str(REPO),
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(0, completed.returncode, completed.stderr)
+                report = json.loads(out.read_text(encoding="utf-8"))
+            return report
+
+        def graded(ids):
+            # Synthetic grades only; the prompt labels are the real ones.
+            return {
+                "results": [
+                    {
+                        "model": "m",
+                        "id": prompt_id,
+                        "quality": 0.8,
+                        "status": 200,
+                        "selected_model": "m",
+                        "domain": "coding",
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                    }
+                    for prompt_id in ids
+                ]
+            }
+
+        legacy = sample("balanced")
+        self.assertEqual("balanced", legacy["sampling"]["mode"])
+        legacy_ids = legacy["sampling"]["selected_ids"]
+        before = actor.difficulty_center(graded(legacy_ids), "m", difficulties)
+        self.assertEqual({"easy": 8, "mid": 0, "hard": 4}, before["support"])
+        self.assertEqual((None, "incomplete-bands", False), (before["observed"], before["withheld"], before["complete"]))
+
+        covered = sample("coverage")
+        plan = covered["sampling"]
+        ids = plan["selected_ids"]
+        self.assertEqual(12, len(set(ids)))
+        self.assertEqual([], plan["shortfalls"])
+        self.assertEqual({domain: 3 for domain in actor.SKILL_ORDER}, {d: c["selected"] for d, c in plan["planned"]["domains"].items()})
+        after = actor.difficulty_center(graded(ids), "m", difficulties)
+        self.assertEqual({"easy": 4, "mid": 2, "hard": 6}, after["support"])
+        self.assertTrue(after["complete"])
+        self.assertEqual("verified", after["provenance"])
+        self.assertIsNotNone(after["observed"])
+        # Repeating the plan changes nothing.
+        self.assertEqual(ids, sample("coverage")["sampling"]["selected_ids"])
+
+    def test_the_body_reports_the_plan_as_planned_and_a_shortfall_as_a_shortfall(self):
+        entry = {"model_id": "vendor/known", "sampling": {
+            "mode": "coverage", "limit": 12, "selected_ids": ["p-1", "p-2"],
+            "planned": {
+                "bands": {"easy": {"minimum": 2, "selected": 2}, "mid": {"minimum": 2, "selected": 1}, "hard": {"minimum": 2, "selected": 2}},
+                "domains": {domain: {"target": 3, "selected": 1} for domain in actor.SKILL_ORDER},
+            },
+            "shortfalls": ["band mid: planned 1 of minimum 2"],
+        }}
+        lines = actor.render_sampling([entry])
+        text = "\n".join(lines)
+        self.assertIn("Planned sample, not graded", text)
+        self.assertIn("easy 2 / mid 1 / hard 2 (minimum 2)", text)
+        self.assertIn("shortfall: band mid: planned 1 of minimum 2", text)
+        self.assertIn("`p-1`, `p-2`", text)
+        self.assertNotIn("graded support", text)
+        # A legacy report without a plan adds nothing to the body.
+        self.assertEqual([], actor.render_sampling([{"model_id": "vendor/known"}]))
+        self.assertEqual([], actor.render_sampling([{"model_id": "vendor/known", "sampling": {"mode": "balanced"}}]))
+
     def test_summary_refuses_a_model_without_enough_graded_samples(self):
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 2, "mean_quality": 0.8, "overall_win_rate": 0.8}}}, "m"))
         self.assertIsNone(actor.summarize({"models": {"m": {"succeeded": 5, "mean_quality": 0.0, "overall_win_rate": 0.0}}}, "m"))
         self.assertIsNone(actor.summarize({"models": {}}, "m"))
 
+    def test_summary_counts_valid_graded_answers_not_inference_successes(self):
+        # #392: succeeded counts inference answers, not grades. Zero, one and
+        # just-under graded answers must not publish a measured skill profile.
+        base = {
+            "succeeded": 3,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.9},
+        }
+        for graded in (0, 1, 2):
+            with self.subTest(graded=graded):
+                summary = dict(base, graded=graded, ungraded=3 - graded)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        # Exactly the minimum, and a fully graded healthy report, still publish.
+        for graded in (3, 10):
+            with self.subTest(graded=graded):
+                summary = dict(base, succeeded=max(3, graded), graded=graded, ungraded=0)
+                self.assertEqual(summary, actor.summarize({"models": {"m": summary}}, "m"))
+        # True inference errors and ungraded/judge-failed rows do not pad the
+        # count, and a judge failure is never inferred as a zero grade.
+        errors = dict(base, requests=5, succeeded=3, errors=2, graded=2, ungraded=1)
+        self.assertIsNone(actor.summarize({"models": {"m": errors}}, "m"))
+        judge_failed = dict(base, graded=2, ungraded=1, judge_failures=3)
+        self.assertIsNone(actor.summarize({"models": {"m": judge_failed}}, "m"))
+        # Legacy reports without the graded field keep using succeeded.
+        legacy = dict(base)
+        self.assertEqual(legacy, actor.summarize({"models": {"m": legacy}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(legacy, succeeded=2)}}, "m"))
+        # A present but malformed or contradictory graded count fails closed,
+        # and a partial new-format report without graded is not legacy.
+        for inconsistent in (None, -1, "3", 2.5, True, 4):
+            with self.subTest(inconsistent=inconsistent):
+                summary = dict(base, graded=inconsistent, ungraded=0)
+                self.assertIsNone(actor.summarize({"models": {"m": summary}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, ungraded=0)}}, "m"))
+        self.assertIsNone(actor.summarize({"models": {"m": dict(base, judge_failures=0)}}, "m"))
+
     def test_difficulty_centre_weights_the_labelled_difficulty_by_quality(self):
         report = {
             "results": [
-                {"model": "m", "id": "easy", "quality": 1.0, "error": None},
-                {"model": "m", "id": "hard", "quality": 0.5, "error": None},
+                {"model": "m", "id": "easy", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "easy2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "hard", "quality": 0.5, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "hard2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "mid1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "mid2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
                 {"model": "m", "id": "broken", "quality": 1.0, "error": "boom"},
             ]
         }
 
-        center = actor.difficulty_center(report, "m", {"easy": 0.1, "hard": 0.9, "broken": 1.0})
+        center = actor.difficulty_center(
+            report, "m", {"easy": 0.1, "easy2": 0.1, "hard": 0.9, "hard2": 0.9, "mid1": 0.5, "mid2": 0.6, "broken": 1.0}
+        )
 
-        self.assertAlmostEqual((1.0 * 0.1 + 0.5 * 0.9) / 1.5, center, places=4)
-        self.assertIsNone(actor.difficulty_center({"results": []}, "m", {"easy": 0.1}))
+        # Sum over bands of w_b * mean(q*d)_b over w_b * mean(q)_b. Hard's weak
+        # row pulls its own contribution down, so the centre is not the plain
+        # band average. The errored row is missing, not support.
+        self.assertAlmostEqual((0.1 + 0.55 + 0.675) / 2.75, center["center"], places=4)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+
+    def test_a_copied_low_centre_follows_the_task_mix_and_is_withheld_without_hard_rows(self):
+        # #437 reproduction: perfect distinct grades, labels 0.15 and 0.95.
+        difficulties = {"e1": 0.15, "e2": 0.15, "e3": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95, "h3": 0.95}
+
+        def report(ids):
+            return {
+                "results": [
+                    {"model": "m", "id": i, "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True}
+                    for i in ids
+                ]
+            }
+
+        easy_only = actor.difficulty_center(report(["e1", "e2", "e3"]), "m", difficulties)
+        self.assertEqual("provisional-fallback", easy_only["provenance"])
+        self.assertEqual(actor.PROVISIONAL_CENTER, easy_only["center"])
+        self.assertIsNone(easy_only["observed"])
+        self.assertEqual({"easy": 3, "mid": 0, "hard": 0}, easy_only["support"])
+
+        balanced = actor.difficulty_center(report(["e1", "e2", "e3", "m1", "m2", "h1", "h2", "h3"]), "m", difficulties)
+        self.assertEqual("verified", balanced["provenance"])
+        self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, balanced["center"], places=4)
+
+        # Nine easy rows against three hard rows: the mix is fixed, so the
+        # observed-weighted drift to 0.35 cannot happen.
+        skewed = actor.difficulty_center(
+            report(["e1", "e2", "e3"] * 3 + ["m1", "m2", "h1", "h2", "h3"]), "m", difficulties
+        )
+        self.assertAlmostEqual(balanced["center"], skewed["center"], places=4)
+
+    def test_incomplete_evidence_keeps_the_previous_centre_and_a_verified_one_graduates(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+            ]
+        }
+        # Throttled: both hard rows failed, so hard support is zero.
+        throttled = copy.deepcopy(graded)
+        throttled["results"][4]["error"] = "429"
+        throttled["results"][5]["error"] = "429"
+        kept = actor.difficulty_center(throttled, "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous"), (kept["center"], kept["provenance"]))
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 0}, kept["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 2}, kept["missing"])
+
+        # Truncated (finish_reason=length) or ungraded (missing judge) hard rows
+        # count as missing, not as support, and can never graduate a centre.
+        truncated = copy.deepcopy(graded)
+        truncated["results"][4]["finish_reason"] = "length"
+        truncated["results"][5].pop("quality")
+        withheld = actor.difficulty_center(truncated, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual("incomplete-bands", withheld["withheld"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
+        # #421: the evaluator now records finish_reason even when the provider
+        # omits it. An explicit null, any non-stop termination or a row that
+        # omits the completion metadata claims nothing and counts as missing
+        # evidence; only an explicit completion claim is support.
+        unknown = copy.deepcopy(graded)
+        unknown["results"][4]["finish_reason"] = None
+        unknown["results"][5]["finish_reason"] = "content_filter"
+        withheld = actor.difficulty_center(unknown, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
+        # With every band supported the stale 0.85 graduates to the observed mix.
+        graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", graduated["provenance"])
+        self.assertAlmostEqual((0.15 + 0.95) / 2, graduated["center"], places=4)
+
+    def test_legacy_rows_without_completion_metadata_never_verify_a_centre(self):
+        # #421 review: a replay row that omits answer_complete and
+        # finish_reason makes no claim about termination. It is missing
+        # evidence, exactly like an explicit null, and can never mark a
+        # lifecycle centre verified.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        legacy = {
+            "results": [
+                {"model": "m", "id": prompt, "quality": 1.0, "error": None}
+                for prompt in difficulties
+            ]
+        }
+        center = actor.difficulty_center(legacy, "m", difficulties, previous_center=0.85)
+        self.assertNotEqual("verified", center["provenance"])
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
+
+        # A contradictory row (answer_complete false with a stop reason) also
+        # fails closed; the explicit claim is required on every present field.
+        contradictory = copy.deepcopy(legacy)
+        for row in contradictory["results"]:
+            row["answer_complete"] = False
+            row["finish_reason"] = "stop"
+        self.assertEqual(
+            "provisional-previous",
+            actor.difficulty_center(contradictory, "m", difficulties, previous_center=0.85)["provenance"],
+        )
+
+        # The same rows with an explicit completion claim still verify.
+        claimed = copy.deepcopy(legacy)
+        for row in claimed["results"]:
+            row["answer_complete"] = True
+            row["finish_reason"] = "stop"
+        verified = actor.difficulty_center(claimed, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", verified["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, verified["support"])
+
+    def test_a_failed_judge_never_verifies_a_centre(self):
+        # #421 re-review: two good judges and one failed judge keep the row's
+        # quorum grade in the report, but the failed judge is incomplete
+        # evidence: the band it sits in is missing, never verified support.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def verdict(score, failure=None):
+            return {
+                "model": "judge",
+                "score": score,
+                "finish_reason": "stop" if failure is None else failure,
+                "failure": failure,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+            }
+
+        def report(judge_results):
+            return {
+                "results": [
+                    {
+                        "model": "m",
+                        "id": prompt,
+                        "quality": 1.0,
+                        "error": None,
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                        "judge_results": judge_results(prompt),
+                    }
+                    for prompt in difficulties
+                ]
+            }
+
+        mixed = report(
+            lambda prompt: [verdict(1.0), verdict(None, "length"), verdict(1.0)]
+            if prompt == "h1"
+            else [verdict(1.0), verdict(1.0), verdict(1.0)]
+        )
+        center = actor.difficulty_center(mixed, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+        # The same rows with every judge healthy still verify.
+        healthy = report(lambda prompt: [verdict(1.0), verdict(1.0), verdict(1.0)])
+        self.assertEqual(
+            "verified",
+            actor.difficulty_center(healthy, "m", difficulties, previous_center=0.85)["provenance"],
+        )
+
+    def test_partial_completion_metadata_never_verifies_a_centre(self):
+        # #421 re-review: answer_complete=True without finish_reason is a
+        # partial claim and must fail closed in the lifecycle exactly as it
+        # does in the evaluator.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        partial = {"model": "m", "id": "e1", "quality": 1.0, "error": None, "answer_complete": True}
+        self.assertFalse(actor.row_claims_complete_answer(partial))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason=None)))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason="length")))
+        self.assertTrue(actor.row_claims_complete_answer(dict(partial, finish_reason="stop")))
+        rows = {"results": [dict(partial, id=prompt) for prompt in difficulties]}
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
+
+    def test_non_list_judge_results_fail_closed(self):
+        # #421 final review: a present judge_results that is not a list is a
+        # malformed verdict record and fails closed exactly like a failed
+        # judge: the centre it sits in is never verified. An absent or
+        # explicit null record still makes no judge claim (older replays).
+        row = {
+            "model": "m",
+            "id": "e1",
+            "quality": 1.0,
+            "error": None,
+            "finish_reason": "stop",
+            "answer_complete": True,
+        }
+        for malformed in ({"failure": None}, "length", 3, True):
+            with self.subTest(judge_results=malformed):
+                self.assertTrue(
+                    actor.row_judge_failed(dict(row, judge_results=malformed))
+                )
+        self.assertFalse(actor.row_judge_failed(row))
+        self.assertFalse(actor.row_judge_failed(dict(row, judge_results=None)))
+        difficulties = {"e1": 0.15, "e2": 0.15}
+        rows = {
+            "results": [
+                dict(row, id="e1", judge_results={"failure": None}),
+                dict(row, id="e2"),
+            ]
+        }
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["missing"])
+
+    def test_between_band_quality_moves_the_centre(self):
+        # Regression: per-band normalisation cancelled every between-band
+        # quality difference, so a model that fails hard tasks kept a 0.55 centre.
+        difficulties = {"e%d" % i: 0.15 for i in range(3)}
+        difficulties.update({"m%d" % i: 0.55 for i in range(3)})
+        difficulties.update({"h%d" % i: 0.95 for i in range(3)})
+
+        def report(qualities):
+            rows = []
+            for prompt, difficulty in sorted(difficulties.items()):
+                band = actor.difficulty_band(difficulty)
+                rows.append(
+                    {
+                        "model": "m",
+                        "id": prompt,
+                        "quality": qualities[band],
+                        "error": None,
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                    }
+                )
+            return {"results": rows}
+
+        perfect = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 1.0}), "m", difficulties)
+        self.assertEqual((0.55, "verified"), (perfect["center"], perfect["provenance"]))
+
+        weak_hard = actor.difficulty_center(report({"easy": 1.0, "mid": 1.0, "hard": 0.01}), "m", difficulties)
+        # (1*0.15 + 1*0.55 + 1*0.0095) / (1 + 1 + 0.01)
+        self.assertAlmostEqual(0.7095 / 2.01, weak_hard["center"], places=4)
+        self.assertNotAlmostEqual(perfect["center"], weak_hard["center"], places=2)
+
+        # Every graded row scores zero: data, but nothing to weigh, so withheld.
+        zeros = actor.difficulty_center(report({"easy": 0.0, "mid": 0.0, "hard": 0.0}), "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous", "zero-quality"), (zeros["center"], zeros["provenance"], zeros["withheld"]))
+        self.assertEqual({"easy": 3, "mid": 3, "hard": 3}, zeros["support"])
+        self.assertIsNone(zeros["observed"])
+
+    def test_a_graded_zero_is_data_and_duplicates_do_not_add_support(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded_zero = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0], "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": None, "judge_scores": [0.0, 0.0, 0.0], "finish_reason": "stop", "answer_complete": True},
+            ]
+        }
+        # A judge that scored zero graded the answer: support, not missing.
+        center = actor.difficulty_center(graded_zero, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual(0, sum(center["missing"].values()))
+        self.assertAlmostEqual((0.3 + 1.1) / 4.0, center["center"], places=4)
+
+        # The same hard prompt graded three times is one prompt.
+        duplicated = {
+            "results": graded_zero["results"][:5] + [dict(graded_zero["results"][4], quality=1.0)] * 3
+        }
+        dup = actor.difficulty_center(duplicated, "m", difficulties)
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, dup["support"])
+        self.assertEqual("provisional-fallback", dup["provenance"])
+
+    def test_invalid_quality_and_difficulty_are_rejected(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def report(**overrides):
+            rows = [
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True},
+            ] + [
+                {"model": "m", "id": i, "quality": 1.0, "error": None, "finish_reason": "stop", "answer_complete": True}
+                for i in ("e1", "e2", "m1", "m2")
+            ]
+            rows[0].update(overrides)
+            return {"results": rows}
+
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5, "0.5"):
+            with self.subTest(quality=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(quality=bad), "m", difficulties)
+        for bad in (True, float("nan"), float("inf"), -0.1, 1.5):
+            with self.subTest(difficulty=bad), self.assertRaises(ValueError):
+                actor.difficulty_center(report(), "m", dict(difficulties, h1=bad))
+
+    def test_support_is_reported_by_difficulty_band_and_domain(self):
+        report = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "domain": "coding", "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "domain": "coding", "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "domain": "reasoning", "finish_reason": "stop", "answer_complete": True},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": "boom", "domain": "reasoning"},
+            ]
+        }
+        center = actor.difficulty_center(report, "m", {"e1": 0.15, "e2": 0.15, "h1": 0.95, "h2": 0.95})
+        self.assertEqual({"coding": {"graded": 2, "missing": 0}, "reasoning": {"graded": 1, "missing": 1}}, center["domains"])
+        self.assertEqual("hard", actor.difficulty_band(0.7))
+        self.assertEqual("mid", actor.difficulty_band(0.45))
+        self.assertEqual("easy", actor.difficulty_band(0.44))
+
+    def test_a_refused_malformed_or_null_status_is_missing_even_with_a_quality(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def graded(prompt, **extra):
+            return {
+                "model": "m",
+                "id": prompt,
+                "quality": 1.0,
+                "error": None,
+                "finish_reason": "stop",
+                "answer_complete": True,
+                **extra,
+            }
+
+        def report(*hard_rows):
+            return {
+                "results": [graded(i) for i in ("e1", "e2", "m1", "m2")]
+                + [graded(i, **extra) for i, extra in hard_rows]
+            }
+
+        # An upstream refusal recorded only as a status, with no error string and
+        # the judge quality left in place, is not evidence for a band: with both
+        # hard rows refused the centre is withheld instead of a perfect 0.55.
+        refused = ({"easy": 2, "mid": 2, "hard": 0}, {"easy": 0, "mid": 0, "hard": 2})
+        for status in (503, 500, 404, 429, 302, 199, 0):
+            for extra in ({"status": status}, {"status": status, "finish_reason": "length"}):
+                with self.subTest(extra=extra):
+                    center = actor.difficulty_center(
+                        report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                    )
+                    self.assertEqual(
+                        ("provisional-previous", "incomplete-bands", None, 0.85),
+                        (center["provenance"], center["withheld"], center["observed"], center["center"]),
+                    )
+                    self.assertEqual(refused, (center["support"], center["missing"]))
+
+        # A status that does not read as an HTTP code is malformed, so also missing.
+        for status in ("200", "503", True, False, 200.0, [200], {"code": 200}, ""):
+            with self.subTest(status=status):
+                center = actor.difficulty_center(
+                    report(("h1", {"status": status}), ("h2", {"status": status})),
+                    "m",
+                    difficulties,
+                    previous_center=0.85,
+                )
+                self.assertEqual(
+                    ("provisional-previous", 0, 2),
+                    (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
+                )
+
+        # An explicit null status is what eval_model.py writes when the request
+        # never completed. It is missing even with the judge quality left at
+        # 1.0 and no error string, so both hard rows null withhold the centre
+        # instead of a perfect 0.55.
+        for extra in ({"status": None}, {"status": None, "selected_model": None}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(
+                    ("provisional-previous", "incomplete-bands", None, 0.85),
+                    (center["provenance"], center["withheld"], center["observed"], center["center"]),
+                )
+                self.assertEqual(refused, (center["support"], center["missing"]))
+
+        # Only an absent status is left to the row's error, finish_reason and
+        # quality alone: older hand-written replays never carried the key, and
+        # that omission is the one compatibility assumption. A 2xx status is a
+        # served row.
+        served = ({"easy": 2, "mid": 2, "hard": 2}, {"easy": 0, "mid": 0, "hard": 0}, "verified")
+        for extra in ({}, {"status": 200}, {"status": 201}, {"status": 299}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(served, (center["support"], center["missing"], center["provenance"]))
+                self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, center["center"], places=4)
+
+    def test_a_rerouted_row_is_not_verified_support_for_the_requested_model(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def graded(prompt, **extra):
+            return {
+                "model": "m",
+                "id": prompt,
+                "quality": 1.0,
+                "error": None,
+                "finish_reason": "stop",
+                "answer_complete": True,
+                **extra,
+            }
+
+        def report(*hard_rows):
+            return {
+                "results": [graded(i) for i in ("e1", "e2", "m1", "m2")]
+                + [graded(i, **extra) for i, extra in hard_rows]
+            }
+
+        # eval_model.py records the model the router actually served as
+        # selected_model. A present selected_model must be a nonempty string
+        # equal to model: another string graded another model, an explicit null
+        # is what eval_model.py leaves unattributed, and an empty string names
+        # nothing. With both hard rows failing that test the centre is withheld,
+        # whatever status, judge scores or quality the row still carries,
+        # instead of a perfect 0.55.
+        withheld = ("provisional-previous", "incomplete-bands", None, 0.85)
+        for extra in (
+            {"selected_model": "fallback"},
+            {"selected_model": "fallback", "status": 200},
+            {"selected_model": "fallback", "status": 200, "judge_scores": [1.0, 1.0, 1.0]},
+            {"selected_model": None},
+            {"selected_model": None, "status": 200},
+            {"selected_model": "", "status": 200},
+        ):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(
+                    withheld, (center["provenance"], center["withheld"], center["observed"], center["center"])
+                )
+                self.assertEqual(
+                    ({"easy": 2, "mid": 2, "hard": 0}, {"easy": 0, "mid": 0, "hard": 2}),
+                    (center["support"], center["missing"]),
+                )
+
+        # One rerouted hard row leaves the band one short of MIN_BAND_SAMPLES.
+        center = actor.difficulty_center(
+            report(("h1", {"selected_model": "fallback", "status": 200}), ("h2", {"status": 200})),
+            "m",
+            difficulties,
+            previous_center=0.85,
+        )
+        self.assertEqual(
+            ("provisional-previous", 1, 1),
+            (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
+        )
+
+        # selected_model equal to the requested model is the served shape. Only
+        # an absent selected_model makes no claim and is accepted: older
+        # hand-written replays omit the key, and that is the one compatibility
+        # assumption. The omission cannot prove identity; it withholds nothing.
+        served = ({"easy": 2, "mid": 2, "hard": 2}, "verified")
+        for extra in ({"selected_model": "m", "status": 200}, {}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(served, (center["support"], center["provenance"]))
+                self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, center["center"], places=4)
+
+    def test_a_dry_run_report_is_refused_before_any_model_is_scored(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        # The shape eval_model.py --dry-run writes: every row status 200 with a
+        # deterministic mock quality and selected_model equal to the request.
+        # None of it is evidence for any model, so the report is refused whole.
+        rows = [
+            {
+                "model": "m",
+                "id": i,
+                "quality": 1.0,
+                "error": None,
+                "status": 200,
+                "selected_model": "m",
+                "finish_reason": "stop",
+                "answer_complete": True,
+            }
+            for i in difficulties
+        ]
+        for dry_run in (True, 1, "yes"):
+            with self.subTest(dry_run=dry_run):
+                with self.assertRaisesRegex(ValueError, "dry-run"):
+                    actor.difficulty_center({"dry_run": dry_run, "results": rows}, "m", difficulties)
+
+        # A real report says dry_run false; an older hand-written replay never
+        # carried the key. Neither is a mock, and the same rows score as before.
+        for envelope in ({"dry_run": False, "results": rows}, {"results": rows}, {"dry_run": None, "results": rows}):
+            with self.subTest(envelope=envelope):
+                center = actor.difficulty_center(envelope, "m", difficulties, previous_center=0.85)
+                self.assertEqual(("verified", {"easy": 2, "mid": 2, "hard": 2}), (center["provenance"], center["support"]))
+                self.assertAlmostEqual(0.55, center["center"], places=4)
+
+    def test_malformed_result_entries_are_rejected_cleanly(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in difficulties]
+
+        # A report that is not an object, a results list that is not a list of
+        # rows, or a row that is not an object raises a ValueError naming the
+        # problem, never an AttributeError from inside the band loop.
+        for report, message in (
+            ([{"model": "m", "id": "e1"}], "JSON object"),
+            ("results", "JSON object"),
+            ({"results": {"model": "m"}}, "list of result rows"),
+            ({"results": "graded"}, "list of result rows"),
+            ({"results": graded + [None]}, "list of result rows"),
+            ({"results": graded + ["graded"]}, "list of result rows"),
+            ({"results": graded + [["model", "m"]]}, "list of result rows"),
+        ):
+            with self.subTest(report=report), self.assertRaisesRegex(ValueError, message):
+                actor.difficulty_center(report, "m", difficulties)
+        # A missing or null results list is an empty report, not an error.
+        for report in ({}, {"results": None}):
+            with self.subTest(report=report):
+                center = actor.difficulty_center(report, "m", difficulties)
+                self.assertEqual(
+                    ({"easy": 0, "mid": 0, "hard": 0}, "provisional-fallback"),
+                    (center["support"], center["provenance"]),
+                )
+
+    def test_paired_replay_reports_actual_scorer_choices_without_claiming_quality(self):
+        def pool(center):
+            return (
+                "models:\n  syn/new:\n    enabled: true\n    provider: synthetic\n    tier: frontier/hard\n    capability: 0.8\n"
+                "    difficulty_center: %s\n    input_usd: 1.0\n    output_usd: 2.0\n"
+                "  syn/peer:\n    enabled: true\n    provider: synthetic\n    tier: balanced\n    capability: 0.8\n"
+                "    difficulty_center: 0.85\n    input_usd: 1.0\n    output_usd: 2.0\n" % center
+            )
+
+        rows = actor.replay_centers(pool("0.15"), pool("0.55"), actor.replay_cases())
+
+        self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in rows])
+        hard = next(row for row in rows if row["case"] == "hard")
+        # A copied low centre loses the hard turn to the verified peer before
+        # and after graduation; the replay shows the ranking, nothing more.
+        self.assertEqual(("syn/peer", "syn/peer"), (hard["before"]["model"], hard["after"]["model"]))
+        text = actor.render_replay(rows)
+        self.assertIn("not that the choice is better", text)
+        self.assertIn("| hard | 0.9 | `syn/peer`", text.replace("syn/peer", "`syn/peer`").replace("`syn/peer` (", "`syn/peer` ("))
+
+
+class DeterministicIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.constants = {
+            "acme": "ProviderAcme",
+            "beta": "ProviderBeta",
+            "gamma": "ProviderGamma",
+        }
+
+    def plan(self, providers, state=None, pool=None, catalog=None, allowlist=None, confirmation=None):
+        return actor.plan(
+            findings(providers),
+            findings(confirmation) if confirmation is not None else None,
+            state if state is not None else empty_state(),
+            pool if pool is not None else actor.Pool("models:\n"),
+            self.constants,
+            allowlist if allowlist is not None else ["acme", "beta", "gamma"],
+            catalog,
+        )
+
+    def test_provider_reorder_shuffled_rows_and_repeated_pages_are_identical(self):
+        providers = [
+            listed("acme", unbound=[
+                unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                unbound("Zephyrine-3", (0.4, 0.8)),
+            ]),
+            listed("beta", unbound=[
+                unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                unbound("Quasar-7:vision", (2.0, 4.0)),
+            ]),
+            listed("gamma", unbound=[
+                unbound("north/Quasar-7-2.0", (1.2, 2.4)),
+            ]),
+        ]
+        first_state = empty_state()
+        first = self.plan(providers, state=first_state)
+        first_evidence = actor.evidence_document(providers, None, empty_state(), actor.Pool("models:\n"), self.constants, first)
+
+        for order in itertools.permutations(providers):
+            shuffled = []
+            for provider in order:
+                row = copy.deepcopy(provider)
+                row["unbound"] = list(reversed(row["unbound"]))
+                shuffled.append(row)
+            # A repeated listing page is the same evidence, not a second model.
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other_state = empty_state()
+            other = self.plan(shuffled, state=other_state)
+            other_evidence = actor.evidence_document(
+                shuffled, None, empty_state(), actor.Pool("models:\n"), self.constants, other
+            )
+
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(first_state, other_state)
+            self.assertEqual(actor.render_generated(first_state), actor.render_generated(other_state))
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+        self.assertEqual(5, len(first["bind"]))
+        bound = {entry["upstream_id"]: entry for entry in first["bind"]}
+        self.assertEqual("north/quasar-7", bound["hf:north/Quasar-7"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["syn:north/Quasar-7:floor"]["model_id"])
+        self.assertEqual("north/quasar-7", bound["north/Quasar-7-2.0"]["model_id"])
+        self.assertEqual("beta/quasar-7:vision", bound["Quasar-7:vision"]["model_id"])
+        self.assertEqual("acme/zephyrine-3", bound["Zephyrine-3"]["model_id"])
+        self.assertIn("evidence", first)
+        for entry in first["evidence"]:
+            self.assertTrue(entry.get("source"))
+
+    def test_a_catalog_row_from_an_unrelated_publisher_is_not_folded(self):
+        state = {
+            "models": {
+                "south/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))])], state=state)
+
+        self.assertEqual("north/quasar-7", result["bind"][0]["model_id"])
+        self.assertIn("publisher", actor.canonical_json(result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderGamma", "upstream_id": "south/Quasar-7", "input": 1.0, "output": 2.0}],
+            state["models"]["south/quasar-7"]["bindings"],
+        )
+
+    def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("south/Quasar-7", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+
+        self.assertEqual(
+            ["north/quasar-7", "south/quasar-7"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertTrue(result["unresolved"])
+        text = actor.canonical_json(result["unresolved"])
+        self.assertIn("north/Quasar-7", text)
+        self.assertIn("south/Quasar-7", text)
+        self.assertEqual(2, len(state["models"]))
+
+    def test_same_name_with_changed_weights_modalities_or_constraints_stays_separate(self):
+        variants = [
+            ("weights", "sha-a", "sha-b"),
+            ("modalities", ["text"], ["text", "vision"]),
+            ("context_window", 8192, 16384),
+            ("funding_plan", "payg", "subscription"),
+        ]
+        for field, left, right in variants:
+            with self.subTest(field=field):
+                state = empty_state()
+                result = self.plan(
+                    [
+                        listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: left})]),
+                        listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0), **{field: right})]),
+                    ],
+                    state=state,
+                )
+                self.assertEqual(2, len(result["bind"]), result)
+                self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                self.assertTrue(any(field in actor.canonical_json(item) for item in result["unresolved"]))
+
+    def test_unknown_metadata_is_not_treated_as_matching_declared_constraints(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), weights="sha-a")]),
+                listed("beta", unbound=[unbound("north/Quasar-7", (1.0, 2.0))]),
+            ]
+        )
+
+        self.assertEqual(2, len(result["bind"]))
+        self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+        self.assertTrue(result["unresolved"])
+
+    def test_equivalent_names_across_protocols_keep_both_bindings_and_protocols(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("north/Quasar-7", (1.0, 2.0), protocol="openai")]),
+                listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0), protocol="anthropic")]),
+            ]
+        )
+
+        self.assertEqual(["north/quasar-7", "north/quasar-7"], sorted(entry["model_id"] for entry in result["bind"]))
+        self.assertEqual([], result["unresolved"])
+        evidence = {entry["provider"]: entry for entry in result["evidence"]}
+        self.assertEqual("openai", evidence["acme"]["binding_metadata"]["protocol"])
+        self.assertEqual("anthropic", evidence["beta"]["binding_metadata"]["protocol"])
+
+    def test_distinct_invented_builds_stay_separate(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7-1017", (1.0, 2.0)),
+                    unbound("north/Quasar-7-1214", (1.1, 2.2)),
+                ])
+            ]
+        )
+
+        self.assertEqual(
+            ["north/quasar-7-1017", "north/quasar-7-1214"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+
+    def test_duplicate_conflicting_rows_are_unresolved_not_guessed(self):
+        result = self.plan(
+            [
+                listed("acme", unbound=[
+                    unbound("north/Quasar-7", (1.0, 2.0)),
+                    unbound("north/Quasar-7", (9.0, 9.0)),
+                ])
+            ]
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_evidence_snapshot_is_stable_and_diff_lists_changed_evidence(self):
+        providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-7:floor", (1.5, 3.0))]),
+        ]
+        state = empty_state()
+        result = self.plan(providers, state=state)
+        before = actor.evidence_document(
+            providers, None, empty_state(), actor.Pool("models:\n"), self.constants, result
+        )
+        reordered = [providers[1], providers[0]]
+        reordered_result = self.plan(reordered, state=empty_state())
+        same = actor.evidence_document(
+            reordered, None, empty_state(), actor.Pool("models:\n"), self.constants, reordered_result
+        )
+        self.assertEqual(actor.canonical_json(before), actor.canonical_json(same))
+        self.assertEqual([], actor.diff_evidence(before, same))
+
+        changed_providers = [
+            listed("acme", unbound=[unbound("hf:north/Quasar-7", (1.0, 2.0))]),
+            listed("beta", unbound=[unbound("syn:north/Quasar-8:floor", (1.5, 3.0))]),
+        ]
+        changed_result = self.plan(changed_providers, state=empty_state())
+        after = actor.evidence_document(
+            changed_providers, None, empty_state(), actor.Pool("models:\n"), self.constants, changed_result
+        )
+        diff = actor.diff_evidence(before, after)
+        self.assertTrue(diff)
+        self.assertEqual(diff, actor.diff_evidence(before, after))
+        self.assertTrue(any("Quasar-8" in line or "quasar-8" in line for line in diff), diff)
+
+    def test_second_run_is_a_noop_and_keeps_pins_and_scores(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.91", "input_usd: 1", "output_usd: 2"],
+        )
+        state = {
+            "models": {},
+            "bindings": {
+                "north/quasar-7": [
+                    {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        providers = [
+            listed("beta", unbound=[unbound("hf:north/Quasar-7", (1.5, 3.0))]),
+        ]
+        first = self.plan(providers, state=state, pool=pool)
+        self.assertEqual("binding", first["bind"][0]["kind"])
+        self.assertEqual("north/quasar-7", first["bind"][0]["model_id"])
+        generated = actor.render_generated(state)
+        pool_text = pool.render()
+
+        second = self.plan(providers, state=state, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual(generated, actor.render_generated(state))
+        self.assertEqual(pool_text, pool.render())
+        self.assertIn("      coding: 0.91", pool.render())
+
+    def test_new_provider_joining_and_leaving_keeps_model_id_pin_and_pool_row(self):
+        pool = actor.Pool("models:\n")
+        pool.upsert(
+            "north/quasar-7",
+            ["enabled: true", "provider: acme", "tier: high", "skills:", "  coding: 0.87"],
+        )
+        state = {
+            "models": {
+                "north/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderAcme", "upstream_id": "north/Quasar-7", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        joined = self.plan(
+            [listed("beta", unbound=[unbound("syn:north/Quasar-7", (1.5, 3.0))])],
+            state=state,
+            pool=pool,
+        )
+        self.assertEqual("north/quasar-7", joined["bind"][0]["model_id"])
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+        self.assertIn("      coding: 0.87", pool.render())
+
+        dropped_rows = [listed("beta", dropped=[dropped("north/quasar-7", "syn:north/Quasar-7", others=["acme"])])]
+        left = actor.plan(
+            findings(dropped_rows),
+            findings(dropped_rows),
+            state,
+            pool,
+            self.constants,
+            ["acme", "beta"],
+            None,
+        )
+        self.assertEqual("north/quasar-7", left["retire"][0]["model_id"])
+        self.assertIn("north/quasar-7", state["models"])
+        self.assertIn("      coding: 0.87", pool.render())
+        self.assertTrue(state["models"]["north/quasar-7"]["hmm_target"])
+
+    def test_sibling_publisher_paths_do_not_fold_on_a_shared_first_token(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("open-east/drift-8", (1.0, 2.0))]),
+                listed("beta", unbound=[unbound("open-west/drift-8", (1.0, 2.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual(
+            ["open-east/drift-8", "open-west/drift-8"],
+            sorted(entry["model_id"] for entry in result["bind"]),
+        )
+        self.assertEqual(2, len(state["models"]))
+        self.assertTrue(result["unresolved"])
+
+    def test_explicit_publisher_or_vendor_metadata_splits_bare_ids(self):
+        for field in ("publisher", "vendor"):
+            for nested in (False, True):
+                with self.subTest(field=field, nested=nested):
+                    def meta(value):
+                        return {"metadata": {field: value}} if nested else {field: value}
+                    state = empty_state()
+                    result = self.plan(
+                        [
+                            listed("acme", unbound=[unbound("drift-8", (1.0, 2.0), **meta("red"))]),
+                            listed("beta", unbound=[unbound("drift-8", (1.0, 2.0), **meta("blue"))]),
+                        ],
+                        state=state,
+                    )
+                    self.assertEqual(2, len(result["bind"]), result)
+                    self.assertEqual(2, len({entry["model_id"] for entry in result["bind"]}))
+                    self.assertEqual(2, len(state["models"]))
+                    self.assertTrue(result["unresolved"])
+
+    def test_conflicting_prices_across_pages_bind_nothing_and_stay_visible(self):
+        state = empty_state()
+        result = self.plan(
+            [
+                listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))]),
+                listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))]),
+            ],
+            state=state,
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(any("Conflicting duplicate" in item["reason"] for item in result["unresolved"]))
+
+    def test_conflicting_prices_between_findings_and_confirmation_bind_nothing(self):
+        state = empty_state()
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0))])],
+            state=state,
+            confirmation=[listed("acme", unbound=[unbound("yura/drift-8", (4.0, 5.0))])],
+        )
+        self.assertEqual([], result["bind"])
+        self.assertEqual({}, state["models"])
+        self.assertTrue(result["unresolved"])
+
+    def test_rerun_after_render_parse_keeps_a_weighted_binding_without_rebinding(self):
+        providers = [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")])]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual("new_model", first["bind"][0]["kind"])
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_rerun_after_render_parse_keeps_two_weighted_providers_without_rebinding(self):
+        providers = [
+            listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="A")]),
+            listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="B")]),
+        ]
+        state = empty_state()
+        first = self.plan(providers, state=state)
+        self.assertEqual(2, len(first["bind"]))
+        generated = actor.render_generated(state)
+        pool = actor.Pool("models:\n")
+        pool_text = pool.render()
+        parsed = actor.parse_generated(generated)
+        second = self.plan(providers, state=parsed, pool=pool)
+        self.assertEqual([], second["bind"])
+        self.assertEqual([], second["retire"])
+        self.assertEqual(generated, actor.render_generated(parsed))
+        self.assertEqual(pool_text, pool.render())
+
+    def test_a_rejected_constraint_match_never_reuses_an_existing_catalog_id(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("beta", unbound=[unbound("yura/drift-8", (1.0, 2.0), weights="changed")])],
+            state=state,
+        )
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertNotEqual("yura/drift-8", result["bind"][0]["model_id"])
+        self.assertNotIn("yura/drift-8", state["models"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertTrue(result["unresolved"])
+
+    def test_known_and_dropped_same_upstream_is_a_conflict_not_a_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+        pool.upsert("yura/drift-8", ["enabled: true", "provider: acme", "tier: high"])
+        pool_text = pool.render()
+        rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(rows, state=state, pool=pool, confirmation=rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+        self.assertEqual(pool_text, pool.render())
+
+    def test_cross_kind_conflict_in_confirmation_alone_blocks_retirement(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        findings_rows = [listed("acme", dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])])]
+        confirmation_rows = [
+            listed(
+                "acme",
+                known=[{"model_id": "yura/drift-8", "upstream_id": "yura/drift-8"}],
+                dropped=[dropped("yura/drift-8", "yura/drift-8", others=["beta"])],
+            )
+        ]
+        result = self.plan(findings_rows, state=state, confirmation=confirmation_rows)
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertTrue(result["unresolved"])
+        self.assertEqual(1, len(state["bindings"]["yura/drift-8"]))
+
+    def test_exact_binding_that_contradicts_the_findings_target_is_a_conflict(self):
+        state = {
+            "models": {},
+            "bindings": {
+                "yura/drift-8": [
+                    {"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+        result = self.plan(
+            [listed("acme", unbound=[unbound("yura/drift-8", (1.0, 2.0), nearest="other/model")])],
+            state=state,
+        )
+        self.assertTrue(any("conflicting identity evidence" in item["reason"] for item in result["unresolved"]))
+        self.assertEqual(
+            [{"const": "ProviderAcme", "upstream_id": "yura/drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["yura/drift-8"],
+        )
+
+    def test_pool_hash_keeps_field_associations_when_scores_swap_between_models(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        left = "models:\n  m1:\n    skills:\n      coding: 0.1\n  m2:\n    skills:\n      coding: 0.9\n"
+        right = "models:\n  m1:\n    skills:\n      coding: 0.9\n  m2:\n    skills:\n      coding: 0.1\n"
+        hashes = [
+            actor.evidence_document([listed("acme")], None, empty_state(), text, self.constants, empty_result)["inputs"]["pool_sha256"]
+            for text in (left, right)
+        ]
+        self.assertNotEqual(hashes[0], hashes[1])
+
+    def test_catalog_hash_is_independent_of_conflicting_row_order(self):
+        empty_result = {key: [] for key in ("bind", "folded", "skipped", "unresolved", "retire", "remove_pool", "offer", "evidence")}
+        low = {"id": "yura/drift-8", "tier": "low", "bindings": []}
+        high = {"id": "yura/drift-8", "tier": "high", "bindings": []}
+        hashes = []
+        for models in ([low, high], [high, low]):
+            catalog = {"schema_version": actor.CATALOG_SCHEMA, "models": models}
+            hashes.append(
+                actor.evidence_document([listed("acme")], None, empty_state(), actor.Pool("models:\n"), self.constants, empty_result, catalog)["inputs"]["catalog_sha256"]
+            )
+        self.assertEqual(hashes[0], hashes[1])
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompetingIdentityTests(unittest.TestCase):
+    """Two existing catalog identities for one build: a bare alias belongs to neither without proof.
+
+    The fixtures are invented: four endpoints, one build advertised as a bare alias, one
+    older build already priced on two endpoints and one measured pool row.
+    """
+
+    CONSTANTS = {
+        "endpointa": "ProviderEndpointA",
+        "endpointb": "ProviderEndpointB",
+        "endpointc": "ProviderEndpointC",
+        "endpointd": "ProviderEndpointD",
+    }
+
+    def setUp(self):
+        self.state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                },
+                "endpointb/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointB",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.1,
+                            "output": 2.2,
+                        }
+                    ],
+                },
+                "maker/drift-v3.1-flash": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": False,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointC",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                        {
+                            "const": "ProviderEndpointD",
+                            "upstream_id": "drift-v3.1-flash",
+                            "input": 0.5,
+                            "output": 1.0,
+                        },
+                    ],
+                },
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        self.pool = actor.Pool("models:\n")
+        self.pool.upsert(
+            "endpointb/drift-v3.1-flash-1214",
+            [
+                "enabled: true",
+                "provider: endpointb",
+                "tier: high",
+                "skills:",
+                "  coding: 0.93",
+                "input_usd: 1.1",
+                "output_usd: 2.2",
+            ],
+        )
+
+    def bare_aliases(self):
+        # The bare alias carries no price of its own.
+        return [
+            listed(name, unbound=[unbound("drift-v3.1-flash-1214", None)])
+            for name in ("endpointa", "endpointb", "endpointc", "endpointd")
+        ]
+
+    def plan(self, providers, state=None, pool=None):
+        return actor.plan(
+            findings(providers),
+            None,
+            state if state is not None else copy.deepcopy(self.state),
+            pool if pool is not None else actor.Pool(self.pool.render()),
+            self.CONSTANTS,
+            list(self.CONSTANTS),
+            None,
+        )
+
+    def test_competing_existing_identities_never_create_a_third_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(self.bare_aliases(), state=state, pool=pool)
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["retire"])
+        self.assertEqual([], result["remove_pool"])
+        self.assertEqual(sorted(self.state["models"]), sorted(state["models"]))
+        self.assertEqual(self.state, state)
+        self.assertEqual(self.pool.render(), pool.render())
+        # The review names the competing identities instead of guessing one.
+        reviews = [item for item in result["unresolved"] if "conflicting identity evidence" in item["reason"]]
+        self.assertEqual(4, len(reviews))
+        for item in reviews:
+            self.assertEqual(
+                ["endpointb/drift-v3.1-flash-1214", "maker/drift-v3.1-flash-1214"], item["candidates"]
+            )
+        self.assertNotIn("drift-v3.1-flash-1214", actor.canonical_json(state["models"]["maker/drift-v3.1-flash"]))
+
+    def test_a_bare_alias_with_one_existing_identity_binds_that_identity(self):
+        state = {
+            "models": {
+                "maker/drift-v3.1-flash-1214": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderEndpointA",
+                            "upstream_id": "hf:maker-ai/Drift-V3.1-Flash-1214",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+        pool = actor.Pool("models:\n")
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash-1214", (0.9, 1.8))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual(1, len(result["bind"]))
+        self.assertEqual("binding", result["bind"][0]["kind"])
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["bind"][0]["model_id"])
+        self.assertEqual(
+            ["maker/drift-v3.1-flash-1214"], sorted(state["models"])
+        )
+        self.assertEqual([], result["unresolved"])
+
+    def test_the_providers_own_exact_binding_wins_over_a_competing_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointa", unbound=[unbound("hf:maker-ai/Drift-V3.1-Flash-1214", (1.0, 2.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual(1, len(result["folded"]))
+        self.assertEqual("maker/drift-v3.1-flash-1214", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
+
+    def test_the_review_is_stable_under_shuffled_order_and_a_repeated_run(self):
+        first = self.plan(self.bare_aliases())
+        first_evidence = actor.evidence_document(
+            self.bare_aliases(), None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, first
+        )
+
+        for order in itertools.permutations(self.bare_aliases()):
+            shuffled = [copy.deepcopy(row) for row in order]
+            shuffled.append(copy.deepcopy(shuffled[0]))
+            other = self.plan(shuffled)
+            other_evidence = actor.evidence_document(
+                shuffled, None, copy.deepcopy(self.state), actor.Pool(self.pool.render()), self.CONSTANTS, other
+            )
+            for key in ("bind", "folded", "skipped", "retire", "remove_pool", "offer", "unresolved"):
+                self.assertEqual(first[key], other[key], key)
+            self.assertEqual(actor.canonical_json(first_evidence), actor.canonical_json(other_evidence))
+
+        repeat = self.plan(self.bare_aliases())
+        self.assertEqual(first["unresolved"], repeat["unresolved"])
+        self.assertEqual([], repeat["bind"])
+
+    def test_the_older_build_keeps_its_price_and_its_own_identity(self):
+        state = copy.deepcopy(self.state)
+        pool = actor.Pool(self.pool.render())
+
+        result = self.plan(
+            [listed("endpointc", unbound=[unbound("drift-v3.1-flash", (0.5, 1.0))])],
+            state=state,
+            pool=pool,
+        )
+
+        # The older build stays its own model; it never folds into the newer build.
+        self.assertEqual([], result["bind"])
+        self.assertEqual("maker/drift-v3.1-flash", result["folded"][0]["model_id"])
+        self.assertEqual("already-bound", result["evidence"][0]["decision"])
+        self.assertEqual(self.state, state)
 
 
 class RunTests(unittest.TestCase):
@@ -750,25 +2412,41 @@ class RunTests(unittest.TestCase):
         (root / actor.POOL_PATH).parent.mkdir(parents=True)
         (root / actor.EVAL_PATH).parent.mkdir(parents=True)
         (root / actor.HOLDOUT_PATH).parent.mkdir(parents=True)
+        (root / actor.POLICY_PATH).parent.mkdir(parents=True, exist_ok=True)
+        (root / actor.POLICY_PATH).write_text((REPO / actor.POLICY_PATH).read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.GENERATED_PATH).write_text(EMPTY_GENERATED, encoding="utf-8")
         (root / actor.POOL_PATH).write_text(POOL.read_text(encoding="utf-8"), encoding="utf-8")
         (root / actor.PROVIDERS_DIR / "provider.go").write_text(
-            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n)\n', encoding="utf-8"
+            'const (\n\tProviderMiniMax = "minimax"\n\tProviderOpenRouter = "openrouter"\n\tProviderSynthetic = "synthetic"\n)\n', encoding="utf-8"
         )
         (root / actor.HOLDOUT_PATH).write_text(
             '{"id": "nuri-001", "target_difficulty": 0.1}\n{"id": "nuri-002", "target_difficulty": 0.9}\n',
             encoding="utf-8",
         )
         (root / actor.EVAL_PATH).write_text(
-            "import json, sys\n"
+            "import json, os, sys\n"
             "args = sys.argv[1:]\n"
             "model = args[args.index('--model') + 1]\n"
             "path = args[args.index('--output') + 1]\n"
+            "argv_path = os.environ.get('TEST_EVAL_ARGV')\n"
+            "argv_path and json.dump(args, open(argv_path, 'w'))\n"
             "json.dump({'models': {model: {'succeeded': 3, 'requests': 3, 'mean_quality': 0.8,\n"
             "  'overall_win_rate': 0.8, 'skill_win_rates': {'coding': 0.9, 'general': 0.7},\n"
             "  'latency_ms': {'p50_ms': 1200.0}}}, 'results': [\n"
-            "  {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None},\n"
-            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None}]}, open(path, 'w'))\n",
+            "  {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None,\n"
+            "   'finish_reason': 'stop', 'answer_complete': True},\n"
+            "  {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None,\n"
+            "   'finish_reason': 'stop', 'answer_complete': True}],\n"
+            "  'sampling': {'mode': 'coverage', 'limit': 12, 'selected_ids': ['nuri-001', 'nuri-002'],\n"
+            "   'planned': {'bands': {'easy': {'minimum': 2, 'selected': 1, 'available': 1},\n"
+            "     'mid': {'minimum': 2, 'selected': 0, 'available': 0},\n"
+            "     'hard': {'minimum': 2, 'selected': 1, 'available': 1}},\n"
+            "    'domains': {'coding': {'target': 3, 'selected': 1, 'available': 1},\n"
+            "     'reasoning': {'target': 3, 'selected': 1, 'available': 1},\n"
+            "     'tools': {'target': 3, 'selected': 0, 'available': 0},\n"
+            "     'general': {'target': 3, 'selected': 0, 'available': 0}}},\n"
+            "   'shortfalls': ['band mid: planned 0 of minimum 2', 'domain tools: planned 0 of target 3'],\n"
+            "   'complete': False, 'note': 'planned from holdout labels; not graded'}}, open(path, 'w'))\n",
             encoding="utf-8",
         )
         return root
@@ -777,6 +2455,8 @@ class RunTests(unittest.TestCase):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"
         self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
         with tempfile.TemporaryDirectory() as work:
+            os.environ["TEST_EVAL_ARGV"] = str(Path(work) / "argv.json")
+            self.addCleanup(os.environ.pop, "TEST_EVAL_ARGV", None)
             root = self.build_root(Path(work))
             findings_path = Path(work) / "findings.json"
             findings_path.write_text(
@@ -810,6 +2490,8 @@ class RunTests(unittest.TestCase):
                     "https://router.invalid/v1/chat/completions",
                     "--gofmt",
                     "",
+                    "--replay-report",
+                    str(Path(work) / "replay.json"),
                     "--report",
                     str(report_path),
                 ]
@@ -828,6 +2510,569 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+            # #384: the measurement samples every domain and difficulty band,
+            # and the body reports that plan as planned, never as graded.
+            argv = json.loads(Path(os.environ["TEST_EVAL_ARGV"]).read_text(encoding="utf-8"))
+            self.assertEqual("coverage", argv[argv.index("--sample") + 1])
+            self.assertEqual("12", argv[argv.index("--limit") + 1])
+            self.assertIn("Planned sample, not graded", body)
+            self.assertIn("easy 1 / mid 0 / hard 1", body)
+            self.assertIn("band mid: planned 0 of minimum 2", body)
+            # One easy and one hard graded row: hard support is below the band
+            # minimum, so the observed centre is withheld and the row keeps the
+            # provisional fallback while staying enabled (#437).
+            pool_text = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            self.assertIn("# Center provisional-fallback: 0.55. Support easy=1 mid=0 hard=1", pool_text)
+            self.assertIn("enabled: true", pool_text)
+            self.assertIn("0.55 (provisional-fallback; easy 1 / mid 0 / hard 1 graded)", body)
+            self.assertIn("keeps a provisional-fallback difficulty centre", body)
+            replay = json.loads((Path(work) / "replay.json").read_text(encoding="utf-8"))
+            self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
+            self.assertIn("### Paired offline replay through the real scorer", body)
+
+    def test_each_measured_model_keeps_its_own_plan_and_a_failed_last_model_leaks_nothing(self):
+        # #384 review: the second loop read report.get("sampling") from the last
+        # attempted model, so two measured models shared one plan and a failed
+        # last model's plan stood in for both. Each model carries its own plan.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        # Offers are sorted by model id, so vendor/two is attempted last.
+        os.environ["TEST_FAKE_FAIL"] = "vendor/two"
+        self.addCleanup(os.environ.pop, "TEST_FAKE_FAIL", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, os, sys
+args = sys.argv[1:]
+model = args[args.index("--model") + 1]
+path = args[args.index("--output") + 1]
+failed = os.environ.get("TEST_FAKE_FAIL") == model
+sampling = {
+    "mode": "coverage",
+    "limit": 12,
+    "selected_ids": ["plan-" + model, "shared"],
+    "planned": {
+        "bands": {b: {"minimum": 2, "selected": 1, "available": 1} for b in ("easy", "mid", "hard")},
+        "domains": {d: {"target": 3, "selected": 1, "available": 1} for d in ("coding", "reasoning", "tools", "general")},
+    },
+    "shortfalls": [],
+    "complete": True,
+    "note": "planned from holdout labels; not graded",
+}
+report = {
+    "models": {
+        model: {
+            "succeeded": 0 if failed else 3,
+            "requests": 3,
+            "mean_quality": 0.0 if failed else 0.8,
+            "overall_win_rate": None if failed else 0.8,
+            "skill_win_rates": {"coding": 0.9, "general": 0.7},
+            "latency_ms": {"p50_ms": 1000.0},
+        }
+    },
+    "results": [
+        {"model": model, "id": "nuri-001", "quality": 1.0, "error": None},
+        {"model": model, "id": "nuri-002", "quality": 0.6, "error": None},
+    ],
+    "sampling": sampling,
+}
+json.dump(report, open(path, "w"))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-One", (1.0, 2.0), nearest="vendor/one"),
+                                    unbound("Vendor-Two", (1.0, 2.0), nearest="vendor/two"),
+                                    unbound("Vendor-Three", (1.0, 2.0), nearest="vendor/three"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--confirmation",
+                        str(findings_path),
+                        "--providers",
+                        "minimax",
+                        "--measure",
+                        "--router-url",
+                        "https://router.invalid/v1/chat/completions",
+                        "--gofmt",
+                        "",
+                        "--report",
+                        str(report_path),
+                    ]
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual(2, json.loads(stdout.getvalue())["offered"])
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("Planned sample, not graded", body)
+            plan_lines = {
+                line.split("`")[1]: line for line in body.splitlines() if line.startswith("- `") and "prompt(s)" in line
+            }
+            self.assertEqual({"vendor/one", "vendor/three"}, set(plan_lines))
+            self.assertIn("plan-vendor/one", plan_lines["vendor/one"])
+            self.assertNotIn("plan-vendor/three", plan_lines["vendor/one"])
+            self.assertIn("plan-vendor/three", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/one", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/two", body)
+            self.assertIn("`vendor/two` could not be measured yet", body)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertIn("vendor/one", pool.model_ids())
+            self.assertIn("vendor/three", pool.model_ids())
+            self.assertNotIn("vendor/two", pool.model_ids())
+
+    def test_the_default_run_leaves_the_pool_byte_identical(self):
+        # The advisory calibration never runs by default: a plain run renders the
+        # same generated catalog as before #455 and does not touch the pool.
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[unbound("syn:large:text", (1.0, 2.0)), unbound("syn:large:vision", (3.0, 6.0))],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "synthetic",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(Path(work) / "body.md"),
+                ]
+            )
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            self.assertEqual(
+                "62035f0428c55da3ae936081b570af8851d02c501e8e2305eecb86a82a804f08",
+                hashlib.sha256(generated.encode()).hexdigest(),
+            )
+
+    def calibration_root(self, work: Path, rows: List[Dict[str, Any]]) -> Tuple[Path, Path]:
+        root = self.build_root(work)
+        (root / actor.HOLDOUT_PATH).write_text(
+            "\n".join(
+                json.dumps({"id": i, "target_difficulty": d})
+                for i, d in (("e1", 0.15), ("e2", 0.15), ("m1", 0.55), ("m2", 0.55), ("h1", 0.95), ("h2", 0.95))
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        model_id = sorted(actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())[0]
+        report_path = Path(work) / "eval.json"
+        report_path.write_text(json.dumps({"results": [dict(row, model=model_id) for row in rows]}), encoding="utf-8")
+        return root, report_path
+
+    def test_offline_calibration_is_advisory_and_cannot_overwrite_the_pool(self):
+        graded = {
+            "id": "x",
+            "quality": 1.0,
+            "error": None,
+            "status": 200,
+            "judge_scores": [1.0, 1.0, 1.0],
+            "finish_reason": "stop",
+            "answer_complete": True,
+        }
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2")]
+        rows += [dict(graded, id=i, quality=0.02, judge_scores=[0.02, 0.02, 0.02]) for i in ("h1", "h2")]
+        # A re-graded duplicate of h2 is the same prompt, not more support; the
+        # re-grade (quality 1.0) replaces the first grade in the band mean.
+        rows.append(dict(graded, id="h2"))
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            generated_before = (root / actor.GENERATED_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(0, code)
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+            self.assertEqual(generated_before, (root / actor.GENERATED_PATH).read_bytes())
+            calibration = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(1, len(calibration))
+            row = calibration[0]
+            # Weak hard quality pulls the centre down; nothing is adopted.
+            self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, row["support"])
+            self.assertAlmostEqual((0.15 + 0.55 + (0.02 * 0.95 + 0.95) / 2) / (1 + 1 + 1.02 / 2), row["observed"], places=4)
+            self.assertEqual(("candidate", False), (row["status"], row["adopted"]))
+            pool = actor.Pool(pool_before.decode("utf-8"))
+            self.assertEqual(actor.pool_center(pool.block(row["model_id"])), row["pool_center"])
+
+    def test_offline_calibration_withholds_on_throttled_evidence(self):
+        rows = [
+            {"id": "nuri-001", "quality": 1.0, "error": None, "status": 200},
+            {"id": "nuri-002", "quality": 0.0, "error": "endpoint returned an error", "status": 429},
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            out = Path(work) / "calibration.json"
+            code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+            self.assertEqual(0, code)
+            row = json.loads(out.read_text(encoding="utf-8"))[0]
+            self.assertEqual((None, "incomplete-bands", False), (row["observed"], row["withheld"], row["adopted"]))
+
+    def test_offline_calibration_rejects_a_malformed_report_before_writing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), [])
+            report_path.write_text(
+                json.dumps({"results": [{"model": "m", "id": "e1", "quality": 1.0}, None]}), encoding="utf-8"
+            )
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+            stderr = io.StringIO()
+
+            with contextlib.redirect_stderr(stderr):
+                code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(1, code)
+            self.assertIn("list of result rows", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+
+    def test_the_real_eval_model_dry_run_report_is_refused_unchanged(self):
+        # Run the real bench/nuri/eval_model.py --dry-run (deterministic, no
+        # network I/O) on the calibration root and feed its report to the
+        # calibrate path unchanged. Before #455 its mock rows, status 200 with
+        # a deterministic quality, scored as verified support.
+        with tempfile.TemporaryDirectory() as work:
+            root, _ = self.calibration_root(Path(work), [])
+            model_id = sorted(actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8")).model_ids())[0]
+            prompts = Path(work) / "prompts.jsonl"
+            prompts.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "id": prompt,
+                            "expected_tier": tier,
+                            "target_difficulty": difficulty,
+                            "messages": [{"role": "user", "content": "prompt %s" % prompt}],
+                        }
+                    )
+                    + "\n"
+                    for prompt, difficulty, tier in (
+                        ("e1", 0.15, "low"),
+                        ("e2", 0.15, "low"),
+                        ("m1", 0.55, "medium"),
+                        ("m2", 0.55, "medium"),
+                        ("h1", 0.95, "high"),
+                        ("h2", 0.95, "high"),
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "dry.json"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO / "bench" / "nuri" / "eval_model.py"),
+                    "--dry-run",
+                    "--model",
+                    model_id,
+                    "--config",
+                    str(root / actor.POOL_PATH),
+                    "--prompts",
+                    str(prompts),
+                    "--limit",
+                    "6",
+                    "--output",
+                    str(report_path),
+                ],
+                cwd=str(REPO),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+            # Pin the real dry-run shape the refusal is written against: the
+            # envelope says dry_run, and every target row is a served-looking
+            # 2xx row attributed to the request with a mock quality.
+            self.assertIs(True, report["dry_run"])
+            self.assertEqual("nuri-model-evaluation-v1", report["schema_version"])
+            rows = [row for row in report["results"] if row["model"] == model_id]
+            difficulties = actor.holdout_difficulties(root)
+            self.assertEqual(sorted(difficulties), sorted(row["id"] for row in rows))
+            shape = {
+                "id",
+                "model",
+                "domain",
+                "selected_model",
+                "status",
+                "quality",
+                "judge_scores",
+                "judge_results",
+                "finish_reason",
+                "answer_complete",
+                "answer_input_tokens",
+                "answer_output_tokens",
+                "answer_cost_usd",
+                "judge_input_tokens",
+                "judge_output_tokens",
+                "judge_cost_usd",
+                "input_tokens",
+                "output_tokens",
+                "cost_usd",
+                "error",
+                "latency_ms",
+            }
+            for row in rows:
+                self.assertEqual(shape, set(row))
+                self.assertEqual((200, model_id, None), (row["status"], row["selected_model"], row["error"]))
+                # #421: the mock is complete evidence by construction.
+                self.assertEqual(("stop", True), (row["finish_reason"], row["answer_complete"]))
+
+            # Unchanged, the mock report is refused at both levels and nothing is written.
+            with self.assertRaisesRegex(ValueError, "dry-run"):
+                actor.difficulty_center(report, model_id, difficulties)
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = actor.main(
+                    ["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)]
+                )
+            self.assertEqual(1, code)
+            self.assertIn("dry-run", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+
+            # The gate is the dry_run key and nothing else. An older hand-written
+            # replay never carried it, so the same rows without the key read as
+            # before: that omission is the one compatibility assumption, and it
+            # is why a real report must carry the flag.
+            replay = {key: value for key, value in report.items() if key != "dry_run"}
+            center = actor.difficulty_center(replay, model_id, difficulties, previous_center=0.85)
+            self.assertEqual(("verified", None), (center["provenance"], center["withheld"]))
+            self.assertIsNotNone(center["observed"])
+
+            # The auto route's rows name other models as selected_model: a real
+            # report's rerouted rows are never verified support for the route.
+            rerouted = actor.difficulty_center(replay, "weave-auto", difficulties)
+            self.assertEqual(
+                (
+                    "provisional-fallback",
+                    "incomplete-bands",
+                    {"easy": 0, "mid": 0, "hard": 0},
+                    {"easy": 2, "mid": 2, "hard": 2},
+                ),
+                (rerouted["provenance"], rerouted["withheld"], rerouted["support"], rerouted["missing"]),
+            )
+
+    def test_offline_calibration_refuses_to_overwrite_an_existing_path(self):
+        graded = {"quality": 1.0, "error": None, "status": 200}
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2", "h1", "h2")]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_path = root / actor.POOL_PATH
+            pool_before = pool_path.read_bytes()
+            report_before = report_path.read_bytes()
+
+            def calibrate(out):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = actor.main(
+                        ["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)]
+                    )
+                return code, stderr.getvalue()
+
+            # An existing file, the pool, the input report, a symlink to the
+            # pool, a dangling symlink and a hard link to the pool are all
+            # refused with one clean error; nothing behind any of them changes.
+            existing = Path(work) / "existing.json"
+            existing.write_text("keep", encoding="utf-8")
+            link = Path(work) / "link.json"
+            os.symlink(pool_path, link)
+            dangling = Path(work) / "dangling.json"
+            os.symlink(Path(work) / "nowhere.json", dangling)
+            hard = Path(work) / "hard.json"
+            os.link(pool_path, hard)
+            for out in (existing, pool_path, report_path, link, dangling, hard):
+                with self.subTest(out=out.name):
+                    code, stderr = calibrate(out)
+                    self.assertEqual(1, code)
+                    self.assertIn("refuses to overwrite", stderr)
+                    self.assertNotIn("Traceback", stderr)
+                    self.assertEqual(pool_before, pool_path.read_bytes())
+                    self.assertEqual(report_before, report_path.read_bytes())
+            self.assertEqual("keep", existing.read_text(encoding="utf-8"))
+            self.assertEqual(pool_before, hard.read_bytes())
+            self.assertTrue(link.is_symlink() and dangling.is_symlink())
+
+            # A new path is written and the pool stays untouched.
+            out = Path(work) / "calibration.json"
+            self.assertEqual((0, ""), calibrate(out))
+            self.assertEqual(1, len(json.loads(out.read_text(encoding="utf-8"))))
+            self.assertEqual(pool_before, pool_path.read_bytes())
+
+    def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("syn:large:text", (1.0, 2.0)),
+                                    unbound("syn:large:vision", (3.0, 6.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--report",
+                str(report_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            generated_first = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            pool_first = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            state = actor.parse_generated(generated_first)
+            self.assertEqual(generated_first, actor.render_generated(state))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("| new_model | `synthetic/large:text` | `synthetic` | `syn:large:text` |", body)
+            self.assertIn("| new_model | `synthetic/large:vision` | `synthetic` | `syn:large:vision` |", body)
+            self.assertEqual({"synthetic/large:text", "synthetic/large:vision"}, set(state["models"]))
+            self.assertEqual(
+                "syn:large:text", state["models"]["synthetic/large:text"]["bindings"][0]["upstream_id"]
+            )
+            self.assertEqual(
+                (3.0, 6.0),
+                (
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["input"],
+                    state["models"]["synthetic/large:vision"]["bindings"][0]["output"],
+                ),
+            )
+
+            self.assertEqual(0, actor.main(args))
+
+            self.assertEqual(generated_first, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            self.assertEqual(pool_first, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_writes_frozen_evidence_and_a_stable_rerun_diff(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "synthetic",
+                                unbound=[
+                                    unbound("hf:north/Quasar-7", (1.0, 2.0)),
+                                    unbound("syn:north/Quasar-7:floor", (1.5, 3.0)),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            first_path = Path(work) / "evidence-first.json"
+            diff_path = Path(work) / "evidence.diff"
+            args = [
+                "--root",
+                str(root),
+                "--findings",
+                str(findings_path),
+                "--providers",
+                "synthetic",
+                "--gofmt",
+                "",
+                "--evidence-out",
+                str(first_path),
+            ]
+
+            self.assertEqual(0, actor.main(args))
+            first = json.loads(first_path.read_text(encoding="utf-8"))
+            self.assertEqual(actor.EVIDENCE_SCHEMA, first["schema_version"])
+            self.assertEqual(64, len(first["policy_revision"]))
+            self.assertEqual(64, len(first["inputs"]["listings_sha256"]))
+            self.assertTrue(first["decisions"]["evidence"])
+
+            generated = (root / actor.GENERATED_PATH).read_text(encoding="utf-8")
+            second_path = Path(work) / "evidence-second.json"
+            self.assertEqual(
+                0,
+                actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--providers",
+                        "synthetic",
+                        "--gofmt",
+                        "",
+                        "--evidence-out",
+                        str(second_path),
+                        "--evidence-baseline",
+                        str(first_path),
+                        "--evidence-diff",
+                        str(diff_path),
+                    ]
+                ),
+            )
+            self.assertEqual(generated, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+            second = json.loads(second_path.read_text(encoding="utf-8"))
+            self.assertEqual([], second["decisions"]["bind"])
+            self.assertEqual(
+                actor.diff_evidence(first, second),
+                diff_path.read_text(encoding="utf-8").rstrip("\n").splitlines(),
+            )
 
     def test_a_failed_measurement_keeps_an_existing_pool_row(self):
         os.environ["WEAVE_ROUTER_KEY"] = "test-key"
@@ -872,6 +3117,85 @@ class RunTests(unittest.TestCase):
 
             self.assertEqual(0, code)
             self.assertEqual(before, (root / actor.POOL_PATH).read_text(encoding="utf-8"))
+
+    def test_a_run_with_insufficient_graded_evidence_keeps_the_model_out_of_the_pool(self):
+        # #392: the under-evidenced model has three inference successes but only
+        # two graded answers. It must stay out of the pool while its fully
+        # graded peer still receives its measured profile.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, sys
+args = sys.argv[1:]
+model = args[args.index('--model') + 1]
+graded = 2 if model == 'vendor/short' else 3
+latency = 100.0 if model == 'vendor/short' else 1000.0
+json.dump({
+    'models': {model: {
+        'requests': 3, 'succeeded': 3, 'errors': 0,
+        'graded': graded, 'ungraded': 3 - graded,
+        'mean_quality': 0.8, 'overall_win_rate': 0.8,
+        'skill_win_rates': {'coding': 0.9, 'general': 0.7},
+        'latency_ms': {'p50_ms': latency},
+    }},
+    'results': [
+        {'model': model, 'id': 'nuri-001', 'quality': 1.0, 'error': None, 'status': 200, 'selected_model': model},
+        {'model': model, 'id': 'nuri-002', 'quality': 0.6, 'error': None, 'status': 200, 'selected_model': model},
+    ],
+}, open(args[args.index('--output') + 1], 'w'))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-Short", (1.0, 2.0), nearest="vendor/short"),
+                                    unbound("Vendor-Good", (1.0, 2.0), nearest="vendor/good"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+
+            code = actor.main(
+                [
+                    "--root",
+                    str(root),
+                    "--findings",
+                    str(findings_path),
+                    "--providers",
+                    "minimax",
+                    "--measure",
+                    "--router-url",
+                    "https://router.invalid/v1/chat/completions",
+                    "--gofmt",
+                    "",
+                    "--report",
+                    str(report_path),
+                ]
+            )
+
+            self.assertEqual(0, code)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertNotIn("vendor/short", pool.model_ids())
+            self.assertIn("vendor/good", pool.model_ids())
+            self.assertEqual("0.8", pool.field("vendor/good", "capability"))
+            # The rejected 100 ms model never enters the speed reference; with
+            # one measured model the 0.5 default stands instead of collapsing.
+            self.assertEqual("0.5", pool.field("vendor/good", "speed_score"))
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("`vendor/short` could not be measured yet", body)
+            self.assertIn("insufficient evidence", body)
 
     def test_a_run_without_the_router_key_refuses_to_measure(self):
         os.environ.pop("WEAVE_ROUTER_KEY", None)

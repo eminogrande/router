@@ -18,7 +18,7 @@ import (
 
 const codexImagesTimeout = 300 * time.Second
 
-func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, services Services, byokRequiresOptIn bool, servingAdmissionMiddleware []gin.HandlerFunc, features Features) {
+func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, services Services, byokRequiresOptIn bool, servingAdmissionMiddleware, subscriberProductScopeMiddleware []gin.HandlerFunc, features Features) {
 	codexImagesGroup := engine.Group("",
 		middleware.WithTimeout(codexImagesTimeout),
 		middleware.WithAuth(authSvc, byokRequiresOptIn, features.ServingAdmission),
@@ -44,7 +44,10 @@ func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, 
 	)
 	passthroughGroup.Use(servingAdmissionMiddleware...)
 	passthroughGroup.POST("/v1/messages/count_tokens", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
-	passthroughGroup.GET("/v1/models", withCodexCatalogExperimentState, withRouterModelListForRoutingKeys(), openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog))
+	nativeList := openaiapi.ModelsHandler(anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab), services.CodexModelCatalog)
+	listHandlers := []gin.HandlerFunc{withCodexCatalogExperimentState, serveNativeModelList(nativeList)}
+	listHandlers = append(listHandlers, subscriberProductScopeMiddleware...)
+	passthroughGroup.GET("/v1/models", append(listHandlers, openaiapi.RouterModelsHandler(services.SelectableModels))...)
 	passthroughGroup.GET("/v1/models/:model", anthropicapi.PassthroughHandler(services.Passthrough, services.ErrorVocab))
 	passthroughGroup.GET("/v1/codex/models", withCodexCatalogExperimentState, openaiapi.CodexCatalogHandler(services.CodexSelectionCatalog))
 	passthroughGroup.GET("/v1/display-settings", admin.DisplaySettingsHandler(authSvc, resolveCaller, authSvc, features.SeatUsage))
@@ -54,18 +57,15 @@ func registerClientPassthroughRoutes(engine *gin.Engine, authSvc *auth.Service, 
 	}
 }
 
-func withRouterModelListForRoutingKeys() gin.HandlerFunc {
+func serveNativeModelList(native gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		key := middleware.APIKeyFrom(c)
-		if key == nil || key.Scope.Normalized() != auth.ScopeRouting {
+		if key != nil && key.Scope.Normalized() == auth.ScopeRouting &&
+			requestcontext.ClientIdentityFromHeaders(c.Request.Header).ClientApp != requestcontext.ClientAppCodex {
 			c.Next()
 			return
 		}
-		if requestcontext.ClientIdentityFromHeaders(c.Request.Header).ClientApp == requestcontext.ClientAppCodex {
-			c.Next()
-			return
-		}
-		openaiapi.RouterModelsHandler()(c)
+		native(c)
 		c.Abort()
 	}
 }

@@ -106,6 +106,7 @@ type Features struct {
 	Admin                         admin.Config
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
+	ServingOutcomes               turnrecord.ServingOutcomeReader
 	ProviderAccounts              *provideraccounts.Service
 	PaidWallets                   admin.PaidWalletReader
 	FeedbackLinks                 *feedback.Links
@@ -295,6 +296,10 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		metrics.GET("/subscription-pool", admin.SubscriptionPoolHandler(features.TelemetryQueries, features.SubscriptionPoolsEnabled, time.Now))
 
 		mgmt := engine.Group("/admin/v1", middleware.WithTimeout(adminTimeout), middleware.WithAdminOnly(authSvc))
+		mgmt.GET("/health", admin.HealthOverviewHandler{
+			Auth: authSvc, Policy: features.PolicyStatus, Version: features.Version, Readiness: readinessChecker,
+			Outcomes: features.ServingOutcomes, ConfiguredProviders: features.ModelDiscoveryProviders, Now: time.Now,
+		}.Handle)
 		mgmt.GET("/keys", admin.ListAPIKeysHandler(authSvc))
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))
 		mgmt.POST("/keys/:id/rotate", admin.RotateAPIKeyHandler(authSvc))
@@ -311,6 +316,8 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt.GET("/onboarding", admin.OnboardingHandler(authSvc))
 		mgmt.GET("/routing-preferences", admin.GetRoutingPreferencesHandler(authSvc))
 		mgmt.PUT("/routing-preferences", admin.UpdateRoutingPreferencesHandler(authSvc))
+		mgmt.GET("/reply-guidance/action-first", admin.GetReplyGuidanceActionFirstHandler(authSvc))
+		mgmt.PUT("/reply-guidance/action-first", admin.UpdateReplyGuidanceActionFirstHandler(authSvc))
 		mgmt.GET("/content-capture", admin.GetContentCaptureHandler(authSvc, features.ContentCaptureMode))
 		mgmt.PUT("/content-capture", admin.UpdateContentCaptureHandler(authSvc, features.ContentCaptureMode))
 		registerInstallationModelRoutes(mgmt, authSvc, hmmModels, services.ResolveModelName)
@@ -387,7 +394,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 	chatCompletionWithoutPolicyPinGroup.POST("/v1/responses", openaiapi.ResponsesHandler(services.Responses, authSvc, services.ErrorVocab))
 	registerGeminiRoutes(chatCompletionWithoutPolicyPinGroup, authSvc, services)
 
-	registerClientPassthroughRoutes(engine, authSvc, services, byokRequiresOptIn, servingAdmissionMiddleware, features)
+	registerClientPassthroughRoutes(engine, authSvc, services, byokRequiresOptIn, servingAdmissionMiddleware, subscriberProductScopeMiddleware, features)
 
 	sessionCostGroup := engine.Group("",
 		middleware.WithTimeout(sessionCostTimeout),

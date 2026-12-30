@@ -1,13 +1,12 @@
 package translate
 
 import (
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/usage"
-
-	"github.com/tidwall/gjson"
 )
 
-func (t *SSETranslator) observeLateAnthropicUsage(object gjson.Result) {
-	t.observeUsage(object, func(object gjson.Result) usage.Facts {
+func (t *SSETranslator) observeLateAnthropicUsage(object jsonpath.Result) {
+	t.observeUsage(object, func(object jsonpath.Result) usage.Facts {
 		previous := t.UsageFacts()
 		late := usage.ParseAnthropic(object)
 		late = usage.Facts{
@@ -34,6 +33,9 @@ func (t *SSETranslator) observeLateAnthropicUsage(object gjson.Result) {
 func (t *SSETranslator) handleMessageStop() error {
 	if streamTerminal(t.lifecycle) {
 		return nil
+	}
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
 	}
 	if t.lifecycle.State() == StreamIdle {
 		if err := t.lifecycle.Start(); err != nil {
@@ -63,7 +65,7 @@ func (t *AnthropicSSETranslator) handleOpenAIDone() error {
 	return t.finishStream()
 }
 
-func (t *AnthropicSSETranslator) handleOpenAIChoiceAfterTerminal(choice gjson.Result, data []byte) error {
+func (t *AnthropicSSETranslator) handleOpenAIChoiceAfterTerminal(choice jsonpath.Result, data []byte) error {
 	if openAIChoiceHasOutput(choice) {
 		return ErrStreamOrder
 	}
@@ -71,7 +73,7 @@ func (t *AnthropicSSETranslator) handleOpenAIChoiceAfterTerminal(choice gjson.Re
 	return nil
 }
 
-func openAIChoiceHasOutput(choice gjson.Result) bool {
+func openAIChoiceHasOutput(choice jsonpath.Result) bool {
 	delta := choice.Get("delta")
 	if !delta.Exists() {
 		return false

@@ -1,0 +1,41 @@
+{
+  "entries": [
+    {
+      "budget": null,
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 99.0
+    }
+  ],
+  "metric": {
+    "direction": "higher",
+    "name": "score",
+    "scale": [
+      0,
+      100
+    ]
+  },
+  "schema_version": "nuri-public-scores-v1",
+  "source": {
+    "kind": "independent",
+    "name": "oldboard",
+    "retrieved_at": "2025-01-10",
+    "url": "https://example.invalid/old"
+  },
+  "task": {
+    "benchmark": "OldBoard",
+    "components": [
+      "oldboard-v1"
+    ],
+    "domain": "general",
+    "harness": "nuri-harness-v3"
+  }
+}

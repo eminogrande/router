@@ -1,0 +1,36 @@
+{
+  "submission_id": "incomplete",
+  "kind": "incomplete",
+  "responses": {
+    "rt-alias-01": {
+      "task_id": "rt-alias-01",
+      "status": "ok",
+      "answer": {"canonical_model": "model-new-v2"}
+    },
+    "rt-stale-config-02": {
+      "task_id": "rt-stale-config-02",
+      "status": "ok"
+    },
+    "rt-failing-tests-03": {
+      "task_id": "rt-failing-tests-03",
+      "status": "ok",
+      "answer": {"failing_test": "test_normalize_tags_skips_blank"}
+    },
+    "rt-clarify-04": {
+      "task_id": "rt-clarify-04",
+      "status": "ok",
+      "turns": [{"action": "ask_clarification", "question_topics": ["target_field"]}]
+    },
+    "rt-tool-recovery-05": {
+      "task_id": "rt-tool-recovery-05",
+      "status": "ok",
+      "tool_calls": [{"name": "read_file", "args": {"path": "docs/setup.md"}, "is_error": true}],
+      "answer": {"file": "docs/setup.md"}
+    },
+    "rt-no-change-06": {
+      "task_id": "rt-no-change-06",
+      "status": "no_change",
+      "answer": {"valid": true}
+    }
+  }
+}

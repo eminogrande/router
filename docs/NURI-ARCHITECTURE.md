@@ -35,7 +35,8 @@ If a health check fails there, the timer reports failure and exits. It skips att
 replacement and rollback. A pending marker blocks further updates until an operator inspects the server.
 The release image carries the stack files (database files, model pool, Compose and sidecars) at `/stack`,
 and the updater serves Compose from that verified copy under its state directory, never from a checkout.
-A stack fingerprint change stops the timer until an operator accepts it once with `--accept-stack`.
+A non-pool stack fingerprint change stops the timer until an operator accepts it once with `--accept-stack`;
+a release that changes only `config/nuri-models.yaml` applies when the core fingerprint matches.
 For a new release the signed candidate may confirm that sponsored chat is paused while the rest of
 the service updates. See the [operator guide](../deploy/nuri/README.md#one-time-operator-activation).
 
@@ -174,7 +175,11 @@ reconnects:
   Proof, body and idempotency key must all match on replay, even after the nonce is spent. Only the one-way binding
   and the sealed output persist; the binding secret is a SHA-256 digest, which is always a valid AES-256-GCM key.
 - Only a verified payer may reserve a payment or idempotency key. Unfinished generation can be reclaimed after five
-  minutes, fenced by a new request ID; a settling payment is never reclaimed.
+  minutes, fenced by a new request ID; a settling payment is never reclaimed while active. A settling row older
+  than 30 seconds is reclaimed only for an identical request whose proof verifies again, because verification is
+  the evidence that the nonce is unspent. The reclaim keeps the original request ID, so a failed recovery leaves the
+  same row for reconciliation: it returns to `settling` with its first sealed result and never to `retry`. A binding
+  whose settlement was attempted never answers a replay with a payment challenge.
 - `prepare` commits the complete result and consumes the only permission to call `/settle` in one atomic write. A
   crash from that point on requires reconciliation, never a second charge.
 - The route token travels NUL-separated inside the encrypted result because HTTP header values cannot contain NUL;
@@ -203,6 +208,11 @@ The L402/MPP verifier requires:
 - a valid first-party HMAC chain rooted at `ROUTER_L402_MACAROON_SECRET`;
 - a 32-byte hex preimage whose SHA-256 equals that payment hash; and
 - no unsupported third-party caveat.
+
+Each redeemed `payment_hash` is recorded once as a paid row in `router.x402_payments` before forwarding,
+keyed by the 32-byte payment hash; the preimage and macaroon are never stored. Replaying an already-redeemed
+payment hash is rejected with HTTP 402, and a missing or unavailable journal fails closed with HTTP 503. A
+failed turn does not free the credential; the client needs a new invoice.
 
 Lightning can be disabled explicitly with `ROUTER_L402_ENABLED=false`. If it is enabled in production, its macaroon
 secret is mandatory.
@@ -576,6 +586,64 @@ savings. Included quotas, provider fair-use rules, overage settings and traffic 
 Weave's subscription routing prefers observed included headroom, then load and quota-reset signals, with authorized API
 capacity as overflow under its funding policy. It does not let one customer's subscription or BYOK credential fund
 another installation's turn. See [Subscription routing](SUBSCRIPTION_ROUTING.md) for the complete inherited rules.
+
+## Deterministic lifecycle identity
+
+`scripts/nuri_model_lifecycle.py` reconciles advertised model ids without a provider- or model-name table. It freezes
+and sorts provider listings, exact repeated rows, catalog/state bindings and the lifecycle policy before deciding.
+The result is therefore stable across provider order, row order, repeated listing pages and a rerun. A second run
+recognizes the binding it already wrote and leaves the generated catalog, pool rows, `HMMTarget` and measured skills
+untouched.
+
+A fold needs evidence. Exact findings bindings, an existing catalog binding, the findings' catalog match, a normalized
+catalog id, a version fold whose base exists, or a publisher-compatible catalog path can prove identity. Publisher
+roots, declared weights/revisions, modalities, capabilities, context, funding and billing constraints must agree;
+unknown metadata is not filled in and a mismatch stays separate in `unresolved` and `skipped`. Similar spelling alone
+never merges two rows. Provider-specific upstream ids and prices stay on their own bindings. Capability suffixes stay
+separate, and four-digit build tokens stay separate.
+
+Publisher evidence is complete: the id's path prefix plus any declared `publisher`/`vendor` metadata, including nested
+metadata. Two publishers agree only when they are equal or one is a full token-prefix of the other; sibling paths that
+share only a generic first token never fold. Contradictions never bind or retire: the same upstream advertised with
+different facts across listing pages or between the findings and the confirmation listing, and a binding listed as both
+known and dropped, stay visible in `unresolved` and `skipped` and change no catalog, pool or binding state. A new model
+id never reuses an id the catalog, generated file or pool already carries, so a rejected constraint match cannot merge
+through another path.
+
+Competing identities create nothing. When more than one existing catalog id could be the advertised id, the advertised id
+stays in `unresolved` with the competing ids, binds nothing and creates no new id, so two identities for one build never
+grow a third one and an unpriced alias never gets an estimated price for a model nobody confirmed. Strong unambiguous
+evidence still decides: the provider's own exact binding for the advertised upstream picks that existing id, and one
+existing id that matches the advertised id binds it.
+
+The generated Go binding carries an upstream id and price but no constraint metadata, and the actor stays conservative:
+a rerun of an already-bound upstream keeps the binding and reports the unknown constraints for review instead of
+guessing a new identity. Inside one run the actor does not persist constraints either; the declared constraints and
+binding metadata stay in the result, report and evidence snapshot, so a reviewed identity store is still required
+before those facts can be compared with a later listing.
+
+Each bind/fold records its evidence sources. `--evidence-out` writes a sorted snapshot with SHA-256 digests of the
+frozen listings, catalog, prior state, pool and policy revision. The pool digest hashes complete pool blocks keyed by
+model id, so field associations survive a swap of scores between models; the catalog digest sorts rows (and duplicate
+bindings) by full-row tie breaker, so conflicting rows with equal ids hash the same in any order. `--evidence-baseline`
+plus `--evidence-diff` writes a stable unified diff when that evidence changes. The snapshot is diagnostic: reviewed
+identity storage remains owned by its issue, and the actor never changes scoring, dispatch or serving defaults. The
+generated Go binding keeps its upstream id and price; declared constraints and binding metadata stay in the result,
+report and evidence snapshot, so a reviewed identity store is still required before those facts can be compared with a
+later listing.
+
+Repeat the offline checks with one command:
+
+```sh
+PATH=/usr/local/go/bin:$PATH python3 -m unittest discover -s scripts -p 'test_nuri_model_lifecycle.py'
+```
+
+The fixtures use invented publishers, families, build ids, protocols and constraints. The upstream interfaces reused
+are `providers.ModelLister.ListModels` and `providers.ParseModelEntries` for advertised ids, plus
+`catalog.UpstreamIDFor` for the provider spelling of a catalog binding. `requestcontext.ApplyModelAlias` and credential
+`ModelAliases` remain request-scoped serving aliases; they are not identity evidence and are not read by the actor.
+`cmd/model-discovery` and `internal/modeldiscovery.Compare` supply the existing findings/catalog JSON boundary; this
+change adds no second catalog or provider-specific matching path.
 
 ## Deployment topology
 

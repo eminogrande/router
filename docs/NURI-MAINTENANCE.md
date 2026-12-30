@@ -103,9 +103,11 @@ python3 bench/nuri/eval_model.py --url "${CHAT_URL:?}" --model "${PINNED_MODEL:?
 - [ ] **Compare by domain.** The `paired_quality` report matches prompt IDs and counts Auto wins, ties,
   losses and ungraded pairs per pinned model. Positive mean differences favor Auto. The counts include
   pairs where either answer came from a judge, flagged as `judge_overlap_pairs`. Review tool recovery
-  and coding failures first. Short samples now interleave categories within tiers. The 300-prompt replay
-  keeps its previous order. Rerun old short baselines because the selected IDs and latency timing changed.
-  Answer latency excludes client semaphore waits and grading. Estimate judge spend separately from answer cost.
+  and coding failures first. The evaluator default keeps the legacy tier round-robin; `--sample coverage`
+  plans every domain and difficulty band before grading. The offline checklist's short samples interleave
+  categories within tiers, and the 300-prompt replay keeps its previous order. Rerun old short baselines
+  because the latency timing changed. Answer latency excludes client semaphore waits and grading. Estimate
+  judge spend separately from answer cost.
 
 For the whole pool, replace `--model "${PINNED_MODEL:?}"` with `--all-enabled`. Check the call count
 and overlap first. To propose skills, copy the pool file to an ignored working path and use
