@@ -283,10 +283,7 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 		availableProviders = s.credentials.KeyedProviders
 	}
 	model, found := catalog.ByID(req.RequestedModel)
-	if !found {
-		if decision, installed := installedEndpointPassthroughDecision(req, availableProviders); installed {
-			return decision, nil
-		}
+	if !found && !installedEndpointBinding(req, availableProviders) {
 		return router.Decision{}, &PassthroughModelUnknownError{
 			Model:                    req.RequestedModel,
 			RoutingPolicyPassthrough: auth.RoutingPassthroughFrom(ctx) && !auth.ClientModelPassthroughFrom(ctx),
@@ -315,14 +312,7 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 	}, nil
 }
 
-func installedEndpointPassthroughDecision(req router.Request, available map[string]struct{}) (router.Decision, bool) {
+func installedEndpointBinding(req router.Request, available map[string]struct{}) bool {
 	binding, found := catalog.ResolveBindingWithCustomPreferring(req.RequestedModel, available, req.CustomBindings, catalog.PreferredProviderFor(req.RequestedModel, req.PreferredProvider, req.PlanProviders))
-	if !found || providers.CustomProtocol(binding.Provider) == "" {
-		return router.Decision{}, false
-	}
-	return router.Decision{
-		Provider: binding.Provider,
-		Model:    req.RequestedModel,
-		Reason:   blindExperimentPublicDecisionReason,
-	}, true
+	return found && providers.CustomProtocol(binding.Provider) != ""
 }
