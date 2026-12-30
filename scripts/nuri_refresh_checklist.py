@@ -95,6 +95,128 @@ def skipped(doc: Mapping[str, Any]) -> bool:
     return bool(doc.get("dry_run") or doc.get("skipped") or name(doc.get("status")).lower() in {"dry_run", "skipped"})
 
 
+def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _pr_blockage(pr: Any) -> Tuple[bool, Optional[str], Dict[str, Any]]:
+    """Judge an operator-supplied lifecycle PR block (from ``gh pr view``).
+
+    Fail closed: only a merged PR, or an open PR that is not a draft, is
+    mergeable, has passing checks and needs no review, is clear. Anything else
+    (including an unreadable block) is blockage a person must resolve.
+    """
+    if not isinstance(pr, Mapping):
+        return True, "lifecycle pull_request block is unreadable", {}
+    state = name(pr.get("state")).lower()
+    detail: Dict[str, Any] = {"number": pr.get("number"), "state": state or None}
+    if state == "merged":
+        return False, None, detail
+    if state == "closed":
+        return True, "lifecycle PR closed without merging", detail
+    if state != "open":
+        return True, "lifecycle PR state unknown", detail
+    if pr.get("draft") is True:
+        return True, "lifecycle PR is a draft", detail
+    mergeable = name(pr.get("mergeable")).lower()
+    if mergeable == "conflicting":
+        return True, "lifecycle PR has merge conflicts", detail
+    checks = name(pr.get("checks")).lower()
+    if checks == "failing":
+        return True, "lifecycle PR checks are failing", detail
+    if pr.get("review_required") is True:
+        return True, "lifecycle PR needs review", detail
+    if mergeable != "mergeable":
+        return True, "lifecycle PR mergeability unknown", detail
+    if checks != "passing":
+        return True, "lifecycle PR checks not passing (%s)" % (checks or "unknown"), detail
+    if pr.get("review_required") is not False:
+        return True, "lifecycle PR review state unknown", detail
+    return False, None, detail
+
+
+def _selected_vs_served(rows: Sequence[Any]) -> Dict[str, Any]:
+    """Compare the selected (requested) binding with the actually served identity."""
+    matched = 0
+    mismatched: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        binding = name(row.get("binding"))
+        verified = row.get("verified_served")
+        if row.get("result") == "served" and binding and isinstance(verified, str) and verified == binding:
+            matched += 1
+            continue
+        requested = row.get("requested") if isinstance(row.get("requested"), Mapping) else {}
+        observed = row.get("observed") if isinstance(row.get("observed"), Mapping) else {}
+        selected = ("%s/%s" % (requested.get("provider"), requested.get("model"))
+                    if name(requested.get("provider")) and name(requested.get("model")) else binding)
+        if name(observed.get("provider")) and name(observed.get("model")):
+            served: Optional[str] = "%s/%s" % (observed.get("provider"), observed.get("model"))
+        elif isinstance(verified, str) and verified:
+            served = verified
+        else:
+            served = None
+        mismatched.append({"binding": binding, "selected": selected, "served": served, "result": row.get("result")})
+    return {"matched": matched, "mismatched": sorted(mismatched, key=lambda m: m["binding"])[:5]}
+
+
+def _compare_changes(doc: Mapping[str, Any]) -> Dict[str, Any]:
+    """Report the candidate's change from baseline and current for each scored metric."""
+    changes: Dict[str, Any] = {}
+    for metric in ("quality_cost_score", "p95_ms"):
+        values = {}
+        for side in ("candidate", "baseline", "current"):
+            bag = doc.get(side)
+            number = _finite(bag.get(metric)) if isinstance(bag, Mapping) else None
+            if number is not None:
+                values[side] = round(number, 6)
+        if "candidate" in values and "baseline" in values:
+            values["vs_baseline"] = round(values["candidate"] - values["baseline"], 6)
+        if "candidate" in values and "current" in values:
+            values["vs_current"] = round(values["candidate"] - values["current"], 6)
+        if values:
+            changes[metric] = values
+    return changes
+
+
+def _comparability_problems(doc: Mapping[str, Any]) -> List[str]:
+    """The three sides must be measured on the same basis to be comparable.
+
+    A shared holdout hash is required; task counts and judge panels, when
+    present, must agree. Absent holdout evidence means comparability is not
+    established, never assumed.
+    """
+    sides = [doc.get("current"), doc.get("baseline"), doc.get("candidate")]
+
+    def collect(key: str, norm: Any) -> List[Any]:
+        values = []
+        if doc.get(key) is not None:
+            values.append(norm(doc[key]))
+        for side in sides:
+            if isinstance(side, Mapping) and side.get(key) is not None:
+                values.append(norm(side[key]))
+        return values
+
+    holdouts = [h for h in collect("holdout_sha256", name) if h]
+    tasks = [t for t in collect("tasks", lambda v: v if is_int(v) else None) if t is not None]
+    judges = [j for j in collect("judge_models", lambda v: tuple(sorted(name(x) for x in v)) if isinstance(v, list) else None)
+              if j is not None]
+    problems = []
+    if not holdouts:
+        problems.append("no holdout evidence")
+    elif len(set(holdouts)) > 1:
+        problems.append("holdout differs")
+    if tasks and len(set(tasks)) > 1:
+        problems.append("task count differs")
+    if judges and len(set(judges)) > 1:
+        problems.append("judge panel differs")
+    return problems
+
+
 # --- per-step checks -------------------------------------------------------
 # Every check returns {state, reason?, age_hours?, ...detail}. Only exact,
 # positively attributed, fresh, non-dry-run evidence reaches "pass".
@@ -183,9 +305,27 @@ def check_reconcile(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
         return stale_block(doc["generated_at"], age, max_age)
     if counts["left_for_a_person"]:
         return {"state": "review", "age_hours": age, "reason": "%d decision(s) left for a person" % counts["left_for_a_person"]}
+    # A lifecycle run that changed the catalog opens one pull request; its blockage
+    # must be visible. No activity means no PR is expected.
+    pr = doc.get("pull_request")
+    pr_detail: Dict[str, Any] = {}
+    if pr is None:
+        activity = counts["bound"] + counts["folded"] + counts["offered"]
+        for key in ("retired", "pool_rows_removed"):
+            if is_int(doc.get(key)):
+                activity += doc[key]
+        if activity:
+            return {"state": "review", "age_hours": age, "reason": "lifecycle PR state not supplied; blockage unknown"}
+    else:
+        blocked, reason, pr_detail = _pr_blockage(pr)
+        if blocked:
+            return {"state": "review", "age_hours": age, "reason": reason, "pull_request": pr_detail}
     if age is None:
         return {"state": "review", "reason": "undated lifecycle summary, freshness unknown"}
-    return {"state": "pass", "age_hours": age}
+    result = {"state": "pass", "age_hours": age}
+    if pr_detail:
+        result["pull_request"] = pr_detail
+    return result
 
 
 def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
@@ -195,14 +335,18 @@ def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Di
         raise InputError("expected a list of per-binding probe results")
     if any(not isinstance(r, Mapping) or skipped(r) for r in rows):
         raise InputError("malformed, dry-run or skipped probe row")
+    # Selected (requested) binding against the identity that actually served it.
+    selected_vs_served = _selected_vs_served(rows)
     ages = [age_hours(r.get("generated_at"), as_of) for r in rows]
     stale_rows = sum(1 for h in ages if is_stale(h, max_age))
     if stale_rows == len(rows):
-        return {"state": "stale", "age_hours": None, "reason": "every probe row is undated, stale or in the future"}
+        return {"state": "stale", "age_hours": None, "reason": "every probe row is undated, stale or in the future",
+                "selected_vs_served": selected_vs_served}
     served = [r for r in rows if r.get("result") == "served"]
     unavailable = sum(1 for r in rows if r.get("result") == "unavailable")
     if not served and unavailable == len(rows):
-        return {"state": "failed", "age_hours": None, "reason": "every probe row is unavailable"}
+        return {"state": "failed", "age_hours": None, "reason": "every probe row is unavailable",
+                "selected_vs_served": selected_vs_served}
     fresh_age = max(h for h in ages if not is_stale(h, max_age))
     # A served row is attributed only when verified_served is the exact requested binding.
     unattributed = sorted(str(r.get("binding")) for r in served
@@ -211,24 +355,27 @@ def check_probe(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Di
     other = sorted(str(r.get("binding")) for r in rows if r.get("result") not in ("served", "unavailable"))
     if unattributed or other:
         return {"state": "review", "age_hours": fresh_age, "reason": "unattributed or non-terminal probe rows",
-                "unattributed": unattributed[:5], "other": other[:5]}
+                "unattributed": unattributed[:5], "other": other[:5], "selected_vs_served": selected_vs_served}
     if unavailable or stale_rows:
         return {"state": "review", "age_hours": fresh_age, "reason": "%d of %d probe rows unavailable, %d stale"
-                % (unavailable, len(rows), stale_rows)}
+                % (unavailable, len(rows), stale_rows), "selected_vs_served": selected_vs_served}
     if (not isinstance(doc, Mapping) or doc.get("schema_version") != "nuri-binding-evidence-v1"
             or doc.get("dry_run") is not False or doc.get("complete") is not True
             or doc.get("problems") or doc.get("coverage_problems")):
-        return {"state": "review", "age_hours": fresh_age, "reason": "incomplete probe evidence"}
+        return {"state": "review", "age_hours": fresh_age, "reason": "incomplete probe evidence",
+                "selected_vs_served": selected_vs_served}
     discovery, coverage = inputs.get("discover"), inputs.get("normalize")
     if (not discovery or not coverage or doc.get("snapshot", {}).get("findings_sha256") != discovery[0]
             or doc.get("inputs", {}).get("coverage_sha256") != coverage[0]
             or coverage[1].get("inputs", {}).get("findings_sha256") != discovery[0]):
-        return {"state": "review", "age_hours": fresh_age, "reason": "probe evidence belongs to another inventory"}
+        return {"state": "review", "age_hours": fresh_age, "reason": "probe evidence belongs to another inventory",
+                "selected_vs_served": selected_vs_served}
     # Only deployment offers can establish the requested scope. Folded aliases share a binding.
     expected = {f"{offer['provider']}/{offer['binding']}" for offer in coverage[1]["offers"] if offer.get("binding")}
     if len(rows) != len(expected) or {r["binding"] for r in rows} != expected:
-        return {"state": "review", "age_hours": fresh_age, "reason": "probe rows do not match deployment bindings"}
-    return {"state": "pass", "age_hours": fresh_age, "bindings": len(rows)}
+        return {"state": "review", "age_hours": fresh_age, "reason": "probe rows do not match deployment bindings",
+                "selected_vs_served": selected_vs_served}
+    return {"state": "pass", "age_hours": fresh_age, "bindings": len(rows), "selected_vs_served": selected_vs_served}
 
 
 def check_benchmark(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
@@ -303,12 +450,17 @@ def check_compare(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> 
         passed = gates.promotion_gate(doc["candidate"], doc["current"], doc["baseline"], doc.get("max_p95_ms", 50.0))
     except (TypeError, ValueError) as error:
         raise InputError("metrics rejected by the gate: %s" % error) from error
+    changes = _compare_changes(doc)
     if not passed:
         return {"state": "review", "age_hours": age,
-                "reason": "candidate does not beat current and baseline within the latency budget"}
+                "reason": "candidate does not beat current and baseline within the latency budget", "changes": changes}
+    problems = _comparability_problems(doc)
+    if problems:
+        return {"state": "review", "age_hours": age, "reason": "comparison not comparable: %s" % ", ".join(problems),
+                "changes": changes, "comparability_problems": problems}
     if age is None:
-        return {"state": "review", "reason": "undated comparison, freshness unknown"}
-    return {"state": "pass", "age_hours": age}
+        return {"state": "review", "reason": "undated comparison, freshness unknown", "changes": changes}
+    return {"state": "pass", "age_hours": age, "changes": changes}
 
 
 def check_publish(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:
@@ -394,6 +546,48 @@ def evaluate(steps: Mapping[str, Any], paths: Mapping[str, Path], as_of: datetim
     }
 
 
+def _fmt(value: Any) -> str:
+    return ("%g" % value) if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+
+
+def step_findings(row: Mapping[str, Any]) -> str:
+    """One line of findings for a step, in the operator's language."""
+    detail = row.get("detail") or {}
+    step = row["step"]
+    if step == "probe":
+        mismatched = (detail.get("selected_vs_served") or {}).get("mismatched") or []
+        suffix = ""
+        if mismatched:
+            shown = "; ".join("%s: selected %s, served %s" % (
+                m.get("binding"), m.get("selected"), m.get("served") or "nothing") for m in mismatched[:2])
+            suffix = (" (%s)" % shown) if row["reason"] else shown
+        if row["reason"]:
+            return row["reason"] + suffix
+        if row["state"] == "pass":
+            matched = (detail.get("selected_vs_served") or {}).get("matched", 0)
+            return "%d bindings selected and served as selected" % matched
+        return suffix
+    if row["reason"]:
+        return row["reason"]
+    if step == "discover" and row["state"] == "pass":
+        return "{providers} providers listed, {unbound} unbound, {dropped} dropped".format(**detail)
+    if step == "reconcile" and row["state"] == "pass":
+        pr = detail.get("pull_request") or {}
+        if pr:
+            return "lifecycle PR #%s %s, not blocked" % (pr.get("number"), pr.get("state"))
+        return "no lifecycle activity, no pull request expected"
+    if step == "compare" and row["state"] == "pass":
+        changes = detail.get("changes") or {}
+        score = changes.get("quality_cost_score") or {}
+        if "vs_baseline" in score:
+            parts = ["candidate %s vs baseline %s" % (_fmt(score.get("candidate")), _fmt(score.get("baseline")))]
+            parts.append("%+g vs baseline" % score["vs_baseline"])
+            if "vs_current" in score:
+                parts.append("%+g vs current" % score["vs_current"])
+            return ", ".join(parts)
+    return ""
+
+
 def render_markdown(report: Mapping[str, Any]) -> str:
     lines = [
         "# Model refresh checklist",
@@ -406,11 +600,9 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     ]
     for row in report["steps"]:
         age = "%.1f" % row["age_hours"] if row["age_hours"] is not None else ""
-        findings = row["reason"] or ""
-        if row["step"] == "discover" and row["state"] == "pass":
-            findings = "{providers} providers listed, {unbound} unbound, {dropped} dropped".format(**row["detail"])
         lines.append("| %s | %s | %s | %s | %s |" % (
-            row["step"], row["state"], age, findings, row["next_action"] if row["state"] != "pass" else ""))
+            row["step"], row["state"], age, step_findings(row),
+            row["next_action"] if row["state"] != "pass" else ""))
     counts = report["counts"]
     lines += ["", "pass %d, review %d, failed %d, missing %d, stale %d."
               % tuple(counts[s] for s in STATES), ""]
