@@ -51,11 +51,21 @@ def served(binding, **fields):
     return sample(binding, served={"provider": provider, "model": model}, **fields)
 
 
-def verify(samples, **kwargs):
+def verify(samples, attestations=None, **kwargs):
     kwargs.setdefault("as_of", probe.parse_time(AS_OF))
     kwargs.setdefault("max_age", 24.0)
     kwargs.setdefault("generated_at", AS_OF)
-    return probe.verify(probe.load_coverage(FIXTURE), samples, **kwargs)
+    if isinstance(attestations, dict):
+        attestations = [attestations]
+    return probe.verify(probe.load_coverage(FIXTURE), samples, attestations=attestations, **kwargs)
+
+
+def attestation(**overrides):
+    """Operator-supplied trusted alias proof matching AliasTests' pair."""
+    proof = {"verified": True, "provider": "beta_forge", "requested_model": "glorp-3",
+             "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "a" * 64}
+    proof.update(overrides)
+    return proof
 
 
 def unescaped_pipes(line):
@@ -230,12 +240,13 @@ class AliasTests(unittest.TestCase):
     BINDING = "beta_forge/glorp-3"
     ALIAS = {"provider": "beta_forge", "model": "glorp-3-0614"}
 
-    def attested(self, served=None, **overrides):
+    def attested(self, served=None, sample_fields=None, **overrides):
+        """A sample claiming an alias; ``overrides`` change the claim, ``sample_fields`` the record."""
         served = served or self.ALIAS
-        attestation = {"verified": True, "provider": "beta_forge", "requested_model": "glorp-3",
-                       "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "a" * 64}
-        attestation.update(overrides)
-        return sample(self.BINDING, served=served, attestation=attestation)
+        claim = {"verified": True, "provider": "beta_forge", "requested_model": "glorp-3",
+                 "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "a" * 64}
+        claim.update(overrides)
+        return sample(self.BINDING, served=served, attestation=claim, **(sample_fields or {}))
 
     def test_reversible_namespace_without_evidence_is_an_identity_mismatch(self):
         r = row(verify([sample("alpha_gateway/zorblatt-9", served={"provider": "alpha_gateway", "model": "hf:zorblatt-9"})]),
@@ -244,57 +255,97 @@ class AliasTests(unittest.TestCase):
         self.assertEqual((r["requested"]["model"], r["observed"]["model"]), ("zorblatt-9", "hf:zorblatt-9"))
         self.assertNotIn("alias_evidence", r)
 
-    def test_provider_scoped_build_and_settings_attestation_verifies_an_alias(self):
+    def test_in_sample_attestation_alone_never_verifies_an_alias(self):
+        # #454: a claim inside the untrusted sample is not independent verification.
         r = row(verify([self.attested()]), self.BINDING)
-        self.assertEqual((r["result"], r["verified_served"]), ("served", self.BINDING))
-        self.assertEqual(r["observed"], self.ALIAS)  # raw ids kept, nothing stripped
-        self.assertEqual(r["reason"], probe.REASONS["alias_served"])
-        self.assertEqual(r["alias_evidence"], {"build_id": "glorp-3-0614", "settings_sha256": "a" * 64})
-
-    def test_ambiguous_omitted_build_is_not_reconciled(self):
-        for attestation in ({"build_id": None}, {"build_id": ""}, {"settings_sha256": ""}, {"settings_sha256": None},
-                            {"verified": False}, {"verified": "true"}, {"requested_model": "glorp-3-0614"},
-                            {"observed_model": "glorp-4"}, {"observed_model": None}):
-            with self.subTest(attestation=attestation):
-                r = row(verify([self.attested(**attestation)]), self.BINDING)
-                self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
-                self.assertNotIn("alias_evidence", r)
+        self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+        self.assertNotIn("alias_evidence", r)
+        self.assertFalse(verify([self.attested()])["complete"])
+        for attestation in ({"build_id": None}, {"settings_sha256": ""}, {"verified": False}, {"observed_model": "glorp-4"}):
+            # in-sample variants are equally ignored, whatever they claim
+            self.assertEqual(row(verify([self.attested(**attestation)]), self.BINDING)["result"], "identity_mismatch")
         for bad in ("yes", 1, [], None):
             r = row(verify([sample(self.BINDING, served=self.ALIAS, attestation=bad)]), self.BINDING)
             self.assertEqual(r["result"], "identity_mismatch")
 
-    def test_unrelated_model_is_not_an_alias_even_with_matching_paperwork(self):
-        # same provider, same paperwork shape, but the attested pair is not the requested/observed pair
-        other = self.attested(served={"provider": "beta_forge", "model": "beta-talios-2"})  # paperwork names glorp-3-0614
-        r = row(verify([other]), self.BINDING)
-        self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
-        # paperwork that does name the pair is the evidence; the response id alone never decides
-        named = self.attested(observed_model="beta-talios-2", build_id="beta-talios-2", served={"provider": "beta_forge", "model": "beta-talios-2"})
-        self.assertEqual(row(verify([named]), self.BINDING)["result"], "served")
-
-    def test_actual_rescue_on_another_provider_stays_fallback_with_or_without_paperwork(self):
-        for records in ([sample(self.BINDING, served={"provider": "delta_relay", "model": "glorp-3"})],
-                        [self.attested(provider="delta_relay", served={"provider": "delta_relay", "model": "glorp-3"})]):
-            r = row(verify(records), self.BINDING)
-            self.assertEqual((r["result"], r["verified_served"]), ("fallback", None))
-            self.assertNotIn("alias_evidence", r)
-
     def test_unknown_attribution_is_not_an_alias(self):
-        r = row(verify([sample(self.BINDING, attestation={"verified": True})]), self.BINDING)
+        r = row(verify([sample(self.BINDING, attestation={"verified": True})], attestation()), self.BINDING)
         self.assertEqual((r["result"], r["verified_served"]), ("missing_attribution", None))
 
-    def test_wrong_provider_attestation_is_rejected_and_not_echoed(self):
-        r = row(verify([self.attested(provider="alpha_gateway", note="private")]), self.BINDING)
+    def test_operator_attestation_matching_the_sample_verifies_an_alias(self):
+        r = row(verify([self.attested()], attestation()), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("served", self.BINDING))
+        self.assertEqual(r["observed"], self.ALIAS)  # raw ids kept, nothing stripped
+        self.assertEqual(r["reason"], probe.REASONS["alias_served"])
+        self.assertEqual(r["alias_evidence"], {"build_id": "glorp-3-0614", "settings_sha256": "a" * 64})
+        # other bindings have no record, so the report is never complete
+        self.assertFalse(verify([self.attested()], attestation())["complete"])
+
+    def test_operator_attestation_must_match_the_sample_evidence(self):
+        for proof in (attestation(build_id="other"), attestation(settings_sha256="b" * 64),
+                      attestation(observed_model="glorp-4"), attestation(requested_model="glorp-4"),
+                      attestation(provider="delta_relay"), attestation(verified=False), attestation(verified="true")):
+            with self.subTest(proof=proof):
+                report = verify([self.attested()], proof)
+                r = row(report, self.BINDING)
+                self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+                self.assertNotIn("alias_evidence", r)
+                self.assertNotIn("other", json.dumps(report))
+
+    def test_operator_attestation_is_not_a_free_pass_without_a_matching_sample(self):
+        # trusted proof names a pair the record does not show: no alias credit; exact id still served directly
+        self.assertEqual(row(verify([served(self.BINDING)], attestation(observed_model="glorp-3")), self.BINDING)["result"], "served")
+        r = row(verify([sample(self.BINDING, served={"provider": "beta_forge", "model": "beta-talios-2"})], attestation()), self.BINDING)
         self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+
+    def test_malformed_digest_or_build_is_rejected_and_not_echoed(self):
+        for proof in (attestation(settings_sha256="x"), attestation(settings_sha256="a" * 63), attestation(settings_sha256="g" * 64),
+                      attestation(settings_sha256="A" * 64), attestation(build_id="x\nprivate note"),
+                      attestation(build_id="a b"), attestation(build_id="a" * 129), attestation(build_id=""), attestation(build_id=None)):
+            with self.subTest(proof=proof):
+                report = verify([self.attested()], proof)
+                self.assertEqual(row(report, self.BINDING)["result"], "identity_mismatch")
+                self.assertNotIn("private", json.dumps(report))
+
+    def test_operator_attestation_duplicates_conflict(self):
+        r = row(verify([self.attested()], [attestation(), attestation(build_id="other")]), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("conflicting", None))
         self.assertNotIn("alias_evidence", r)
-        # a rejected attestation's text never reaches the report, even next to an accepted one
-        report = verify([sample(self.BINDING, served=self.ALIAS, attestation="private", generated_at="2026-06-02T10:00:00Z"), self.attested()])
-        r = row(report, self.BINDING)
-        self.assertEqual(r["result"], "served")
-        self.assertNotIn("private", json.dumps(report))
+        # an exact duplicate is one proof, not a conflict
+        self.assertEqual(row(verify([self.attested()], [attestation(), attestation()]), self.BINDING)["result"], "served")
+
+    def test_same_time_samples_with_differing_evidence_conflict(self):
+        # #454: identical wire ids but differing build or digest, either order: no winner
+        other = self.attested(build_id="glorp-3-0615")
+        for records in ([self.attested(), other], [other, self.attested()]):
+            with self.subTest(order=records[0]["attestation"]["build_id"]):
+                r = row(verify(records, attestation()), self.BINDING)
+                self.assertEqual((r["result"], r["verified_served"], r["observed"]), ("conflicting", None, None))
+                self.assertNotIn("alias_evidence", r)
+                self.assertFalse(verify(records, attestation())["complete"])
+
+    def test_failover_flag_marks_a_known_rescue_within_the_provider(self):
+        for flag in (True, "true", 1, "yes"):
+            with self.subTest(flag=flag):
+                for record in (self.attested(sample_fields={"failover_used": flag}), served(self.BINDING, failover_used=flag)):
+                    r = row(verify([record], attestation()), self.BINDING)
+                    # a real boolean true is a known rescue; a non-boolean flag makes the record invalid
+                    want = "fallback" if flag is True else "invalid_record"
+                    self.assertEqual((r["result"], r["verified_served"]), (want, None))
+                    self.assertNotIn("alias_evidence", r)
+        # an explicit false is a statement, not a rescue; omitted is unchanged
+        self.assertEqual(row(verify([served(self.BINDING, failover_used=False)]), self.BINDING)["result"], "served")
+
+    def test_served_build_or_digest_disagreeing_with_the_proof_rejects_the_alias(self):
+        for served_extra, want in (({"build_id": "other"}, "identity_mismatch"), ({"settings_sha256": "b" * 64}, "identity_mismatch"),
+                                   ({"build_id": "glorp-3-0614", "settings_sha256": "a" * 64}, "served")):
+            with self.subTest(served_extra=served_extra):
+                r = row(verify([self.attested(served={**self.ALIAS, **served_extra})], attestation()), self.BINDING)
+                self.assertEqual(r["result"], want)
+                self.assertEqual(r["verified_served"], self.BINDING if want == "served" else None)
 
     def test_alias_evidence_is_provider_scoped_per_record_not_shared(self):
-        report = verify([self.attested(), sample("alpha_gateway/zz-orp-1", served={"provider": "alpha_gateway", "model": "zz-orp-1-pro"})])
+        report = verify([self.attested(), sample("alpha_gateway/zz-orp-1", served={"provider": "alpha_gateway", "model": "zz-orp-1-pro"})], attestation())
         self.assertEqual(row(report, "alpha_gateway/zz-orp-1")["result"], "identity_mismatch")
         self.assertFalse(report["complete"])
 
@@ -625,6 +676,65 @@ class ReviewFindingTests(unittest.TestCase):
 
 
     # 7. hardlinked outputs are refused before any write
+    # 7. --attestations is a separate trusted input, fail closed
+    def test_attestations_cli_shapes_and_output_protection(self):
+        binding = "beta_forge/glorp-3"
+        record = sample(binding, served={"provider": "beta_forge", "model": "glorp-3-0614"},
+                        attestation={"verified": True, "provider": "beta_forge", "requested_model": "glorp-3",
+                                    "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614",
+                                    "settings_sha256": "a" * 64})
+
+        def run(proof_doc):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                samples = tmp / "s.json"
+                samples.write_text(json.dumps({"samples": [record]}), encoding="utf-8")
+                out = tmp / "o.json"
+                args = ["--coverage", str(FIXTURE), "--json-out", str(out), "--samples", str(samples),
+                        "--as-of", AS_OF]
+                if proof_doc is not None:
+                    (tmp / "att.json").write_text(json.dumps(proof_doc), encoding="utf-8")
+                    args += ["--attestations", str(tmp / "att.json")]
+                code = probe.main(args)
+                if not out.exists():
+                    return code, None
+                return code, json.loads(out.read_text(encoding="utf-8"))
+
+        code, report = run(None)  # no trusted proof: mismatch, exit 2
+        self.assertEqual((code, row(report, binding)["result"]), (2, "identity_mismatch"))
+        code, report = run({"attestations": [attestation()]})
+        self.assertEqual((code, row(report, binding)["result"]), (2, "served"))  # other bindings have no record
+        self.assertRegex(report["inputs"]["attestations_sha256"], r"^[0-9a-f]{64}$")
+        for doc, want in (({"attestations": [attestation(build_id="other")]}, 2),
+                          ({"attestations": [attestation(), attestation(build_id="x")]}, 2)):
+            with self.subTest(doc=doc):
+                code, report = run(doc)
+                self.assertEqual(code, want)
+        for doc in ({"attestations": "private"}, {"attestations": ["private"]}, [], {}):
+            with self.subTest(doc=doc):
+                code, report = run(doc)
+                self.assertEqual((code, report), (1, None))  # a usage error writes no report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            samples = tmp / "s.json"
+            samples.write_text(json.dumps({"samples": [record]}), encoding="utf-8")
+            att = tmp / "att.json"
+            original = json.dumps({"attestations": [attestation()]})
+            att.write_text(original)
+            # an output path may not be the attestation input; nothing changes
+            self.assertEqual(probe.main(["--coverage", str(FIXTURE), "--json-out", str(att), "--samples", str(samples),
+                                         "--as-of", AS_OF, "--attestations", str(att)]), 1)
+            self.assertEqual(att.read_text(encoding="utf-8"), original)
+            # a hard link to the attestation input is refused too
+            link = tmp / "link.json"
+            os.link(att, link)
+            out = tmp / "o.json"
+            os.link(att, out)
+            self.assertEqual(probe.main(["--coverage", str(FIXTURE), "--json-out", str(out), "--samples", str(samples),
+                                         "--as-of", AS_OF, "--attestations", str(link)]), 1)
+            self.assertEqual(att.read_text(encoding="utf-8"), original)
+
     def test_hardlinked_outputs_are_refused_and_nothing_changes(self):
         binding = "beta_forge/glorp-3"
         with tempfile.TemporaryDirectory() as tmp:
