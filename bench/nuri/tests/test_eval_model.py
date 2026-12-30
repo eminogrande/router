@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ REPO_ROOT = NURI_ROOT.parents[1]
 sys.path.insert(0, str(NURI_ROOT))
 
 import eval_model  # noqa: E402
+from latency import balanced_sample  # noqa: E402
 
 
 class EvalModelTests(unittest.TestCase):
@@ -345,6 +347,186 @@ class EvalModelTests(unittest.TestCase):
             "output_usd": price,
             "skills": {"general": skill, "overall_win_rate": 0.5},
         }
+
+
+class CoverageSampleTests(unittest.TestCase):
+    """The lifecycle measurement sample (#384): every domain and band planned.
+
+    Before this class, ``balanced_sample`` on the frozen holdout at ``--limit
+    12`` planned 8 easy, 0 mid and 4 hard prompts and not one tools-domain
+    prompt, so #455 could never support the mid band of a newly measured model.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holdout = eval_model.load_prompts(eval_model.DEFAULT_PROMPTS)
+
+    @staticmethod
+    def counts(selected):
+        return (
+            Counter(eval_model.difficulty_band(p["target_difficulty"]) for p in selected),
+            Counter(eval_model.prompt_domain(p) for p in selected),
+        )
+
+    def test_real_holdout_plans_every_domain_and_every_band_at_limit_12(self):
+        selected, plan = eval_model.coverage_sample(self.holdout, 12)
+        bands, domains = self.counts(selected)
+        self.assertEqual(12, len(selected))
+        self.assertEqual(12, len({p["id"] for p in selected}), "no duplicate prompt")
+        self.assertEqual({"coding": 3, "reasoning": 3, "tools": 3, "general": 3}, dict(domains))
+        self.assertGreaterEqual(bands["easy"], 2)
+        self.assertGreaterEqual(bands["mid"], 2)
+        self.assertGreaterEqual(bands["hard"], 2)
+        self.assertEqual([], plan["shortfalls"])
+        self.assertTrue(plan["complete"])
+        self.assertEqual([p["id"] for p in selected], plan["selected_ids"])
+        self.assertEqual(
+            {band: plan["planned"]["bands"][band]["selected"] for band in eval_model.BAND_ORDER},
+            dict(bands),
+        )
+        self.assertEqual(
+            {domain: plan["planned"]["domains"][domain]["selected"] for domain in eval_model.DOMAINS},
+            dict(domains),
+        )
+        # The legacy tier round-robin is pinned as the baseline it replaces.
+        legacy_bands, legacy_domains = self.counts(balanced_sample(self.holdout, 12))
+        self.assertEqual({"easy": 8, "hard": 4}, dict(legacy_bands))
+        self.assertNotIn("tools", legacy_domains)
+
+    def test_plan_is_stable_across_repeats_and_input_order(self):
+        first, plan = eval_model.coverage_sample(self.holdout, 12)
+        ids = [p["id"] for p in first]
+        for _ in range(5):
+            again, again_plan = eval_model.coverage_sample(self.holdout, 12)
+            self.assertEqual(ids, [p["id"] for p in again])
+            self.assertEqual(plan, again_plan)
+        shuffled, _ = eval_model.coverage_sample(list(reversed(self.holdout)), 12)
+        self.assertEqual(ids, [p["id"] for p in shuffled])
+
+    def test_limit_caps_the_sample_without_duplicates(self):
+        for limit in (1, 2, 3, 5, 6, 11, 13, 299, 300, 301):
+            with self.subTest(limit=limit):
+                selected, plan = eval_model.coverage_sample(self.holdout, limit)
+                self.assertEqual(min(limit, 300), len(selected))
+                self.assertEqual(len(selected), len({p["id"] for p in selected}))
+                self.assertLessEqual(len(selected), limit)
+                self.assertEqual(limit, plan["limit"])
+                self.assertEqual(len(plan["selected_ids"]), len(selected))
+
+    def test_partial_fixture_reports_shortfalls_instead_of_inventing_coverage(self):
+        def prompt(index, category, difficulty):
+            return {
+                "id": "p-%02d" % index,
+                "category": category,
+                "target_difficulty": difficulty,
+                "messages": [{"role": "user", "content": "q"}],
+            }
+
+        only_easy = [prompt(i, "simple_qa", 0.1) for i in range(5)]
+        selected, plan = eval_model.coverage_sample(only_easy, 6)
+        self.assertEqual(5, len(selected))
+        self.assertEqual(
+            [
+                "band mid: planned 0 of minimum 2",
+                "band hard: planned 0 of minimum 2",
+                "domain coding: planned 0 of target 2",
+                "domain reasoning: planned 0 of target 2",
+                "domain tools: planned 0 of target 1",
+            ],
+            plan["shortfalls"],
+        )
+        self.assertFalse(plan["complete"])
+        self.assertEqual(1, plan["planned"]["domains"]["general"]["target"])
+        self.assertEqual(5, plan["planned"]["domains"]["general"]["selected"])
+        self.assertEqual(5, plan["planned"]["bands"]["easy"]["selected"])
+
+        unlabelled = prompt(9, "simple_qa", "n/a")
+        no_tools = only_easy + [prompt(i, "bug_fix", 0.5) for i in (5, 6)] + [unlabelled]
+        selected, plan = eval_model.coverage_sample(no_tools, 6)
+        self.assertEqual(6, len(selected))
+        self.assertEqual(
+            ["band hard: planned 0 of minimum 2", "domain reasoning: planned 0 of target 2", "domain tools: planned 0 of target 1"],
+            plan["shortfalls"],
+        )
+        self.assertEqual(0, plan["planned"]["bands"]["hard"]["selected"])
+        self.assertEqual(2, plan["planned"]["bands"]["mid"]["selected"])
+        self.assertEqual(1, plan["unlabelled"])
+        # An unlabelled prompt is never planned as band support; it only fills
+        # the budget once every labelled prompt has been considered.
+        self.assertNotIn("p-09", plan["selected_ids"])
+
+    def test_small_limit_lowers_the_band_floor_and_says_so(self):
+        selected, plan = eval_model.coverage_sample(self.holdout, 4)
+        self.assertEqual(4, len(selected))
+        for band in eval_model.BAND_ORDER:
+            self.assertEqual(1, plan["planned"]["bands"][band]["minimum"])
+            self.assertGreaterEqual(plan["planned"]["bands"][band]["selected"], 1)
+        # Four prompts cannot hold a general prompt next to the three bands and
+        # the scarcer tools domain; the plan says so rather than implying it.
+        self.assertEqual(["domain general: planned 0 of target 1"], plan["shortfalls"])
+        self.assertFalse(plan["complete"])
+
+    @staticmethod
+    def dry_run(extra):
+        model = eval_model.enabled_models(eval_model.load_config(REPO_ROOT / "config" / "nuri-models.yaml"))[0]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                result = eval_model.main(
+                    [
+                        "--model",
+                        model,
+                        "--config",
+                        str(REPO_ROOT / "config" / "nuri-models.yaml"),
+                        "--prompts",
+                        str(eval_model.DEFAULT_PROMPTS),
+                        "--dry-run",
+                        "--limit",
+                        "12",
+                        "--output",
+                        str(output),
+                    ]
+                    + extra
+                )
+            report = json.loads(output.read_text(encoding="utf-8"))
+        return model, result, report
+
+    def test_dry_run_coverage_report_lists_the_plan_separately_from_grades(self):
+        with patch.object(eval_model, "post_json", side_effect=AssertionError("network used")):
+            model, result, report = self.dry_run(["--sample", "coverage"])
+        self.assertEqual(0, result)
+        sampling = report["sampling"]
+        self.assertEqual("coverage", sampling["mode"])
+        self.assertEqual(12, sampling["limit"])
+        self.assertEqual(12, len(sampling["selected_ids"]))
+        self.assertEqual(
+            sorted(row["id"] for row in report["results"] if row["model"] == model),
+            sorted(sampling["selected_ids"]),
+        )
+        self.assertEqual(
+            {domain: 3 for domain in eval_model.DOMAINS},
+            {domain: cell["selected"] for domain, cell in sampling["planned"]["domains"].items()},
+        )
+        self.assertTrue(all(cell["selected"] >= 2 for cell in sampling["planned"]["bands"].values()))
+        self.assertEqual([], sampling["shortfalls"])
+        self.assertIn("not graded", sampling["note"])
+        self.assertNotIn("graded_support", sampling)
+        text = json.dumps(sampling)
+        for prompt in self.holdout:
+            for message in prompt["messages"]:
+                self.assertNotIn(str(message["content"])[:40], text)
+
+    def test_default_sampling_keeps_the_legacy_tier_round_robin(self):
+        _model, result, report = self.dry_run([])
+        self.assertEqual(0, result)
+        self.assertEqual("balanced", report["sampling"]["mode"])
+        self.assertEqual(24, len(report["results"]))  # the model and weave-auto
+        self.assertEqual(
+            [p["id"] for p in balanced_sample(self.holdout, 12)],
+            [row["id"] for row in report["results"] if row["model"] == _model],
+        )
+        self.assertNotIn("planned", report["sampling"])
 
 
 if __name__ == "__main__":

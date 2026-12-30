@@ -25,7 +25,7 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
@@ -69,6 +69,24 @@ CATEGORY_DOMAINS = {
     "security_audit": "reasoning",
 }
 QUALITY_COST_FORMULA = "mean_quality / (1 + 1000 * mean_cost_usd)"
+# Difficulty bands (#437, #455). The lifecycle's difficulty centre needs
+# MIN_BAND_SAMPLES graded prompts in each band, so its measurement sample
+# (#384) plans every domain and every band instead of rounding tiers.
+EASY_BAND = (0.0, 0.45)
+MID_BAND = (0.45, 0.70)
+HARD_BAND = (0.70, 1.0)
+BAND_ORDER = ("easy", "mid", "hard")
+MIN_BAND_SAMPLES = 2
+SAMPLING_MODES = ("balanced", "coverage")
+
+
+def difficulty_band(difficulty: float) -> str:
+    """The #437 band of a ``target_difficulty`` in [0, 1]."""
+    if difficulty < EASY_BAND[1]:
+        return "easy"
+    if difficulty < HARD_BAND[0]:
+        return "mid"
+    return "hard"
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -103,6 +121,167 @@ def prompt_domain(prompt: Mapping[str, Any]) -> str:
     if re.search(r"\b(?:reasoning|prove|analyze|design|tradeoffs|optimize)\b", text):
         return "reasoning"
     return "general"
+
+
+def coverage_targets(limit: int) -> Tuple[Dict[str, int], Dict[str, int]]:
+    """Per-domain target and per-band minimum for a budget of ``limit`` prompts.
+
+    The budget splits evenly over the four domains, the remainder going to the
+    domains in ``DOMAINS`` order. The band minimum is ``MIN_BAND_SAMPLES``,
+    lowered to ``limit // 3`` when the budget cannot hold it.
+    """
+    base, extra = divmod(limit, len(DOMAINS))
+    domains = {domain: base + (1 if index < extra else 0) for index, domain in enumerate(DOMAINS)}
+    minimum = min(MIN_BAND_SAMPLES, limit // len(BAND_ORDER))
+    return domains, {band: minimum for band in BAND_ORDER}
+
+
+def coverage_sample(prompts: Sequence[dict], limit: int) -> Tuple[List[dict], Dict[str, Any]]:
+    """Plan a deterministic sample that covers every domain and difficulty band.
+
+    Returns the selected prompts (sorted by id) and the plan. Three passes fill
+    the budget: band minimums first, drawing from the domain with the largest
+    remaining target (ties prefer the scarcer band, then ``DOMAINS`` order);
+    then each domain up to its target, spreading over bands and categories;
+    then any remaining prompt. A prompt without a usable ``target_difficulty``
+    is unlabelled: it never stands for a band and is only spent last.
+    Selection depends on ids and labels only, never on input order, so a plan
+    repeats exactly. The plan reports shortfalls when the fixture cannot meet
+    a target; it describes the intended sample, never what was graded.
+    """
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    unique: Dict[str, dict] = {}
+    for prompt in prompts:
+        unique.setdefault(str(prompt.get("id")), prompt)
+    ordered = sorted(unique.values(), key=lambda p: str(p.get("id")))
+
+    def band_of(prompt: Mapping[str, Any]) -> Optional[str]:
+        raw = prompt.get("target_difficulty")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            return None
+        if not 0 <= raw <= 1:
+            return None
+        return difficulty_band(float(raw))
+
+    label = {str(p["id"]): (prompt_domain(p), band_of(p), str(p.get("category") or "")) for p in ordered}
+    domain_targets, band_minimums = coverage_targets(limit)
+    budget = min(limit, len(ordered))
+    domain_selected: Counter = Counter()
+    band_selected: Counter = Counter()
+    category_selected: Counter = Counter()
+    chosen: List[str] = []
+    taken: Set[str] = set()
+
+    def take(prompt_id: str) -> None:
+        taken.add(prompt_id)
+        chosen.append(prompt_id)
+        domain, band, category = label[prompt_id]
+        domain_selected[domain] += 1
+        band_selected[band] += 1
+        category_selected[(domain, category)] += 1
+
+    def remaining(domain: Optional[str] = None, band: Optional[str] = None) -> List[str]:
+        return [
+            str(p["id"])
+            for p in ordered
+            if str(p["id"]) not in taken
+            and (domain is None or label[str(p["id"])][0] == domain)
+            and (band is None or label[str(p["id"])][1] == band)
+        ]
+
+    # Pass 1: band minimums, each from the domain with the most target left.
+    for band in BAND_ORDER:
+        for _ in range(band_minimums[band]):
+            if len(chosen) >= budget:
+                break
+            candidates = remaining(band=band)
+            if not candidates:
+                break
+            scarcity = Counter(label[prompt_id][0] for prompt_id in candidates)
+            pick = min(
+                candidates,
+                key=lambda prompt_id: (
+                    domain_selected[label[prompt_id][0]] - domain_targets[label[prompt_id][0]],
+                    scarcity[label[prompt_id][0]],
+                    DOMAINS.index(label[prompt_id][0]),
+                    prompt_id,
+                ),
+            )
+            take(pick)
+
+    # Pass 2: each domain up to its target, spreading over bands and categories.
+    progress = True
+    while len(chosen) < budget and progress:
+        progress = False
+        for domain in DOMAINS:
+            if len(chosen) >= budget or domain_selected[domain] >= domain_targets[domain]:
+                continue
+            candidates = remaining(domain=domain)
+            if not candidates:
+                continue
+            pick = min(
+                candidates,
+                key=lambda prompt_id: (
+                    band_selected[label[prompt_id][1]] if label[prompt_id][1] else len(BAND_ORDER),
+                    category_selected[(domain, label[prompt_id][2])],
+                    prompt_id,
+                ),
+            )
+            take(pick)
+            progress = True
+
+    # Pass 3: spend what is left on any prompt, labelled ones first.
+    while len(chosen) < budget:
+        candidates = remaining()
+        if not candidates:
+            break
+        pick = min(
+            candidates,
+            key=lambda prompt_id: (
+                label[prompt_id][1] is None,
+                domain_selected[label[prompt_id][0]] - domain_targets[label[prompt_id][0]],
+                prompt_id,
+            ),
+        )
+        take(pick)
+
+    shortfalls = []
+    for band in BAND_ORDER:
+        if band_selected[band] < band_minimums[band]:
+            shortfalls.append("band %s: planned %d of minimum %d" % (band, band_selected[band], band_minimums[band]))
+    for domain in DOMAINS:
+        if domain_selected[domain] < domain_targets[domain]:
+            shortfalls.append("domain %s: planned %d of target %d" % (domain, domain_selected[domain], domain_targets[domain]))
+    plan = {
+        "mode": "coverage",
+        "limit": limit,
+        "available": len(ordered),
+        "selected_ids": list(chosen),
+        "planned": {
+            "bands": {
+                band: {
+                    "minimum": band_minimums[band],
+                    "selected": band_selected[band],
+                    "available": sum(1 for p in ordered if label[str(p["id"])][1] == band),
+                }
+                for band in BAND_ORDER
+            },
+            "domains": {
+                domain: {
+                    "target": domain_targets[domain],
+                    "selected": domain_selected[domain],
+                    "available": sum(1 for p in ordered if label[str(p["id"])][0] == domain),
+                }
+                for domain in DOMAINS
+            },
+        },
+        "unlabelled": sum(1 for p in ordered if label[str(p["id"])][1] is None),
+        "shortfalls": shortfalls,
+        "complete": not shortfalls,
+        "note": "sample plan from holdout labels before any answer; not graded support",
+    }
+    return [unique[prompt_id] for prompt_id in chosen], plan
 
 
 def _finite_unit(value: Any, default: float = 0.0) -> float:
@@ -645,6 +824,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
     parser.add_argument("--output", type=Path, help="optional JSON report path")
     parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument(
+        "--sample",
+        choices=SAMPLING_MODES,
+        default="balanced",
+        help="balanced: tier round-robin (default); coverage: every domain and difficulty band",
+    )
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--dry-run", action="store_true", help="deterministic offline mock; no network")
@@ -669,7 +854,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
-        prompts = balanced_sample(load_prompts(args.prompts), args.limit)
+        prompts = load_prompts(args.prompts)
+        if args.sample == "coverage":
+            prompts, sampling = coverage_sample(prompts, args.limit)
+        else:
+            prompts = balanced_sample(prompts, args.limit)
+            sampling = {"mode": args.sample, "limit": args.limit, "selected_ids": [str(p["id"]) for p in prompts]}
         singles = enabled_models(config) if args.all_enabled else [args.model]
         if not singles or any(model not in (config.get("models") or {}) for model in singles):
             parser.error("--model must exist in the selected model config")
@@ -690,6 +880,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
+            "sampling": sampling,
             "models": summaries,
             "anti_collapse": anti_collapse,
             "promotion_proof": promotion_proof(summaries, enabled_models(config), anti_collapse),
