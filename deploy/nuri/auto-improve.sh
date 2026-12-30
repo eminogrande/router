@@ -245,6 +245,36 @@ def config_mount(compose, env_file):
     return ""
 
 
+def running_config_mount(container):
+    """(running, /config mounts) of the scorer container as Docker actually runs it.
+
+    Only mount type/source pairs and the running flag are read: the container's
+    environment is never fetched, so credentials cannot leak through this path.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        ["docker", "inspect", container, "--format",
+         '{{if not .State.Running}}not-running{{"\\n"}}{{end}}'
+         '{{range .Mounts}}{{if eq .Destination "/config/nuri-models.yaml"}}shadowed{{"\\n"}}'
+         '{{else if eq .Destination "/config"}}{{.Type}} {{.Source}}{{"\\n"}}{{end}}{{end}}'],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("could not inspect the scorer container %s" % container)
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if "shadowed" in lines:
+        raise ValueError("the running pool is shadowed by a separate /config/nuri-models.yaml mount")
+    running = "not-running" not in lines
+    mounts = []
+    for line in lines:
+        if line == "not-running":
+            continue
+        kind, _, source = line.partition(" ")
+        mounts.append({"type": kind, "source": source})
+    return running, mounts
+
+
 def json_field(path, key, default=""):
     try:
         payload = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
@@ -445,7 +475,7 @@ fi
 # directory, so that path keeps working unchanged.
 # A Compose resolution failure is not a missing mount: the mount is unknown, so
 # the report says so instead of sending the operator after NURI_CONFIG_DIR (#319).
-if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" <<'PY'
+if ! python3 - "$WORK" "$COMPOSE" "$ENV_FILE" "$CONFIG" "$SCORER_CONTAINER" <<'PY'
 import json
 import pathlib
 import sys
@@ -455,6 +485,8 @@ import nuri_auto as na  # noqa: E402
 
 work = pathlib.Path(sys.argv[1])
 compose, env_file, config = sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
+container = sys.argv[5]
+pool = config.parent.resolve()
 
 
 def reason(value):
@@ -469,22 +501,65 @@ except (OSError, ValueError, KeyError) as exc:
     raise SystemExit(
         "compose did not resolve the scorer service (%s); nothing changed" % type(exc).__name__
     )
-if not mount or pathlib.Path(mount).resolve() != config.parent.resolve():
+if not mount or pathlib.Path(mount).resolve() != pool:
     reason("mismatch")
     raise SystemExit(
         "compose file mounts %s, not %s, into the scorer; set NURI_CONFIG_DIR=%s in %s"
         % (mount or "nothing", config.parent, config.parent, env_file)
     )
+# The rendered Compose can disagree with the running scorer (#318): the env file
+# may have changed since the container was created, so the running container's
+# own /config mount decides whether a pool write reaches the scorer.
+try:
+    running, mounts = na.running_config_mount(container)
+except ValueError as exc:
+    reason("running-container")
+    raise SystemExit("%s; nothing changed" % exc)
+except OSError as exc:
+    reason("running-container")
+    raise SystemExit(
+        "could not inspect the running scorer %s (%s); nothing changed"
+        % (container, type(exc).__name__)
+    )
+if not running:
+    reason("not-running")
+    raise SystemExit(
+        "scorer container %s is not running; recreate it from the active release; nothing changed"
+        % container
+    )
+if len(mounts) > 1:
+    reason("ambiguous")
+    raise SystemExit(
+        "ambiguous: scorer container %s has %d /config mounts; nothing changed"
+        % (container, len(mounts))
+    )
+if not mounts:
+    reason("no-config-mount")
+    raise SystemExit(
+        "the running scorer mounts nothing at /config; recreate the scorer from the active release;"
+        " nothing changed"
+    )
+source = mounts[0]["source"]
+if mounts[0]["type"] != "bind" or not source or pathlib.Path(source).resolve() != pool:
+    reason("stale-mount")
+    raise SystemExit(
+        "the running scorer mounts %s at /config, not %s; recreate the scorer from the active release;"
+        " nothing changed" % (source or mounts[0]["type"], pool)
+    )
 PY
 then
   STATUS="aborted"
-  # Only a resolved-and-compared mount may be called missing; anything else left
-  # the mount unknown, and setting a directory would not fix it.
-  if [ "$(field pool_guard.json reason)" = "mismatch" ]; then
-    POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
-  else
-    POOL_LINE="compose did not resolve the scorer service; the pool mount is unknown, not missing; check $COMPOSE and $ENV_FILE; nothing changed"
-  fi
+  case "$(field pool_guard.json reason)" in
+    mismatch)
+      POOL_LINE="the scorer does not mount $ROOT/config; set NURI_CONFIG_DIR=$ROOT/config in $ENV_FILE; nothing changed"
+      ;;
+    unresolved)
+      POOL_LINE="compose did not resolve the scorer service; the pool mount is unknown, not missing; check $COMPOSE and $ENV_FILE; nothing changed"
+      ;;
+    *)
+      POOL_LINE="the running scorer does not serve $ROOT/config; recreate the scorer from the active release; nothing changed"
+      ;;
+  esac
   report
   exit 0
 fi
