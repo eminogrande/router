@@ -1,0 +1,35 @@
+{
+  "schema": "nuri_auto_capture_v1",
+  "note": "Synthetic. Provider and model names are authored placeholders, not catalog entries. Headers mirror x-router-* response headers.",
+  "tasks": [
+    {"task_id": "t-single", "requested": "auto", "submission_revision": "r1", "elapsed_ms": 120000, "cost_usd": 0.03, "input_tokens": 9000, "output_tokens": 1200,
+     "checks": [{"revision": "r1", "suite": "local", "kind": "test", "result": "pass"}, {"revision": "r1", "suite": "independent", "kind": "test", "result": "pass"}], "fixes": []},
+    {"task_id": "t-switched", "requested": "auto", "submission_revision": "r1", "elapsed_ms": 200000, "cost_usd": null,
+     "checks": [{"revision": "r1", "suite": "local", "kind": "test", "result": "pass"}, {"revision": "r1", "suite": "independent", "kind": "test", "result": "pass"}], "fixes": []},
+    {"task_id": "t-fallback", "requested": "auto", "submission_revision": "r2", "elapsed_ms": 300000, "cost_usd": 0.05,
+     "checks": [{"revision": "r1", "suite": "independent", "kind": "test", "result": "fail"},
+                {"revision": "r2", "suite": "independent", "kind": "test", "result": "pass"}],
+     "fixes": [{"revision": "r2", "by": "fresh_worker"}]},
+    {"task_id": "t-missing", "requested": "auto", "submission_revision": "r1", "elapsed_ms": 90000, "cost_usd": null,
+     "checks": [{"revision": "r1", "suite": "independent", "kind": "test", "result": "pass"}], "fixes": []},
+    {"task_id": "t-later-fail", "requested": "auto", "submission_revision": "r2", "elapsed_ms": 400000, "cost_usd": 0.09,
+     "checks": [{"revision": "r1", "suite": "local", "kind": "test", "result": "pass"},
+                {"revision": "r1", "suite": "independent", "kind": "test", "result": "fail"},
+                {"revision": "r2", "suite": "independent", "kind": "test", "result": "pass"}],
+     "fixes": [{"revision": "r2", "by": "reviewer"}]},
+    {"task_id": "t-ci", "requested": "auto", "submission_revision": "r1", "elapsed_ms": 60000, "cost_usd": null,
+     "checks": [{"revision": "r1", "suite": "independent", "kind": "ci_infrastructure", "result": "fail"}], "fixes": []}
+  ],
+  "turns": [
+    {"task_id": "t-single", "submission_revision": "r1", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a", "input_tokens": 3000, "output_tokens": 400},
+    {"task_id": "t-single", "submission_revision": "r1", "turn": 1, "decision": "m-a", "model": "m-a", "provider": "prov-a", "input_tokens": 6000, "output_tokens": 800},
+    {"task_id": "t-switched", "submission_revision": "r1", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-switched", "submission_revision": "r1", "turn": 1, "decision": "m-a", "model": "m-b", "provider": "prov-a", "switch_reason": "hmm_confident_upgrade"},
+    {"task_id": "t-fallback", "submission_revision": "r1", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-fallback", "submission_revision": "r2", "turn": 0, "decision": "m-a", "model": "m-c", "provider": "prov-c", "switch_reason": "fallback", "fallback_from": "prov-a"},
+    {"task_id": "t-missing", "submission_revision": "r1", "turn": 0, "decision": "auto", "model": "auto"},
+    {"task_id": "t-later-fail", "submission_revision": "r1", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-later-fail", "submission_revision": "r2", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-ci", "submission_revision": "r1", "turn": 0, "decision": "m-a", "model": "m-a", "provider": "prov-a"}
+  ]
+}
