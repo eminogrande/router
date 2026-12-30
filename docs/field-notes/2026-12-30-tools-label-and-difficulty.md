@@ -3,117 +3,123 @@ Last edited: 2026-12-30
 
 # Field note: a declared tool schema re-labels the task and leaves difficulty alone
 
-Observations dated 2026-12-30. Scope is the router's offline scorer replay on
-the frozen 300-prompt holdout, one independent 40-case diagnostic set, the
-402-v0.3.43 incremental measurement run and the lifecycle sampler. Nothing was
-deployed and no classifier change is live.
+Observations dated 2026-12-30. Scope is a controlled offline replay of the task
+classifier on the frozen 300-prompt holdout, one independent 40-case
+diagnostic set, the 402-v0.3.43 incremental measurement run and the lifecycle
+sampler. Nothing was deployed and no classifier change is live.
 
 ## Summary
 
-In a controlled five-candidate replay with the same prior selection history per
-prompt, telling the scorer that tools are available on every prompt classified
-300 of 300 prompts as tools tasks. That changed 275 domain labels and 209 of the
-winning model choices. It changed zero difficulty labels. Coding clients always
-send a tool schema, so the domain label is where tool declaration leaks into
-routing today, and difficulty is unaffected by it.
+In a controlled feature-only replay with no embeddings and the same prior
+selection history per prompt, marking tools available on every prompt classified
+300 of 300 prompts as tools tasks. That changed 275 domain labels and 209 model
+choices, and zero difficulty estimates. Some clients include tool schemas and
+some do not. Where a schema is declared, the domain label is where it reaches
+routing, and difficulty is unaffected.
 
 ## What we observed
 
-| Replay (five candidates, same history per prompt) | Prompts labelled tools | Domain labels changed | Winners changed | Difficulty labels changed |
+This replay is a separate controlled experiment, not a run of
+`selection_audit.py`.
+
+| Replay (same prior history per prompt) | Prompts classified tools | Domain labels changed | Model choices changed | Difficulty estimates changed |
 | --- | ---: | ---: | ---: | ---: |
 | Baseline (tools only where tool activity is observed) | 25 / 300 | 0 | 0 | 0 |
 | Tools declared available on every prompt | 300 / 300 | 275 | 209 | 0 |
 
-Difficulty comes from the prompt label and the request shape, and a declared
-schema does not touch it. The domain does move because the baseline classifier
-returns tools as soon as the request declares a nonempty tool schema, before any
-text is examined. The audit in [DOMAIN_AUDIT.md](../../bench/nuri/DOMAIN_AUDIT.md)
-records the mechanism and the rubric: tools means observed tool activity (a
-call, a result or an error history), and a declared schema is an eligibility
-signal.
+The baseline classifier returns tools as soon as a request declares a nonempty
+tool schema, before any text is examined. Difficulty is estimated separately
+from the prompt label and the request shape, so the schema does not move it. The
+audit in [DOMAIN_AUDIT.md](../../bench/nuri/DOMAIN_AUDIT.md) records the
+mechanism and the rubric. Under the rubric, tools means observed tool activity
+(a call, a result or an error history), and a declared schema is only an
+eligibility signal. Some coding clients include tool schemas in ordinary
+requests, and some do not.
 
 Two smaller checks agree on direction and disagree on size:
 
-| Check | Baseline | Frozen candidate | Kept |
-| --- | ---: | ---: | --- |
-| Eight synthetic negative controls (schema-only SQL, general, reasoning, quick edit, no-tools coding, tool-error history, assistant tool call) | 4 / 8 | 8 / 8 | offline |
-| 40 independent diagnostic cases, 10 per category | 19 correct | 21 correct | offline |
-| Same 40 cases, tool intent recall | 10 / 10 | 5 / 10 | offline |
+| Check | Baseline | Frozen candidate |
+| --- | ---: | ---: |
+| Eight synthetic negative controls | 4 / 8 | 8 / 8 |
+| 40 independent diagnostic cases, 10 per category | 19 correct | 21 correct |
+| Same 40 cases, tool intent recall | 10 / 10 | 5 / 10 |
 
-The candidate fixes schema-only mislabels and loses half of the tool-intent
-cases, so it stays frozen in `bench/nuri/domain_candidate.py` and unwired
+The eight controls are schema-only SQL, general, reasoning and quick-edit
+requests, a no-tools coding request, actual tool-error history, an assistant
+tool call and a mixed tool-activity SQL request. The candidate fixes the
+schema-only mislabels and loses half of the tool-intent cases, so it stays
+frozen in `bench/nuri/domain_candidate.py` and unwired
 ([#446](https://github.com/eminogrande/router/pull/446)).
 
 ## Difficulty: what the incremental run can support
 
-The 402-v0.3.43 incremental calibration measured 16 models with 12 prompts
-each, 192 planned rows, of which 111 were fully graded. Every model's sample
-planned six easy and six hard prompts and no mid-band prompt. A verified
-difficulty centre needs at least two graded prompts in each of the three bands,
-so [#455](https://github.com/eminogrande/router/pull/455) withholds the centre
-for every one of those models and keeps the provisional fallback. That is the
-correct outcome for that sample, and those rows should never be re-used as
-centre evidence.
+The 402-v0.3.43 incremental calibration ran 16 models with 12 prompts each, six
+easy and six hard, for 192 planned rows and 111 fully graded rows. Only 51 rows
+in 17 complete general and coding groups on ordinary routes were used. They
+produced 3 added and 6 refreshed provisional profiles, and seven refusal-only
+profiles stayed unchanged.
 
-The stock lifecycle sampler has the same gap in a different shape. At its
+The [#455](https://github.com/eminogrande/router/pull/455) retrospective
+advisory run withheld all 16 difficulty centres, and the existing pool values
+were retained. A verified centre needs at least two graded prompts in each
+band, and that sample had no mid band rows at all.
+
+The stock lifecycle sampler has a similar gap in a different shape. At its
 default `--limit 12` it plans 8 easy, 0 mid and 4 hard prompts and no tools
-prompt on the holdout. [#460](https://github.com/eminogrande/router/pull/460)
-proposes a `--sample coverage` mode that plans 4 easy, 2 mid and 6 hard across
-3 prompts per domain, with the band minimums planned first. Its offline proof
-grades the balanced sample as `incomplete-bands` and the coverage sample as
-verified, using synthetic grades over the real labels. It is a proposal and is
-not deployed.
+prompt on the holdout. [#460](https://github.com/eminogrande/router/pull/460),
+at its initial revision `6f455ad50` with work ongoing, proposes a
+`--sample coverage` mode that plans 4 easy, 2 mid and 6 hard across 3 prompts
+per domain. Its offline proof grades the balanced sample as `incomplete-bands`
+and the coverage sample as verified, using synthetic grades over the real
+labels. It is a proposal and is not deployed.
 
 ## Which release did what
 
 - 402-v0.3.43: live incremental calibration. The pool went from 23 to 26
-  profiles and six profiles were refreshed from complete general and coding
-  samples.
-- 402-v0.3.44: chat fallback and subscription routing, including both CodeFast
-  Unlimited endpoints for the 1214 build.
-- 402-v0.3.45: upstream fixes and the offline domain audit. No classifier
-  candidate was activated.
+  profiles and six profiles were refreshed.
+- 402-v0.3.44: subscription bindings and chat fallback, including both CodeFast
+  Unlimited endpoints for build 1214.
+- 402-v0.3.45: upstream fixes, the offline task pilot and the offline domain
+  audit. The classifier is unchanged.
 
 ## Limitations
 
-- The 275 and 209 figures come from one offline replay with the current
-  classifier. A different classifier would produce different counts.
-- The 40-case diagnostic set is small and its confidence interval for the change
-  crosses zero. It rules out no harm and proves no gain.
+- The 275 and 209 figures come from one controlled offline replay with the
+  current classifier and synthetic requests. A different classifier or request
+  shape gives different counts.
+- The 40-case diagnostic set is small, and its confidence interval for the
+  change crosses zero. It rules out no harm and proves no gain.
 - Domain labels and difficulty bands say nothing about answer quality.
-- The incremental run's rows are incomplete by design of its sampler. The
-  graded 111 are usable for domain means, not for difficulty centres.
+- The incremental run's rows are incomplete by the design of its sampler. Its
+  graded rows support provisional domain estimates only, not difficulty
+  centres.
 
 ## Decision
 
 - Treat a declared tool schema as eligibility, never as domain evidence. The
-  baseline classifier's early return on `has_tools` is the known source of the
-  300/300 result and stays owned by the domain work, not by routing.
-- Keep the frozen candidate offline until an independent set shows no tool-intent
-  loss.
-- Accept the withheld difficulty centres from the incremental run. Do not backfill
-  them.
+  early return on a nonempty tool schema is a known source of the 300/300
+  result and belongs to the classifier work, not to routing.
+- Keep the frozen candidate offline until an independent set shows no
+  tool-intent loss.
+- Keep the existing pool difficulty centres. Do not backfill the withheld ones
+  from this run.
 - Support the coverage sampler in #460 as the next measurement step.
 
 ## Reproduce offline
 
 ```sh
-# domain audit unit tests and negative controls (need xgboost, httpx, numpy)
-sidecars/nuri-scorer/.venv/bin/python -m unittest bench.nuri.tests.test_domain_audit -v
+# scorer environment: httpx, numpy, xgboost and pyyaml are required
+sidecars/nuri-scorer/.venv/bin/python -m unittest bench.nuri.tests.test_domain_audit
 sidecars/nuri-scorer/.venv/bin/python bench/nuri/domain_audit.py controls
 
-# selection replay with tools forced available (same scorer environment)
-sidecars/nuri-scorer/.venv/bin/python bench/nuri/selection_audit.py --json \
-  > /tmp/selection_audit.json
-
-# difficulty centre withholding and the coverage sampler (standard library, Go on PATH)
+# difficulty centre withholding and the stock sampler (standard library)
 PATH=$HOME/sdk/go/bin:$PATH python3 -m unittest scripts.test_nuri_model_lifecycle
 cd bench/nuri && python3 -m unittest tests.test_eval_model
 ```
 
-On 2026-12-30 the 106 lifecycle tests and the 12 `eval_model` tests passed.
-Without the scorer environment 7 of the 12 domain-audit tests error on import,
-so run them from a venv that has the sidecar requirements. The controls command
-prints the 4/8 and 8/8 rows. The selection audit prints the baseline wins
-table. The tools-forced replay is not committed as a flag, so its 275 and 209
-counts are the recorded run of that day.
+Checked on 2026-12-30 against `origin/paymentrequired`. The `controls` command
+exited 0 and printed all eight cases with their baseline and candidate labels:
+4 of 8 pass for the baseline and 8 of 8 for the candidate. The counts also
+appear in the `negative_controls` block of the compare report. The domain-audit
+tests passed with the scorer environment. The lifecycle and `eval_model` tests
+passed. All runs are offline and use no credentials.

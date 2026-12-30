@@ -81,7 +81,7 @@ Dated, short notes on what a measurement showed, how it was tested and what was 
 | Note | What it covers |
 |---|---|
 | [field-notes/README.md](field-notes/README.md) | Field-note index and the rules a note follows. |
-| [Public score versus Auto picks](field-notes/2026-12-30-public-score-versus-auto-picks.md) | Why the highest public coding score produced zero offline coding picks, and the role of the 0.620 default for an unprofiled build. |
+| [Public score versus Auto picks](field-notes/2026-12-30-public-score-versus-auto-picks.md) | Why a top public coding score among five candidates gave zero offline coding picks, and the role of the 0.620 default for an unprofiled binding. |
 | [Tools, labels and difficulty](field-notes/2026-12-30-tools-label-and-difficulty.md) | How a declared tool schema re-labels the domain, why difficulty is unaffected, and why difficulty centres are withheld. |
 | [Harness, compression and reply guidance](field-notes/2026-12-30-harness-compression-and-reply-guidance.md) | Harness byte shape on a clean recovery, reversible repeat-line compression, and the opt-in reply-guidance measurement. |
 
