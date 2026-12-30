@@ -18,7 +18,7 @@ import (
 const ModelPassthroughHeader = "X-Weave-Model-Passthrough"
 
 func applyRoutingModel(c *gin.Context, body []byte, available StrategyAvailability) bool {
-	requested := requestedModel(c, body)
+	requested, defaulted := requestedRoutingModel(c, body)
 	identity, managed := requestcontext.ServingIdentityFromContext(c.Request.Context())
 	if router.IsAutoBetaRoutingModel(requested) && !servesBetaChannel(policyregistry.ServingTarget(identity.Target)) {
 		observability.FromGin(c).Debug("Beta channel routing model refused off the beta channel", "serving_target", identity.Target)
@@ -52,6 +52,10 @@ func applyRoutingModel(c *gin.Context, body []byte, available StrategyAvailabili
 	switch choice.Outcome {
 	case router.RoutingModelServed:
 	case router.RoutingModelClassifierConflict:
+		if defaulted {
+			observability.FromGin(c).Debug("Installation default routing model keeps the enrolled classifier thread", "model", model)
+			return true
+		}
 		observability.FromGin(c).Debug("Routing model conflicts with enrolled classifier thread", "model", model)
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "start_new_thread_to_change_router"})
 		return false
@@ -103,4 +107,21 @@ func requestedModel(c *gin.Context, body []byte) string {
 		return model
 	}
 	return jsonpath.GetBytes(body, "model").String()
+}
+
+func forceModelPinRecognized(headers http.Header) bool {
+	return headers.Get(requestcontext.ForceModelHeader) != ""
+}
+
+func requestedRoutingModel(c *gin.Context, body []byte) (requested string, defaulted bool) {
+	requested = requestedModel(c, body)
+	if requested != "" || forceModelPinRecognized(c.Request.Header) {
+		return requested, false
+	}
+	model, configured := installationDefaultRoutingModel(c.Request.Context())
+	if !configured {
+		return "", false
+	}
+	observability.FromGin(c).Debug("Installation default routing model applied", "model", model)
+	return string(model), true
 }

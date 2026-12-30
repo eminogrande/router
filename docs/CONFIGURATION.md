@@ -19,6 +19,7 @@ This page is the exhaustive reference; the [README](../README.md) has the
 - [Routing](#routing)
   - [Kill switches and staged behaviors](#kill-switches-and-staged-behaviors)
 - [Per-organization flag overrides](#per-organization-flag-overrides)
+  - [Installation default model](#installation-default-model)
   - [Task-arm experiment](#task-arm-experiment)
 - [Plan-aware subscription routing](#plan-aware-subscription-routing)
 - [The `weave-auto-efficient` routing model](#the-weave-auto-efficient-routing-model)
@@ -1020,6 +1021,30 @@ override, then organization override, then deployment default.
 - Routing code reads a flag through the `Resolve*` helpers in
   `internal/proxy/flag_resolution.go`. Reading the deployment default off
   `proxy.Service` directly silently ignores any organization override.
+
+### Installation default model
+
+`installation_default_model` is an organization-only string flag override
+(Admin → Router → Flags). It names the routing model an installation serves
+for a request that omits the model — for example, a client whose router
+integration does not send one. The default is `weave-auto`, so an omitted
+model routes automatically. Other routing models can be used, such as
+`weave-auto-efficient` or `weave-hmm-20261019-0001v1`, subject to the same
+servability, admission and channel rules an explicit routing model request
+follows; a value that is not a routing model is ignored and the request keeps
+the built-in automatic routing, so a stale override cannot break clients.
+An explicit request model always wins over the default, and a direct model pin
+(`x-weave-force-model`) is never displaced by it. That precedence holds at
+admission too: any non-empty `x-weave-force-model` header keeps the request on
+automatic admission, and the serving path alone validates the header value
+(an unknown forced model is rejected there); an empty header value is treated
+as absent. A recognized default that cannot be served is not silently replaced
+by automatic routing: the request is refused with `503` when the model has no
+servable policy for the serving scope and no primary fallback, and with `403`
+when the model is not permitted for the scope. An enrolled classifier thread
+keeps precedence over the default. The default is read per
+request from the stored organization overrides, never from the request
+header.
 
 ### Task-arm experiment
 

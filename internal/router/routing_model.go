@@ -61,3 +61,18 @@ func IsRoutingModel(model string) bool {
 	_, found := routingModelPolicies[canonical]
 	return found
 }
+
+func ConfiguredRoutingModel(configured string) (RoutingModel, bool) {
+	trimmed := strings.TrimSpace(configured)
+	if trimmed == "" {
+		return "", false
+	}
+	if trimmed == ModelAutomaticAlias {
+		return ModelAutomatic, true
+	}
+	canonical := CanonicalRoutingModel(trimmed)
+	if !IsRoutingModel(string(canonical)) {
+		return "", false
+	}
+	return canonical, true
+}
