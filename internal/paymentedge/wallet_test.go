@@ -195,9 +195,10 @@ func TestJournalUpgradesLegacyPaymentsWithoutTrustingStoredText(t *testing.T) {
 func TestPaidTransitionWithoutVerifiedPayerRecordsNoWallet(t *testing.T) {
 	fx := newWalletFixture(t)
 	req := bindExact(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", nil), "/v1/messages", "synthetic", []byte(paidInput))
-	claimed, err := fx.journal.claim(t.Context(), req, walletA, "0x"+strings.Repeat("22", 32), "wallet-no-payer")
+	owner, claimed, err := fx.journal.claim(t.Context(), req, walletA, "0x"+strings.Repeat("22", 32), "wallet-no-payer")
 	require.NoError(t, err)
 	require.True(t, claimed)
+	require.Equal(t, "wallet-no-payer", owner)
 	require.True(t, fx.journal.prepare(t.Context(), req, "wallet-no-payer", []byte("synthetic")))
 
 	// A receipt that names no valid payer still records the paid outcome; it
