@@ -51,10 +51,6 @@ func (s *RoutingCatalog) SelectableModels(ctx context.Context, headers http.Head
 	return out
 }
 
-// selectablePrimaryProvider is the provider the selection authority already
-// forces a model on: its first servable binding. An empty provider leaves
-// servableBindings without a fallback route, so a model whose only provider
-// carries the caller's subscription instead of a deployment key would vanish.
 func selectablePrimaryProvider(model string) string {
 	if m, ok := routingpolicy.ServableForceModel(model, ""); ok {
 		return m.Providers[0].Provider
