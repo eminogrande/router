@@ -59,6 +59,7 @@ class FakeTransport:
         }
         self.chat_body: bytes | None = None
         self.raise_kind: str | None = None
+        self.pool_raise_kind: str | None = None
         self.on_chat = None
 
     def __call__(self, method, url, headers, body, timeout):
@@ -72,6 +73,8 @@ class FakeTransport:
             }
         )
         if method == "GET":
+            if self.pool_raise_kind is not None:
+                raise runner.TransportError(self.pool_raise_kind)
             return runner.TransportResponse(self.pool_status, {}, self.pool_body)
         if self.raise_kind is not None:
             raise runner.TransportError(self.raise_kind)
@@ -568,6 +571,431 @@ class LedgerTests(RunnerTestCase):
         self.assertEqual(entry["charged_usd"], "0.0012")
         self.assertTrue(entry["reconciled"])
         self.assertEqual(entry["cost_status"], "reconciled")
+
+
+KEY = "rk_synthetic_operator_key"
+
+
+def _error_envelope_reply(cost: str = "0.0012"):
+    def _reply(method=None, url=None, headers=None, body=None, timeout=None):
+        return runner.TransportResponse(
+            200,
+            {
+                "x-router-model": "pinned/open-v1",
+                "x-router-provider": "pinned-provider",
+                "x-router-cost-usd": cost,
+            },
+            b'{"error": {"type": "upstream_error", "message": "synthetic"}}',
+        )
+
+    return _reply
+
+
+
+class ReviewDefectTests(RunnerTestCase):
+    """Synthetic regressions for the independent review of the runner.
+
+    Each test pins one reported defect: it failed on the reviewed revision and
+    passes once the runner fails closed. Everything is offline and uses a
+    synthetic key that never leaves the fake transport.
+    """
+
+    def _stdout_report(self, transport: FakeTransport, *extra: str) -> tuple[int, dict, str]:
+        import contextlib
+        import io
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = runner.main(self.argv(*extra), transport=transport)
+        return code, json.loads(buffer.getvalue()), buffer.getvalue()
+
+    # D1: the per-request ceiling must hold for 200 `error` envelopes too.
+    def test_d1_error_envelope_cost_above_ceiling_aborts(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _error_envelope_reply(cost="0.9")
+        code, report = self.report(
+            transport, "--allow-requests", "3", "--allow-cost-usd", "1", "--request-ceiling-usd", "0.05"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "cost_ceiling_exceeded")
+        self.assertEqual(report["entries"][0]["failure_class"], "cost_ceiling_exceeded")
+        self.assertEqual(len(transport.chat_calls()), 1)
+
+    def test_d1_error_envelope_cost_within_ceiling_is_a_recorded_failure(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _error_envelope_reply(cost="0.0012")
+        code, report = self.report(
+            transport,
+            "--allow-requests",
+            str(len(TASKS)),
+            "--allow-cost-usd",
+            "1",
+            "--request-ceiling-usd",
+            "0.05",
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["entries"][0]["failure_class"], "upstream_error")
+        self.assertEqual(report["entries"][0]["cost_status"], "reconciled")
+        self.assertEqual(len(transport.chat_calls()), len(TASKS))
+
+    # D2: the funding preflight fails closed unless the pool is proven empty.
+    def test_d2_preflight_timeout_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport()
+        transport.pool_raise_kind = "timeout"
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertIsNone(report["funding_guard"]["subscription_pool_empty"])
+        self.assertEqual(transport.chat_calls(), [])
+
+    def test_d2_preflight_network_error_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport()
+        transport.pool_raise_kind = "network"
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertEqual(transport.chat_calls(), [])
+
+    def test_d2_preflight_404_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport(pool_status=404)
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertEqual(report["funding_guard"]["subscription_pool_status"], "404")
+        self.assertEqual(transport.chat_calls(), [])
+
+    def test_d2_preflight_500_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport(pool_status=500)
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertEqual(transport.chat_calls(), [])
+
+    def test_d2_preflight_unparseable_body_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport(pool_body=b"not json")
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertEqual(transport.chat_calls(), [])
+
+    def test_d2_preflight_200_without_items_list_aborts_with_zero_posts(self) -> None:
+        transport = FakeTransport(pool_body=b"{}")
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "aborted")
+        self.assertEqual(report["abort_reason"], "subscription_pool_unverified")
+        self.assertIsNone(report["funding_guard"]["subscription_pool_empty"])
+        self.assertEqual(report["funding_guard"]["subscription_pool_detail"], "unparseable")
+        self.assertEqual(transport.chat_calls(), [])
+        self.assertEqual(len(transport.calls), 1)
+
+    # D3: --allow-cost-usd gates dispatch on estimates; one reconciled attempt
+    # can overshoot it, and the docs must say so plainly.
+    def test_d3_single_reconciled_attempt_can_overshoot_the_allowance(self) -> None:
+        transport = FakeTransport()
+        transport.chat_headers = {
+            "x-router-model": "pinned/open-v1",
+            "x-router-provider": "pinned-provider",
+            "x-router-cost-usd": "5.00",
+        }
+        transport.on_chat = _known_good_reply
+        code, report = self.report(
+            transport, "--allow-requests", "3", "--allow-cost-usd", "1", "--request-ceiling-usd", "0.05"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["abort_reason"], "cost_ceiling_exceeded")
+        self.assertEqual(len(transport.chat_calls()), 1)
+        # The reconciled value is charged as-is, above the allowance. The docs
+        # name the console spend cap as the only hard bound.
+        self.assertEqual(report["budget"]["charged_usd"], "5")
+        self.assertEqual(report["budget"]["allow_cost_usd"], "1")
+
+    def test_d3_docs_state_the_allowance_is_an_estimate_not_a_hard_cap(self) -> None:
+        doc = (runner.REPO_ROOT / "docs" / "NURI-UPSTREAM-RUNNER.md").read_text(encoding="utf-8")
+        self.assertIn("can overshoot", doc)
+        self.assertIn("only hard bound", doc)
+        self.assertIn("console", doc.lower())
+
+    # D4: a run whose entries failed is never `complete` and never exits 0.
+    def test_d4_all_failed_run_is_not_complete_and_exits_non_zero(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _error_envelope_reply(cost="0.0012")
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertNotEqual(code, 0)
+        self.assertNotEqual(report["status"], "complete")
+        self.assertEqual(report["quality"]["failed"], len(TASKS))
+        self.assertEqual(report["quality"]["completed"], 0)
+        self.assertIsNotNone(report["abort_reason"])
+        self.assertEqual(report["budget"]["budget_exhausted"], False)
+        self.assertNotIn('"status": "complete"', stdout)
+
+    def test_d4_partially_failed_run_is_not_complete(self) -> None:
+        transport = FakeTransport()
+        replies = iter([_error_envelope_reply(cost="0.0012"), _known_good_reply] * len(TASKS))
+        transport.on_chat = lambda *a: next(replies)(*a)
+        code, report = self.report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "failed")
+        self.assertGreater(report["quality"]["failed"], 0)
+        self.assertGreater(report["quality"]["completed"], 0)
+
+    def test_d4_all_completed_run_stays_complete(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _known_good_reply
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(report["status"], "complete")
+        self.assertIsNone(report["abort_reason"])
+
+    # D5: a response header or envelope value containing the run key is dropped.
+    def test_d5_run_key_echoed_in_attribution_headers_is_redacted(self) -> None:
+        transport = FakeTransport()
+        transport.chat_headers = {
+            "x-router-model": KEY,
+            "x-router-provider": "pinned-" + KEY + "-provider",
+            "x-router-fallback-from": "pinned/open-v1",
+            "x-router-cost-usd": "0.0012",
+        }
+        transport.on_chat = _known_good_reply
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 0)
+        ledger = self.ledger.read_text()
+        for entry in report["entries"]:
+            self.assertIsNone(entry["attribution"]["served_model"])
+            self.assertIsNone(entry["attribution"]["provider"])
+            self.assertEqual(entry["attribution"]["fallback_from"], "pinned/open-v1")
+        self.assertNotIn(KEY, json.dumps(report))
+        self.assertNotIn(KEY, stdout)
+        self.assertNotIn(KEY, ledger)
+        self.assertNotIn(KEY.upper(), ledger)
+
+    def test_d5_run_key_echoed_in_envelope_model_is_redacted(self) -> None:
+        transport = FakeTransport()
+        transport.chat_headers = {"x-router-cost-usd": "0.0012"}
+        transport.on_chat = lambda *a: runner.TransportResponse(
+            200, dict(transport.chat_headers), _chat_body("rt-alias-01", "{}", model=KEY)
+        )
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn(KEY, self.ledger.read_text())
+        self.assertNotIn(KEY, stdout)
+        self.assertIsNone(report["entries"][0]["attribution"]["served_model"])
+
+    def test_d5_run_key_echoed_in_finish_reason_is_redacted(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = lambda *a: runner.TransportResponse(
+            200,
+            {"x-router-model": "pinned/open-v1", "x-router-cost-usd": "0.0012"},
+            b'{"model": "pinned/open-v1", "choices": [{"message": {"content": "{}"}, '
+            b'"finish_reason": "' + KEY.encode("ascii") + b'"}], "usage": {}}',
+        )
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn(KEY, self.ledger.read_text())
+        self.assertNotIn(KEY, stdout)
+        self.assertIsNone(report["entries"][0]["finish_reason"])
+
+    def test_d5_module_docstring_states_the_redaction(self) -> None:
+        self.assertIn("never written to the ledger, report or stdout", runner.__doc__)
+        self.assertIn("contains it", runner.__doc__)
+
+    def test_d5_redaction_leaves_a_passing_grade_failure_null(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _known_good_reply
+        code, report, stdout = self._stdout_report(
+            transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 0)
+        for entry in report["entries"]:
+            self.assertTrue(entry["grade"]["passed"])
+            self.assertIsNone(entry["grade"]["failure"])
+            self.assertEqual(entry["finish_reason"], "stop")
+            self.assertEqual(entry["attribution"]["served_model"], "pinned/open-v1")
+            self.assertEqual(entry["attribution"]["provider"], "pinned-provider")
+            self.assertTrue(entry["grade"]["checks"])
+
+    # D6: --report-out, --ledger and --key-file must not alias each other.
+    def _refused(self, transport: FakeTransport, *extra: str) -> tuple[int, dict]:
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1", *extra)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(transport.calls, [])
+        return code, report
+
+    def test_d6_report_out_same_path_as_key_file_is_refused(self) -> None:
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--report-out", str(self.key_path))
+        self.assertIn("must not overwrite --key-file", report["error"])
+        self.assertEqual(self.key_path.read_text(), KEY + "\n")
+
+    def test_d6_report_out_symlink_to_key_file_is_refused(self) -> None:
+        link = self.root / "report-link.json"
+        link.symlink_to(self.key_path)
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--report-out", str(link))
+        self.assertIn("must not overwrite --key-file", report["error"])
+        self.assertEqual(self.key_path.read_text(), KEY + "\n")
+
+    def test_d6_report_out_hardlink_to_key_file_is_refused(self) -> None:
+        link = self.root / "report-hard.json"
+        os.link(self.key_path, link)
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--report-out", str(link))
+        self.assertIn("must not overwrite --key-file", report["error"])
+        self.assertEqual(self.key_path.read_text(), KEY + "\n")
+
+    def test_d6_ledger_symlink_to_key_file_is_refused(self) -> None:
+        link = self.root / "ledger-link.json"
+        link.symlink_to(self.key_path)
+        transport = FakeTransport()
+        code, report = self._refused(
+            transport, "--ledger", str(link), "--report-out", str(self.root / "report.json")
+        )
+        self.assertIn("must not overwrite --key-file", report["error"])
+        self.assertEqual(self.key_path.read_text(), KEY + "\n")
+
+    def test_d6_report_out_same_path_as_ledger_is_refused(self) -> None:
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--report-out", str(self.ledger))
+        self.assertIn("must not overwrite --ledger", report["error"])
+        self.assertFalse(self.ledger.exists())
+
+    def test_d6_report_out_hardlink_to_existing_ledger_is_refused(self) -> None:
+        self.ledger.write_text("{}")
+        link = self.root / "report-hard.json"
+        os.link(self.ledger, link)
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--report-out", str(link))
+        self.assertIn("must not overwrite --ledger", report["error"])
+        self.assertEqual(self.ledger.read_text(), "{}")
+
+    def test_d6_ledger_relative_alias_of_key_file_is_refused(self) -> None:
+        transport = FakeTransport()
+        code, report = self._refused(transport, "--ledger", str(self.root / ".." / self.root.name / self.key_path.name))
+        self.assertIn("must not overwrite --key-file", report["error"])
+
+    # D7: --ledger and --report-out must stay outside the repository.
+    def _inside_repo_path(self, name: str) -> Path:
+        path = runner.REPO_ROOT / "bench" / "nuri" / f"{name}-{os.getpid()}.json"
+        self.assertFalse(path.exists())
+        for stray in (
+            path,
+            path.with_name(path.name + ".lock"),
+            path.with_name(path.name + ".run.lock"),
+        ):
+            self.addCleanup(lambda p=stray: p.unlink(missing_ok=True))
+        return path
+
+    def test_d7_ledger_inside_repository_is_refused(self) -> None:
+        inside = self._inside_repo_path("synthetic-ledger")
+        transport = FakeTransport()
+        code, report = self.report(
+            transport, "--ledger", str(inside), "--allow-requests", "3", "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "error")
+        self.assertIn("outside the repository", report["error"])
+        self.assertEqual(transport.calls, [])
+        self.assertFalse(inside.exists())
+
+    def test_d7_report_out_inside_repository_is_refused(self) -> None:
+        inside = self._inside_repo_path("synthetic-report")
+        transport = FakeTransport()
+        code, report = self.report(
+            transport, "--report-out", str(inside), "--allow-requests", "3", "--allow-cost-usd", "1"
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "error")
+        self.assertIn("outside the repository", report["error"])
+        self.assertEqual(transport.calls, [])
+        self.assertFalse(inside.exists())
+        self.assertFalse(self.ledger.exists())
+
+    # Minor A: an existing ledger is validated before the key is sent anywhere.
+    def test_minor_a_corrupt_ledger_is_rejected_before_the_preflight_get(self) -> None:
+        self.ledger.write_text('{"schema": "nuri_upstream_ledger_v1", "entries": 3}')
+        transport = FakeTransport()
+        code, report = self.report(transport, "--allow-requests", "3", "--allow-cost-usd", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(report["status"], "error")
+        self.assertEqual(transport.calls, [])
+
+    def test_minor_a_mismatched_ledger_is_rejected_before_the_preflight_get(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _known_good_reply
+        code, _ = self.report(
+            transport,
+            "--allow-requests",
+            str(len(TASKS)),
+            "--allow-cost-usd",
+            "1",
+            "--seed",
+            "7",
+        )
+        self.assertEqual(code, 0)
+        second = FakeTransport()
+        second.on_chat = _known_good_reply
+        code, report = self.report(
+            second,
+            "--allow-requests",
+            str(len(TASKS)),
+            "--allow-cost-usd",
+            "1",
+            "--seed",
+            "8",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("does not match this run", report["error"])
+        self.assertEqual(second.calls, [])
+
+    # Minor B: grown allowances are persisted on resume even with nothing to recover.
+    def test_minor_b_grown_allowances_are_persisted_on_resume(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _known_good_reply
+        code, _ = self.report(transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1")
+        self.assertEqual(code, 0)
+        before = json.loads(self.ledger.read_text())
+        self.assertEqual(before["allow_requests"], len(TASKS))
+        self.assertEqual(before["allow_cost_usd"], "1")
+
+        second = FakeTransport()
+        second.on_chat = _known_good_reply
+        code, report = self.report(
+            second, "--allow-requests", str(len(TASKS) + 2), "--allow-cost-usd", "2"
+        )
+        self.assertEqual(code, 0)
+        after = json.loads(self.ledger.read_text())
+        self.assertEqual(after["allow_requests"], len(TASKS) + 2)
+        self.assertEqual(after["allow_cost_usd"], "2")
+        self.assertEqual(report["budget"]["allow_cost_usd"], "2")
+
+    def test_minor_b_shrunken_allowances_are_still_refused(self) -> None:
+        transport = FakeTransport()
+        transport.on_chat = _known_good_reply
+        self.report(transport, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "1")
+        second = FakeTransport()
+        second.on_chat = _known_good_reply
+        code, report = self.report(second, "--allow-requests", str(len(TASKS)), "--allow-cost-usd", "0.5")
+        self.assertEqual(code, 2)
+        self.assertIn("allow_cost_usd", report["error"])
 
 
 if __name__ == "__main__":

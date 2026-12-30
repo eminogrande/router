@@ -8,7 +8,7 @@ synthetic repository tasks to the official hosted router and grades the replies
 offline. It is a separate file from the offline planner in #472:
 
 - `bench/nuri/upstream_runner.py` — the runner (`plan` and `run` subcommands).
-- `bench/nuri/tests/test_upstream_runner.py` — 31 offline unit tests, fake
+- `bench/nuri/tests/test_upstream_runner.py` — 62 offline unit tests, fake
   transport only, no key and no network.
 
 No live run is performed by this change, no production setting changes, and no
@@ -55,6 +55,27 @@ printable token. The runner never prints it and never writes it to the ledger or
 report. Re-running the same command with the same ledger is a resume: completed
 attempts are not re-sent.
 
+`--ledger` and `--report-out` must also stay outside the repository, and none of
+`--report-out`, `--ledger` and `--key-file` may alias another through the same
+path, a symlink or a hardlink; the run refuses with `status: error` before the
+key is read. An existing ledger is loaded and validated before the preflight GET
+sends the key anywhere, so a corrupt or mismatched ledger refuses the run with
+zero requests of any kind.
+
+## `--allow-cost-usd` is an estimate gate, not a hard cap
+
+`--allow-cost-usd` gates **dispatch** on per-request ceiling estimates. Before
+each attempt the runner checks `charged_usd + in-flight reservations +
+request-ceiling-usd <= allow-cost-usd`; it cannot see the real price of an
+attempt until the reply arrives. So **a single reconciled attempt can overshoot
+the allowance**: with `--allow-cost-usd 1.00 --request-ceiling-usd 0.05`, a reply
+whose `x-router-cost-usd` is `5.00` is charged `5.00` and the run then aborts
+with `cost_ceiling_exceeded`. The ceiling check runs before any other reply
+handling (including a 200 `error` envelope), so the overshoot is bounded to that
+one attempt, and the ledger records the reconciled value as-is rather than
+clamping it. **The console spend cap on the key is the only hard bound**; set it
+to the same `--allow-cost-usd` before running.
+
 ## Spending guards (what #432 asked for)
 
 1. **Default zero spend.** Without `--allow-requests` and `--allow-cost-usd` (both
@@ -64,7 +85,9 @@ attempts are not re-sent.
    allowance is per run, never inferred from an issue or a past pilot.
 3. **Worst-case bound before dispatch.** `requests × request-ceiling-usd` must fit
    inside `--allow-cost-usd`, else the run refuses with
-   `allowance_below_worst_case` before creating a ledger.
+   `allowance_below_worst_case` before creating a ledger. This is an estimate
+   gate: see "`--allow-cost-usd` is an estimate gate, not a hard cap" above for
+   the single-attempt overshoot it cannot prevent.
 4. **Reservation before the call.** `_claim_entry` writes `state: in_flight` and
    `reserved_usd` to the ledger under `flock` and fsyncs it **before** the HTTP
    call. The next claim counts settled `charged_usd` plus every `in_flight`
@@ -75,8 +98,15 @@ attempts are not re-sent.
    actual value instead; `reserved_usd` and `charged_usd` are separate fields.
 6. **Fail closed on funding signals.** HTTP 402, 401/403, 429 and any other
    non-200 abort the run after the first failing attempt; a 200 whose reconciled
-   cost exceeds `request-ceiling-usd` aborts with `cost_ceiling_exceeded`. A 429
-   stores a bounded numeric `Retry-After`; nothing is retried automatically.
+   cost exceeds `request-ceiling-usd` aborts with `cost_ceiling_exceeded`, and
+   that check runs before the `error`-envelope branch so a priced failure cannot
+   bypass it. A 429 stores a bounded numeric `Retry-After`; nothing is retried
+   automatically.
+7. **Preflight fails closed.** The run dispatches only when
+   `funding_guard.subscription_pool_empty is true`. A transport error, timeout,
+   404, 500 or unparseable pool leaves it unset and aborts with
+   `subscription_pool_unverified` (401/403 with `auth`, a non-empty pool with
+   `subscription_pool_not_empty`) after exactly one GET and zero POSTs.
 7. **Bounded time.** `--timeout-seconds` (1–120) is the per-request socket
    timeout; `--deadline-seconds` (1–3600) stops the loop before the next dispatch.
 8. **One run per ledger.** A whole-run lock refuses a second concurrent run on
@@ -86,11 +116,22 @@ attempts are not re-sent.
 9. **Budget exhaustion is separate from quality.** `status: budget_exhausted`
    plus `budget.budget_exhausted: true` and `abort_reason`; `quality` still reports
    any completed trials and their pass rate.
-10. **No raw replies, no secrets.** The ledger and report store fixed-shape
+10. **`complete` means every entry completed.** Terminal status is derived from
+    the ledger entries, not from the loop finishing: `complete` (exit 0) only
+    when every entry is `completed`; any `failed` entry gives `status: failed`
+    with `abort_reason: entries_failed`, any interrupted entry `interrupted`, and
+    any unattempted entry `incomplete` — all exit 2. A completed reply that
+    fails its grade is still `completed`; grading is reported under `quality`.
+11. **No raw replies, no secrets.** The ledger and report store fixed-shape
     metadata only: `finish_reason`, token `usage`, `latency_ms`, attribution
     (`requested`, `served_model`, `provider`, `fallback_from`), a grade with check
     names and failures, and cost. Reply content never reaches either file, and a
-    reply is only parsed as JSON data — outputs are never executed.
+    reply is only parsed as JSON data — outputs are never executed. Any
+    upstream-supplied token (`x-router-model`, `x-router-provider`,
+    `x-router-fallback-from`, the envelope `model`, `finish_reason`, grade check
+    names) that contains the run key, in whole or inside a longer value and
+    regardless of case, is dropped to `null` before it reaches the ledger, the
+    report or stdout.
 
 ## Funding guard: evidence and limitations
 
@@ -99,9 +140,11 @@ the client cannot pin the funding source. Measured evidence in this repository:
 
 - `GET /v1/subscriptions/pool` (preflight, one read-only GET with the run key)
   lists the key owner's subscription candidates (`internal/api/subscriptions/accounts.go`).
-  A non-empty pool aborts the run with `subscription_pool_not_empty` because
-  included subscription quota could fund attempts before credits; 401/403 aborts
-  with `auth`.
+  Only a 200 with an empty list lets the run dispatch. A non-empty pool aborts
+  the run with `subscription_pool_not_empty` because included subscription quota
+  could fund attempts before credits; 401/403 abort with `auth`; a transport
+  error, timeout, any other status or an unparseable body aborts with
+  `subscription_pool_unverified`.
 - The balance gate in `internal/server/middleware/balance_check.go` refuses when
   prepaid credits are depleted, and `admittedWithoutCredits` can bypass the
   credit path only through installation settings the caller cannot read.
@@ -119,9 +162,12 @@ Limitations and blockers, repeated in every report under `limitations`:
    proof that earlier spend came only from credits.
 2. The per-request USD ceiling is an operator-supplied conservative bound; the
    upstream price list is not exposed on `/v1`, so the runner cannot derive it.
+   `--allow-cost-usd` gates dispatch on that estimate and a single reconciled
+   attempt can overshoot it by up to the full served cost.
 3. **Operator prerequisite:** set the key's spend cap in the console to the same
    `--allow-cost-usd`, leave BYOK off for this key, and confirm no top-up is
-   queued. The runner cannot read or enforce the cap at the paying route.
+   queued. The runner cannot read or enforce the cap at the paying route; the
+   console spend cap is the only hard bound on spend.
 4. Treat a run as valid only when the pool was empty, the report shows
    `charged_usd <= allow_cost_usd`, and every completed entry is `reconciled` or
    explicitly `unknown`.
@@ -155,6 +201,16 @@ ledger, resume without resending, payment/auth/quota/redirect/timeout/cost
 ceiling aborts, deadline and whole-run lock, interrupted charge retention,
 corrupt ledger refusal, and proof that the key and raw reply never reach the
 report or ledger and that reply content is never executed.
+
+The `ReviewDefectTests` class pins the independent review's findings with
+synthetic reproductions: the ceiling check on 200 `error` envelopes, the
+fail-closed preflight (timeout, network error, 404, 500, unparseable body, each
+with zero POSTs), the documented single-attempt overshoot, `complete` only when
+every entry completed, key redaction from attribution headers, the envelope
+model and `finish_reason`, same-path/symlink/hardlink aliasing across
+`--report-out`, `--ledger` and `--key-file`, outside-repository enforcement for
+ledger and report, ledger validation before the preflight GET, and persisted
+grown allowances on resume.
 
 ## Remaining risks
 

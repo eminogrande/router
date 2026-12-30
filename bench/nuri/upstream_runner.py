@@ -9,8 +9,11 @@ data-only oracles in ``repo_tasks.py``.
 No network call happens without the explicit ``run`` subcommand, run-specific
 request/USD allowances, a credits-only attestation and a local key file.
 Redirects are refused, every attempt is reserved in an atomic ledger before
-dispatch, and keys, headers and raw replies are never written to the ledger,
-report or logs. See UPSTREAM_RUNNER.md for funding-guard evidence and blockers.
+dispatch, and the run key, any response header or envelope token that
+contains it, and raw replies are never written to the ledger, report or stdout.
+The USD allowance gates dispatch on per-request ceiling estimates, so a single
+reconciled attempt can overshoot it; see UPSTREAM_RUNNER.md for that bound, the
+funding-guard evidence and blockers.
 """
 
 from __future__ import annotations
@@ -302,6 +305,18 @@ def _is_within(path: Path, directory: Path) -> bool:
         return False
 
 
+def _contains_key(value: Any, key: str) -> bool:
+    """True when an untrusted upstream-supplied string carries the run key.
+
+    Compared case-insensitively and by substring: an upstream that echoes the
+    key back in a header or envelope field, in whole or inside a longer token,
+    must not get it persisted. Over-redacting a short key is the safe direction.
+    """
+    if not isinstance(value, str) or not key:
+        return False
+    return key.casefold() in value.casefold()
+
+
 def _safe_token(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -466,6 +481,50 @@ def read_key_file(path: Path) -> str:
     if not key or len(key) > MAX_KEY_BYTES or any(ch.isspace() or not 32 <= ord(ch) <= 126 for ch in key):
         raise RunnerError("key file must contain exactly one printable token")
     return key
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    """Same resolved path, or the same inode (hardlink / symlink target)."""
+    if first == second:
+        return True
+    try:
+        return first.samefile(second)
+    except OSError:
+        return False
+
+
+def _validate_run_paths(args: argparse.Namespace) -> tuple[Path, Path, Path | None]:
+    """Resolve --key-file, --ledger and --report-out before any key is read or sent.
+
+    Every written path must stay outside the repository and must not alias the
+    key file, the task manifest or each other through the same path, a symlink or
+    a hardlink: the report write at the end of a run must never clobber the key
+    or the ledger it is summarizing.
+    """
+    inputs: list[tuple[Path, str]] = []
+    for flag in ("key_file", "tasks"):
+        value = getattr(args, flag, None)
+        if value:
+            inputs.append((Path(value).resolve(), "--" + flag.replace("_", "-")))
+    outputs: list[tuple[Path, str]] = []
+    for flag in ("ledger", "report_out"):
+        value = getattr(args, flag, None)
+        if not value:
+            continue
+        label = "--" + flag.replace("_", "-")
+        output = Path(value).resolve()
+        if _is_within(output, REPO_ROOT.resolve()):
+            raise RunnerError(f"{label} must stay outside the repository")
+        for input_path, input_label in inputs:
+            if _same_file(input_path, output):
+                raise RunnerError(f"{label} must not overwrite {input_label}")
+        for other, other_label in outputs:
+            if _same_file(other, output):
+                raise RunnerError(f"{label} must not overwrite {other_label}")
+        outputs.append((output, label))
+    ledger = next((path for path, label in outputs if label == "--ledger"), Path(args.ledger).resolve())
+    report_out = next((path for path, label in outputs if label == "--report-out"), None)
+    return Path(args.key_file).resolve(), ledger, report_out
 
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
@@ -728,7 +787,8 @@ def _validate_ledger_for_plan(
     allow_requests: int,
     allow_cost: Decimal,
     ceiling: Decimal,
-) -> None:
+) -> bool:
+    """Return True when the on-disk allowances must be re-persisted (they grew)."""
     expected = {
         "plan_sha256": plan["plan_sha256"],
         "endpoint": CHAT_URL,
@@ -741,6 +801,7 @@ def _validate_ledger_for_plan(
         if ledger.get(field) != value:
             raise RunnerError(f"ledger does not match this run ({field})")
     # Allowances may only grow on resume; a smaller allowance never un-spends money.
+    allowances_changed = False
     if ledger.get("allow_requests") != allow_requests or ledger.get("allow_cost_usd") != _money_str(allow_cost):
         if ledger["allow_requests"] > allow_requests:
             raise RunnerError("ledger does not match this run (allow_requests)")
@@ -748,6 +809,7 @@ def _validate_ledger_for_plan(
             raise RunnerError("ledger does not match this run (allow_cost_usd)")
         ledger["allow_requests"] = allow_requests
         ledger["allow_cost_usd"] = _money_str(allow_cost)
+        allowances_changed = True
     entries = ledger["entries"]
     targets = plan["targets"]
     if not isinstance(entries, list) or len(entries) != len(targets):
@@ -761,6 +823,7 @@ def _validate_ledger_for_plan(
             raise RunnerError("ledger does not match this run (targets)")
         if entry["reserved_usd"] != ledger["request_ceiling_usd"] and entry["state"] != "planned":
             raise CorruptLedgerError("ledger reservation is invalid")
+    return allowances_changed
 
 
 def _find_entry(ledger: Mapping[str, Any], trial_id: str) -> dict[str, Any]:
@@ -782,8 +845,11 @@ def _load_or_create_ledger(
     with _ledger_lock(path):
         if path.exists():
             ledger = _read_ledger_raw(path)
-            _validate_ledger_for_plan(ledger, plan, allow_requests, allow_cost, ceiling)
-            if _recover_in_flight(ledger, retry_interrupted=retry_interrupted):
+            allowances_changed = _validate_ledger_for_plan(ledger, plan, allow_requests, allow_cost, ceiling)
+            recovered = _recover_in_flight(ledger, retry_interrupted=retry_interrupted)
+            # Grown allowances are persisted even when nothing was in flight, so the
+            # on-disk ledger never carries a stale (smaller) allowance than this run.
+            if allowances_changed or recovered:
                 _atomic_write_json(path, ledger)
             return ledger
         ledger = {
@@ -952,17 +1018,20 @@ def _extract_usage(envelope: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _extract_attribution(headers: Mapping[str, str], envelope: Mapping[str, Any]) -> dict[str, Any]:
+def _extract_attribution(
+    headers: Mapping[str, str], envelope: Mapping[str, Any], key: str
+) -> dict[str, Any]:
     served = _safe_token(headers.get("x-router-model"))
     if served is None:
         served = _safe_token(envelope.get("model"))
     provider = _safe_token(headers.get("x-router-provider"))
     fallback = _safe_token(headers.get("x-router-fallback-from"))
+    # Upstream-controlled tokens are dropped, not truncated, when they carry the key.
     return {
         "requested": PINNED_MODEL,
-        "served_model": served,
-        "provider": provider,
-        "fallback_from": fallback,
+        "served_model": None if _contains_key(served, key) else served,
+        "provider": None if _contains_key(provider, key) else provider,
+        "fallback_from": None if _contains_key(fallback, key) else fallback,
     }
 
 
@@ -992,7 +1061,7 @@ def _parse_content_json(content: str) -> dict[str, Any] | None:
     return None
 
 
-def _grade(task: Mapping[str, Any], content: str | None) -> dict[str, Any]:
+def _grade(task: Mapping[str, Any], content: str | None, key: str) -> dict[str, Any]:
     if content is None:
         return {"passed": False, "failure": "missing_content", "checks": []}
     parsed = _parse_content_json(content)
@@ -1005,12 +1074,16 @@ def _grade(task: Mapping[str, Any], content: str | None) -> dict[str, Any]:
     failure = result.get("failure")
     if failure is not None and (not isinstance(failure, str) or len(failure) > 120):
         failure = "grading_failure"
+    if _contains_key(failure, key):
+        failure = "redacted"
     checks = []
     for check in result.get("checks", [])[:32]:
         if not isinstance(check, Mapping):
             continue
         name = check.get("name")
         if not isinstance(name, str) or len(name) > 64:
+            continue
+        if _contains_key(name, key):
             continue
         checks.append({"name": name, "passed": bool(check.get("passed"))})
     return {"passed": bool(result.get("passed")), "failure": failure, "checks": checks}
@@ -1021,84 +1094,71 @@ def _evaluate_response(
     response: TransportResponse,
     latency_ms: float,
     ceiling: Decimal,
+    *,
+    key: str,
 ) -> tuple[dict[str, Any], str | None]:
     headers = response.headers
+    failed = {
+        "state": "failed",
+        "retry_after_seconds": None,
+        "cost_usd": None,
+        "reconciled": False,
+        "cost_status": "unknown",
+    }
     if response.status != 200:
         failure_class = _classify_status(response.status)
         return (
             {
-                "state": "failed",
+                **failed,
                 "http_status": response.status,
                 "failure_class": failure_class,
                 "retry_after_seconds": _parse_retry_after(headers),
                 "latency_ms": latency_ms,
-                "cost_usd": None,
-                "reconciled": False,
-                "cost_status": "unknown",
             },
             failure_class,
         )
     try:
         envelope = json.loads(response.body.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return (
-            {
-                "state": "failed",
-                "http_status": 200,
-                "failure_class": "malformed_response",
-                "retry_after_seconds": None,
-                "latency_ms": latency_ms,
-                "cost_usd": None,
-                "reconciled": False,
-                "cost_status": "unknown",
-            },
-            "malformed_response",
-        )
+        envelope = None
     if not isinstance(envelope, Mapping):
         return (
-            {
-                "state": "failed",
-                "http_status": 200,
-                "failure_class": "malformed_response",
-                "retry_after_seconds": None,
-                "latency_ms": latency_ms,
-                "cost_usd": None,
-                "reconciled": False,
-                "cost_status": "unknown",
-            },
+            {**failed, "http_status": 200, "failure_class": "malformed_response", "latency_ms": latency_ms},
             "malformed_response",
         )
     cost = _parse_cost_header(headers)
     base = {
         "http_status": 200,
-        "failure_class": None,
         "retry_after_seconds": None,
         "latency_ms": latency_ms,
         "cost_usd": _money_str(cost) if cost is not None else None,
         "reconciled": cost is not None,
         "cost_status": "reconciled" if cost is not None else "unknown",
     }
-    if isinstance(envelope.get("error"), Mapping):
-        return {**base, "state": "failed", "failure_class": "upstream_error"}, None
+    # The reconciled cost is checked before any envelope branch: a 200 `error`
+    # envelope that cost more than the per-request ceiling aborts exactly like a
+    # priced completion would.
     if cost is not None and cost > ceiling:
-        # The served attempt exceeded the run's per-request ceiling.
         return (
-            {**base, "state": "failed", "failure_class": "cost_ceiling_exceeded"},
+            {**base, "failure_class": "cost_ceiling_exceeded", "state": "failed"},
             "cost_ceiling_exceeded",
         )
+    if isinstance(envelope.get("error"), Mapping):
+        # A reported upstream failure is recorded and the walk moves on.
+        return {**base, "failure_class": "upstream_error", "state": "failed"}, None
+    choices = envelope.get("choices")
+    first = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], Mapping) else {}
+    finish_reason = _safe_finish_reason(first.get("finish_reason"))
     content = _extract_content(envelope)
     return (
         {
             **base,
+            "failure_class": None,
             "state": "completed",
-            "finish_reason": _safe_finish_reason(
-                (envelope.get("choices") or [{}])[0].get("finish_reason")
-                if isinstance(envelope.get("choices"), list) and envelope.get("choices")
-                else None
-            ),
+            "finish_reason": None if _contains_key(finish_reason, key) else finish_reason,
             "usage": _extract_usage(envelope),
-            "attribution": _extract_attribution(headers, envelope),
-            "grade": _grade(task, content),
+            "attribution": _extract_attribution(headers, envelope, key),
+            "grade": _grade(task, content, key),
         },
         None,
     )
@@ -1192,6 +1252,19 @@ def _compose_report(
     }
 
 
+def _unchecked_funding_guard() -> dict[str, Any]:
+    """The guard shape for a refusal that happened before any request was made."""
+    return {
+        "policy": FUNDING_POLICY,
+        "operator_attested_credits_only": True,
+        "subscription_pool_empty": None,
+        "subscription_pool_status": "not_checked",
+        "subscription_pool_detail": None,
+        "preflight_calls": 0,
+        "paid_calls": 0,
+    }
+
+
 def _preflight_funding(
     transport: Transport,
     key: str,
@@ -1222,9 +1295,14 @@ def _preflight_funding(
             guard["subscription_pool_detail"] = "unparseable"
             return guard
         items = payload if isinstance(payload, list) else payload.get("items") if isinstance(payload, Mapping) else None
-        empty = isinstance(items, list) and len(items) == 0
-        guard["subscription_pool_empty"] = empty
-        guard["subscription_pool_detail"] = "empty" if empty else "not_empty"
+        if isinstance(items, list):
+            empty = len(items) == 0
+            guard["subscription_pool_empty"] = empty
+            guard["subscription_pool_detail"] = "empty" if empty else "not_empty"
+        else:
+            # A 200 without a list leaves the pool unproven; the run fails closed.
+            guard["subscription_pool_empty"] = None
+            guard["subscription_pool_detail"] = "unparseable"
     elif response.status in (401, 403):
         guard["subscription_pool_detail"] = "auth"
     else:
@@ -1293,21 +1371,16 @@ def _run(
             entries,
             status="budget_exhausted",
             abort_reason="no_run_allowance",
-            funding_guard={
-                "policy": FUNDING_POLICY,
-                "operator_attested_credits_only": True,
-                "subscription_pool_empty": None,
-                "subscription_pool_status": "not_checked",
-                "preflight_calls": 0,
-                "paid_calls": 0,
-            },
+            funding_guard=_unchecked_funding_guard(),
             allowance=allowance,
         )
         report["budget"]["budget_exhausted"] = True
         return report, 2
 
-    key = read_key_file(Path(args.key_file))
-    ledger_path = Path(args.ledger)
+    # Paths are resolved and checked for aliasing before the key is read, so a
+    # --report-out that would clobber the key file or ledger never gets that far.
+    key_path, ledger_path, _report_out = _validate_run_paths(args)
+    key = read_key_file(key_path)
     tasks_by_id = {task["id"]: task for task in tasks}
 
     worst_case = Decimal(int(plan["requests"])) * ceiling
@@ -1318,43 +1391,39 @@ def _run(
             entries,
             status="budget_exhausted",
             abort_reason="allowance_below_worst_case",
-            funding_guard={
-                "policy": FUNDING_POLICY,
-                "operator_attested_credits_only": True,
-                "subscription_pool_empty": None,
-                "subscription_pool_status": "not_checked",
-                "preflight_calls": 0,
-                "paid_calls": 0,
-            },
+            funding_guard=_unchecked_funding_guard(),
             allowance=allowance,
         )
         report["budget"]["budget_exhausted"] = True
         report["budget"]["worst_case_usd"] = _money_str(worst_case)
         return report, 2
 
-    funding_guard = _preflight_funding(transport, key, timeout)
-    if funding_guard.get("subscription_pool_detail") == "auth":
-        report = _compose_report(
-            plan,
-            [],
-            status="aborted",
-            abort_reason="auth",
-            funding_guard=funding_guard,
-            allowance=allowance,
-        )
-        return report, 2
-    if funding_guard.get("subscription_pool_empty") is False:
-        report = _compose_report(
-            plan,
-            [],
-            status="aborted",
-            abort_reason="subscription_pool_not_empty",
-            funding_guard=funding_guard,
-            allowance=allowance,
-        )
-        return report, 2
-
     with _run_lock(ledger_path):
+        # An existing ledger is validated (and crash recovery applied) before the
+        # preflight GET sends the key anywhere: a corrupt or mismatched ledger
+        # refuses the run with zero requests of any kind.
+        _load_or_create_ledger(
+            ledger_path,
+            plan,
+            allow_requests=allowance["allow_requests"],
+            allow_cost=allow_cost,
+            ceiling=ceiling,
+            retry_interrupted=bool(getattr(args, "retry_interrupted", False)),
+        )
+        funding_guard = _preflight_funding(transport, key, timeout)
+        refusal = _funding_refusal(funding_guard)
+        if refusal is not None:
+            ledger = _read_ledger_raw(ledger_path)
+            report = _compose_report(
+                plan,
+                ledger["entries"],
+                status="aborted",
+                abort_reason=refusal,
+                funding_guard=funding_guard,
+                allowance=allowance,
+            )
+            report["budget"]["worst_case_usd"] = _money_str(worst_case)
+            return report, 2
         return _execute_run(
             plan=plan,
             tasks_by_id=tasks_by_id,
@@ -1368,10 +1437,25 @@ def _run(
             started_at=started_at,
             transport=transport,
             clock=clock,
-            retry_interrupted=bool(getattr(args, "retry_interrupted", False)),
             funding_guard=funding_guard,
             worst_case=worst_case,
         )
+
+
+def _funding_refusal(funding_guard: Mapping[str, Any]) -> str | None:
+    """The preflight fails closed: only a proven empty pool lets a run dispatch.
+
+    A transport error, timeout, non-200, unparseable or otherwise unverified
+    pool leaves ``subscription_pool_empty`` unset and refuses the run with zero
+    paid calls.
+    """
+    if funding_guard.get("subscription_pool_detail") == "auth":
+        return "auth"
+    if funding_guard.get("subscription_pool_empty") is False:
+        return "subscription_pool_not_empty"
+    if funding_guard.get("subscription_pool_empty") is not True:
+        return "subscription_pool_unverified"
+    return None
 
 
 def _execute_run(
@@ -1388,19 +1472,11 @@ def _execute_run(
     started_at: float,
     transport: Transport,
     clock: Callable[[], float],
-    retry_interrupted: bool,
     funding_guard: Mapping[str, Any],
     worst_case: Decimal,
 ) -> tuple[dict[str, Any], int]:
-    _load_or_create_ledger(
-        ledger_path,
-        plan,
-        allow_requests=allowance["allow_requests"],
-        allow_cost=allow_cost,
-        ceiling=ceiling,
-        retry_interrupted=retry_interrupted,
-    )
-
+    # The ledger was loaded, validated and crash-recovered by the caller under the
+    # run lock, before the preflight GET.
     status = "complete"
     abort_reason: str | None = None
     paid_calls = 0
@@ -1443,7 +1519,7 @@ def _execute_run(
             status = "aborted"
             abort_reason = transport_failure or "network"
             break
-        fields, abort = _evaluate_response(task, response, elapsed, ceiling)
+        fields, abort = _evaluate_response(task, response, elapsed, ceiling, key=key)
         _complete_attempt(ledger_path, trial_id, fields)
         if abort is not None:
             status = "aborted"
@@ -1452,12 +1528,18 @@ def _execute_run(
 
     ledger = _read_ledger_raw(ledger_path)
     entries = ledger["entries"]
+    # Terminal status is derived from the entries, never from the loop alone:
+    # `complete` means every entry completed cleanly, and any failed, interrupted
+    # or unattempted entry exits non-zero.
     if status == "complete" and any(e["state"] == "planned" for e in entries):
         status = "incomplete"
         abort_reason = abort_reason or "allowance_exhausted"
     if status == "complete" and any(e["state"] in ("in_flight", "interrupted") for e in entries):
         status = "interrupted"
         abort_reason = abort_reason or "interrupted"
+    if status == "complete" and any(e["state"] == "failed" for e in entries):
+        status = "failed"
+        abort_reason = abort_reason or "entries_failed"
     funding_guard = dict(funding_guard)
     funding_guard["paid_calls"] = paid_calls
     report = _compose_report(
@@ -1520,7 +1602,9 @@ def _plan_command(args: argparse.Namespace) -> int:
 def _run_command(args: argparse.Namespace, *, transport: Transport) -> int:
     report, code = _run(args, transport=transport, clock=time.monotonic)
     if args.report_out:
-        _atomic_write_json(Path(args.report_out), report)
+        # The same validated, resolved path _run checked against --key-file and --ledger.
+        _, _, report_out = _validate_run_paths(args)
+        _atomic_write_json(report_out, report)
     print(json.dumps(report, sort_keys=True, indent=2, ensure_ascii=True))
     return code
 
