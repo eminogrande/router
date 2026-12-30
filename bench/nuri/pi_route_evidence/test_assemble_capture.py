@@ -123,6 +123,42 @@ class AssembleCaptureTest(unittest.TestCase):
         self.assertIn("prompt", str(ctx.exception))
         self.assertNotIn("SECRET-PROMPT-BODY", str(ctx.exception))
 
+    def test_nested_extra_keys_never_reach_the_written_capture(self):
+        """A nested secret in checks[]/fixes[] must not be written to the capture."""
+        tasks = [_task(
+            checks=[{"revision": REVISION, "suite": "independent", "kind": "test", "result": "pass",
+                     "prompt": "NESTED-SECRET"}],
+            fixes=[{"revision": REVISION, "by": "fresh_worker", "note": "NESTED-SECRET"}],
+        )]
+        capture = ac.assemble(self._evidence([_turn(0)]), self._tasks(tasks))
+        serialized = json.dumps(capture)
+        self.assertNotIn("NESTED-SECRET", serialized)
+        self.assertNotIn("prompt", serialized)
+        self.assertNotIn("note", serialized)
+        self.assertEqual(set(capture["tasks"][0]["checks"][0]), {"revision", "suite", "kind", "result"})
+        self.assertEqual(set(capture["tasks"][0]["fixes"][0]), {"revision", "by"})
+
+    def test_deeply_nested_extra_keys_never_reach_the_written_capture(self):
+        tasks = [_task(
+            checks=[{"revision": REVISION, "suite": "independent", "kind": "test", "result": "pass",
+                     "meta": {"secret": "NESTED-SECRET", "list": ["NESTED-SECRET"]}}],
+            fixes=[{"revision": REVISION, "by": "reviewer", "meta": {"secret": "NESTED-SECRET"}}],
+        )]
+        capture = ac.assemble(self._evidence([_turn(0)]), self._tasks(tasks))
+        self.assertNotIn("NESTED-SECRET", json.dumps(capture))
+        self.assertNotIn("meta", json.dumps(capture))
+
+    def test_cli_writes_no_nested_secret(self):
+        tasks = [_task(checks=[{"revision": REVISION, "suite": "independent", "kind": "test",
+                                "result": "pass", "prompt": "NESTED-SECRET"}])]
+        evidence = self._evidence([_turn(0)])
+        task_file = self._tasks(tasks)
+        out = self.dir / "capture.json"
+        self.assertEqual(ac.main(["--evidence", str(evidence), "--tasks", str(task_file), "--out", str(out)]), 0)
+        written = out.read_text(encoding="utf-8")
+        self.assertNotIn("NESTED-SECRET", written)
+        self.assertNotIn("prompt", written)
+
     def test_evidence_for_an_unknown_revision_is_refused(self):
         with self.assertRaises(awr.InvalidCapture):
             ac.assemble(self._evidence([_turn(0, submission_revision="r9")]), self._tasks([_task()]))

@@ -268,6 +268,36 @@ describe("role", () => {
     assert.equal(parseConfig({ ...base, NURI_ROUTE_EVIDENCE_ROLE: "subagent" }).enabled, false);
     assert.equal(parseConfig(base).enabled, true);
   });
+
+  it("fails closed for a subagent child process", () => {
+    const base = {
+      NURI_ROUTE_EVIDENCE_TASK: TASK,
+      NURI_ROUTE_EVIDENCE_REVISION: REVISION,
+      NURI_ROUTE_EVIDENCE_OUT: "/tmp/never-used",
+    };
+    assert.equal(parseConfig({ ...base, PI_SUBAGENT_CHILD: "1" }).enabled, false);
+    assert.equal(parseConfig({ ...base, PI_SUBAGENT_CHILD: "1" }).reason, "subagent_child");
+    assert.equal(
+      parseConfig({ ...base, PI_SUBAGENT_CHILD: "1", NURI_ROUTE_EVIDENCE_SINGLE_PROCESS: "1" }).enabled,
+      false,
+    );
+  });
+
+  it("fails closed inside a nested thread unless the single-process opt-in is explicit", () => {
+    const base = {
+      NURI_ROUTE_EVIDENCE_TASK: TASK,
+      NURI_ROUTE_EVIDENCE_REVISION: REVISION,
+      NURI_ROUTE_EVIDENCE_OUT: "/tmp/never-used",
+    };
+    assert.equal(parseConfig({ ...base, T3CODE_THREAD_ID: "mcp:launch:abc" }).enabled, false);
+    assert.equal(parseConfig({ ...base, T3CODE_THREAD_ID: "mcp:launch:abc" }).reason, "nested_thread");
+    assert.equal(
+      parseConfig({ ...base, T3CODE_THREAD_ID: "mcp:launch:abc", NURI_ROUTE_EVIDENCE_SINGLE_PROCESS: "1" }).enabled,
+      true,
+    );
+    // The documented single-process `pi -e` pilot has no thread marker: it stays enabled.
+    assert.equal(parseConfig(base).enabled, true);
+  });
 });
 
 describe("opt-in configuration", () => {
@@ -306,7 +336,10 @@ describe("extension wiring", () => {
     "NURI_ROUTE_EVIDENCE_OUT",
     "NURI_ROUTE_EVIDENCE_FD",
     "NURI_ROUTE_EVIDENCE_ROLE",
+    "NURI_ROUTE_EVIDENCE_SINGLE_PROCESS",
     "X402_PI_SUBAGENT",
+    "PI_SUBAGENT_CHILD",
+    "T3CODE_THREAD_ID",
   ];
   const saved = new Map(envKeys.map((k) => [k, process.env[k]]));
   const restore = () => {
@@ -329,6 +362,27 @@ describe("extension wiring", () => {
     assert.equal(pi.handlers.size, 0);
   });
 
+  it("registers nothing inside a nested thread or a subagent child", () => {
+    for (const k of envKeys) delete process.env[k];
+    process.env.NURI_ROUTE_EVIDENCE_TASK = TASK;
+    process.env.NURI_ROUTE_EVIDENCE_REVISION = REVISION;
+    process.env.NURI_ROUTE_EVIDENCE_OUT = "/tmp/never-used";
+    try {
+      process.env.T3CODE_THREAD_ID = "mcp:launch:abc";
+      const nested = fakePi();
+      routeEvidenceExtension(nested);
+      assert.equal(nested.handlers.size, 0);
+
+      delete process.env.T3CODE_THREAD_ID;
+      process.env.PI_SUBAGENT_CHILD = "1";
+      const child = fakePi();
+      routeEvidenceExtension(child);
+      assert.equal(child.handlers.size, 0);
+    } finally {
+      restore();
+    }
+  });
+
   it("writes one content-free JSON line per assistant turn to the caller's file", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-route-evidence-"));
     const out = path.join(dir, "turns.jsonl");
@@ -338,6 +392,9 @@ describe("extension wiring", () => {
     delete process.env.NURI_ROUTE_EVIDENCE_FD;
     delete process.env.NURI_ROUTE_EVIDENCE_ROLE;
     delete process.env.X402_PI_SUBAGENT;
+    delete process.env.PI_SUBAGENT_CHILD;
+    delete process.env.T3CODE_THREAD_ID;
+    delete process.env.NURI_ROUTE_EVIDENCE_SINGLE_PROCESS;
     try {
       const pi = fakePi();
       routeEvidenceExtension(pi);

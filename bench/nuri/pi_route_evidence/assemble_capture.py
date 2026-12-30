@@ -79,8 +79,12 @@ def assemble(evidence_path: Path, tasks_path: Path) -> dict[str, Any]:
     evidence = _load_json_lines(evidence_path)
     tasks = _load_tasks(tasks_path)
     capture = {"schema": SCHEMA, "tasks": tasks, "turns": evidence}
-    awr.load_capture_from(capture)  # validate via the report's own contract
-    return capture
+    # The report's own loader is the contract owner: it validates every row and
+    # returns the normalized structure, which carries the contract fields only.
+    # Writing that normalized structure (not the raw rows) is what keeps a
+    # nested extra key - a prompt, a secret - out of the capture at any depth.
+    normalized = awr.load_capture_from(capture)
+    return {"schema": SCHEMA, **normalized}
 
 
 def main(argv: list[str] | None = None) -> int:

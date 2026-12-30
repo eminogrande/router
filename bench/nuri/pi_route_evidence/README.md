@@ -77,6 +77,7 @@ own `tasks[]` shape — written by the operator from the pilot's own records.
 | `NURI_ROUTE_EVIDENCE_OUT` | Caller-owned output file, appended as JSONL. |
 | `NURI_ROUTE_EVIDENCE_FD` | Caller-owned inherited fd (≥ 3), used instead of `..._OUT`. |
 | `NURI_ROUTE_EVIDENCE_ROLE` | `main` (default) or `subagent`; `subagent` disables capture. |
+| `NURI_ROUTE_EVIDENCE_SINGLE_PROCESS` | `1` opts in explicitly to capturing inside a threaded orchestrator (see below). |
 
 If none of these is set the extension registers no handlers and writes
 nothing. If any is set but the rest is missing or invalid, it fails closed
@@ -84,10 +85,32 @@ nothing. If any is set but the rest is missing or invalid, it fails closed
 echoed). A process started with `X402_PI_SUBAGENT=1` is disabled too, so a
 subagent run can never be attributed to the main task key.
 
+### Child-process guards (no capture collisions)
+
+The evidence channel is per process: every process that inherits the opt-in
+env would append its own turn rows to the same file and collide on the turn
+index. The extension therefore fails closed for any process that is not the
+one pilot worker:
+
+- `X402_PI_SUBAGENT=1` — a subagent of the router plugin (`subagent_role`).
+- `PI_SUBAGENT_CHILD` set — a child process of a subagent runner, which
+  inherits the env from its parent (`subagent_child`).
+- `T3CODE_THREAD_ID` set — a threaded orchestrator, where a nested child
+  thread inherits the env from the parent thread (`nested_thread`). The
+  documented single-process pilot (`pi -e ...` from a plain shell) has no
+  thread marker and stays enabled; inside a thread, capture requires the
+  explicit `NURI_ROUTE_EVIDENCE_SINGLE_PROCESS=1` opt-in, which the operator
+  sets only when no other process can inherit the env.
+
 ## Privacy and retention
 
 - Only the allowlisted fields above are written. The assembler refuses any
   evidence row carrying an extra key, so a stray field cannot reach a capture.
+- Task rows are written in the report's own normalized shape: the capture is
+  validated through `auto_worker_report.py`'s loader and the normalized rows
+  are what gets written. An extra key inside `checks[]`/`fixes[]` (a prompt, a
+  secret, a nested object) is dropped at every depth and never reaches the
+  written capture.
 - Output goes to a channel the caller owns and deletes; nothing is appended to
   a Pi session, written to a session log or stored in the repository.
 - No network calls, no new dependencies: the extension uses only Pi's event
@@ -102,7 +125,11 @@ subagent run can never be attributed to the main task key.
   per revision label. Two runs under the same `(task, revision)` would collide
   and the report rejects them; use a fresh revision label instead of merging.
 - The extension is per process: load it only in the main worker. Subagent
-  processes must not load it (they would need their own task key).
+  processes must not load it (they would need their own task key); the
+  extension also fails closed by itself for a subagent child
+  (`PI_SUBAGENT_CHILD`) and inside a threaded orchestrator
+  (`T3CODE_THREAD_ID`, unless `NURI_ROUTE_EVIDENCE_SINGLE_PROCESS=1` is set
+  explicitly), so an inherited env cannot produce colliding turn rows.
 
 ## Tests (offline, synthetic)
 

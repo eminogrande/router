@@ -18,6 +18,9 @@ export const TASK_ENV_REVISION = "NURI_ROUTE_EVIDENCE_REVISION";
 export const TASK_ENV_OUT = "NURI_ROUTE_EVIDENCE_OUT";
 export const TASK_ENV_FD = "NURI_ROUTE_EVIDENCE_FD";
 export const TASK_ENV_ROLE = "NURI_ROUTE_EVIDENCE_ROLE";
+export const SINGLE_PROCESS_ENV = "NURI_ROUTE_EVIDENCE_SINGLE_PROCESS";
+export const SUBAGENT_CHILD_ENV = "PI_SUBAGENT_CHILD";
+export const THREAD_ENV = "T3CODE_THREAD_ID";
 
 export const HEADERS = Object.freeze({
   decision: "x-router-decision",
@@ -46,6 +49,13 @@ export const ROW_FIELDS = Object.freeze([
 ]);
 
 const COMPLETED_STOP_REASONS = new Set(["stop", "toolUse", "length"]);
+
+/** A marker env counts as set unless it is empty, "0" or "false". */
+function envFlag(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed !== "" && trimmed !== "0" && trimmed !== "false";
+}
 
 export function isLabel(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_LABEL && TASK_LABEL_RE.test(value);
@@ -109,6 +119,14 @@ export function parseConfig(env) {
   // Any subagent runs of this extension are excluded: the pilot measures one
   // main-worker task, not the subagent fan-out.
   if (env?.X402_PI_SUBAGENT === "1") return { configured: true, enabled: false, reason: "subagent_role" };
+  // A child process of a subagent runner inherits the env, so it would write
+  // into the main task's channel and collide on the turn index: fail closed.
+  if (envFlag(env?.[SUBAGENT_CHILD_ENV])) return { configured: true, enabled: false, reason: "subagent_child" };
+  // Inside a threaded orchestrator a nested child thread inherits the env too.
+  // Only an explicit single-process opt-in may capture there.
+  if (envFlag(env?.[THREAD_ENV]) && !envFlag(env?.[SINGLE_PROCESS_ENV])) {
+    return { configured: true, enabled: false, reason: "nested_thread" };
+  }
   if (role !== undefined && role !== "" && role !== "main" && role !== "subagent") {
     return { configured: true, enabled: false, reason: "invalid_role" };
   }

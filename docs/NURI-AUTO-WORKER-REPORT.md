@@ -82,7 +82,13 @@ prompts, answers or session files, never appends to a Pi session, and never
 changes Pi, the default 402 Router plugin or any other client.
 `bench/nuri/pi_route_evidence/assemble_capture.py` joins those rows with
 operator-authored task rows into a `nuri_auto_capture_v1` capture and refuses
-any evidence row carrying a non-allowlisted key. It does not relax anything
+any evidence row carrying a non-allowlisted key. The capture it writes is the
+report's own normalized shape, so an extra key inside a task row's
+`checks[]`/`fixes[]` is dropped and never reaches the file. The extension
+fails closed for a child process (`PI_SUBAGENT_CHILD`) and inside a threaded
+orchestrator (`T3CODE_THREAD_ID`, unless `NURI_ROUTE_EVIDENCE_SINGLE_PROCESS=1`
+is set explicitly), so an inherited opt-in cannot produce colliding turn rows.
+It does not relax anything
 above: a 2xx is never proof that a turn completed or that no fallback
 happened, a retry inside one turn leaves the turn `unknown`, and outcomes
 still come only from the operator's checks.
