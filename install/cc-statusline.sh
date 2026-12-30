@@ -965,6 +965,7 @@ prices='{
     "synthetic/deepseek-v4.1-flash-1214":       0.0006,
     "synthetic/glm-4.7-flash":                  0.0001,
     "synthetic/glm-5.3":                        0.0014,
+    "synthetic/gpt-oss-120b":                   0.0001,
     "synthetic/inkling-2-mini":                 0.00008,
     "synthetic/kimi-k3.1-pro":                  0.002,
     "synthetic/qwen3.8-27b":                    0.00045,
@@ -1115,6 +1116,7 @@ prices='{
     "synthetic/deepseek-v4.1-flash-1214":       0.0012,
     "synthetic/glm-4.7-flash":                  0.0005,
     "synthetic/glm-5.3":                        0.0044,
+    "synthetic/gpt-oss-120b":                   0.0001,
     "synthetic/inkling-2-mini":                 0.0004,
     "synthetic/kimi-k3.1-pro":                  0.01,
     "synthetic/qwen3.8-27b":                    0.0022,
@@ -1265,6 +1267,7 @@ prices='{
     "synthetic/deepseek-v4.1-flash-1214":       0.05,
     "synthetic/glm-4.7-flash":                  0.2,
     "synthetic/glm-5.3":                        0.18571428571428572,
+    "synthetic/gpt-oss-120b":                   0.2,
     "synthetic/inkling-2-mini":                 0.25,
     "synthetic/kimi-k3.1-pro":                  0.1,
     "synthetic/qwen3.8-27b":                    0.2,
@@ -1279,7 +1282,7 @@ prices='{
     "z-ai/glm-5.2":                             0.18571428571428572,
     "z-ai/glm-5.3":                             0.18571428571428572,
     "z-ai/glm-5.3-abliterated":                 0.15,
-    "z-ai/glm-5.3-flash":                       0.2,
+    "z-ai/glm-5.3-flash":                       0.26666666666666666,
     "z-ai/glm-5.3-flash-abliterated":           0.20833333333333334,
     "z-ai/glm-5.4":                             0.18571428571428572
   }

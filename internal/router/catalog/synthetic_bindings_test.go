@@ -23,6 +23,7 @@ var syntheticFixedUpstreamIDs = map[string]struct{}{
 	"hf:Qwen/Qwen3.8-27B":                     {},
 	"hf:thinkingmachines/Inkling-2-Mini":      {},
 	"hf:Amazon-FMR/Ergo":                      {},
+	"hf:zai-org/GLM-5.3-Flash":                {},
 	"hf:openai/gpt-oss-120b":                  {},
 }
 
@@ -34,6 +35,8 @@ var syntheticCatalogIDs = []string{
 	"synthetic/qwen3.8-27b",
 	"synthetic/inkling-2-mini",
 	"amazon/ergo-1.0",
+	"z-ai/glm-5.3-flash",
+	"synthetic/gpt-oss-120b",
 }
 
 func TestSyntheticCatalogBindingsUseFixedUpstreamIDs(t *testing.T) {
