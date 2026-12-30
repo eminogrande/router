@@ -50,6 +50,7 @@ Index of Markdown documentation in the `router/` repo.
 | [ISSUE_410_DIAGNOSTICS.md](ISSUE_410_DIAGNOSTICS.md) | Offline replay of the nightly probe across bindings, plans and capabilities: when a model-wide fail streak disables a route, and what that hides. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
 | [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md) | Operator-opt-in reply guidance fragments for Auto requests: flags, exact text, append locations, skip rules and rollback. |
+| [WORKER_INCLUDED_FUNDING.md](WORKER_INCLUDED_FUNDING.md) | Per-installation opt-in strict Auto worker funding guard: open models on verified included subscription endpoints only, protected surfaces, authorized-route rescue limit, limitations, rollback and remaining #433 gaps. |
 | [JSON_PATHS.md](JSON_PATHS.md) | Reading and editing JSON by path in `internal/jsonpath`: supported syntax, gjson parity, memory rules, and Go or sonic upgrades. |
 | [TRANSLATION_COMPATIBILITY.md](TRANSLATION_COMPATIBILITY.md) | Cross-format translation requirements and rollout modes. |
 | [TRANSLATION_REWRITES.md](TRANSLATION_REWRITES.md) | Why translation rewrites requests and responses: markers, footers, directives, reasoning, cache control, tool history. |
