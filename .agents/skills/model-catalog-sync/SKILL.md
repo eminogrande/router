@@ -35,6 +35,15 @@ Check timestamps and actual job results against [scheduled chores](../../../docs
 A scheduled job can fail. The [lifecycle workflow](../../../.github/workflows/nuri-model-lifecycle.yml)
 runs daily at 05:30 UTC and after successful releases. It can spend quota and open a PR.
 
+## Refresh checklist
+
+After the steps below have written their evidence files, run
+`python3 scripts/nuri_refresh_checklist.py --as-of <iso-time> --<step> <file> ... --json-out checklist.json`
+over those files. See [docs/NURI-REFRESH-CHECKLIST.md](../../../docs/NURI-REFRESH-CHECKLIST.md).
+It is read-only and offline; exit 0 means every step passed, 3 means something is review, failed, missing or stale.
+Run it daily after the lifecycle run, weekly with benchmark, simulate and compare, and on every provider change or upstream merge.
+A dry run, a skipped step or an old report is never PASS. Nothing to roll back: it writes only its two reports.
+
 ## Before changing shared code
 
 Check which remote points to the upstream repository. From the `paymentrequired` checkout

@@ -1,0 +1,9 @@
+{
+  "prompt": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+  "input": {
+    "read_path": "config/router.yaml",
+    "listing_path": "config",
+    "failure_class": "tool_path_not_found"
+  }
+}

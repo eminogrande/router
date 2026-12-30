@@ -5,8 +5,7 @@ import (
 	"net/http"
 
 	"weave-os/router/internal/ingress"
-
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 func (o *StreamTerminalObserver) observeChatFrame(payload []byte) {
@@ -18,10 +17,10 @@ func (o *StreamTerminalObserver) observeChatFrame(payload []byte) {
 		return
 	}
 	o.state.MarkStarted()
-	if !gjson.ValidBytes(payload) {
+	if !jsonpath.ValidBytes(payload) {
 		return
 	}
-	frame := gjson.ParseBytes(payload)
+	frame := jsonpath.ParseBytes(payload)
 	if !frame.IsObject() {
 		return
 	}
@@ -32,7 +31,7 @@ func (o *StreamTerminalObserver) observeChatFrame(payload []byte) {
 	o.observeChatChoices(frame)
 }
 
-func (o *StreamTerminalObserver) observeChatError(frame gjson.Result) {
+func (o *StreamTerminalObserver) observeChatError(frame jsonpath.Result) {
 	o.state.MarkEnded()
 	if o.recoverChatError && !o.released && !o.hasOutput && (o.status == 0 || o.status == http.StatusOK) {
 		o.chatErr = chatProviderError(frame, o.Header())
@@ -40,6 +39,6 @@ func (o *StreamTerminalObserver) observeChatError(frame gjson.Result) {
 	o.hasOutput = true
 }
 
-func isOpenAIChatTerminalError(upstreamErr gjson.Result) bool {
-	return upstreamErr.Exists() && (upstreamErr.IsObject() || (upstreamErr.Type == gjson.String && upstreamErr.Str != ""))
+func isOpenAIChatTerminalError(upstreamErr jsonpath.Result) bool {
+	return upstreamErr.Exists() && (upstreamErr.IsObject() || (upstreamErr.Type == jsonpath.String && upstreamErr.Str != ""))
 }

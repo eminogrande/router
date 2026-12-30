@@ -25,6 +25,7 @@ type AuthState = "checking" | "authed" | "anonymous";
 // Experiments is hosted-only.
 const NAV_ITEMS: readonly RouterSidebarNavItem[] = [
   { href: "/dashboard", icon: "Zap", label: "Dashboard" },
+  { href: "/health", icon: "Activity", label: "Health" },
   { href: "/individuals", icon: "Users", label: "Individuals" },
   { href: "/wallets", icon: "Banknote", label: "Paying wallets" },
   { href: "/providers", icon: "CreditCard", label: "Providers & spend" },

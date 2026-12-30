@@ -37,6 +37,9 @@ type Formats struct {
 	CCTaskToolsCrossVendor      bool
 	CCAutonomySystemAppend      bool
 	CCWorkspaceSystemAppend     bool
+	ReplyGuidanceActionFirst    bool
+	ReplyGuidanceTerse          bool
+	ReplyGuidanceMinimalChanges bool
 	ScopedSearchRequirement     bool
 	SearchRequirementDecayTurns int
 	WebSearch                   websearch.Executor

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/httputil"
@@ -74,7 +74,7 @@ func inspectPreludeEvent(event []byte) (bool, error) {
 	eventType, data := sse.ParseJSONEvent(event)
 	kind := string(eventType)
 	if kind == "" {
-		kind = gjson.GetBytes(data, "type").String()
+		kind = jsonpath.GetBytes(data, "type").String()
 	}
 	switch kind {
 	case "":
@@ -82,9 +82,9 @@ func inspectPreludeEvent(event []byte) (bool, error) {
 	case "ping":
 		return false, nil
 	case "message_start":
-		return gjson.GetBytes(data, "message.content.0").Exists(), nil
+		return jsonpath.GetBytes(data, "message.content.0").Exists(), nil
 	case "content_block_start":
-		block := gjson.GetBytes(data, "content_block")
+		block := jsonpath.GetBytes(data, "content_block")
 		return block.Get("type").String() != "text" || block.Get("text").Raw != `""`, nil
 	case "error":
 		return false, &providers.UpstreamErrorResponse{Status: anthropicSSEErrorStatus(data), Body: bytes.Clone(data)}

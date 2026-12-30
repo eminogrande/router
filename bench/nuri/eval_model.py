@@ -25,7 +25,7 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
@@ -69,6 +69,24 @@ CATEGORY_DOMAINS = {
     "security_audit": "reasoning",
 }
 QUALITY_COST_FORMULA = "mean_quality / (1 + 1000 * mean_cost_usd)"
+# Difficulty bands (#437, #455). The lifecycle's difficulty centre needs
+# MIN_BAND_SAMPLES graded prompts in each band, so its measurement sample
+# (#384) plans every domain and every band instead of rounding tiers.
+EASY_BAND = (0.0, 0.45)
+MID_BAND = (0.45, 0.70)
+HARD_BAND = (0.70, 1.0)
+BAND_ORDER = ("easy", "mid", "hard")
+MIN_BAND_SAMPLES = 2
+SAMPLING_MODES = ("balanced", "coverage")
+
+
+def difficulty_band(difficulty: float) -> str:
+    """The #437 band of a ``target_difficulty`` in [0, 1]."""
+    if difficulty < EASY_BAND[1]:
+        return "easy"
+    if difficulty < HARD_BAND[0]:
+        return "mid"
+    return "hard"
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -103,6 +121,226 @@ def prompt_domain(prompt: Mapping[str, Any]) -> str:
     if re.search(r"\b(?:reasoning|prove|analyze|design|tradeoffs|optimize)\b", text):
         return "reasoning"
     return "general"
+
+
+def coverage_targets(limit: int) -> Dict[str, int]:
+    """Per-domain target for a budget of ``limit`` prompts.
+
+    Every domain gets a share once the budget can hold one prompt each; a
+    smaller budget covers the first ``limit`` domains in ``DOMAINS`` order.
+    """
+    if limit >= len(DOMAINS):
+        base, extra = divmod(limit, len(DOMAINS))
+        return {domain: base + (1 if index < extra else 0) for index, domain in enumerate(DOMAINS)}
+    return {domain: (1 if index < limit else 0) for index, domain in enumerate(DOMAINS)}
+
+
+def _canonical_row(row: Mapping[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, default=str)
+
+
+def _band_of(prompt: Mapping[str, Any]) -> Optional[str]:
+    """The #437 band of a prompt, or ``None`` when it carries no usable label.
+
+    The numeric bounds are compared before any float conversion: a huge int
+    such as ``10 ** 400`` overflows ``math.isfinite`` and ``float()``, and a
+    label that is not in [0, 1] is unlabelled, never an exception.
+    """
+    raw = prompt.get("target_difficulty")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if raw != raw:  # NaN: every comparison below is false for it.
+        return None
+    if raw < 0 or raw > 1:
+        return None
+    return difficulty_band(float(raw))
+
+
+def coverage_sample(prompts: Sequence[dict], limit: int) -> Tuple[List[dict], Dict[str, Any]]:
+    """Plan a deterministic sample that covers every domain and difficulty band.
+
+    Returns the selected prompts in id order and the plan. The budget is
+    ``min(limit, unique prompts)`` and never repeats a prompt id. A prompt id
+    that appears twice with different rows is a fixture error, not an
+    order-dependent choice, and raises ``ValueError``; identical duplicate
+    rows count once. A prompt without a nonempty id is a ``ValueError``.
+
+    Labelled prompts (a ``target_difficulty`` in [0, 1]) are always spent
+    before any unlabelled one, across every domain, so an unlabelled row never
+    stands in for a domain shortfall while a labelled option exists anywhere.
+    One counting pass fixes how many prompts each band and domain cell takes,
+    and each cell then takes its prompts at evenly spaced positions across the
+    cell's difficulty range, so an equally graded sample is not biased toward
+    the easiest prompts of a band. Each pick goes, in order, to:
+
+    1. a domain nothing has covered yet, so all four domains are covered from
+       limit 4 whenever the fixture can;
+    2. a band below ``MIN_BAND_SAMPLES``, the least-covered band first, which
+       is the evidence difficulty calibration needs and therefore outranks the
+       per-domain remainder targets;
+    3. the largest remaining domain shortfall.
+
+    The band requirement never shrinks with the limit: every band under it and
+    every domain under its target is listed in ``shortfalls``, so a small
+    limit is never reported complete. Selection depends on ids and labels
+    only, never on input order, so a plan repeats exactly. The plan describes
+    the intended sample, never what was graded.
+    """
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    unique: Dict[str, dict] = {}
+    for prompt in prompts:
+        prompt_id = str(prompt.get("id") or "").strip()
+        if not prompt_id:
+            raise ValueError("coverage sample requires a nonempty prompt id")
+        if prompt_id in unique:
+            if _canonical_row(prompt) != _canonical_row(unique[prompt_id]):
+                raise ValueError("coverage sample refuses conflicting duplicate prompt id %r" % prompt_id)
+            continue
+        unique[prompt_id] = prompt
+    ordered = sorted(unique.values(), key=lambda p: str(p["id"]))
+
+    label = {str(p["id"]): (prompt_domain(p), _band_of(p)) for p in ordered}
+    domain_targets = coverage_targets(limit)
+    budget = min(limit, len(ordered))
+
+    # Cells are band x domain and hold only labelled prompts, each sorted by
+    # difficulty so a position inside a cell is a difficulty position.
+    cells: Dict[tuple, List[dict]] = {}
+    for prompt in ordered:
+        domain, band = label[str(prompt["id"])]
+        if band is None:
+            continue
+        cells.setdefault((band, domain), []).append(prompt)
+    for cell in cells.values():
+        cell.sort(key=lambda p: (p["target_difficulty"], str(p["id"])))
+
+    band_available = {
+        band: sum(len(cell) for (cell_band, _domain), cell in cells.items() if cell_band == band)
+        for band in BAND_ORDER
+    }
+    domain_available = {
+        domain: sum(len(cell) for (_band, cell_domain), cell in cells.items() if cell_domain == domain)
+        for domain in DOMAINS
+    }
+
+    # Counting pass: how many prompts each cell takes, no prompt chosen yet.
+    band_selected: Counter = Counter()
+    domain_selected: Counter = Counter()
+    cell_selected: Counter = Counter()
+    picks: List[tuple] = []
+
+    def open_cells() -> List[tuple]:
+        return [key for key, cell in cells.items() if len(cell) > cell_selected[key]]
+
+    def spread_key(key: tuple) -> tuple:
+        band, domain = key
+        return (
+            band_selected[band],
+            band_available[band],
+            domain_selected[domain],
+            len(cells[key]) - cell_selected[key],
+            DOMAINS.index(domain),
+            BAND_ORDER.index(band),
+        )
+
+    while len(picks) < budget:
+        options = open_cells()
+        if not options:
+            break
+        uncovered = [key for key in options if domain_selected[key[1]] == 0]
+        unfilled_bands = [
+            key for key in options if band_selected[key[0]] < MIN_BAND_SAMPLES
+        ]
+        short_domains = [
+            key for key in options if domain_selected[key[1]] < domain_targets[key[1]]
+        ]
+        if uncovered:
+            key = min(uncovered, key=spread_key)
+        elif unfilled_bands:
+            key = min(unfilled_bands, key=spread_key)
+        elif short_domains:
+            key = max(
+                short_domains,
+                key=lambda k: (
+                    domain_targets[k[1]] - domain_selected[k[1]],
+                    -domain_available[k[1]],
+                    -DOMAINS.index(k[1]),
+                    -BAND_ORDER.index(k[0]),
+                ),
+            )
+        else:
+            # Every target is met and the budget is not: take any labelled
+            # prompt rather than leave the budget unused.
+            key = min(options, key=spread_key)
+        cell_selected[key] += 1
+        band_selected[key[0]] += 1
+        domain_selected[key[1]] += 1
+        picks.append(key)
+
+    # Assignment pass: each cell spends its slots at evenly spaced positions.
+    taken: Set[str] = set()
+    for key in dict.fromkeys(picks):
+        cell = cells[key]
+        count = cell_selected[key]
+        if count >= len(cell):
+            chosen_in_cell = list(cell)
+        else:
+            chosen_in_cell = [
+                cell[min(len(cell) - 1, int((index + 0.5) / count * len(cell)))] for index in range(count)
+            ]
+        for prompt in chosen_in_cell:
+            taken.add(str(prompt["id"]))
+
+    # Unlabelled rows are spent last, across every domain, in id order.
+    for prompt in ordered:
+        if len(taken) >= budget:
+            break
+        if label[str(prompt["id"])][1] is None and str(prompt["id"]) not in taken:
+            taken.add(str(prompt["id"]))
+
+    chosen_ids = [str(p["id"]) for p in ordered if str(p["id"]) in taken][:budget]
+    shortfalls = []
+    for band in BAND_ORDER:
+        if band_selected[band] < MIN_BAND_SAMPLES:
+            shortfalls.append(
+                "band %s: planned %d of minimum %d" % (band, band_selected[band], MIN_BAND_SAMPLES)
+            )
+    for domain in DOMAINS:
+        if domain_selected[domain] < domain_targets[domain]:
+            shortfalls.append(
+                "domain %s: planned %d of target %d" % (domain, domain_selected[domain], domain_targets[domain])
+            )
+    plan = {
+        "mode": "coverage",
+        "limit": limit,
+        "available": len(ordered),
+        "selected_ids": chosen_ids,
+        "selected_order": "id order",
+        "planned": {
+            "bands": {
+                band: {
+                    "minimum": MIN_BAND_SAMPLES,
+                    "selected": band_selected[band],
+                    "available": band_available[band],
+                }
+                for band in BAND_ORDER
+            },
+            "domains": {
+                domain: {
+                    "target": domain_targets[domain],
+                    "selected": domain_selected[domain],
+                    "available": domain_available[domain],
+                }
+                for domain in DOMAINS
+            },
+        },
+        "unlabelled": sum(1 for p in ordered if label[str(p["id"])][1] is None),
+        "shortfalls": shortfalls,
+        "complete": not shortfalls,
+        "note": "sample plan from holdout labels before any answer; not graded support",
+    }
+    return [unique[prompt_id] for prompt_id in chosen_ids], plan
 
 
 def _finite_unit(value: Any, default: float = 0.0) -> float:
@@ -645,6 +883,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
     parser.add_argument("--output", type=Path, help="optional JSON report path")
     parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument(
+        "--sample",
+        choices=SAMPLING_MODES,
+        default="balanced",
+        help="balanced: tier round-robin (default); coverage: every domain and difficulty band",
+    )
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--dry-run", action="store_true", help="deterministic offline mock; no network")
@@ -669,7 +913,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
-        prompts = balanced_sample(load_prompts(args.prompts), args.limit)
+        prompts = load_prompts(args.prompts)
+        if args.sample == "coverage":
+            prompts, sampling = coverage_sample(prompts, args.limit)
+        else:
+            prompts = balanced_sample(prompts, args.limit)
+            sampling = {"mode": args.sample, "limit": args.limit, "selected_ids": [str(p["id"]) for p in prompts]}
         singles = enabled_models(config) if args.all_enabled else [args.model]
         if not singles or any(model not in (config.get("models") or {}) for model in singles):
             parser.error("--model must exist in the selected model config")
@@ -690,6 +939,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
+            "sampling": sampling,
             "models": summaries,
             "anti_collapse": anti_collapse,
             "promotion_proof": promotion_proof(summaries, enabled_models(config), anti_collapse),
