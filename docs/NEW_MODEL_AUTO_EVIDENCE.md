@@ -46,8 +46,8 @@ The test fails if any other winner changes. It also fails if a healthy wire alia
 
 - **Excluded:** Go removes the model before scorer input; no custom attempt occurs.
 - **Disabled in the pool:** Go still offers the binding, the scorer drops the explicitly disabled ID, and the incumbent serves.
-- **Unavailable client:** the selected route is never called. Auto now arms the rescue walk and serves a callable funded route from both OpenAI Chat and Anthropic Messages. The incumbent attempt never inherits a custom binding key.
-- **Blocked turns:** an explicit (non-Auto) model, a user-forced turn and a Responses writer on the Chat surface are refused with `provider not configured` before any upstream call, telemetry row or debit, mirroring the `armAutoRecovery` guard in the entrypoint precheck.
+- **Unavailable client:** the selected route is never called. Auto now arms the rescue walk and serves a callable funded route from OpenAI Chat, Anthropic Messages and a Responses writer on the Chat surface. The incumbent attempt never inherits a custom binding key.
+- **Blocked turns:** an explicit (non-Auto) model and a user-forced turn are refused with `provider not configured` before any upstream call, telemetry row or debit, mirroring the `armAutoRecovery` guard in the entrypoint precheck.
 - **Wrong credential:** the pre-I/O funding denial remains terminal, carries only that binding's key, and is not debited.
 - **Upstream failure:** the walk tries the second independent binding, preserves credential isolation and debits once.
 
@@ -55,7 +55,7 @@ The test fails if any other winner changes. It also fails if a healthy wire alia
 
 The unavailable-client regression first failed because both entrypoints returned `provider not configured` before the Auto rescue chain was armed. The repair keeps the early refusal for explicit, pinned, shadow and non-rescuable turns, while allowing an automatic turn to reach the existing rescue walk. A route without a client is still never called.
 
-The shared `checkProviderOrAutoRescue` precheck combines each entrypoint’s restriction with `route.UserForced`. For OpenAI Chat this matches the `isResponsesWriter || routeRes.UserForced` flag passed to `armAutoRecovery` in `chat_turn_dispatch.go`. Removing the Responses-writer term makes `responses_writer_is_blocked_from_the_clientless_rescue` fail (the turn is served by the incumbent instead of refused). The user-forced term is a mirror of the dispatch guard; in this harness a forced turn is already refused by the hard-pin rules, so `TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue` pins the behaviour rather than reproducing a precheck failure.
+The shared `checkProviderOrAutoRescue` precheck combines each entrypoint’s restriction with `route.UserForced`. For OpenAI Chat, #411 removes the Responses-writer restriction so Auto can rescue through that writer; `responses_auto_rescues_from_the_clientless_route` pins a usable incumbent response, one upstream attempt and one debit. Explicit/non-Auto Responses remains fail-closed in `explicit_model_is_refused_without_rescue`. The user-forced term is a mirror of the dispatch guard; in this harness a forced turn is already refused by the hard-pin rules, so `TestNewModelAutoForcedTurnIsBlockedFromTheClientlessRescue` pins the behaviour rather than reproducing a precheck failure.
 
 ## Limits
 

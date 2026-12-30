@@ -153,12 +153,13 @@ func TestNewModelAutoInitialEligibilityAndRescueBoundaries(t *testing.T) {
 		h.requireNoSecrets(t, result)
 	})
 
-	t.Run("responses_writer_is_blocked_from_the_clientless_rescue", func(t *testing.T) {
+	t.Run("responses_auto_rescues_from_the_clientless_route", func(t *testing.T) {
 		h := startNewModelAutoHarness(t, newModelAutoOptions{table: "pool_unmeasured.json"})
 		result := h.serveResponses(t, easy, keys)
-		require.ErrorIs(t, result.Err, dispatch.ErrProviderNotConfigured, "the precheck must keep the armAutoRecovery guard: a Responses writer never takes the clientless rescue path")
-		require.Empty(t, result.Attempts, "a blocked turn never reaches an upstream")
-		require.Empty(t, result.Debits, "a refused turn is not a served turn")
+		require.NoError(t, result.Err)
+		require.Equal(t, newModelAutoCandidate, result.Routes[0].Model)
+		require.Equal(t, []string{providers.ProviderMiniMax}, newModelAutoAttemptProviders(result.Attempts))
+		h.requireServedBy(t, result, providers.ProviderMiniMax, newModelAutoIncumbent, "output.0.content.0.text")
 		h.requireNoSecrets(t, result)
 	})
 
