@@ -41,7 +41,7 @@ Decision point: `proxy.replyGuidance(ctx, formats, env, requestedModel, turnType
 
 ## When it is skipped
 
-- Flags off. The published default is off; a deployment can turn a flag on at start-up with its `ROUTER_REPLY_GUIDANCE_*` environment variable, and an org override wins over the deployment default. Off produces today's bytes exactly.
+- Flags off. The published default is off; a deployment can turn a flag on at start-up with its `ROUTER_REPLY_GUIDANCE_*` environment variable, and an org override wins over the deployment default. The owner can also toggle only `reply_guidance_action_first` through the admin control below. Off produces today's bytes exactly.
 - Requested model is not Auto (`auto`, `weave-auto`, `weave-auto-beta`, or the `weave-auto-efficient` profile).
 - Turn type is not main loop, tool result or sub-agent dispatch (classifier, compaction, title, recap and probe turns are untouched, so the classifier scoring input is byte-identical).
 - The request declares strict structured output (`env.StructuredJSONOutput()`: `response_format`/`text.format`/`output_config.format` other than text).
@@ -50,6 +50,35 @@ Decision point: `proxy.replyGuidance(ctx, formats, env, requestedModel, turnType
 - The target system/instructions field has an unexpected shape (for example non-string Responses `instructions`, non-object or non-standard Gemini `systemInstruction`, non-array Chat `messages`, or unknown Anthropic `system`): the body is returned byte-identical, never replacing caller content.
 - Guidance transformation is best effort: any guidance-only failure leaves the original outbound body and never prevents an attempt.
 - Provider/route selectors, credentials, funding, availability, token limits and tool definitions are never changed by this feature.
+
+## Turning action-first on for one installation
+
+The owner can toggle only `reply_guidance_action_first` for the authenticated admin installation on the self-hosted admin API: `GET`/`PUT /admin/v1/reply-guidance/action-first`. It is behind the admin cookie, not a routing key, takes no installation ID, and the GET reads without creating an installation. It changes no deployment default, compose env or other flag value.
+
+1. Log in with the dashboard password and keep the cookie jar:
+
+   ```bash
+   curl -sS -c jar -X POST https://<router>/admin/v1/auth/login \
+     -H 'content-type: application/json' -d '{"password":"<admin password>"}'
+   ```
+
+2. Read the current state:
+
+   ```bash
+   curl -sS -b jar https://<router>/admin/v1/reply-guidance/action-first
+   # {"mode":"inherit","overrides_disabled":false}
+   ```
+
+3. Turn action-first on for this installation:
+
+   ```bash
+   curl -sS -b jar -X PUT https://<router>/admin/v1/reply-guidance/action-first \
+     -H 'content-type: application/json' -d '{"mode":"on"}'
+   ```
+
+4. Revert when needed: `{"mode":"off"}` pins this installation off, or `{"mode":"inherit"}` removes this override and returns to the deployment default (off unless the deployment env var says otherwise).
+
+`on` and `off` write a boolean override for just this key; `inherit` deletes just this key. Unrelated flag overrides are preserved, and the installation cache is invalidated so the next Auto request sees the change. When `ROUTER_FLAG_OVERRIDES_DISABLED=true`, GET reports `"overrides_disabled": true` and PUT returns `409 flag_overrides_disabled` without writing.
 
 ## Interfaces
 
@@ -88,5 +117,5 @@ For each option (off, action-first, terse, minimal changes, all combined) run th
 
 ## Rollback
 
-- Per option: turn the flag off (org override or deployment env var). No other behavior changes; off is byte-compatible.
+- Per option: turn the flag off (for action-first, `PUT /admin/v1/reply-guidance/action-first` with `{"mode":"off"}` or `{"mode":"inherit"}`; otherwise an org override or deployment env var). No other behavior changes; off is byte-compatible.
 - Full removal: revert this change, or delete `internal/translate/reply_guidance.go`, `internal/proxy/reply_guidance.go`, the three flag keys and registry entries, the `EmitOptions.ReplyGuidance` field and the `AppendReplyGuidance` call sites, the `cmd/router/main.go` defaults, and the tests. Bump `flags.RegistryVersion` and re-pin `TestRegistryVersionTracksRegistryMembership` when the registry keys are removed.
