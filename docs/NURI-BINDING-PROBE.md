@@ -82,7 +82,24 @@ binding but no integer http status, a `dry_run` or `skipped` flag, or a
 non-empty `error_class` outside the vocabulary is `invalid_record`. When supplied, `latency_ms` must be a finite, non-negative number.
 
 `verified_served` equals the requested binding string only when the same
-provider served the same wire model id. Everything else stays `null`:
+provider served the same wire model id, or when the same provider returned a
+different response id and the record carries a provider-scoped attestation for
+exactly that pair (#420):
+
+```json
+"attestation": {"verified": true, "provider": "beta_forge", "requested_model": "glorp-3",
+                "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "…64 hex…"}
+```
+
+The attestation must come from an independent source (provider build and
+settings records), not from the response id. It is accepted only when every
+field is a nonempty string, `verified` is exactly `true`, and `provider`,
+`requested_model` and `observed_model` equal the record's requested and
+observed ids. An accepted alias reads `served` with reason `alias_served`, keeps
+both raw ids in `requested` and `observed`, and exposes only `build_id` and
+`settings_sha256` as `alias_evidence`. No suffix is stripped globally and no
+model name is special-cased; a namespace prefix or a missing build suffix
+alone is never reconciled. Everything else stays `null`:
 
 | Result | Meaning |
 | --- | --- |
@@ -94,7 +111,8 @@ provider served the same wire model id. Everything else stays `null`:
 | `entitlement` | 402, or 403 with `error_class: entitlement`: payment or entitlement |
 | `incompatible_request` | 400/422 or another 4xx: request shape rejected |
 | `empty_answer` | http 200 without an explicit `empty: false`, or with a recorded error |
-| `fallback` | Another endpoint, another wire id or a folded id answered; unverified |
+| `fallback` | Another provider answered; a known rescue, unverified for this binding |
+| `identity_mismatch` | The same provider returned a different response id: an unproven namespace alias, an omitted build or a substitution. `requested` and `observed` keep both raw ids; no route or eligibility changes follow |
 | `missing_attribution` | http 200 without a recorded serving identity: unknown |
 | `conflicting` | Latest records share a timestamp and disagree on outcome or observed identity; no winner is reported |
 | `stale` | No readable timestamp, in the future, or older than `--max-age-hours` (default 24) |
@@ -127,6 +145,10 @@ the JSON keeps the valid raw strings.
 - It verifies what an observation record says, not that the collector was honest
   or the router did not silently rescue. A future collector must pin the exact
   binding (not the pool model name) and record the upstream served identity.
+- An `identity_mismatch` is a report, not a route change: nothing here removes a
+  route, strips a suffix or changes live eligibility. Reconciliation needs the
+  provider-scoped build and settings attestation above; until a collector
+  writes one, a mismatch stays a mismatch.
 - A single `served` record is one sample, not a quality score or a stable
   binding; repeated samples and `samples.history` show the trend.
 - Next operator action: run the plan on the current coverage, review
@@ -138,6 +160,10 @@ the JSON keeps the valid raw strings.
 ```sh
 python3 -m unittest scripts/test_nuri_binding_probe.py
 ```
+
+`AliasTests` hold the #420 regressions: a reversible namespace, an ambiguous
+omitted build, an unrelated model, an actual rescue on another provider,
+unknown attribution and a wrong-provider attestation.
 
 The coverage fixture `scripts/fixtures/nuri_binding_probe/coverage.json` is the
 unmodified output of `scripts/nuri_model_coverage.py --endpoint-names` (#403,

@@ -194,8 +194,8 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(r["reason"], probe.REASONS["served"])
 
     def test_no_inferred_equivalence_across_wire_names(self):
-        # hf:zorblatt-9 and zorblatt-9 are one binding, but a different wire id is another model.
         cases = {
+            # same provider, different response id: not a verified rescue, an identity mismatch
             "alpha_gateway/zorblatt-9": {"provider": "alpha_gateway", "model": "hf:zorblatt-9"},
             "alpha_gateway/talios-2": {"provider": "alpha_gateway", "model": "payg:talios-2"},
             "beta_forge/beta-talios-2": {"provider": "beta_forge", "model": "talios-2"},
@@ -204,9 +204,11 @@ class IdentityTests(unittest.TestCase):
         for binding, observed in cases.items():
             with self.subTest(binding=binding):
                 r = row(verify([sample(binding, served=observed)]), binding)
-                self.assertEqual(r["result"], "fallback")
+                self.assertEqual(r["result"], "identity_mismatch")
                 self.assertIsNone(r["verified_served"])
                 self.assertEqual(r["observed"], observed)
+                self.assertEqual(r["requested"], {"provider": binding.split("/")[0], "model": binding.split("/", 1)[1],
+                                                 "canonical_id": r["requested"]["canonical_id"]})
 
     def test_same_model_name_on_another_endpoint_is_a_fallback(self):
         r = row(verify([sample("alpha_gateway/zz-orp-1", served={"provider": "beta_forge", "model": "zz-orp-1"})]),
@@ -221,6 +223,80 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual((r["result"], r["verified_served"]), ("missing_attribution", None))
         r2 = row(verify([sample("alpha_gateway/zz-orp-2", served={"provider": "alpha_gateway", "model": None})]), "alpha_gateway/zz-orp-2")
         self.assertEqual(r2["result"], "missing_attribution")
+
+
+class AliasTests(unittest.TestCase):
+    """#420: a different response id alone is not a verified rescue."""
+    BINDING = "beta_forge/glorp-3"
+    ALIAS = {"provider": "beta_forge", "model": "glorp-3-0614"}
+
+    def attested(self, served=None, **overrides):
+        served = served or self.ALIAS
+        attestation = {"verified": True, "provider": "beta_forge", "requested_model": "glorp-3",
+                       "observed_model": "glorp-3-0614", "build_id": "glorp-3-0614", "settings_sha256": "a" * 64}
+        attestation.update(overrides)
+        return sample(self.BINDING, served=served, attestation=attestation)
+
+    def test_reversible_namespace_without_evidence_is_an_identity_mismatch(self):
+        r = row(verify([sample("alpha_gateway/zorblatt-9", served={"provider": "alpha_gateway", "model": "hf:zorblatt-9"})]),
+                "alpha_gateway/zorblatt-9")
+        self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+        self.assertEqual((r["requested"]["model"], r["observed"]["model"]), ("zorblatt-9", "hf:zorblatt-9"))
+        self.assertNotIn("alias_evidence", r)
+
+    def test_provider_scoped_build_and_settings_attestation_verifies_an_alias(self):
+        r = row(verify([self.attested()]), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("served", self.BINDING))
+        self.assertEqual(r["observed"], self.ALIAS)  # raw ids kept, nothing stripped
+        self.assertEqual(r["reason"], probe.REASONS["alias_served"])
+        self.assertEqual(r["alias_evidence"], {"build_id": "glorp-3-0614", "settings_sha256": "a" * 64})
+
+    def test_ambiguous_omitted_build_is_not_reconciled(self):
+        for attestation in ({"build_id": None}, {"build_id": ""}, {"settings_sha256": ""}, {"settings_sha256": None},
+                            {"verified": False}, {"verified": "true"}, {"requested_model": "glorp-3-0614"},
+                            {"observed_model": "glorp-4"}, {"observed_model": None}):
+            with self.subTest(attestation=attestation):
+                r = row(verify([self.attested(**attestation)]), self.BINDING)
+                self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+                self.assertNotIn("alias_evidence", r)
+        for bad in ("yes", 1, [], None):
+            r = row(verify([sample(self.BINDING, served=self.ALIAS, attestation=bad)]), self.BINDING)
+            self.assertEqual(r["result"], "identity_mismatch")
+
+    def test_unrelated_model_is_not_an_alias_even_with_matching_paperwork(self):
+        # same provider, same paperwork shape, but the attested pair is not the requested/observed pair
+        other = self.attested(served={"provider": "beta_forge", "model": "beta-talios-2"})  # paperwork names glorp-3-0614
+        r = row(verify([other]), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+        # paperwork that does name the pair is the evidence; the response id alone never decides
+        named = self.attested(observed_model="beta-talios-2", build_id="beta-talios-2", served={"provider": "beta_forge", "model": "beta-talios-2"})
+        self.assertEqual(row(verify([named]), self.BINDING)["result"], "served")
+
+    def test_actual_rescue_on_another_provider_stays_fallback_with_or_without_paperwork(self):
+        for records in ([sample(self.BINDING, served={"provider": "delta_relay", "model": "glorp-3"})],
+                        [self.attested(provider="delta_relay", served={"provider": "delta_relay", "model": "glorp-3"})]):
+            r = row(verify(records), self.BINDING)
+            self.assertEqual((r["result"], r["verified_served"]), ("fallback", None))
+            self.assertNotIn("alias_evidence", r)
+
+    def test_unknown_attribution_is_not_an_alias(self):
+        r = row(verify([sample(self.BINDING, attestation={"verified": True})]), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("missing_attribution", None))
+
+    def test_wrong_provider_attestation_is_rejected_and_not_echoed(self):
+        r = row(verify([self.attested(provider="alpha_gateway", note="private")]), self.BINDING)
+        self.assertEqual((r["result"], r["verified_served"]), ("identity_mismatch", None))
+        self.assertNotIn("alias_evidence", r)
+        # a rejected attestation's text never reaches the report, even next to an accepted one
+        report = verify([sample(self.BINDING, served=self.ALIAS, attestation="private", generated_at="2026-06-02T10:00:00Z"), self.attested()])
+        r = row(report, self.BINDING)
+        self.assertEqual(r["result"], "served")
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_alias_evidence_is_provider_scoped_per_record_not_shared(self):
+        report = verify([self.attested(), sample("alpha_gateway/zz-orp-1", served={"provider": "alpha_gateway", "model": "zz-orp-1-pro"})])
+        self.assertEqual(row(report, "alpha_gateway/zz-orp-1")["result"], "identity_mismatch")
+        self.assertFalse(report["complete"])
 
 
 class OutcomeTests(unittest.TestCase):
@@ -492,12 +568,12 @@ class ReviewFindingTests(unittest.TestCase):
                 self.assertFalse(report["complete"])
 
     # 4. same-time records with different observed identities conflict
-    def test_same_time_fallbacks_with_different_identities_conflict(self):
+    def test_same_time_records_with_different_identities_conflict(self):
         binding = "beta_forge/glorp-3"
         a = sample(binding, served={"provider": "alpha_gateway", "model": "glorp-3"})
         b = sample(binding, served={"provider": "delta_relay", "model": "glorp-3"})
-        c = sample(binding, served={"provider": "beta_forge", "model": "beta-talios-2"})
-        for records in ([a, b], [b, a], [a, b, c], [c, b, a]):
+        c = sample(binding, served={"provider": "beta_forge", "model": "beta-talios-2"})  # identity_mismatch
+        for records in ([a, b], [b, a], [a, b, c], [c, b, a], [a, c]):
             with self.subTest(records=records):
                 r = row(verify(records), binding)
                 self.assertEqual((r["result"], r["verified_served"], r["observed"]), ("conflicting", None, None))

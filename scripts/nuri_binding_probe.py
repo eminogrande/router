@@ -17,17 +17,22 @@ With ``--samples`` it verifies observation records written by some authorized
 collector (none exists yet; see docs/NURI-BINDING-PROBE.md for the record
 shape). Per binding, the latest record decides and earlier records are kept as
 history. ``verified_served`` equals the requested binding string only when the
-record proves the same provider served the same wire model id. A wire name that
-merely looks equivalent (``hf:x`` for ``x``, a folded id, another endpoint's
-id) is never inferred equal: the row says ``fallback`` and stays unverified.
+record proves the same provider served the same wire model id, or served a
+different response id that a provider-scoped, independently verified build and
+settings attestation ties to exactly that requested id (#420). A wire name that
+merely looks equivalent (``hf:x`` for ``x``, a folded id, an omitted build
+suffix) is never inferred equal: the row says ``identity_mismatch``, keeps the
+raw requested and observed ids and stays unverified. No suffix is stripped and
+no model name is special-cased. Another provider answering is a ``fallback``:
+a known rescue, not evidence for this binding.
 
 The deployment scope is the coverage report's top-level ``offers`` only;
 ``global_only.offers`` never become probe targets or ``not_planned`` entries.
 
 Results (one per binding):
   planned, served, unavailable, timeout, capacity, credential, entitlement,
-  incompatible_request, empty_answer, fallback, missing_attribution,
-  conflicting, stale, wrong_snapshot, invalid_record, no_sample
+  incompatible_request, empty_answer, fallback, identity_mismatch,
+  missing_attribution, conflicting, stale, wrong_snapshot, invalid_record, no_sample
 
 A report is ``complete`` only when every planned binding has a fresh record
 that proves the exact identity. Any other row, any problem, an empty scope or
@@ -59,7 +64,7 @@ COVERAGE_SCHEMA = "nuri-model-coverage-v1"
 DEFAULT_MAX_AGE_HOURS = 24.0
 RESULTS = (
     "planned", "served", "unavailable", "timeout", "capacity", "credential", "entitlement",
-    "incompatible_request", "empty_answer", "fallback", "missing_attribution",
+    "incompatible_request", "empty_answer", "fallback", "identity_mismatch", "missing_attribution",
     "conflicting", "stale", "wrong_snapshot", "invalid_record", "no_sample",
 )
 # Results a single record can name; the rest are decided across records.
@@ -75,6 +80,7 @@ STATUS_RESULTS: Tuple[Tuple[Tuple[int, ...], str], ...] = (
 REASONS = {
     "planned": "dry run: no observation, nothing was called",
     "served": "same provider served the requested wire model id",
+    "alias_served": "same provider served a response id tied to the requested wire model id by a provider-scoped verified build and settings attestation",
     "unavailable": "endpoint does not know the model",
     "timeout": "no response before the deadline",
     "capacity": "endpoint refused for capacity or overloaded",
@@ -82,7 +88,8 @@ REASONS = {
     "entitlement": "endpoint requires payment or an entitlement",
     "incompatible_request": "endpoint rejected the request shape",
     "empty_answer": "http 200 without an explicit empty:false, or with a recorded error",
-    "fallback": "another route answered; not evidence for this binding",
+    "fallback": "another provider answered; a known rescue, not evidence for this binding",
+    "identity_mismatch": "same provider returned a different response id; not proven to be the requested model, a namespace alias or a substitution",
     "missing_attribution": "http 200 without a recorded serving identity",
     "conflicting": "latest records disagree",
     "stale": "record is missing a time, in the future or older than the limit",
@@ -123,6 +130,22 @@ def text(value: Any) -> Optional[str]:
 def observed_identity(sample: Any) -> Dict[str, Optional[str]]:
     served = sample.get("served") if isinstance(sample, dict) and isinstance(sample.get("served"), dict) else None
     return {"provider": text(served.get("provider")) if served else None, "model": text(served.get("model")) if served else None}
+
+
+def alias_evidence(sample: Dict[str, Any], requested: Dict[str, Any], observed: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Build and settings proof for one exact requested/observed pair on one provider, or None.
+
+    ponytail: the attestation is trusted as written; a collector that forges it defeats this.
+    Independent verification of the collector is #416's job.
+    """
+    proof = sample.get("attestation")
+    if not isinstance(proof, dict) or proof.get("verified") is not True:
+        return None
+    if (proof.get("provider"), proof.get("requested_model"), proof.get("observed_model")) != (
+            requested["provider"], requested["model"], observed["model"]):
+        return None
+    build, settings = text(proof.get("build_id")), text(proof.get("settings_sha256"))
+    return {"build_id": build, "settings_sha256": settings} if build and settings else None
 
 
 def iso_utc(moment: datetime) -> str:
@@ -252,7 +275,7 @@ def finish_invalid(sample: Any, binding: Dict[str, Any]) -> Dict[str, Any]:
 
 def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, Any],
           as_of: datetime, max_age: float) -> Dict[str, Any]:
-    """Turn one observation record into a result without ever inferring identity."""
+    """Turn one observation record into a result without inferring identity from the response id."""
     if invalid_record(sample):
         return finish_invalid(sample, binding)
     requested = binding["requested"]
@@ -289,10 +312,17 @@ def judge(sample: Dict[str, Any], binding: Dict[str, Any], snapshot: Dict[str, A
             return finish("empty_answer")
         if not observed or not observed["provider"] or not observed["model"]:
             return finish("missing_attribution")
-        if observed["provider"] == requested["provider"] and observed["model"] == requested["model"]:
+        if observed["provider"] != requested["provider"]:
+            return finish("fallback")
+        if observed["model"] == requested["model"]:
             row["verified_served"] = binding["binding"]
             return finish("served")
-        return finish("fallback")
+        evidence = alias_evidence(sample, requested, observed)
+        if evidence:
+            row["verified_served"] = binding["binding"]
+            row["alias_evidence"] = evidence
+            return finish("served", REASONS["alias_served"])
+        return finish("identity_mismatch")
     return finish(result)
 
 
