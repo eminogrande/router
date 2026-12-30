@@ -34,11 +34,19 @@ Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIE
   only-aborted operations no longer read as unanswered users, and unknown evidence stays
   `incomplete`. Existing `recorded_operations`, `answered`, `rescued` and `unanswered` fields keep
   their meaning and the window stays the same `[from, to)`; an older response without the new
-  fields still renders. Verified: `go test ./internal/sqlc/ ./internal/api/admin/ ./internal/postgres/
-  ./internal/telemetry/turnrecord/ ./internal/server/ ./internal/architecture/ ./internal/router/policy/`, frontend
-  `vitest run src/components/healthDisplay.test.ts src/components/HealthOverview.test.tsx` (20) and
-  `tsc --project tsconfig.json` (Debian, Go 1.26.12, Node v22.24.0). UNVERIFIED: the SQL against a
-  live Postgres (no database on the build host), CI, live deployment.
+  fields still renders. The page keeps the recorded-operation total visible beside the separate
+  user-facing request and ancillary-operation tiles, and when the outcome read is `unavailable` or
+  `unknown` those tiles show the evidence status instead of zero counts. Verified: `go test
+  ./internal/sqlc/ ./internal/api/admin/ ./internal/postgres/ ./internal/telemetry/turnrecord/
+  ./internal/server/ ./internal/architecture/ ./internal/router/policy/`, the generated SQL and
+  `internal/postgres` adapter against a local PostgreSQL 18.7 instance with all 181 migrations
+  applied (successful request with a failing ancillary operation, multi-operation retries counted
+  once, rescue by attempt order, aborted, skipped and cancelled requests, pre-dispatch telemetry
+  without attempts, confirmed exhaustion, mixed and unknown evidence, `[from, to)` boundaries on
+  attempts and telemetry, two installations sharing request and operation ids), frontend `vitest
+  run src/components/healthDisplay.test.ts src/components/HealthOverview.test.tsx` (24), `npm run
+  test` (193), `npm run format:check`, `npm run lint` and `tsc --project tsconfig.json` (Debian,
+  Go 1.26.12, Node v22.21.1, PostgreSQL 18.7). UNVERIFIED: CI, live deployment.
 
 ## 2026-12-29
 
