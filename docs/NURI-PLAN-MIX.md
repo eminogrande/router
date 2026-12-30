@@ -34,13 +34,22 @@ figure the calculator already derived rather than a number invented here.
 
 Consequences that follow from that choice:
 
-- Only plans that publish a **dollar** allowance are ranked. A plan that publishes
-  credits, request windows or token allowances in a provider-specific unit needs that
-  provider's conversion routine; the script lists it as not comparable rather than
-  guessing. On the pinned data that is 16 of 65 plans.
+- Only plans that publish an **included credit allowance in benchmark dollars**
+  (`benchmark_value_usd`) are ranked. A plan that publishes credits, request windows or
+  token allowances in a provider-specific unit needs that provider's conversion routine;
+  the script lists it as not comparable rather than guessing. A metered usage cap or
+  budget (`usage_limit_monthly_usd`, `usage_budget_usd`) is a ceiling on what the plan
+  may charge at its own per-token rates, not dollars included in the price, so it is
+  not credited either. On the pinned data 6 of 65 plans publish a benchmark dollar
+  allowance, and 3 of those also publish a lineup, so 3 are rankable (the other 3
+  publish no models and could only add their price).
 - Each plan's allowance is spent only on demand its **own published lineup** covers. An
   allowance is not a dollar pool shared across plans: a plan entitles you to its own
-  models.
+  models. Within a mix the most restricted demand is served first — a model only one
+  plan covers before a model several cover — so a broad plan's allowance is not drained
+  by demand a dedicated plan could have served. For one or two plans this is the exact
+  minimum-spill allocation (checked by brute force against the min-cut bound on
+  thousands of random instances); for `--max-plans` above 2 it is an upper bound.
 - A plan with no published lineup absorbs nothing, so it can only add its own price.
 - Coverage is the share of reference-priced demand the mix's allowances absorb; the
   remainder is itemised as spill at the reference rates.
@@ -51,7 +60,9 @@ Consequences that follow from that choice:
 
 - **Pay-as-you-go baseline** — the same demand bought at the reference rates with no
   subscription. This is the number every mix's saving is measured against, because both
-  sides are reference-priced.
+  sides are reference-priced. When no mix beats it (including an empty window), the
+  headline says **no plan beats pay-as-you-go** and names the cheapest mix for reference
+  instead of crowning a plan with a negative saving.
 - **Billed for this window** — the export's own `actual_*_cost_usd` sum. It is reported
   because it is the real charge, but it is **not** subtracted from a reference-priced
   mix: the two are different units, and mixing them produced meaningless savings before
@@ -77,7 +88,10 @@ The test suite runs entirely on the synthetic fixtures in
 `bench/nuri/tests/fixtures/plan_mix` — a hand-authored usage export and a hand-authored
 copy of the calculator's data shapes — and pins the known-cheapest mix: a pair of
 single-family plans beats every single plan, and the two models no plan publishes are
-reported as uncovered. The fixtures are synthetic; no real pricing, customer traffic or
+reported as uncovered. It also pins three rules a review found the fixtures did not
+cover: a metered usage cap is not an allowance, overlapping lineups spend the dedicated
+plan's allowance before the broad one's, and no plan is crowned when nothing beats
+pay-as-you-go. The fixtures are synthetic; no real pricing, customer traffic or
 private identifier is committed.
 
 ## Limits
@@ -85,6 +99,8 @@ private identifier is committed.
 - The comparison assumes the same traffic could have been served under the plan's
   lineup. It does not model provider rate limits, quality differences, or whether a
   plan's models can actually replace the ones the router chose.
+- With `--max-plans` above 2 the per-mix allowance allocation is a greedy upper bound on
+  spill, not a proven optimum; at the default of 2 it is exact.
 - Reference list prices are the calculator's, not the router's billing. The router's own
   per-model costs live in `internal/router/catalog`; reconciling the two is out of scope.
 - A window is whatever export you pass. The script does no date filtering, so pass a

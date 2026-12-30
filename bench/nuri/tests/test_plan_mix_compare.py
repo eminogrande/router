@@ -34,6 +34,33 @@ TOTAL_DEMAND = 234.692
 # Sum of the export's actual_input_cost_usd + actual_output_cost_usd.
 TODAY_USD = 266.65
 UNSERVED = DEMAND["qwen3-8-max"] + DEMAND["mystery-model-9"]  # 1.092
+# Fresh input tokens worth $1 at the fixture reference rates ($2/M).
+TOKENS_PER_USD = 500_000
+
+
+def demand_row(model: str, usd: float) -> dict:
+    """A usage row whose reference-priced demand is exactly ``usd`` dollars."""
+    return {
+        "decision_model": model,
+        "decision_provider": "openai",
+        "input_tokens": int(usd * TOKENS_PER_USD),
+        "cache_creation_tokens": 0,
+        "cache_read_tokens": 0,
+        "output_tokens": 0,
+    }
+
+
+def credit_plan(plan_id: str, lineup: list[str], allowance_usd: float, cost_usd: float) -> dict:
+    """A plan whose included credit allowance is published in benchmark dollars."""
+    return {
+        "id": plan_id,
+        "name": plan_id,
+        "provider": "fixture",
+        "cost": cost_usd,
+        "quota_basis": "credit_allowance",
+        "lineup": lineup,
+        "rows": [{"solution": plan_id, "model": "", "benchmark_value_usd": allowance_usd}],
+    }
 
 
 class FixtureCase(unittest.TestCase):
@@ -83,6 +110,28 @@ class GroupingTest(FixtureCase):
     def test_cost_today_comes_from_the_export_actuals(self):
         self.assertAlmostEqual(sum(group["cost_today_usd"] for group in self.groups), TODAY_USD, places=6)
 
+    def test_negative_token_counts_are_clamped_to_zero(self):
+        # Regression (review N4 on PR #528): ``fresh`` was clamped but cached and
+        # output were not, so a negative counter in an export row produced
+        # negative demand and a plan "saving" that never existed.
+        row = {
+            "decision_model": "glm-5-3",
+            "decision_provider": "openai",
+            "input_tokens": 0,
+            "cache_creation_tokens": -50,
+            "cache_read_tokens": -1_000,
+            "output_tokens": -5,
+        }
+        self.assertEqual(pmc._int(row, "cache_read_tokens"), 0)
+        self.assertEqual(pmc._int(row, "output_tokens"), 0)
+        self.assertEqual(pmc._int(row, "cache_creation_tokens"), 0)
+        [group] = pmc.group_demand([row], {}, self.assumptions)
+        self.assertEqual(
+            (group["fresh_input_tokens"], group["cached_input_tokens"], group["output_tokens"]),
+            (0, 0, 0),
+        )
+        self.assertGreaterEqual(group["api_usd"], 0.0)
+
     def test_models_absent_from_the_plan_data_are_reported_not_dropped(self):
         unmatched = sorted(group["model"] for group in self.groups if not group["matched"])
         self.assertEqual(unmatched, ["mystery-model-9", "qwen3-8-max"])
@@ -106,6 +155,46 @@ class AllowanceTest(FixtureCase):
         allowance = pmc.plan_allowance_usd(opaque, self.assumptions)
         self.assertIsNone(allowance["usd"])
         self.assertTrue(allowance["reason"])
+
+    def test_metered_usage_cap_is_not_credited_as_an_included_allowance(self):
+        # Regression (review B1 on PR #528): a plan shaped like the calculator's
+        # OpenCode Go entry publishes a monthly *usage limit* and a *usage
+        # budget* -- metered caps on what you may spend at the plan's own
+        # per-token rates, not dollars included in the price. Crediting them as
+        # free allowance ranked a metered plan as if it absorbed $60 of demand.
+        metered = {
+            "id": "metered-go",
+            "name": "Metered Go",
+            "provider": "fixture",
+            "cost": 10.0,
+            "quota_basis": "published_model_estimate",
+            "lineup": ["glm-5-3"],
+            "rows": [
+                {
+                    "solution": "Metered Go (GLM)",
+                    "model": "GLM",
+                    "usage_limit_monthly_usd": 60.0,
+                    "usage_budget_usd": 15.0,
+                },
+            ],
+        }
+        allowance = pmc.plan_allowance_usd(metered, self.assumptions)
+        self.assertIsNone(allowance["usd"], "a metered cap must not be read as a free allowance")
+        self.assertTrue(allowance["reason"])
+        # ... and so it is not a candidate: it could only add its own price.
+        groups = pmc.group_demand(
+            [demand_row("glm-5-3", 100.0)], {"glm-5-3": {}}, self.assumptions
+        )
+        self.assertEqual(pmc.best_mixes([metered], groups, self.assumptions), [])
+
+    def test_only_the_benchmark_value_of_a_credit_allowance_is_read(self):
+        # The one field that is an included allowance in reference dollars is
+        # ``benchmark_value_usd``; it is read regardless of which row carries it.
+        for field in ("usage_limit_monthly_usd", "usage_budget_usd"):
+            plan = credit_plan(f"cap-{field}", ["glm-5-3"], 50.0, 5.0)
+            plan["rows"][0] = {field: 60.0}
+            with self.subTest(field=field):
+                self.assertIsNone(pmc.plan_allowance_usd(plan, self.assumptions)["usd"])
 
 
 class CheapestMixTest(FixtureCase):
@@ -184,6 +273,69 @@ class CheapestMixTest(FixtureCase):
         self.assertTrue(all(len(mix["plan_ids"]) == 1 for mix in singles))
 
 
+class OverlappingLineupAllocationTest(unittest.TestCase):
+    """The allocator must not strand a dedicated plan's allowance (review B2).
+
+    Draining each model's demand from the covering plan with the largest
+    remaining allowance first lets a broad plan eat the demand a dedicated plan
+    could have served, after which the dedicated allowance is stranded and the
+    broad plan has nothing left for its exclusive models.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        _, _, cls.assumptions = pmc.load_plan_data(PLAN_DATA)
+        # dedicated-a covers model-a only ($50); broad covers both ($120).
+        cls.dedicated = credit_plan("dedicated-a", ["model-a"], 50.0, 5.0)
+        cls.broad = credit_plan("broad", ["model-a", "model-b"], 120.0, 5.0)
+        # $100 of demand for each model: $200 in total against $170 of allowance.
+        cls.groups = pmc.group_demand(
+            [demand_row("model-a", 100.0), demand_row("model-b", 100.0)], {}, cls.assumptions
+        )
+
+    def test_the_dedicated_allowance_is_spent_before_the_broad_one(self):
+        scored = pmc.score_mix([self.dedicated, self.broad], self.groups, self.assumptions)
+        # Optimum: $170 of allowance is fully spent against $200 of demand, so
+        # exactly $30 spills, of one model or the other. The greedy order let
+        # broad take all of model-a, stranding dedicated-a's $50: $80 spilled.
+        self.assertAlmostEqual(scored["spill_usd"], 30.0, places=6)
+        self.assertAlmostEqual(scored["total_usd"], 5.0 + 5.0 + 30.0, places=6)
+        self.assertAlmostEqual(scored["coverage"], 170.0 / 200.0, places=6)
+        self.assertAlmostEqual(sum(amount for _, amount in scored["served"]), 170.0, places=6)
+        # Exactly one model's shortfall makes up the whole spill.
+        self.assertEqual(len(scored["uncovered"]), 1)
+        self.assertAlmostEqual(dict(scored["uncovered"]).popitem()[1], 30.0, places=6)
+
+    def test_allocation_does_not_depend_on_the_order_plans_are_listed(self):
+        forward = pmc.score_mix([self.dedicated, self.broad], self.groups, self.assumptions)
+        backward = pmc.score_mix([self.broad, self.dedicated], self.groups, self.assumptions)
+        self.assertAlmostEqual(forward["spill_usd"], backward["spill_usd"], places=6)
+
+    def test_the_pair_beats_each_single_plan_alternative(self):
+        broad_alone = pmc.score_mix([self.broad], self.groups, self.assumptions)
+        dedicated_alone = pmc.score_mix([self.dedicated], self.groups, self.assumptions)
+        self.assertAlmostEqual(broad_alone["total_usd"], 5.0 + 80.0, places=6)
+        self.assertAlmostEqual(dedicated_alone["total_usd"], 5.0 + 150.0, places=6)
+        ranked = pmc.best_mixes([self.dedicated, self.broad], self.groups, self.assumptions, max_plans=2)
+        self.assertEqual(sorted(ranked[0]["plan_ids"]), ["broad", "dedicated-a"])
+        self.assertAlmostEqual(ranked[0]["total_usd"], 40.0, places=6)
+
+    def test_shared_demand_is_served_after_each_plan_s_exclusive_demand(self):
+        # Two equally broad plans that overlap on one model: the shared demand
+        # must not be served before the demand only one of them can serve, or
+        # the first plan fills on shared demand and its exclusive model spills.
+        left = credit_plan("left", ["model-a", "model-b"], 100.0, 5.0)
+        right = credit_plan("right", ["model-a", "model-c"], 100.0, 5.0)
+        groups = pmc.group_demand(
+            [demand_row("model-a", 100.0), demand_row("model-b", 50.0), demand_row("model-c", 50.0)],
+            {},
+            self.assumptions,
+        )
+        scored = pmc.score_mix([left, right], groups, self.assumptions)
+        self.assertAlmostEqual(scored["spill_usd"], 0.0, places=6)
+        self.assertAlmostEqual(scored["total_usd"], 10.0, places=6)
+
+
 class ReportTest(FixtureCase):
     def test_markdown_names_the_winner_the_basis_and_the_uncovered_models(self):
         markdown = pmc.render_markdown(self.ranked, self.groups)
@@ -200,6 +352,24 @@ class ReportTest(FixtureCase):
             markdown = (out / "mix.md").read_text()
         self.assertIn("plan_ids", header)
         self.assertIn("cheap-claude", markdown)
+
+    def test_headline_crowns_no_plan_when_nothing_beats_pay_as_you_go(self):
+        # Regression (review N3 on PR #528): with no savings, the headline used
+        # to crown the cheapest paid plan and print a negative saving.
+        empty = pmc.group_demand([], self.models, self.assumptions)
+        tiny = pmc.group_demand([demand_row("claude-sonnet-5-5", 1.0)], self.models, self.assumptions)
+        for label, groups in (("zero traffic", empty), ("traffic cheaper than any plan", tiny)):
+            with self.subTest(case=label):
+                mixes = pmc.best_mixes(self.plans, groups, self.assumptions, max_plans=2)
+                self.assertTrue(mixes)
+                self.assertLessEqual(mixes[0]["savings_usd"], 0.0)
+                markdown = pmc.render_markdown(mixes, groups)
+                self.assertIn("No plan beats pay-as-you-go", markdown)
+                headline = [line for line in markdown.splitlines() if line.startswith("- ")]
+                self.assertFalse(any(line.startswith("- Best mix:") for line in headline), headline)
+                self.assertFalse(
+                    any(line.startswith("- Saving vs pay-as-you-go:") for line in headline), headline
+                )
 
 
 class CliTest(FixtureCase):

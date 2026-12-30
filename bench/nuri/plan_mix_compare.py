@@ -46,12 +46,14 @@ from typing import Any, Iterable, Mapping, Sequence
 # ``catalog.EffectiveInputCost`` and ``weave_bench.analytics``).
 FRESH_INPUT_PROVIDER = "anthropic"
 
-# Published dollar allowances, most specific first. Each is already in dollars.
-_DOLLAR_FIELDS: tuple[str, ...] = (
-    "benchmark_value_usd",
-    "usage_limit_monthly_usd",
-    "usage_budget_usd",
-)
+# The one published field that is an *included* allowance already expressed in
+# reference-model dollars: the calculator's value of the credits the plan's price
+# buys (``quota_basis: credit_allowance``). ``usage_limit_monthly_usd`` and
+# ``usage_budget_usd`` are deliberately absent: they are metered caps or
+# estimates of what a plan may *charge* at its own per-token rates (OpenCode Go
+# publishes both), not dollars included in the price, so crediting them would
+# rank a metered plan as if it absorbed demand for free.
+_DOLLAR_FIELDS: tuple[str, ...] = ("benchmark_value_usd",)
 
 _NORMALIZE_RE = re.compile(r"[._]+")
 
@@ -94,8 +96,11 @@ def load_usage(path: Path) -> list[dict[str, Any]]:
 
 
 def _int(row: Mapping[str, Any], field: str) -> int:
+    """A token counter as a non-negative int; missing or non-numeric fields are 0."""
     value = row.get(field)
-    return int(value) if isinstance(value, (int, float)) else 0
+    # Negative counters (a provider's cache accounting can emit them) must not
+    # produce negative demand, so every counter is clamped like ``fresh`` is.
+    return max(int(value), 0) if isinstance(value, (int, float)) else 0
 
 
 def _fresh_input_tokens(row: Mapping[str, Any]) -> int:
@@ -170,11 +175,14 @@ def group_demand(
 
 
 def plan_allowance_usd(plan: Mapping[str, Any], assumptions: Mapping[str, Any]) -> dict[str, Any]:
-    """A plan's monthly allowance in reference dollars, or why it has none.
+    """A plan's included monthly allowance in reference dollars, or why it has none.
 
-    Only published dollar allowances are read. A plan that publishes credits,
-    request windows or token allowances in a provider-specific unit needs that
-    provider's conversion routine; this script refuses to guess one, and says so.
+    Only the published benchmark value of a credit allowance is read (see
+    ``_DOLLAR_FIELDS``). A plan that publishes credits, request windows or token
+    allowances in a provider-specific unit needs that provider's conversion
+    routine, and a plan that publishes a metered usage cap or budget publishes
+    a ceiling on its own charges rather than an included allowance: this script
+    refuses to guess either, and says so.
     """
     for row in plan.get("rows") or []:
         merged = {**plan, **row}
@@ -199,6 +207,56 @@ def _demand_usd(group: Mapping[str, Any], assumptions: Mapping[str, Any]) -> flo
     )
 
 
+def _allocate(
+    lineups: Sequence[set[str]],
+    allowances: Sequence[float],
+    demand_by_model: Mapping[str, float],
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Spend each plan's allowance on the demand its own lineup covers.
+
+    Returns ``(served, spilled)`` per model. Demand is served most restricted
+    first, on both sides:
+
+    * A model only some plans cover goes before a model every plan covers, so
+      a plan fills on demand nobody else can serve before it spends its
+      allowance on shared demand.
+    * Within a model, the covering plan with the fewest other models to serve
+      goes first, so a broad plan's allowance is kept for what only it covers.
+
+    For one or two plans this is the exact minimum-spill allocation: with two
+    plans, every model is exclusive to one of them or shared, the exclusive
+    demand can only go where it goes, and the shared demand then sees the sum
+    of what is left, which no other split can increase. For larger mixes
+    (``--max-plans`` above 2) it is a greedy upper bound on a mix's spill.
+    """
+    servable = [sum(1 for model in demand_by_model if model in lineup) for lineup in lineups]
+    remaining = list(allowances)
+    served: dict[str, float] = {}
+    spilled: dict[str, float] = {}
+
+    # Fewest covering plans first: exclusive demand before shared demand. Model
+    # name breaks ties so the result never depends on how plans were listed.
+    covering = {
+        model: [index for index, lineup in enumerate(lineups) if model in lineup] for model in demand_by_model
+    }
+    order = sorted(demand_by_model, key=lambda model: (len(covering[model]), model))
+    for model in order:
+        demand = demand_by_model[model]
+        if demand <= 0:
+            continue
+        absorbed = 0.0
+        for index in sorted(covering[model], key=lambda i: (servable[i], -remaining[i], i)):
+            take = min(demand - absorbed, remaining[index])
+            if take > 0:
+                remaining[index] -= take
+                absorbed += take
+        if absorbed:
+            served[model] = absorbed
+        if demand - absorbed > 0:
+            spilled[model] = demand - absorbed
+    return served, spilled
+
+
 def score_mix(
     plans: Sequence[Mapping[str, Any]],
     groups: Sequence[Mapping[str, Any]],
@@ -214,40 +272,21 @@ def score_mix(
     reported total is the subscriptions plus that spill.
     """
     monthly = sum(float(plan.get("cost") or 0.0) for plan in plans)
+    demand_by_model = {
+        group["model"]: demand for group in groups if (demand := _demand_usd(group, assumptions)) > 0
+    }
+    # One lineup and one allowance per plan in the mix. The allowance is a
+    # property of that plan alone and never moves between plans.
+    served, uncovered = _allocate(
+        [set(_lineup_keys(plan)) for plan in plans],
+        [float(plan_allowance_usd(plan, assumptions)["usd"] or 0.0) for plan in plans],
+        demand_by_model,
+    )
+    served_items = sorted(served.items())
+    uncovered_items = sorted(uncovered.items())
+    total_demand = sum(demand_by_model.values())
 
-    # One (lineup, remaining allowance) entry per plan in the mix. The allowance
-    # is a property of that plan alone and never moves between plans.
-    remaining: list[list[Any]] = [
-        [set(_lineup_keys(plan)), float(plan_allowance_usd(plan, assumptions)["usd"] or 0.0)] for plan in plans
-    ]
-
-    served: list[tuple[str, float]] = []
-    uncovered: list[tuple[str, float]] = []
-    total_demand = 0.0
-
-    for group in groups:
-        demand = _demand_usd(group, assumptions)
-        total_demand += demand
-        if demand <= 0:
-            continue
-        # Plans in the mix that publish this model, largest remaining allowance
-        # first, so the ranking does not depend on the order plans were listed.
-        covering = sorted(
-            (index for index, (lineup, _) in enumerate(remaining) if group["model"] in lineup),
-            key=lambda index: -remaining[index][1],
-        )
-        absorbed = 0.0
-        for index in covering:
-            take = min(demand - absorbed, remaining[index][1])
-            if take > 0:
-                remaining[index][1] -= take
-                absorbed += take
-        if absorbed:
-            served.append((group["model"], absorbed))
-        if demand - absorbed > 0:
-            uncovered.append((group["model"], demand - absorbed))
-
-    spill = sum(amount for _, amount in uncovered)
+    spill = sum(amount for _, amount in uncovered_items)
     return {
         "plan_ids": [str(plan["id"]) for plan in plans],
         "monthly_usd": round(monthly, 6),
@@ -256,8 +295,8 @@ def score_mix(
         # Share of reference-priced demand the mix's allowances absorb; the rest
         # spills to pay-as-you-go and is what ``uncovered`` itemises.
         "coverage": round(1 - spill / total_demand, 6) if total_demand else 0.0,
-        "served": served,
-        "uncovered": uncovered,
+        "served": served_items,
+        "uncovered": uncovered_items,
     }
 
 
@@ -317,10 +356,19 @@ def render_markdown(mixes: Sequence[Mapping[str, Any]], groups: Sequence[Mapping
     ]
     if mixes:
         best = mixes[0]
-        lines += [
-            f"- Best mix: **{', '.join(best['plan_ids'])}** at **${best['total_usd']:,.2f}/month**",
-            f"- Saving vs pay-as-you-go: **${best['savings_usd']:,.2f}/month**",
-        ]
+        if best["savings_usd"] > 0:
+            lines += [
+                f"- Best mix: **{', '.join(best['plan_ids'])}** at **${best['total_usd']:,.2f}/month**",
+                f"- Saving vs pay-as-you-go: **${best['savings_usd']:,.2f}/month**",
+            ]
+        else:
+            # Nothing beats buying the same traffic at the reference rates, so
+            # no plan is crowned; the cheapest mix is still named for reference.
+            lines += [
+                f"- **No plan beats pay-as-you-go** (${baseline:,.2f}/month)",
+                f"- Cheapest ranked mix: {', '.join(best['plan_ids'])} at "
+                f"${best['total_usd']:,.2f}/month, i.e. **${-best['savings_usd']:,.2f}/month more**",
+            ]
     lines += [
         "",
         "## Ranking",
@@ -339,8 +387,8 @@ def render_markdown(mixes: Sequence[Mapping[str, Any]], groups: Sequence[Mapping
         "",
         "## Where the money goes",
         "",
-        "For the best mix, each served model's reference-priced demand and how much of",
-        "it the mix absorbs versus leaves to pay-as-you-go.",
+        "For the top-ranked mix, each served model's reference-priced demand and how",
+        "much of it the mix absorbs versus leaves to pay-as-you-go.",
         "",
         "| Model | Turns | Billed | Demand | Served by plan | Spilled to API |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
@@ -370,11 +418,16 @@ def render_markdown(mixes: Sequence[Mapping[str, Any]], groups: Sequence[Mapping
         "",
         "## Limits",
         "",
-        "- Allowances are converted only when a plan publishes a dollar figure. A plan",
-        "  that publishes credits, request windows or token allowances in a",
-        "  provider-specific unit is listed as not comparable rather than converted.",
+        "- Only a credit allowance the plan publishes in benchmark dollars is",
+        "  credited. A plan that publishes credits, request windows or token",
+        "  allowances in a provider-specific unit is listed as not comparable",
+        "  rather than converted, and a metered usage cap or budget is a ceiling on",
+        "  the plan's own charges, not an allowance included in its price.",
         "- Coverage is the share of reference-priced demand the mix's allowances",
         "  absorb; the remainder is itemised as spill.",
+        "- Each plan's allowance is spent on its own lineup's demand, most restricted",
+        "  first. For one or two plans that is the exact minimum-spill allocation;",
+        "  for larger `--max-plans` it is an upper bound on a mix's spill.",
         "- The comparison assumes the same traffic could have been served under the",
         "  plan's lineup. It does not model provider rate limits, quality differences",
         "  or whether a plan's models can actually replace the ones the router chose.",
