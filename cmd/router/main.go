@@ -598,6 +598,9 @@ func main() {
 		panic(err)
 	}
 	ccWorkspaceSystemAppend := config.GetOr("ROUTER_CC_WORKSPACE_SYSTEM_APPEND", "false") == "true"
+	replyGuidanceActionFirst := config.GetOr("ROUTER_REPLY_GUIDANCE_ACTION_FIRST", "false") == "true"
+	replyGuidanceTerse := config.GetOr("ROUTER_REPLY_GUIDANCE_TERSE", "false") == "true"
+	replyGuidanceMinimalChanges := config.GetOr("ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES", "false") == "true"
 	bandSwapEnabled := config.GetOr("ROUTER_BAND_SWAP", "false") == "true"
 	turnSignalCaptureEnabled := config.GetOr("ROUTER_TURN_SIGNAL_CAPTURE_ENABLED", "true") == "true"
 
@@ -859,6 +862,9 @@ func main() {
 		flags.KeyCCAutonomySystemAppend:               boolDefault(ccAutonomySystemAppend),
 		flags.KeyEarlyStopRedo:                        string(earlyStopRedo),
 		flags.KeyCCWorkspaceSystemAppend:              boolDefault(ccWorkspaceSystemAppend),
+		flags.KeyReplyGuidanceActionFirst:             boolDefault(replyGuidanceActionFirst),
+		flags.KeyReplyGuidanceTerse:                   boolDefault(replyGuidanceTerse),
+		flags.KeyReplyGuidanceMinimalChanges:          boolDefault(replyGuidanceMinimalChanges),
 		flags.KeyCommittedStreamArmDemotion:           boolDefault(committedStreamArmDemotion),
 		flags.KeyRescuedFailureArmDemotion:            boolDefault(rescuedFailureArmDemotion),
 		flags.KeyTransientRateLimit:                   boolDefault(transientRateLimit),
@@ -906,6 +912,7 @@ func main() {
 	ingressFormats.OpenAIResponsesBroad, ingressFormats.EscapeNormalize = openAIResponsesBroad, escapeNormalize
 	ingressFormats.CCOrchToolsCrossVendor, ingressFormats.CCTaskToolsCrossVendor = ccOrchToolsCrossVendor, ccTaskToolsCrossVendor
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
+	ingressFormats.ReplyGuidanceActionFirst, ingressFormats.ReplyGuidanceTerse, ingressFormats.ReplyGuidanceMinimalChanges = replyGuidanceActionFirst, replyGuidanceTerse, replyGuidanceMinimalChanges
 	seatUsage := postgres.NewSeatUsageRepo(pool)
 	errorJournal := newErrorJournalStore(pool, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)

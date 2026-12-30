@@ -22,6 +22,20 @@ import (
 	"weave-os/router/internal/translate"
 )
 
+func chatEmitOptions(ctx context.Context, s *Service, decision router.Decision, feats translate.RoutingFeatures, env *translate.RequestEnvelope, routeRes routingpolicy.TurnRoute, outputReserveOAI int) translate.EmitOptions {
+	return translate.EmitOptions{
+		TargetModel:              decision.Model,
+		TargetProvider:           decision.Provider,
+		Capabilities:             router.Lookup(decision.Model),
+		IncludeStreamUsage:       s.usageRequired(),
+		SessionAffinity:          sessionAffinityHint(routeRes.SessionKey),
+		EnableServerSideFallback: s.rescueConfig.AnthropicServerSideFallbackEnabled(ctx),
+		StripThinkingHistory:     routeRes.StripsAllThinkingHistory(),
+		EnableExtendedContext:    shouldEnableExtendedContext(timing.Measure(ctx, timing.RequestAnalysis, env.FullTokenEstimate), outputReserveOAI),
+		ReplyGuidance:            replyGuidance(ctx, s.ingress, env, feats.Model, routeRes.TurnType),
+	}
+}
+
 func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w http.ResponseWriter, r *http.Request) (returnErr error) {
 	ctx = credentials.WithWeaveCreditsFunding(ctx, r.Header)
 	w, finishBlindExperimentWriter := ingress.WithBlindExperimentWriter(ctx, w, body)
@@ -205,16 +219,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 		reqPricing: reqPricing, actPricing: actPricing, start: requestStart,
 	})
 
-	opts := translate.EmitOptions{
-		TargetModel:              decision.Model,
-		TargetProvider:           decision.Provider,
-		Capabilities:             router.Lookup(decision.Model),
-		IncludeStreamUsage:       s.usageRequired(),
-		SessionAffinity:          sessionAffinityHint(routeRes.SessionKey),
-		EnableServerSideFallback: s.rescueConfig.AnthropicServerSideFallbackEnabled(ctx),
-		StripThinkingHistory:     routeRes.StripsAllThinkingHistory(),
-		EnableExtendedContext:    shouldEnableExtendedContext(timing.Measure(ctx, timing.RequestAnalysis, env.FullTokenEstimate), outputReserveOAI),
-	}
+	opts := chatEmitOptions(ctx, s, decision, feats, env, routeRes, outputReserveOAI)
 	effortServed := s.resolveEffort(ctx, decision, opts.Capabilities, routeRes.EscalateEffort)
 	effortServed.Apply(&opts)
 

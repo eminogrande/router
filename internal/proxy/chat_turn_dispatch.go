@@ -225,7 +225,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		responsesPreludeBuf:  t.responsesPreludeBuf,
 		env:                  t.env,
 		responseWriter:       t.w,
-		responsesBody:        t.responsesBody,
+		responsesBody:        translate.WithReplyGuidance(t.responsesBody, translate.FormatOpenAIResponses, t.opts.ReplyGuidance),
 		log:                  t.log,
 		fastServed:           &t.fastServed,
 		routeRes:             &t.routeRes,
