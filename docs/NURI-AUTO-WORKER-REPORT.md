@@ -70,6 +70,23 @@ infer a rescue from a model or provider name mismatching the planned primary
 (or from a match with it); only an explicit fallback marker on a turn moves
 attribution off `single_model`.
 
+## Capturing turns from a consenting Pi pilot
+
+Turn rows can be produced by the opt-in, measurement-only Pi extension in
+`bench/nuri/pi_route_evidence` (issue #434). It is loaded explicitly for one
+pilot worker process (`pi -e ./bench/nuri/pi_route_evidence/extension.mjs`),
+is inert unless its `NURI_ROUTE_EVIDENCE_*` env is set, reads only Pi's
+`after_provider_response` / `turn_end` events, and writes one content-free
+`turns[]` row per assistant turn to a caller-owned channel. It never reads
+prompts, answers or session files, never appends to a Pi session, and never
+changes Pi, the default 402 Router plugin or any other client.
+`bench/nuri/pi_route_evidence/assemble_capture.py` joins those rows with
+operator-authored task rows into a `nuri_auto_capture_v1` capture and refuses
+any evidence row carrying a non-allowlisted key. It does not relax anything
+above: a 2xx is never proof that a turn completed or that no fallback
+happened, a retry inside one turn leaves the turn `unknown`, and outcomes
+still come only from the operator's checks.
+
 ## Operator checklist
 
 1. For each synthetic task, record an opaque `task_id`, the `requested` alias
