@@ -2,6 +2,13 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.46 — 2026-12-30: Optional Auto reply guidance and offline calibration
+
+- Three independent reply-guidance options for Auto requests are available and off by default; see [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md). No general gain is proven.
+- Since 402-v0.3.45 the work is offline evidence checks and a balanced difficulty calibration (#455).
+
+The scoring pool is unchanged, nothing is activated, and no production claim is made.
+
 ## 402-v0.3.45 — 2026-12-30: Upstream sync, offline task pilot and domain audit
 
 - Upstream sync (#447) includes failover on dial timeout, causal HMM history and API key cache invalidation.

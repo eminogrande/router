@@ -190,6 +190,43 @@ func TestAppendReplyGuidance_GeminiSnakeCaseIsIdempotent(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(string(twice), translate.ReplyGuidanceTerse))
 }
 
+func TestAppendReplyGuidance_ResponsesInputSystemDeveloperContentIsNotDuplicated(t *testing.T) {
+	cases := map[string]string{
+		"developer input_text content": `{"model":"m","instructions":"You are Codex.","input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules\n\n` + translate.ReplyGuidanceTerse + `"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`,
+		"system string content":        `{"model":"m","input":[{"role":"system","content":"` + translate.ReplyGuidanceActionFirst + `"},{"role":"user","content":"hi"}]}`,
+		"developer text part content":  `{"model":"m","instructions":"base","input":[{"type":"message","role":"developer","content":[{"type":"text","text":"` + translate.ReplyGuidanceMinimalChanges + `"}]}]}`,
+	}
+	fragments := map[string][]string{
+		"developer input_text content": {translate.ReplyGuidanceTerse},
+		"system string content":        {translate.ReplyGuidanceActionFirst},
+		"developer text part content":  {translate.ReplyGuidanceMinimalChanges},
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := translate.AppendReplyGuidance([]byte(body), translate.FormatOpenAIResponses, fragments[name])
+			require.NoError(t, err)
+			assert.Equal(t, body, string(out), "a fragment already carried by a system/developer input message is not appended again")
+		})
+	}
+}
+
+func TestAppendReplyGuidance_ResponsesPartialDedupKeepsOtherFragments(t *testing.T) {
+	body := `{"model":"m","instructions":"base","input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules\n\n` + translate.ReplyGuidanceTerse + `"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`
+	out, err := translate.AppendReplyGuidance([]byte(body), translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceTerse, translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(out), translate.ReplyGuidanceTerse), "the present fragment is not duplicated")
+	assert.Equal(t, 1, strings.Count(string(out), translate.ReplyGuidanceActionFirst), "the missing fragment is still appended")
+	assert.Equal(t, "base\n\n"+translate.ReplyGuidanceActionFirst, gjson.GetBytes(out, "instructions").String())
+}
+
+func TestAppendReplyGuidance_ResponsesUserAndToolTextDoesNotSuppressGuidance(t *testing.T) {
+	body := `{"model":"m","instructions":"base","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"please\n\n` + translate.ReplyGuidanceTerse + `"}]},{"type":"function_call_output","call_id":"c1","output":"` + translate.ReplyGuidanceTerse + `"}]}`
+	out, err := translate.AppendReplyGuidance([]byte(body), translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, "base\n\n"+translate.ReplyGuidanceTerse, gjson.GetBytes(out, "instructions").String(),
+		"user and tool text is not system text, so guidance is still appended")
+}
+
 func TestAppendReplyGuidance_IncompatibleTargetFieldsLeaveBodyUnchanged(t *testing.T) {
 	cases := []struct {
 		name   string

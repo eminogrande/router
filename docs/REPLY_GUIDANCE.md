@@ -34,10 +34,10 @@ Fragments are joined with a blank line in the order action-first, terse, minimal
 | Anthropic Messages (and chat/Responses requests served by an Anthropic-family provider) | `translate.PrepareAnthropic` → `translate.AppendReplyGuidance(FormatAnthropic)` | appended to the last `system` text block (keeps its `cache_control`), or a new string when `system` is empty |
 | OpenAI Chat outbound | `translate.PrepareOpenAI` → `FormatOpenAI` | merged into a first `system`/`developer` message, else a system message is prepended |
 | Responses outbound (translated) | `translate.PrepareOpenAIResponses` → `FormatOpenAIResponses` | `instructions` extended or created |
-| Responses outbound (Codex native passthrough) | `proxy.buildChatAttempt` | `instructions` extended or created |
+| Responses outbound (Codex native passthrough) | `proxy.chatTurnDispatch.dispatchAttempts` in `chat_turn_dispatch.go` → `translate.WithReplyGuidance(FormatOpenAIResponses)` on `chatAttemptDeps.responsesBody` | `instructions` extended or created |
 | Gemini outbound | `translate.PrepareGemini` → `FormatGemini` | new `systemInstruction.parts` text part |
 
-Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `internal/proxy/reply_guidance.go`, set once per turn into `translate.EmitOptions.ReplyGuidance` in `messages_emit_options.go` and `openai_chat_entrypoint.go`. Every attempt (including retries and model switches) rebuilds the body from the original envelope with the same fragments.
+Decision point: `proxy.replyGuidance(ctx, formats, env, requestedModel, turnType)` in `internal/proxy/reply_guidance.go`, where `formats` is the service's `ingress.Formats` (deployment defaults behind `ReplyGuidance*Enabled`), set once per turn into `translate.EmitOptions.ReplyGuidance` in `messages_emit_options.go` and `openai_chat_entrypoint.go` (`chatEmitOptions`). The native Responses passthrough reads the same fragments in `chat_turn_dispatch.go`. Every attempt (including retries and model switches) rebuilds the body from the original envelope with the same fragments.
 
 ## When it is skipped
 
@@ -45,7 +45,8 @@ Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `in
 - Requested model is not Auto (`auto`, `weave-auto`, `weave-auto-beta`, or the `weave-auto-efficient` profile).
 - Turn type is not main loop, tool result or sub-agent dispatch (classifier, compaction, title, recap and probe turns are untouched, so the classifier scoring input is byte-identical).
 - The request declares strict structured output (`env.StructuredJSONOutput()`: `response_format`/`text.format`/`output_config.format` other than text).
-- A fragment's exact text is already present in that target's system text (no stacking).
+- A Responses request whose translation requirements report structured output (`router.TranslationRequirements.StructuredOutput`). That signal is conservative: it is set whenever `text.format` or `response_format` is present, so an explicit `text.format` of type `text` can also suppress guidance.
+- A fragment's exact text is already present in that target's system text (no stacking). For Responses that is top-level `instructions` plus `system`/`developer` input messages with string content or `input_text`/`text` parts; user and tool text never counts.
 - The target system/instructions field has an unexpected shape (for example non-string Responses `instructions`, non-object or non-standard Gemini `systemInstruction`, non-array Chat `messages`, or unknown Anthropic `system`): the body is returned byte-identical, never replacing caller content.
 - Guidance transformation is best effort: any guidance-only failure leaves the original outbound body and never prevents an attempt.
 - Provider/route selectors, credentials, funding, availability, token limits and tool definitions are never changed by this feature.
@@ -54,13 +55,15 @@ Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `in
 
 - `translate.EmitOptions.ReplyGuidance []string`
 - `translate.AppendReplyGuidance(body []byte, format translate.Format, fragments []string) ([]byte, error)`
-- `proxy.replyGuidance(ctx context.Context, env *translate.RequestEnvelope, requestedModel string, turnType turntype.TurnType) []string`
+- `translate.WithReplyGuidance(body []byte, format translate.Format, fragments []string) []byte` (best effort; the original bytes on any failure)
+- `proxy.replyGuidance(ctx context.Context, formats ingress.Formats, env *translate.RequestEnvelope, requestedModel string, turnType turntype.TurnType) []string`
 
 ## Limitations
 
 - Best effort: an instruction, not enforcement. Compliance is unmeasured here; measure with the paired procedure below.
 - Context estimates and output limits are not recomputed after appending (the added text is a few dozen tokens).
 - Not applied to inbound Gemini requests (Gemini is an outbound target only here), nor to utility turns.
+- Not applied on the Anthropic usage-bypass path (`proxy.bypassToAnthropic` in `usage_bypass.go`): it builds its own emit options without `ReplyGuidance`.
 - The appended text is part of the cached system prefix on Anthropic and of the `prompt_cache_key` computation only when the client/provider recomputes it; the router's own derived cache keys are computed before guidance is appended so they match the off state.
 - Request bodies with an existing non-system developer framing beyond the first chat message keep their own ordering; guidance goes into the first system/developer message or a new leading system message.
 

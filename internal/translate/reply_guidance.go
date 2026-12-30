@@ -78,14 +78,53 @@ func replyGuidanceSystemText(body []byte, format Format) string {
 	case FormatOpenAI:
 		return strings.Join(openAISystemTextParts(jsonpath.GetBytes(body, "messages")), "\n")
 	case FormatOpenAIResponses:
-		instructions := jsonpath.GetBytes(body, "instructions")
-		if instructions.Type == jsonpath.String {
-			return instructions.String()
-		}
+		return replyGuidanceResponsesText(body)
 	case FormatGemini:
 		return replyGuidanceGeminiText(body)
 	}
 	return ""
+}
+
+func replyGuidanceResponsesText(body []byte) string {
+	var parts []string
+	if instructions := jsonpath.GetBytes(body, "instructions"); instructions.Type == jsonpath.String {
+		parts = append(parts, instructions.String())
+	}
+	input := jsonpath.GetBytes(body, "input")
+	if !input.IsArray() {
+		return strings.Join(parts, "\n")
+	}
+	input.ForEach(func(_, item jsonpath.Result) bool {
+		if role := item.Get("role").String(); role != "system" && role != "developer" {
+			return true
+		}
+		parts = append(parts, responsesInputTextParts(item.Get("content"))...)
+		return true
+	})
+	return strings.Join(parts, "\n")
+}
+
+func responsesInputTextParts(content jsonpath.Result) []string {
+	if content.Type == jsonpath.String {
+		if text := content.String(); text != "" {
+			return []string{text}
+		}
+		return nil
+	}
+	if !content.IsArray() {
+		return nil
+	}
+	var parts []string
+	content.ForEach(func(_, part jsonpath.Result) bool {
+		if kind := part.Get("type").String(); kind != "input_text" && kind != "text" {
+			return true
+		}
+		if text := part.Get("text").String(); text != "" {
+			parts = append(parts, text)
+		}
+		return true
+	})
+	return parts
 }
 
 func replyGuidanceGeminiText(body []byte) string {
