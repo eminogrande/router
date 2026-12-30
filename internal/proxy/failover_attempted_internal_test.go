@@ -61,9 +61,9 @@ func TestSubscriptionFailover_RecordsAttemptSeparatelyFromUse(t *testing.T) {
 }
 
 // A same-cluster sibling rescue is attempted whether or not it serves, on both
-// ingresses. failover_used already reads true for a failed cross-provider
-// rescue (the final provider differs from the primary), so only the attempt is
-// pinned on that case.
+// ingresses. failover_used follows the rescue that served: a cross-provider
+// rescue that also failed never served the turn, so only the attempt is
+// recorded.
 func TestSiblingRescue_RecordsAttemptSeparatelyFromUse(t *testing.T) {
 	upstream502 := &providers.UpstreamErrorResponse{Status: http.StatusBadGateway, Body: []byte(`{"error":{"type":"api_error","message":"bad gateway"}}`)}
 	cases := []struct {
@@ -104,9 +104,9 @@ func TestSiblingRescue_RecordsAttemptSeparatelyFromUse(t *testing.T) {
 				require.Len(t, rows, 1)
 				require.NotNil(t, rows[0].FailoverAttempted)
 				assert.True(t, *rows[0].FailoverAttempted)
-				if tc.wantUsed {
-					assert.True(t, *rows[0].FailoverUsed)
-				}
+				require.NotNil(t, rows[0].FailoverUsed)
+				assert.Equal(t, tc.wantUsed, *rows[0].FailoverUsed,
+					"failover_used must mark only a rescue that served the turn")
 			})
 		}
 	}
