@@ -6,6 +6,7 @@ import { Card } from "@/shared/components/molecules/Card";
 import { useEffect, useMemo, useState } from "react";
 
 import {
+  ancillaryOperationsSummary,
   endpointsLabel,
   filterHealthModels,
   releaseLabel,
@@ -15,6 +16,7 @@ import {
   outcomesLabel,
   providerCoverage,
   readinessLabel,
+  userRequestSummary,
   type HealthStatus,
 } from "./healthDisplay";
 
@@ -251,9 +253,12 @@ function HealthBody({
   onCopy: (command: string) => void;
 }) {
   const outcomes = data.outcomes;
+  const userRequests = outcomes.user_requests ?? null;
+  const ancillary = outcomes.ancillary_operations ?? null;
+  const legacy = !userRequests && !ancillary;
   return (
     <div className="flex flex-col gap-5">
-      <dl className="grid grid-cols-1 gap-3 text-caption sm:grid-cols-3">
+      <dl className={`grid grid-cols-1 gap-3 text-caption ${legacy ? "sm:grid-cols-3" : "sm:grid-cols-4"}`}>
         <div>
           <dt className="text-wv-secondary">Observed readiness</dt>
           <dd>
@@ -266,18 +271,38 @@ function HealthBody({
           </dd>
         </div>
         <div>
-          <dt className="text-wv-secondary">Recorded operations (24 h)</dt>
+          <dt className="text-wv-secondary">
+            {legacy ? "Recorded operations (24 h)" : "User-facing requests (24 h)"}
+          </dt>
           <dd>
             <Status status={outcomes.status} label={outcomesLabel(data)} />
-            {outcomes.status === "ok" && (
-              <span className="ml-2">
-                {outcomes.answered}/{outcomes.recorded_operations} answered, {outcomes.rescued}{" "}
-                rescued, {outcomes.unanswered} unanswered
-              </span>
-            )}
+            {outcomes.status === "ok" ? (
+              legacy ? (
+                <span className="ml-2">
+                  {outcomes.answered}/{outcomes.recorded_operations} answered, {outcomes.rescued}{" "}
+                  rescued, {outcomes.unanswered} unanswered
+                </span>
+              ) : (
+                userRequestSummary(data) && <span className="ml-2">{userRequestSummary(data)}</span>
+              )
+            ) : null}
           </dd>
-          <dd className="text-wv-secondary">Counted per recorded operation, not per request.</dd>
+          <dd className="text-wv-secondary">
+            {legacy
+              ? "Counted per recorded operation, not per request."
+              : "Counted once per request, never per operation or retry."}
+          </dd>
         </div>
+        {!legacy && (
+          <div>
+            <dt className="text-wv-secondary">Ancillary operations (24 h)</dt>
+            <dd>{ancillaryOperationsSummary(data) || "No recorded ancillary operations"}</dd>
+            <dd className="text-wv-secondary">
+              Includes handover and compaction summaries, probes and client utilities; they never
+              decide whether a user-facing request was answered.
+            </dd>
+          </div>
+        )}
         <div>
           <dt className="text-wv-secondary">Deployed release</dt>
           <dd className="font-mono">{releaseLabel(data)}</dd>

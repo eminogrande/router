@@ -24,6 +24,21 @@ Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIE
   move router constants" boundary. The matching skill did not exist at `origin/paymentrequired`; the router-side
   constants in `internal/providers/codefast.go` still name `https://api.codefast.app/v1` and `https://api.codefast.app`
   and are left unchanged here on purpose.
+- The read-only Health page (`/ui/health`, `GET /admin/v1/health`) now reports user-facing
+  request evidence beside the existing recorded-operation totals. A request is counted once per
+  (`installation_id`, `request_id`) from its main-inference operations, so a request with several
+  operations and retries counts once, and an ancillary operation (handover or precompaction
+  summary, escalation judge, probe, title, classifier, sub-agent, client compaction) never decides
+  whether a user-facing request was answered. Requests with no served attempt are separated into
+  `confirmed_exhausted`, `cancelled`, `predispatch_failed` and `incomplete`; only-skipped and
+  only-aborted operations no longer read as unanswered users, and unknown evidence stays
+  `incomplete`. Existing `recorded_operations`, `answered`, `rescued` and `unanswered` fields keep
+  their meaning and the window stays the same `[from, to)`; an older response without the new
+  fields still renders. Verified: `go test ./internal/sqlc/ ./internal/api/admin/ ./internal/postgres/
+  ./internal/telemetry/turnrecord/ ./internal/server/ ./internal/architecture/ ./internal/router/policy/`, frontend
+  `vitest run src/components/healthDisplay.test.ts src/components/HealthOverview.test.tsx` (20) and
+  `tsc --project tsconfig.json` (Debian, Go 1.26.12, Node v22.24.0). UNVERIFIED: the SQL against a
+  live Postgres (no database on the build host), CI, live deployment.
 
 ## 2026-12-29
 

@@ -68,60 +68,147 @@ WHERE installation_id = @installation_id::uuid
   AND request_id = @request_id::varchar
 ORDER BY operation_id, attempt_index;
 
--- Final serving evidence for one installation over a time window, counted per
--- recorded operation (request_id + operation_id), not per attempt or request.
--- An operation is answered when any attempt was served, rescued only when a
--- failed attempt has a lower attempt_index than the first served attempt, and
--- unanswered when no attempt was served (skipped and aborted included).
--- Window boundaries filter attempts, so an operation whose earlier attempts
--- fall outside the window can read as answered without its rescue.
--- name: GetInferenceAttemptOutcomes :one
-WITH attempts AS (
-    SELECT request_id, operation_id, attempt_index, outcome
+-- Serving-outcome evidence signatures for a time window, grouped so a request
+-- with several operations and every retry still counts once. The SQL only
+-- groups; the adapter classifies the returned signature rows.
+-- Operation signatures are keyed by (installation_id, request_id,
+-- operation_id): two installations sharing a request_id and operation_id never
+-- collapse into one row. User-request signatures are keyed by
+-- (installation_id, request_id) over the operations whose purpose is a main
+-- inference purpose, so an ancillary operation never decides whether a
+-- user-facing request was answered. Telemetry signatures cover router.upstream
+-- request rows whose request has no attempt inside the window at all, so a
+-- request refused before dispatch is still visible and a request that already
+-- has attempt evidence is never counted twice.
+-- Attempts are windowed on created_at and telemetry on timestamp, both
+-- [from_time, to_time), so an operation whose earlier attempts fall outside the
+-- window can read as answered without its rescue.
+-- name: GetInferenceAttemptOutcomeSignatures :many
+WITH attempt_rows AS (
+    SELECT installation_id, request_id, operation_id, attempt_index, purpose, outcome, failure_reason, error_class
     FROM router.model_router_inference_attempts
-    WHERE installation_id = @installation_id::uuid
+    WHERE (@all_installations::boolean OR installation_id = @installation_id::uuid)
       AND created_at >= @from_time::timestamptz
       AND created_at < @to_time::timestamptz
 ),
-operations AS (
-    SELECT request_id, operation_id,
-           MIN(attempt_index) FILTER (WHERE outcome = 'served') AS first_served_index,
-           MIN(attempt_index) FILTER (WHERE outcome = 'failed') AS first_failed_index
-    FROM attempts
-    GROUP BY request_id, operation_id
-)
-SELECT
-    COUNT(*)::bigint AS operation_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL)::bigint AS answered_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL
-                       AND first_failed_index IS NOT NULL
-                       AND first_failed_index < first_served_index)::bigint AS rescued_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NULL)::bigint AS unanswered_count
-FROM operations;
-
--- Same aggregate across every installation. Operations are keyed by
--- installation_id as well so two installations sharing a request_id and
--- operation_id never collapse into one row.
--- name: GetInferenceAttemptOutcomesAll :one
-WITH attempts AS (
-    SELECT installation_id, request_id, operation_id, attempt_index, outcome
-    FROM router.model_router_inference_attempts
-    WHERE installation_id = ANY (ARRAY(SELECT id FROM router.model_router_installations))
-      AND created_at >= @from_time::timestamptz
-      AND created_at < @to_time::timestamptz
+attempt_marks AS (
+    SELECT attempt_rows.*,
+           (outcome = ANY(@served_outcomes::text[])) AS served,
+           (NOT (outcome = ANY(@served_outcomes::text[]))
+                AND (COALESCE(failure_reason, '') = ANY(@cancelled_reasons::text[])
+                     OR COALESCE(error_class, '') = ANY(@cancelled_error_classes::text[]))) AS cancelled,
+           (NOT (outcome = ANY(@served_outcomes::text[]))
+                AND (outcome = ANY(@predispatch_outcomes::text[])
+                     OR COALESCE(failure_reason, '') = ANY(@predispatch_reasons::text[])
+                     OR COALESCE(error_class, '') = ANY(@predispatch_error_classes::text[]))) AS predispatch
+    FROM attempt_rows
 ),
-operations AS (
+attempt_flags AS (
+    SELECT attempt_marks.*,
+           (outcome = ANY(@failed_outcomes::text[]) AND NOT cancelled AND NOT predispatch
+                AND COALESCE(failure_reason, '') = ANY(@dispatched_failure_reasons::text[])) AS dispatched_failed,
+           (outcome = ANY(@failed_outcomes::text[]) AND NOT cancelled AND NOT predispatch
+                AND NOT (COALESCE(failure_reason, '') = ANY(@dispatched_failure_reasons::text[]))) AS failed_incomplete
+    FROM attempt_marks
+),
+operation_indices AS (
     SELECT installation_id, request_id, operation_id,
-           MIN(attempt_index) FILTER (WHERE outcome = 'served') AS first_served_index,
-           MIN(attempt_index) FILTER (WHERE outcome = 'failed') AS first_failed_index
-    FROM attempts
+           BOOL_OR(purpose = ANY(@main_purposes::text[])) AS user_facing,
+           BOOL_OR(served) AS served,
+           BOOL_OR(cancelled) AS cancelled,
+           BOOL_OR(predispatch) AS predispatch,
+           BOOL_OR(dispatched_failed) AS dispatched_failed,
+           BOOL_OR(failed_incomplete) AS failed_incomplete,
+           MIN(attempt_index) FILTER (WHERE served) AS first_served_index,
+           MIN(attempt_index) FILTER (WHERE outcome = ANY(@failed_outcomes::text[])) AS first_failed_index
+    FROM attempt_flags
     GROUP BY installation_id, request_id, operation_id
+),
+operation_signatures AS (
+    SELECT installation_id, request_id, operation_id, user_facing, served,
+           (served AND first_failed_index IS NOT NULL AND first_failed_index < first_served_index) AS rescued,
+           cancelled, predispatch, dispatched_failed, failed_incomplete
+    FROM operation_indices
+),
+operation_signature_counts AS (
+    SELECT 'operation'::text AS kind,
+           user_facing,
+           served,
+           rescued,
+           cancelled,
+           predispatch,
+           dispatched_failed,
+           failed_incomplete,
+           NULL::text AS error_class,
+           COUNT(*)::bigint AS row_count
+    FROM operation_signatures
+    GROUP BY user_facing, served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete
+),
+user_request_signatures AS (
+    SELECT installation_id, request_id,
+           BOOL_OR(served) AS served,
+           BOOL_OR(rescued) AS rescued,
+           BOOL_OR(cancelled) AS cancelled,
+           BOOL_OR(predispatch) AS predispatch,
+           BOOL_OR(dispatched_failed) AS dispatched_failed,
+           BOOL_OR(failed_incomplete) AS failed_incomplete
+    FROM operation_signatures
+    WHERE user_facing
+    GROUP BY installation_id, request_id
+),
+user_request_signature_counts AS (
+    SELECT 'user_request'::text AS kind,
+           TRUE AS user_facing,
+           served,
+           rescued,
+           cancelled,
+           predispatch,
+           dispatched_failed,
+           failed_incomplete,
+           NULL::text AS error_class,
+           COUNT(*)::bigint AS row_count
+    FROM user_request_signatures
+    GROUP BY served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete
+),
+telemetry_rows AS (
+    SELECT t.installation_id, t.request_id,
+           COALESCE(t.error_class, '') AS error_class,
+           (NOT (COALESCE(t.turn_type, '') = ANY(@ancillary_turn_types::text[]))
+                AND (t.inference_purpose IS NULL OR t.inference_purpose = ANY(@main_purposes::text[]))) AS user_facing
+    FROM router.model_router_request_telemetry t
+    WHERE t.span_type = 'router.upstream'
+      AND (@all_installations::boolean OR t.installation_id = @installation_id::uuid)
+      AND t.timestamp >= @from_time::timestamptz
+      AND t.timestamp < @to_time::timestamptz
+      AND NOT EXISTS (
+          SELECT 1
+          FROM router.model_router_inference_attempts a
+          WHERE a.installation_id = t.installation_id
+            AND a.request_id = t.request_id
+            AND a.created_at >= @from_time::timestamptz
+            AND a.created_at < @to_time::timestamptz
+      )
+),
+telemetry_signature_counts AS (
+    SELECT 'telemetry'::text AS kind,
+           user_facing,
+           FALSE AS served,
+           FALSE AS rescued,
+           FALSE AS cancelled,
+           FALSE AS predispatch,
+           FALSE AS dispatched_failed,
+           FALSE AS failed_incomplete,
+           error_class,
+           COUNT(*)::bigint AS row_count
+    FROM telemetry_rows
+    GROUP BY user_facing, error_class
 )
-SELECT
-    COUNT(*)::bigint AS operation_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL)::bigint AS answered_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NOT NULL
-                       AND first_failed_index IS NOT NULL
-                       AND first_failed_index < first_served_index)::bigint AS rescued_count,
-    COUNT(*) FILTER (WHERE first_served_index IS NULL)::bigint AS unanswered_count
-FROM operations;
+SELECT kind, user_facing, served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete, error_class, row_count
+FROM operation_signature_counts
+UNION ALL
+SELECT kind, user_facing, served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete, error_class, row_count
+FROM user_request_signature_counts
+UNION ALL
+SELECT kind, user_facing, served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete, error_class, row_count
+FROM telemetry_signature_counts
+ORDER BY kind, user_facing DESC, row_count DESC;
