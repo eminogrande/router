@@ -1,0 +1,11 @@
+{
+  "prompt": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+  "input": {
+    "field_candidates": [
+      "retry_backoff_seconds",
+      "retry_limit"
+    ],
+    "requested_value": null
+  }
+}

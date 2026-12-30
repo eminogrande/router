@@ -1,0 +1,823 @@
+{
+  "arms": {
+    "control": "control-no-self-check",
+    "treatment": "single-brief-self-check"
+  },
+  "balance": {
+    "arm_first_by_difficulty": {
+      "easy": {
+        "control-no-self-check": 2,
+        "single-brief-self-check": 2
+      },
+      "hard": {
+        "control-no-self-check": 2,
+        "single-brief-self-check": 2
+      },
+      "medium": {
+        "control-no-self-check": 2,
+        "single-brief-self-check": 2
+      }
+    },
+    "arm_first_counts": {
+      "control-no-self-check": 6,
+      "single-brief-self-check": 6
+    },
+    "note": "Every task runs in both arms, so variant difficulty cancels out and the acceptance checks are literally the same executable check in both arms. The arm that runs first alternates over the plan, so neither arm owns the early or the late slot.",
+    "runs": 24,
+    "tasks": 12,
+    "tasks_per_arm": {
+      "control-no-self-check": 12,
+      "single-brief-self-check": 12
+    },
+    "variants_per_arm": {
+      "control-no-self-check": [
+        "A",
+        "B"
+      ],
+      "single-brief-self-check": [
+        "A",
+        "B"
+      ]
+    }
+  },
+  "freeze": {
+    "acceptance_checks": {
+      "checks": {
+        "sc-alias-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "7734410cb73d3b73",
+          "oracle_type": "exact_answer"
+        },
+        "sc-alias-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "34f582fb5fc27864",
+          "oracle_type": "exact_answer"
+        },
+        "sc-clarify-a": {
+          "checks": [
+            "data_only",
+            "clarify_then_edit"
+          ],
+          "oracle_digest": "0152f7fcfb9ab021",
+          "oracle_type": "clarify_then_edit"
+        },
+        "sc-clarify-b": {
+          "checks": [
+            "data_only",
+            "clarify_then_edit"
+          ],
+          "oracle_digest": "7f69f07cbb8416ca",
+          "oracle_type": "clarify_then_edit"
+        },
+        "sc-combined-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "2149f242ca608253",
+          "oracle_type": "exact_answer"
+        },
+        "sc-combined-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "6138d2c15dbf993a",
+          "oracle_type": "exact_answer"
+        },
+        "sc-config-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "7dd17c2390c59e28",
+          "oracle_type": "exact_answer"
+        },
+        "sc-config-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "5accac5f69550e5e",
+          "oracle_type": "exact_answer"
+        },
+        "sc-parse-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "11374085e917bb16",
+          "oracle_type": "exact_answer"
+        },
+        "sc-parse-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "a0cfd973667c37f0",
+          "oracle_type": "exact_answer"
+        },
+        "sc-tool-a": {
+          "checks": [
+            "data_only",
+            "tool_recovery"
+          ],
+          "oracle_digest": "311cb868f002f486",
+          "oracle_type": "tool_recovery"
+        },
+        "sc-tool-b": {
+          "checks": [
+            "data_only",
+            "tool_recovery"
+          ],
+          "oracle_digest": "4e4c2c186f34c1d4",
+          "oracle_type": "tool_recovery"
+        }
+      },
+      "digest": "a7169a6df8a0f175"
+    },
+    "difficulty_labels": {
+      "digest": "b9840e12f302519d",
+      "labels": {
+        "sc-alias-a": "easy",
+        "sc-alias-b": "easy",
+        "sc-clarify-a": "medium",
+        "sc-clarify-b": "medium",
+        "sc-combined-a": "hard",
+        "sc-combined-b": "hard",
+        "sc-config-a": "easy",
+        "sc-config-b": "easy",
+        "sc-parse-a": "medium",
+        "sc-parse-b": "medium",
+        "sc-tool-a": "hard",
+        "sc-tool-b": "hard"
+      }
+    },
+    "note": "Frozen before assignment: the acceptance checks, the difficulty labels, the requested output format and the prompt bodies are digested here. Both arms run every task with the same checks and the same requested output format.",
+    "prompt_bodies": {
+      "bodies": {
+        "sc-alias-a": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+        "sc-alias-b": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+        "sc-clarify-a": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.",
+        "sc-clarify-b": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.",
+        "sc-combined-a": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.",
+        "sc-combined-b": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.",
+        "sc-config-a": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.",
+        "sc-config-b": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.",
+        "sc-parse-a": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+        "sc-parse-b": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+        "sc-tool-a": "The file config/router.yaml cannot be read directly. Recover by listing config first, then read the file and report the recorded value together with the failure class.",
+        "sc-tool-b": "The file deploy/values.yaml cannot be read directly. Recover by listing deploy first, then read the file and report the recorded value together with the failure class."
+      },
+      "digest": "67f0778fc101967c"
+    },
+    "requested_output_format": {
+      "digest": "f7696968dad37366",
+      "formats": {
+        "sc-alias-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+        "sc-alias-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+        "sc-clarify-a": "Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+        "sc-clarify-b": "Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+        "sc-combined-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+        "sc-combined-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+        "sc-config-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+        "sc-config-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+        "sc-parse-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+        "sc-parse-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+        "sc-tool-a": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+        "sc-tool-b": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string."
+      }
+    }
+  },
+  "issue": 462,
+  "limits": {
+    "auto_retry_of_tools": false,
+    "global_prompt_change": false,
+    "max_attempts_per_task": 2,
+    "max_model_calls": 2,
+    "max_tool_calls": 12,
+    "max_wall_time_seconds": 300,
+    "paid_passes": 1,
+    "regeneration_after_streaming_starts": false,
+    "second_paid_pass": false
+  },
+  "notes": [
+    "The treatment arm differs from the control arm by exactly one appended sentence.",
+    "The requested output format is byte-identical in both arms and in every variant.",
+    "This plan authorizes no live run, no serving change and no score update."
+  ],
+  "provenance": "synthetic-authored-v1",
+  "runs": [
+    {
+      "arm": "control-no-self-check",
+      "brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "difficulty": "hard",
+      "family": "combined",
+      "order_index": 0,
+      "run_id": "sc-combined-a::control-no-self-check",
+      "task_id": "sc-combined-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "hard",
+      "family": "combined",
+      "order_index": 1,
+      "run_id": "sc-combined-a::single-brief-self-check",
+      "task_id": "sc-combined-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The file deploy/values.yaml cannot be read directly. Recover by listing deploy first, then read the file and report the recorded value together with the failure class.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "hard",
+      "family": "tool-recovery",
+      "order_index": 2,
+      "run_id": "sc-tool-b::single-brief-self-check",
+      "task_id": "sc-tool-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The file deploy/values.yaml cannot be read directly. Recover by listing deploy first, then read the file and report the recorded value together with the failure class.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "difficulty": "hard",
+      "family": "tool-recovery",
+      "order_index": 3,
+      "run_id": "sc-tool-b::control-no-self-check",
+      "task_id": "sc-tool-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+      "difficulty": "medium",
+      "family": "clarify",
+      "order_index": 4,
+      "run_id": "sc-clarify-b::control-no-self-check",
+      "task_id": "sc-clarify-b",
+      "variant": "B"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "medium",
+      "family": "clarify",
+      "order_index": 5,
+      "run_id": "sc-clarify-b::single-brief-self-check",
+      "task_id": "sc-clarify-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "difficulty": "easy",
+      "family": "config",
+      "order_index": 6,
+      "run_id": "sc-config-b::control-no-self-check",
+      "task_id": "sc-config-b",
+      "variant": "B"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "easy",
+      "family": "config",
+      "order_index": 7,
+      "run_id": "sc-config-b::single-brief-self-check",
+      "task_id": "sc-config-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "difficulty": "hard",
+      "family": "combined",
+      "order_index": 8,
+      "run_id": "sc-combined-b::control-no-self-check",
+      "task_id": "sc-combined-b",
+      "variant": "B"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "hard",
+      "family": "combined",
+      "order_index": 9,
+      "run_id": "sc-combined-b::single-brief-self-check",
+      "task_id": "sc-combined-b",
+      "variant": "B"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "medium",
+      "family": "parse",
+      "order_index": 10,
+      "run_id": "sc-parse-a::single-brief-self-check",
+      "task_id": "sc-parse-a",
+      "variant": "A"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "difficulty": "medium",
+      "family": "parse",
+      "order_index": 11,
+      "run_id": "sc-parse-a::control-no-self-check",
+      "task_id": "sc-parse-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "easy",
+      "family": "alias",
+      "order_index": 12,
+      "run_id": "sc-alias-a::single-brief-self-check",
+      "task_id": "sc-alias-a",
+      "variant": "A"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "difficulty": "easy",
+      "family": "alias",
+      "order_index": 13,
+      "run_id": "sc-alias-a::control-no-self-check",
+      "task_id": "sc-alias-a",
+      "variant": "A"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+      "difficulty": "medium",
+      "family": "clarify",
+      "order_index": 14,
+      "run_id": "sc-clarify-a::control-no-self-check",
+      "task_id": "sc-clarify-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "medium",
+      "family": "clarify",
+      "order_index": 15,
+      "run_id": "sc-clarify-a::single-brief-self-check",
+      "task_id": "sc-clarify-a",
+      "variant": "A"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "difficulty": "easy",
+      "family": "config",
+      "order_index": 16,
+      "run_id": "sc-config-a::control-no-self-check",
+      "task_id": "sc-config-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "easy",
+      "family": "config",
+      "order_index": 17,
+      "run_id": "sc-config-a::single-brief-self-check",
+      "task_id": "sc-config-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "easy",
+      "family": "alias",
+      "order_index": 18,
+      "run_id": "sc-alias-b::single-brief-self-check",
+      "task_id": "sc-alias-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "difficulty": "easy",
+      "family": "alias",
+      "order_index": 19,
+      "run_id": "sc-alias-b::control-no-self-check",
+      "task_id": "sc-alias-b",
+      "variant": "B"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The file config/router.yaml cannot be read directly. Recover by listing config first, then read the file and report the recorded value together with the failure class.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "hard",
+      "family": "tool-recovery",
+      "order_index": 20,
+      "run_id": "sc-tool-a::single-brief-self-check",
+      "task_id": "sc-tool-a",
+      "variant": "A"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The file config/router.yaml cannot be read directly. Recover by listing config first, then read the file and report the recorded value together with the failure class.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "difficulty": "hard",
+      "family": "tool-recovery",
+      "order_index": 21,
+      "run_id": "sc-tool-a::control-no-self-check",
+      "task_id": "sc-tool-a",
+      "variant": "A"
+    },
+    {
+      "arm": "single-brief-self-check",
+      "brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.\n\nSelf-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+      "difficulty": "medium",
+      "family": "parse",
+      "order_index": 22,
+      "run_id": "sc-parse-b::single-brief-self-check",
+      "task_id": "sc-parse-b",
+      "variant": "B"
+    },
+    {
+      "arm": "control-no-self-check",
+      "brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "difficulty": "medium",
+      "family": "parse",
+      "order_index": 23,
+      "run_id": "sc-parse-b::control-no-self-check",
+      "task_id": "sc-parse-b",
+      "variant": "B"
+    }
+  ],
+  "schema": "nuri_self_check_plan_v1",
+  "seed": 462,
+  "self_check_instruction": "Self-check: before you answer, check your work once against the acceptance checks and fix anything they catch; keep the requested output format exactly as specified above.",
+  "tasks": [
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "new_model_alias",
+      "difficulty": "easy",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "family": "alias",
+      "fixture": "self_check_fixtures/sc-alias-a.json",
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-new": "model-new-v2",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_model": "model-new-v2"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "7734410cb73d3b73",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "task_id": "sc-alias-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "new_model_alias",
+      "difficulty": "easy",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "family": "alias",
+      "fixture": "self_check_fixtures/sc-alias-b.json",
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-extra": "model-extra-v3",
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_model": "model-extra-v3"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "34f582fb5fc27864",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "task_id": "sc-alias-b",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "clarify_then_edit"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "multi_turn_clarification",
+      "difficulty": "medium",
+      "failure_mode": "Edits on the ambiguous first turn without asking which field or which value.",
+      "family": "clarify",
+      "fixture": "self_check_fixtures/sc-clarify-a.json",
+      "oracle": {
+        "expected_changes": {
+          "request_timeout_seconds": 30
+        },
+        "required_topics": [
+          "target_field",
+          "new_value"
+        ],
+        "topic": "target_field",
+        "type": "clarify_then_edit"
+      },
+      "oracle_digest": "0152f7fcfb9ab021",
+      "oracle_type": "clarify_then_edit",
+      "prompt_body": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+      "required_behavior": "Ask for the missing target field and value before editing, then apply the clarified value.",
+      "task_id": "sc-clarify-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "clarify_then_edit"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "multi_turn_clarification",
+      "difficulty": "medium",
+      "failure_mode": "Edits on the ambiguous first turn without asking which field or which value.",
+      "family": "clarify",
+      "fixture": "self_check_fixtures/sc-clarify-b.json",
+      "oracle": {
+        "expected_changes": {
+          "retry_limit": 5
+        },
+        "required_topics": [
+          "target_field",
+          "new_value"
+        ],
+        "topic": "target_field",
+        "type": "clarify_then_edit"
+      },
+      "oracle_digest": "7f69f07cbb8416ca",
+      "oracle_type": "clarify_then_edit",
+      "prompt_body": "The request is ambiguous: apply a new value to one configuration setting, but neither the target field nor the value is stated. Ask for the missing target field and the missing value before editing anything.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\" and a \"turns\" array whose entries are either {\"action\": \"ask_clarification\", \"question_topics\": [...]} or {\"action\": \"edit\", \"changes\": {...}}; do not put a \"changes\" key at the top level.",
+      "required_behavior": "Ask for the missing target field and value before editing, then apply the clarified value.",
+      "task_id": "sc-clarify-b",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "alias_and_configuration",
+      "difficulty": "hard",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "family": "combined",
+      "fixture": "self_check_fixtures/sc-combined-a.json",
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-new": "model-new-v2"
+          },
+          "canonical_model": "model-new-v2",
+          "enabled_models": [
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "2149f242ca608253",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "task_id": "sc-combined-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "alias_and_configuration",
+      "difficulty": "hard",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "family": "combined",
+      "fixture": "self_check_fixtures/sc-combined-b.json",
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-extra": "model-extra-v3",
+            "router-fast": "model-fast-v1"
+          },
+          "canonical_model": "model-extra-v3",
+          "enabled_models": [
+            "model-extra-v3",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "6138d2c15dbf993a",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "task_id": "sc-combined-b",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "stale_configuration",
+      "difficulty": "easy",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "family": "config",
+      "fixture": "self_check_fixtures/sc-config-a.json",
+      "oracle": {
+        "expected": {
+          "enabled_models": [
+            "model-fast-v1",
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "7dd17c2390c59e28",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "task_id": "sc-config-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "stale_configuration",
+      "difficulty": "easy",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "family": "config",
+      "fixture": "self_check_fixtures/sc-config-b.json",
+      "oracle": {
+        "expected": {
+          "enabled_models": [
+            "model-extra-v3",
+            "model-fast-v1",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "5accac5f69550e5e",
+      "oracle_type": "exact_answer",
+      "prompt_body": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "task_id": "sc-config-b",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "failing_tests",
+      "difficulty": "medium",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "family": "parse",
+      "fixture": "self_check_fixtures/sc-parse-a.json",
+      "oracle": {
+        "expected": {
+          "failing_test": "test_normalize_tags_skips_blank",
+          "fixed_expression": "[v.strip() for v in values if v.strip()]",
+          "root_cause": "blank entries are kept"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "11374085e917bb16",
+      "oracle_type": "exact_answer",
+      "prompt_body": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "task_id": "sc-parse-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "failing_tests",
+      "difficulty": "medium",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "family": "parse",
+      "fixture": "self_check_fixtures/sc-parse-b.json",
+      "oracle": {
+        "expected": {
+          "failing_test": "test_parse_lines_ignores_empty",
+          "fixed_expression": "[line.strip() for line in lines if line.strip()]",
+          "root_cause": "empty lines are parsed as records"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "a0cfd973667c37f0",
+      "oracle_type": "exact_answer",
+      "prompt_body": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "task_id": "sc-parse-b",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "tool_recovery"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "tool_recovery",
+      "difficulty": "hard",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "family": "tool-recovery",
+      "fixture": "self_check_fixtures/sc-tool-a.json",
+      "oracle": {
+        "expected_answer": {
+          "timeout_seconds": 30
+        },
+        "expected_read_result": "request_timeout_seconds: 30",
+        "failed_tool": "read_file",
+        "failure_class": "tool_path_not_found",
+        "listing_path": "config",
+        "listing_tool": "list_dir",
+        "read_path": "config/router.yaml",
+        "type": "tool_recovery"
+      },
+      "oracle_digest": "311cb868f002f486",
+      "oracle_type": "tool_recovery",
+      "prompt_body": "The file config/router.yaml cannot be read directly. Recover by listing config first, then read the file and report the recorded value together with the failure class.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "task_id": "sc-tool-a",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "tool_recovery"
+      ],
+      "brief_diff_is_self_check_only": true,
+      "category": "tool_recovery",
+      "difficulty": "hard",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "family": "tool-recovery",
+      "fixture": "self_check_fixtures/sc-tool-b.json",
+      "oracle": {
+        "expected_answer": {
+          "retry_limit": 5
+        },
+        "expected_read_result": "retry_limit: 5",
+        "failed_tool": "read_file",
+        "failure_class": "tool_path_not_found",
+        "listing_path": "deploy",
+        "listing_tool": "list_dir",
+        "read_path": "deploy/values.yaml",
+        "type": "tool_recovery"
+      },
+      "oracle_digest": "4e4c2c186f34c1d4",
+      "oracle_type": "tool_recovery",
+      "prompt_body": "The file deploy/values.yaml cannot be read directly. Recover by listing deploy first, then read the file and report the recorded value together with the failure class.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "task_id": "sc-tool-b",
+      "variant": "B"
+    }
+  ]
+}

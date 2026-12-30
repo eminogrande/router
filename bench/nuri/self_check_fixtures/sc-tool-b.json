@@ -1,0 +1,8 @@
+{
+  "prompt": "The file deploy/values.yaml cannot be read directly. Recover by listing deploy first, then read the file and report the recorded value together with the failure class.",
+  "output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+  "input": {
+    "read_path": "deploy/values.yaml",
+    "listing_path": "deploy"
+  }
+}
