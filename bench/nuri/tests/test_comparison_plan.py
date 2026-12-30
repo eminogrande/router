@@ -278,7 +278,6 @@ class ComparisonPlanTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             plan_path, plan = write_plan(root, *SUPPORTED_FLAGS)
-            cp = plan["comparison_plan"]
 
             # Tied live evidence across both panels: supported, no_change.
             tied = forecast_trials(plan, panel="primary") + forecast_trials(plan, panel="weave_replay")
