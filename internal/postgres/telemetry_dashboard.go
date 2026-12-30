@@ -79,12 +79,36 @@ func (r *TelemetryRepo) GetTelemetryDashboardPeople(ctx context.Context, install
 	if err != nil {
 		return nil, err
 	}
-	return mapRows(rows, func(row sqlc.GetTelemetryDashboardPeopleRow) turnrecord.TelemetryPerson {
-		person := turnrecord.TelemetryPerson{ID: row.PersonID, Linked: row.Linked, DisplayName: row.DisplayName, Email: row.Email}
-		if row.LastRequestAt.Valid {
-			last := row.LastRequestAt.Time
-			person.LastRequestAt = &last
-		}
-		return person
-	}), nil
+	people := mapRows(rows, func(row sqlc.GetTelemetryDashboardPeopleRow) turnrecord.TelemetryPerson {
+		return telemetryPerson(row.PersonID, row.Linked, row.DisplayName, row.Email, row.LastRequestAt)
+	})
+	payers, err := r.paidWalletPeople(ctx, installation)
+	if err != nil {
+		return nil, err
+	}
+	return append(people, mapRows(payers, func(row sqlc.GetTelemetryDashboardPaidWalletPeopleRow) turnrecord.TelemetryPerson {
+		return telemetryPerson(row.PersonID, row.Linked, row.DisplayName, row.Email, row.LastRequestAt)
+	})...), nil
 }
+
+func telemetryPerson(id string, linked bool, displayName, email string, last pgtype.Timestamptz) turnrecord.TelemetryPerson {
+	person := turnrecord.TelemetryPerson{ID: id, Linked: linked, DisplayName: displayName, Email: email}
+	if last.Valid {
+		at := last.Time
+		person.LastRequestAt = &at
+	}
+	return person
+}
+
+func (r *TelemetryRepo) paidWalletPeople(ctx context.Context, installation pgtype.UUID) ([]sqlc.GetTelemetryDashboardPaidWalletPeopleRow, error) {
+	var present bool
+	if err := dbbudget.NewDBTXWithTimeout(r.tx, dashboardQueryTimeout).QueryRow(ctx, x402PaymentsTableExistsQuery).Scan(&present); err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, nil
+	}
+	return dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardPaidWalletPeople(ctx, installation)
+}
+
+const x402PaymentsTableExistsQuery = `SELECT to_regclass('router.x402_payments') IS NOT NULL`

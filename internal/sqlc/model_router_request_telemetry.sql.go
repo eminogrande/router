@@ -1291,6 +1291,78 @@ func (q *Queries) GetTelemetryDashboardIndividualFacts(ctx context.Context, arg 
 	return items, nil
 }
 
+const getTelemetryDashboardPaidWalletPeople = `-- name: GetTelemetryDashboardPaidWalletPeople :many
+SELECT
+    p.payer::text AS person_id,
+    false AS linked,
+    p.payer::text AS display_name,
+    ''::text AS email,
+    MAX(t.timestamp)::timestamptz AS last_request_at
+FROM router.x402_payments p
+JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+WHERE p.state = 'paid'
+  AND p.payer IS NOT NULL
+  AND p.payer <> ''
+  AND t.span_type = 'router.upstream'
+  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+GROUP BY p.payer
+`
+
+type GetTelemetryDashboardPaidWalletPeopleRow struct {
+	PersonID      string
+	Linked        bool
+	DisplayName   string
+	Email         string
+	LastRequestAt pgtype.Timestamptz
+}
+
+// Paid x402 wallets appear in the people list as unlinked people named after
+// the wallet address. The turn itself stays attributed to the internal router
+// key's user in the facts and drill-down queries, so payers are listed here
+// only and their requests are never counted twice. router.x402_payments is
+// created by the payment edge at runtime; its shape for sqlc lives in
+// db/schema_extras/x402_payments.sql.
+//
+//	SELECT
+//	    p.payer::text AS person_id,
+//	    false AS linked,
+//	    p.payer::text AS display_name,
+//	    ''::text AS email,
+//	    MAX(t.timestamp)::timestamptz AS last_request_at
+//	FROM router.x402_payments p
+//	JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+//	WHERE p.state = 'paid'
+//	  AND p.payer IS NOT NULL
+//	  AND p.payer <> ''
+//	  AND t.span_type = 'router.upstream'
+//	  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+//	GROUP BY p.payer
+func (q *Queries) GetTelemetryDashboardPaidWalletPeople(ctx context.Context, installationID pgtype.UUID) ([]GetTelemetryDashboardPaidWalletPeopleRow, error) {
+	rows, err := q.db.Query(ctx, getTelemetryDashboardPaidWalletPeople, installationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTelemetryDashboardPaidWalletPeopleRow
+	for rows.Next() {
+		var i GetTelemetryDashboardPaidWalletPeopleRow
+		if err := rows.Scan(
+			&i.PersonID,
+			&i.Linked,
+			&i.DisplayName,
+			&i.Email,
+			&i.LastRequestAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTelemetryDashboardPeople = `-- name: GetTelemetryDashboardPeople :many
 WITH activity AS MATERIALIZED (
     SELECT

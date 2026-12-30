@@ -1062,6 +1062,28 @@ LEFT JOIN router.model_router_api_keys k ON k.id = a.api_key_id
 WHERE a.router_user_id IS NULL
 GROUP BY a.api_key_id;
 
+-- Paid x402 wallets appear in the people list as unlinked people named after
+-- the wallet address. The turn itself stays attributed to the internal router
+-- key's user in the facts and drill-down queries, so payers are listed here
+-- only and their requests are never counted twice. router.x402_payments is
+-- created by the payment edge at runtime; its shape for sqlc lives in
+-- db/schema_extras/x402_payments.sql.
+-- name: GetTelemetryDashboardPaidWalletPeople :many
+SELECT
+    p.payer::text AS person_id,
+    false AS linked,
+    p.payer::text AS display_name,
+    ''::text AS email,
+    MAX(t.timestamp)::timestamptz AS last_request_at
+FROM router.x402_payments p
+JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+WHERE p.state = 'paid'
+  AND p.payer IS NOT NULL
+  AND p.payer <> ''
+  AND t.span_type = 'router.upstream'
+  AND (sqlc.narg(installation_id)::uuid IS NULL OR t.installation_id = sqlc.narg(installation_id)::uuid)
+GROUP BY p.payer;
+
 -- Subscription accounts registered to the pool with their latest quota reading.
 -- A seat registered to several installations appears once; its quota is a
 -- property of the physical subscription, not of who borrowed it.
