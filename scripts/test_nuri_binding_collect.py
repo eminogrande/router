@@ -49,7 +49,7 @@ class FakeTransport:
                               "timeout": timeout})
         self.clock[0] += 0.4
         outcome = self.outcomes.pop(0)
-        if isinstance(outcome, Exception):
+        if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
@@ -365,6 +365,94 @@ class MalformedBodyTests(NoNetwork):
             response(), response(body=b'{"choices":5}')])
         self.assertEqual((code, len(transport.requests)), (0, 2))
         self.assertEqual([(s["http"], s["empty"]) for s in report["samples"]], [(200, False), (200, True)])
+
+
+class NonStringContentTests(NoNetwork):
+    """Truthy non-string message content is not answer text: it reads as empty."""
+
+    def test_non_string_content_reasoning_fields_are_answered_false(self):
+        for value in (5, True, {"a": 1}, ["x"]):
+            for key in ("content", "reasoning", "reasoning_content"):
+                with self.subTest(value=value, key=key):
+                    body = json.dumps({"choices": [{"message": {key: value}}]}).encode()
+                    self.assertFalse(bc.answered(body))
+
+    def test_non_string_content_200_is_recorded_as_empty(self):
+        two = opts(allow_binding=["alpha_gateway/talios-2", "alpha_gateway/zorblatt-9"], max_calls="2")
+        code, transport, report = self.confirmed(*two, outcomes=[
+            response(), response(body=b'{"choices":[{"message":{"content":5}}]}')])
+        self.assertEqual((code, len(transport.requests)), (0, 2))
+        self.assertEqual([(s["http"], s["empty"]) for s in report["samples"]], [(200, False), (200, True)])
+
+
+class CancellationTests(NoNetwork):
+    """An interrupt keeps the records already made and writes them like any bounded stop."""
+
+    TWO = ["alpha_gateway/talios-2", "alpha_gateway/zorblatt-9"]
+
+    def test_interrupt_on_second_probe_keeps_the_first_record(self):
+        two = opts(allow_binding=self.TWO, max_calls="2")
+        code, transport, report = self.confirmed(*two, outcomes=[response(), KeyboardInterrupt()])
+        self.assertEqual((code, len(transport.requests)), (0, 2))
+        self.assertEqual([s["binding"] for s in report["samples"]], ["alpha_gateway/talios-2"])
+        self.assertEqual(report["collection"]["stopped_because"], "cancelled")
+        self.assertEqual(report["collection"]["calls"], 1)
+        self.assertAlmostEqual(report["collection"]["cost_usd"], 0.0012)
+
+    def test_interrupt_between_probes_also_keeps_the_records(self):
+        two = opts(allow_binding=self.TWO, max_calls="2")
+        digest = self.preview(*two)["preview_sha256"]
+        seen = []
+
+        def interrupting_log(line):
+            seen.append(line)
+            if len(seen) == 1:
+                raise KeyboardInterrupt()
+
+        with mock.patch.object(bc, "log", interrupting_log):
+            code, transport, report = self.live(*two, "--preview-sha256=" + digest,
+                                                outcomes=[response(), response()])
+        self.assertEqual((code, len(transport.requests)), (0, 1))
+        self.assertEqual([s["binding"] for s in report["samples"]], ["alpha_gateway/talios-2"])
+        self.assertEqual(report["collection"]["stopped_because"], "cancelled")
+
+
+class MalformedPlanTests(NoNetwork):
+    """A malformed plan row is a clean input error, never an uncaught traceback."""
+
+    def plan_with(self, mutate):
+        doc = json.loads(FIXTURE.read_text())
+        mutate(doc)
+        path = Path(self.tmp.name) / "plan.json"
+        path.write_text(json.dumps(doc))
+        return path
+
+    def run_plan(self, path):
+        stderr = io.StringIO()
+        transport = FakeTransport([], self.clock)
+        argv = ["--plan", str(path), "--json-out", str(self.out)]
+        with redirect_stderr(stderr):
+            code = bc.main(argv, transport=transport, clock=lambda: self.clock[0], env={})
+        return code, transport, stderr.getvalue()
+
+    def test_non_dict_requested_is_a_clean_input_error(self):
+        for bad in ("bad", None, 5, []):
+            with self.subTest(requested=bad):
+                self.out.unlink(missing_ok=True)
+                path = self.plan_with(lambda doc: doc["bindings"][0].__setitem__("requested", bad))
+                code, transport, text = self.run_plan(path)
+                self.assertEqual((code, transport.requests, self.out.exists()), (1, [], False))
+                self.assertNotIn("Traceback", text)
+                self.assertIn("plan", text)
+
+    def test_non_dict_row_is_a_clean_input_error(self):
+        for bad in ("bad", None, 5):
+            with self.subTest(row=bad):
+                self.out.unlink(missing_ok=True)
+                path = self.plan_with(lambda doc: doc["bindings"].__setitem__(0, bad))
+                code, transport, text = self.run_plan(path)
+                self.assertEqual((code, transport.requests, self.out.exists()), (1, [], False))
+                self.assertNotIn("Traceback", text)
 
 
 class PreviewHashTests(NoNetwork):
