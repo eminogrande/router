@@ -1307,17 +1307,29 @@ WITH activity AS MATERIALIZED (
 SELECT
     u.id::text AS person_id,
     true AS linked,
-    COALESCE(NULLIF(u.display_name, ''), u.email, '')::text AS display_name,
+    COALESCE(NULLIF(u.display_name, ''), NULLIF(u.email, ''), NULLIF(linked_activity.key_name, ''), NULLIF(subject_key.name, ''), '')::text AS display_name,
     COALESCE(u.email, '')::text AS email,
     linked_activity.last_request_at::timestamptz AS last_request_at
 FROM router.model_router_users u
 LEFT JOIN (
-    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at
+    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at, MAX(NULLIF(k.name, ''))::text AS key_name
     FROM activity a
+    LEFT JOIN router.model_router_api_keys k ON k.id = a.api_key_id
     WHERE a.router_user_id IS NOT NULL
     GROUP BY a.installation_id, a.router_user_id
 ) linked_activity ON linked_activity.installation_id = u.installation_id
     AND linked_activity.router_user_id = u.id
+LEFT JOIN LATERAL (
+    SELECT rk.name
+    FROM router.model_router_api_keys rk
+    WHERE u.credential_subject_id IS NOT NULL
+      AND rk.credential_subject_id = u.credential_subject_id
+      AND rk.installation_id = u.installation_id
+      AND rk.deleted_at IS NULL
+      AND NULLIF(rk.name, '') IS NOT NULL
+    ORDER BY rk.created_at, rk.id
+    LIMIT 1
+) subject_key ON TRUE
 WHERE u.deleted_at IS NULL
   AND ($1::uuid IS NULL OR u.installation_id = $1::uuid)
 UNION ALL
@@ -1345,6 +1357,12 @@ type GetTelemetryDashboardPeopleRow struct {
 // traffic without a router user (unlinked), with their latest request ever.
 // One telemetry scan feeds both halves; idle users would otherwise walk the
 // installation's full history once each.
+// A linked user with no display name or email is named after their routing
+// key: the key that carried their requests when they have any, otherwise a
+// live key sharing their credential subject in the same installation. The
+// subject lookup is bounded (LIMIT 1) so several keys still yield one row,
+// and it orders by creation time and key ID so equal timestamps still pick
+// one stable key.
 //
 //	WITH activity AS MATERIALIZED (
 //	    SELECT
@@ -1361,17 +1379,29 @@ type GetTelemetryDashboardPeopleRow struct {
 //	SELECT
 //	    u.id::text AS person_id,
 //	    true AS linked,
-//	    COALESCE(NULLIF(u.display_name, ''), u.email, '')::text AS display_name,
+//	    COALESCE(NULLIF(u.display_name, ''), NULLIF(u.email, ''), NULLIF(linked_activity.key_name, ''), NULLIF(subject_key.name, ''), '')::text AS display_name,
 //	    COALESCE(u.email, '')::text AS email,
 //	    linked_activity.last_request_at::timestamptz AS last_request_at
 //	FROM router.model_router_users u
 //	LEFT JOIN (
-//	    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at
+//	    SELECT a.installation_id, a.router_user_id, MAX(a.last_request_at) AS last_request_at, MAX(NULLIF(k.name, ''))::text AS key_name
 //	    FROM activity a
+//	    LEFT JOIN router.model_router_api_keys k ON k.id = a.api_key_id
 //	    WHERE a.router_user_id IS NOT NULL
 //	    GROUP BY a.installation_id, a.router_user_id
 //	) linked_activity ON linked_activity.installation_id = u.installation_id
 //	    AND linked_activity.router_user_id = u.id
+//	LEFT JOIN LATERAL (
+//	    SELECT rk.name
+//	    FROM router.model_router_api_keys rk
+//	    WHERE u.credential_subject_id IS NOT NULL
+//	      AND rk.credential_subject_id = u.credential_subject_id
+//	      AND rk.installation_id = u.installation_id
+//	      AND rk.deleted_at IS NULL
+//	      AND NULLIF(rk.name, '') IS NOT NULL
+//	    ORDER BY rk.created_at, rk.id
+//	    LIMIT 1
+//	) subject_key ON TRUE
 //	WHERE u.deleted_at IS NULL
 //	  AND ($1::uuid IS NULL OR u.installation_id = $1::uuid)
 //	UNION ALL
