@@ -24,11 +24,20 @@ class TaskFitRegressionTest(unittest.TestCase):
             "hard_reasoning": task_fit.REASONER,
             "hard_tools": task_fit.TOOLER,
         }
+        tasks = {task.task_id: task for task in task_fit.synthetic_tasks()}
         for row in self.core:
             self.assertEqual(row["first_choice"]["model"], expected[row["category"]], row["task_id"])
             self.assertEqual(row["first_choice"]["model"], row["best_observed_model"], row["task_id"])
-            self.assertFalse(row["scoring_miss"], row["task_id"])
+            # Reported quality is the authored outcome, never a scorer score
+            # or the scorer's estimated cost.
+            self.assertEqual(
+                row["first_choice"]["quality"],
+                task_fit.observed(tasks[row["task_id"]], row["first_choice"]["model"])["quality"],
+                row["task_id"],
+            )
+            self.assertFalse(row["scoring_miss_at_expected_domain"], row["task_id"])
             self.assertTrue(row["recovered"], row["task_id"])
+            self.assertFalse(row["recovery_blocked"], row["task_id"])
         self.assertTrue(self.report["passes"])
         self.assertTrue(all(self.report["checks"].values()))
 
@@ -37,6 +46,9 @@ class TaskFitRegressionTest(unittest.TestCase):
         self.assertGreaterEqual(totals["first_choice"]["mean_quality"], 0.90)
         self.assertGreaterEqual(totals["first_choice"]["hard_mean_quality"], 0.85)
         self.assertEqual(totals["fallback"]["completion_rate"], 1.0)
+        self.assertEqual(totals["recovery_rate"], 1.0)
+        self.assertEqual(totals["recovery_blocked_rate"], 0.0)
+        self.assertIn("blocked_recovery_never_recovers", self.report["checks"])
         self.assertGreaterEqual(totals["fallback"]["hard_mean_quality"], 0.65)
         self.assertGreater(totals["fallback"]["mean_latency_ms"], 0)
         self.assertIn("first_choice", totals)
@@ -57,22 +69,40 @@ class TaskFitRegressionTest(unittest.TestCase):
             self.assertIsNotNone(row["fallback"])
             self.assertNotEqual(row["fallback"]["model"], task_fit.QUICK)
             self.assertGreaterEqual(row["fallback"]["quality"], 0.65)
-            self.assertEqual(row["recovered_model"], task_fit.REASONER)
+            self.assertEqual(row["recovery_model"], task_fit.REASONER)
+            self.assertNotEqual(row["blocked_recovery_model"], task_fit.REASONER)
         for task_id in ("hard-tool-build", "hard-tool-race"):
             row = self.rows[task_id]
             self.assertEqual(row["first_choice"]["model"], task_fit.TOOLER)
             self.assertIsNotNone(row["fallback"])
             self.assertNotEqual(row["fallback"]["model"], task_fit.QUICK)
             self.assertGreaterEqual(row["fallback"]["quality"], 0.65)
-            self.assertEqual(row["recovered_model"], task_fit.TOOLER)
+            self.assertEqual(row["recovery_model"], task_fit.TOOLER)
+            self.assertNotEqual(row["blocked_recovery_model"], task_fit.TOOLER)
 
-    def test_only_one_compatible_survivor_still_completes_every_task(self):
+    def test_single_supplied_route_is_ranked_without_claiming_go_eligibility(self):
+        # This offers one route to the scorer only.  Go eligibility, provider
+        # health and the rescue walk are deliberately outside this fixture.
         for task in task_fit.synthetic_tasks():
-            for survivor in (task_fit.QUICK, task_fit.TOOLER):
-                with self.subTest(task=task.task_id, survivor=survivor):
-                    result = task_fit.sole_survivor(task, survivor)
-                    self.assertEqual(result["selected"], survivor)
+            for supplied in (task_fit.QUICK, task_fit.TOOLER):
+                with self.subTest(task=task.task_id, supplied=supplied):
+                    result = task_fit.sole_offered_route(task, supplied)
+                    self.assertEqual(result["supplied_route"], supplied)
+                    self.assertEqual(result["selected"], supplied)
                     self.assertTrue(result["completed"])
+
+    def test_recovery_sees_prior_outage_and_fallback_history(self):
+        for row in self.core:
+            self.assertEqual(row["fallback_history"]["route_count"], 1, row["task_id"])
+            self.assertEqual(row["recovery_history"]["route_count"], 2, row["task_id"])
+            self.assertEqual(
+                set(row["recovery_history"]["route_share"]),
+                {row["first_choice"]["model"], row["fallback"]["model"]},
+                row["task_id"],
+            )
+            self.assertEqual(row["recovery_model"], row["first_choice"]["model"])
+            self.assertFalse(row["recovery_blocked"])
+            self.assertIsNotNone(row["blocked_recovery_model"])
 
     def test_provider_renames_and_repeated_shuffles_preserve_decisions(self):
         rng = random.Random(205)
@@ -93,10 +123,13 @@ class TaskFitRegressionTest(unittest.TestCase):
             row["task_id"]: (
                 row["first_choice"]["model"],
                 row["fallback"]["model"] if row["fallback"] else None,
-                row["recovered_model"],
-                row["correct_domain_choice"]["model"],
+                row["recovery_model"],
+                row["blocked_recovery_model"],
+                row["expected_domain_choice"]["model"],
                 row["classified_domain"],
-                row["scoring_miss"],
+                row["scoring_miss_at_expected_domain"],
+                row["fallback_history"]["route_count"],
+                row["recovery_history"]["route_count"],
             )
             for row in self.report["tasks"]
         }
@@ -116,10 +149,13 @@ class TaskFitRegressionTest(unittest.TestCase):
                     row["task_id"]: (
                         row["first_choice"]["model"],
                         row["fallback"]["model"] if row["fallback"] else None,
-                        row["recovered_model"],
-                        row["correct_domain_choice"]["model"],
+                        row["recovery_model"],
+                        row["blocked_recovery_model"],
+                        row["expected_domain_choice"]["model"],
                         row["classified_domain"],
-                        row["scoring_miss"],
+                        row["scoring_miss_at_expected_domain"],
+                        row["fallback_history"]["route_count"],
+                        row["recovery_history"]["route_count"],
                     )
                     for row in report["tasks"]
                 },
@@ -133,17 +169,27 @@ class TaskFitRegressionTest(unittest.TestCase):
         self.assertFalse(required["classifier_error"])
         self.assertEqual(required["first_choice"]["model"], task_fit.TOOLER)
         self.assertFalse(required["choice_changed_by_classifier"])
-        self.assertFalse(required["scoring_miss"])
+        self.assertFalse(required["scoring_miss_at_expected_domain"])
 
         available = self.rows["tools-available-coding"]
         self.assertEqual(available["expected_domain"], "coding")
-        self.assertEqual(available["classified_domain"], "tools")
-        self.assertTrue(available["classifier_error"])
-        self.assertTrue(available["choice_changed_by_classifier"])
-        self.assertEqual(available["first_choice"]["model"], task_fit.TOOLER)
-        self.assertEqual(available["correct_domain_choice"]["model"], task_fit.CODER)
-        self.assertEqual(available["first_choice"]["quality"], 0.60)
-        self.assertFalse(available["scoring_miss"])
+        self.assertFalse(available["scoring_miss_at_expected_domain"])
+        self.assertEqual(available["diagnostic"], "classifier")
+        # A future classifier may classify schema-only availability as coding.
+        # Then the classifier effect must disappear; the regression must not
+        # pin today's mistake as a condition for success.
+        if available["classifier_error"]:
+            self.assertNotEqual(available["classified_domain"], available["expected_domain"])
+            self.assertTrue(available["choice_changed_by_classifier"])
+            self.assertEqual(available["observed_effect"], "classifier")
+        else:
+            self.assertEqual(available["classified_domain"], available["expected_domain"])
+            self.assertFalse(available["choice_changed_by_classifier"])
+            self.assertEqual(available["observed_effect"], "none")
+            self.assertEqual(
+                available["first_choice"]["model"],
+                available["expected_domain_choice"]["model"],
+            )
 
     def test_scoring_effect_is_not_mislabelled_as_a_classifier_failure(self):
         row = self.rows["scoring-gap"]
@@ -152,8 +198,9 @@ class TaskFitRegressionTest(unittest.TestCase):
         self.assertFalse(row["classifier_error"])
         self.assertFalse(row["choice_changed_by_classifier"])
         self.assertEqual(row["first_choice"]["model"], task_fit.CODER)
-        self.assertEqual(row["correct_domain_choice"]["model"], task_fit.CODER)
-        self.assertTrue(row["scoring_miss"])
+        self.assertEqual(row["expected_domain_choice"]["model"], task_fit.CODER)
+        self.assertTrue(row["scoring_miss_at_expected_domain"])
+        self.assertEqual(row["observed_effect"], "scoring")
         self.assertEqual(row["best_observed_model"], task_fit.QUICK)
         self.assertGreater(
             row["best_observed_quality"],
@@ -176,6 +223,10 @@ class TaskFitRegressionTest(unittest.TestCase):
         ninety_nine = task_fit.cheap_control(balanced, specialist_index=25)
         self.assertTrue(actual["passes"])
         for control in (cheap, ninety_nine):
+            self.assertEqual(
+                set(control["checks"]),
+                {"mean_first_quality_at_least_0_90", "hard_first_quality_at_least_0_85"},
+            )
             self.assertFalse(control["passes"])
             self.assertFalse(control["checks"]["mean_first_quality_at_least_0_90"])
             self.assertFalse(control["checks"]["hard_first_quality_at_least_0_85"])

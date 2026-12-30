@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 """Repeatable offline task-fit regression through the real Nuri scorer.
 
-Synthetic requests are ranked by ``score_candidates`` with the shipped routing
-preferences; their difficulty and expected domain describe the authored task,
-not a lookup table of desired winners.  Each task also has an independent
-outcome table (observed quality and response latency per model).  That table
-is used only after ranking, so it cannot steer the scorer's choice.
+Synthetic requests are ranked by the real ``NuriScorer`` decision path with
+the shipped routing preferences; their difficulty and expected domain describe
+the authored task, not a lookup table of desired winners.  Each task also has
+an independent outcome table (observed quality and response latency per
+model).  That table is used only after ranking, so it cannot steer the
+scorer's choice, and the scorer's estimated cost is never read back as
+quality.
 
 The report measures first choice, fallback after that choice fails, recovery
-after restoring the full roster, quality and speed separately.  It has no
+after restoring the full roster, quality and speed separately.  First choice
+and fallback are recorded in the real ``NuriScorer`` route history before the
+recovery call, so recovery is not a second stateless call.  A negative control
+keeps the failed route unavailable and must not report recovery.  There is no
 traffic-share target: skew to a capable model is not a failure by itself.
 Diagnostic rows expose classifier-caused and scorer-caused disagreements.
 They are included in every replay but do not gate the healthy-task checks.
 Offline choices are not live service observations; actual serving identity is
 reported as unknown because no trusted response metadata is produced here.
+A single supplied route only checks that scorer input; it does not model Go
+eligibility.  ``scoring_miss_at_expected_domain`` compares the clean
+expected-domain replay, not a claim that the authored label is ground truth.
 
 Run with the scorer environment, from the repository root:
 
@@ -23,6 +31,9 @@ Run with the scorer environment, from the repository root:
 
 No provider, embedder or router calls are made.  The frozen task prompt and
 outcome tables never enter ``score_candidates`` except as request features.
+The bench tests are manual: no existing PR workflow runs
+``bench/nuri/tests`` with the scorer dependencies, so this module documents
+the command instead of changing workflow permissions.
 """
 
 from __future__ import annotations
@@ -32,7 +43,7 @@ import statistics
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -41,12 +52,18 @@ for path in (HERE, SCORER):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+from artifacts import load_artifact  # noqa: E402
 from capability_table import (  # noqa: E402
     ModelCapability,
     RoutingPrefs,
     load_routing_prefs,
 )
-from scorer import classify_task_domain, score_candidates  # noqa: E402
+from scorer import (  # noqa: E402
+    REASON_STAGE2,
+    NuriScorer,
+    classify_task_domain,
+    score_candidates,
+)
 from stage1 import extract_stage1  # noqa: E402
 
 CONFIG = ROOT / "config" / "nuri-models.yaml"
@@ -293,23 +310,63 @@ def choose(
     table: Mapping[str, ModelCapability],
     offered: Sequence[Mapping[str, Any]],
     routing: RoutingPrefs,
-    domain: str | None = None,
 ):
-    """Call the real scorer with the request's classifier output by default.
+    """Rank one supplied route set without route history.
 
-    Synthetic difficulty is held fixed per task.  Stage-1 extraction and the
-    domain classifier remain real; no scorer score or expected winner is
-    injected into ranking.
+    This is used only for the one-supplied-route check.  It says nothing about
+    Go eligibility, provider health or the serving rescue walk.
     """
     features = extract_stage1(task.request)
-    classified = classify_task_domain(task.request, features)
     return score_candidates(
         task.difficulty,
         features,
         offered,
         table=table,
-        task_domain=domain or classified,
+        task_domain=classify_task_domain(task.request, features),
         routing=routing,
+    )
+
+
+def _request(
+    task: Task,
+    offered: Sequence[Mapping[str, Any]],
+    domain: str | None = None,
+) -> dict[str, Any]:
+    request = dict(task.request)
+    request["candidates"] = list(offered)
+    if domain is not None:
+        # The real classifier honours an explicit domain; this is used only
+        # for the clean expected-domain comparison, never for first choice.
+        request["task_domain"] = domain
+    return request
+
+
+_ARTIFACT: Any = None
+
+
+def _service(
+    table: Mapping[str, ModelCapability],
+    routing: RoutingPrefs,
+) -> NuriScorer:
+    """Build the real service so route history comes from its own ledger."""
+    global _ARTIFACT
+    if _ARTIFACT is None:
+        _ARTIFACT = load_artifact()
+    return NuriScorer(_ARTIFACT, table=table, routing=routing)
+
+
+def _decide(
+    service: NuriScorer,
+    task: Task,
+    offered: Sequence[Mapping[str, Any]],
+    domain: str | None = None,
+):
+    request = _request(task, offered, domain)
+    return service._decision(
+        request,
+        extract_stage1(request),
+        task.difficulty,
+        REASON_STAGE2,
     )
 
 
@@ -326,40 +383,65 @@ def _quality_gap(task: Task, model: str) -> float:
     return max(0.0, best - _OUTCOMES[task.task_id][model][0])
 
 
+def _observed_effect(classifier_changed: bool, scoring_miss: bool) -> str:
+    """Name the measured cause without requiring a classifier mistake."""
+    if classifier_changed:
+        return "classifier"
+    return "scoring" if scoring_miss else "none"
+
+
 def replay_task(
     task: Task,
     table: Mapping[str, ModelCapability],
     offered: Sequence[Mapping[str, Any]] | None = None,
     routing: RoutingPrefs | None = None,
 ) -> dict[str, Any]:
-    """Measure first choice, fallback, and post-outage recovery for one task."""
+    """Measure first choice, fallback and stateful recovery for one task."""
     routing = routing or routing_prefs()
     offered = list(offered) if offered is not None else candidates(table)
-    features = extract_stage1(task.request)
-    classified = classify_task_domain(task.request, features)
-    first_decision = choose(task, table, offered, routing)
-    first = _observed_for(task, first_decision.model, first_decision.provider)
+    service = _service(table, routing)
+    try:
+        first_request = _request(task, offered)
+        classified = classify_task_domain(first_request, extract_stage1(first_request))
+        # Both clean comparisons run before any route is recorded.  The
+        # expected-domain call passes the authored label explicitly, so
+        # scoring_miss_at_expected_domain measures ranking at that domain and
+        # makes no claim that the label is classifier ground truth.
+        first_decision = _decide(service, task, offered)
+        expected_domain_decision = _decide(service, task, offered, task.expected_domain)
 
-    # Stop using the failed route only in this task-local replay.  This models
-    # fallback ranking, not Go's serving eligibility or the never-stop walk.
-    remaining = [row for row in offered if row["roster_id"] != first_decision.model]
-    fallback_decision = choose(task, table, remaining, routing) if remaining else None
+        # The sidecar records a route when it makes the decision, even when
+        # dispatch later fails.  Keep that history for fallback and recovery.
+        service.record_route(first_decision.model)
+        fallback_history = service.routing_stats()
+        remaining = [row for row in offered if row["roster_id"] != first_decision.model]
+        fallback_decision = _decide(service, task, remaining) if remaining else None
+        if fallback_decision is not None:
+            service.record_route(fallback_decision.model)
+        recovery_history = service.routing_stats()
+
+        # Positive control: restore the exact full roster and let the same
+        # service history score it.  The eligible specialist must return.
+        recovery_decision = _decide(service, task, offered)
+        # Negative control: keep the failed route unavailable.  Recovery must
+        # not be claimed merely because the first pick is in the history.
+        blocked_decision = _decide(service, task, remaining) if remaining else None
+    finally:
+        service.close()
+
+    first = _observed_for(task, first_decision.model, first_decision.provider)
     fallback = (
         _observed_for(task, fallback_decision.model, fallback_decision.provider)
         if fallback_decision is not None
         else None
     )
-
-    # Restore the exact full roster after the outage.  The specialist decision
-    # must be recoverable; task order and unavailable history do not persist.
-    recovered = choose(task, table, offered, routing)
-    oracle_domain = choose(task, table, offered, routing, task.expected_domain)
-    expected_scores = sorted(
-        _OUTCOMES[task.task_id].items(),
-        key=lambda row: (-row[1][0], row[0]),
+    best_model = max(
+        _OUTCOMES[task.task_id],
+        key=lambda model: _OUTCOMES[task.task_id][model][0],
     )
-    best_model = expected_scores[0][0]
-    best_quality = expected_scores[0][1][0]
+    best_quality = _OUTCOMES[task.task_id][best_model][0]
+    classifier_changed = expected_domain_decision.model != first_decision.model
+    scoring_miss = _quality_gap(task, expected_domain_decision.model) > 0.0
 
     return {
         "task_id": task.task_id,
@@ -371,14 +453,24 @@ def replay_task(
         "first_choice": first,
         "fallback": fallback,
         "fallback_completed": fallback is not None,
-        "recovered_model": recovered.model,
-        "recovered": recovered.model == first_decision.model,
-        "correct_domain_choice": _observed_for(task, oracle_domain.model, oracle_domain.provider),
-        "choice_changed_by_classifier": oracle_domain.model != first_decision.model,
+        "fallback_history": fallback_history,
+        "recovery_history": recovery_history,
+        "recovery_model": recovery_decision.model,
+        "recovery_provider": recovery_decision.provider,
+        "recovered": recovery_decision.model == first_decision.model,
+        "blocked_recovery_model": blocked_decision.model if blocked_decision is not None else None,
+        "recovery_blocked": (
+            blocked_decision is not None and blocked_decision.model == first_decision.model
+        ),
+        "expected_domain_choice": _observed_for(
+            task, expected_domain_decision.model, expected_domain_decision.provider
+        ),
+        "choice_changed_by_classifier": classifier_changed,
         "best_observed_model": best_model,
         "best_observed_quality": best_quality,
-        "scoring_miss": _quality_gap(task, oracle_domain.model) > 0.0,
-        "effect": task.effect,
+        "scoring_miss_at_expected_domain": scoring_miss,
+        "diagnostic": task.effect,
+        "observed_effect": _observed_effect(classifier_changed, scoring_miss),
     }
 
 
@@ -389,6 +481,11 @@ def _mean(values: Sequence[float]) -> float:
 def _mean_latency(rows: Sequence[Mapping[str, Any]], key: str) -> float:
     observed_rows = [row[key] for row in rows if row[key] is not None]
     return _mean([float(row["latency_ms"]) for row in observed_rows])
+
+
+def _rate(values: Iterable[Any]) -> float:
+    rows = list(values)
+    return sum(bool(value) for value in rows) / len(rows) if rows else 0.0
 
 
 def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -402,7 +499,7 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "mean_latency_ms": _mean_latency(core, "first_choice"),
         },
         "fallback": {
-            "completion_rate": sum(row["fallback_completed"] for row in core) / len(core) if core else 0.0,
+            "completion_rate": _rate(row["fallback_completed"] for row in core),
             "hard_mean_quality": _mean([
                 row["fallback"]["quality"]
                 for row in hard
@@ -410,24 +507,37 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             ]),
             "mean_latency_ms": _mean_latency(core, "fallback"),
         },
-        "recovery_rate": sum(row["recovered"] for row in core) / len(core) if core else 0.0,
+        "recovery_rate": _rate(row["recovered"] for row in core),
+        "recovery_blocked_rate": _rate(row["recovery_blocked"] for row in core),
     }
 
 
 def verdict(report: Mapping[str, Any]) -> dict[str, bool]:
-    """Quality and completion are gates; speed and market share are not.
+    """Gate healthy replays on observed quality and completion only.
 
-    In particular there is deliberately no minimum/maximum per-model traffic
-    share.  A policy can send all suitable easy work to the fast route.
+    Speed and market share are never gates: there is deliberately no
+    minimum/maximum per-model traffic share.  A synthetic control states a
+    first-choice policy only, so it is gated on observed quality alone and
+    never on an invented missing fallback or recovery.
     """
     totals = report["totals"]
-    return {
+    checks = {
         "mean_first_quality_at_least_0_90": totals["first_choice"]["mean_quality"] >= 0.90,
         "hard_first_quality_at_least_0_85": totals["first_choice"]["hard_mean_quality"] >= 0.85,
-        "every_core_task_completes_after_failure": totals["fallback"]["completion_rate"] == 1.0,
-        "hard_fallback_quality_at_least_0_65": totals["fallback"]["hard_mean_quality"] >= 0.65,
-        "recovered_every_core_task": totals["recovery_rate"] == 1.0,
     }
+    if report["mode"] == "synthetic_control":
+        # A control states a first-choice policy only.  It must fail on its
+        # observed quality, never on an invented missing fallback/recovery.
+        return checks
+    checks.update(
+        {
+            "every_core_task_completes_after_failure": totals["fallback"]["completion_rate"] == 1.0,
+            "hard_fallback_quality_at_least_0_65": totals["fallback"]["hard_mean_quality"] >= 0.65,
+            "recovered_every_core_task": totals["recovery_rate"] == 1.0,
+            "blocked_recovery_never_recovers": totals["recovery_blocked_rate"] == 0.0,
+        }
+    )
+    return checks
 
 
 def evaluate_policy(
@@ -458,22 +568,28 @@ def evaluate_policy(
                     "core": task.core,
                     "expected_domain": task.expected_domain,
                     "classified_domain": "not_scored_control",
-                    "classifier_error": False,
+                    "classifier_error": None,
                     "first_choice": first,
                     "fallback": None,
-                    "fallback_completed": False,
-                    "recovered_model": model,
-                    "recovered": True,
-                    "correct_domain_choice": first,
-                    "choice_changed_by_classifier": False,
+                    "fallback_completed": None,
+                    "fallback_history": None,
+                    "recovery_history": None,
+                    "recovery_model": None,
+                    "recovery_provider": None,
+                    "recovered": None,
+                    "blocked_recovery_model": None,
+                    "recovery_blocked": None,
+                    "expected_domain_choice": None,
+                    "choice_changed_by_classifier": None,
                     "best_observed_model": max(
                         _OUTCOMES[task.task_id], key=lambda model: _OUTCOMES[task.task_id][model][0]
                     ),
                     "best_observed_quality": max(
                         outcome[0] for outcome in _OUTCOMES[task.task_id].values()
                     ),
-                    "scoring_miss": _quality_gap(task, model) > 0.0,
-                    "effect": task.effect,
+                    "scoring_miss_at_expected_domain": None,
+                    "diagnostic": task.effect,
+                    "observed_effect": None,
                 }
             )
     report = {"mode": "synthetic_control" if forced_choices is not None else "real_scorer", "tasks": rows}
@@ -484,13 +600,13 @@ def evaluate_policy(
     return report
 
 
-def sole_survivor(task: Task, model: str) -> dict[str, Any]:
-    """Rank with one candidate to verify completion, not quality or fit."""
+def sole_offered_route(task: Task, model: str) -> dict[str, Any]:
+    """Rank one supplied route; this is not Go eligibility or health."""
     table = synthetic_table()
     decision = choose(task, table, candidates(table, [model]), routing_prefs())
     return {
         "task_id": task.task_id,
-        "survivor": model,
+        "supplied_route": model,
         "selected": decision.model,
         "completed": decision.model == model,
         "observed_quality": observed(task, model)["quality"],
