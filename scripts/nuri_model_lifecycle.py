@@ -61,9 +61,10 @@ Difficulty centre (#437, #455). ``difficulty_center`` scores a model from the
 graded holdout rows of an eval report as
 ``sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b`` over the easy/mid/
 hard bands (equal reference weights, distinct prompts, the means over a band's
-graded rows). A valid graded zero is data; a throttled, errored, truncated
-(``finish_reason == "length"``) or ungraded row is missing. A band with fewer
-than ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
+graded rows). A valid graded zero is data; a refused (explicit non-2xx or
+malformed ``status``), throttled, errored, truncated (``finish_reason ==
+"length"``) or ungraded row is missing. A band with fewer than
+``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
 ``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
 answer counts only as far as the judges scored it. ``--measure`` skips models
@@ -72,7 +73,9 @@ run; only a row measured for the first time can be written ``verified``.
 ``--calibrate REPORT`` is the offline, advisory alternative: it scores an
 existing eval report against the pool and writes a comparison marked
 ``candidate``/``adopted: false`` without touching the pool or the generated
-catalog. Adopting a candidate centre stays a reviewed edit of the pool.
+catalog. ``--calibrate-out`` must name a new file: it is created exclusively
+and never overwrites the pool, the input report or a link to either. Adopting
+a candidate centre stays a reviewed edit of the pool.
 
 It never merges, tags or releases, never writes outside the checkout and never
 prints a credential. Every step fails closed: an edit it cannot make exactly,
@@ -603,6 +606,35 @@ def unit_interval(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
         raise ValueError("%s must be a finite number in [0, 1], got %r" % (name, value))
     return float(value)
+
+
+def result_rows(report: Any) -> List[Dict[str, Any]]:
+    """The ``results`` rows of an eval report; a malformed report is a ValueError, never a crash."""
+    if not isinstance(report, dict):
+        raise ValueError("eval report must be a JSON object, got %s" % type(report).__name__)
+    rows = report.get("results")
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("eval report results must be a list of result rows")
+    return rows
+
+
+def row_served(row: Dict[str, Any]) -> bool:
+    """Whether a result row records a served answer (#455).
+
+    ``status`` is optional. ``bench/nuri/eval_model.py`` writes ``200`` for a
+    served answer and ``null`` (with ``error`` set) when the request never
+    completed; hand-written replays omit it. An absent or null status leaves the
+    row to its error, ``finish_reason`` and quality. An explicit status must be
+    an integer 2xx code: any other code (a refusal, a throttle, a redirect) or
+    a malformed value (bool, float, string, list) marks the row as not served,
+    whatever quality or error it also carries.
+    """
+    status = row.get("status")
+    if status is None:
+        return True
+    return isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2064,19 +2096,20 @@ def difficulty_center(
     result scales with its quality: a model graded 0.01 on hard prompts pulls
     the centre toward easy, which the earlier per-band normalisation cancelled.
     A valid graded zero is data (it counts as support and weighs nothing); a
-    throttled, errored, truncated (``finish_reason == "length"``) or ungraded
-    row is missing and never proves a band complete. Duplicate prompt ids
-    count once. A band needs MIN_BAND_SAMPLES graded prompts, else the
-    observed centre is withheld (``incomplete-bands``); so is an all-zero
-    denominator (``zero-quality``). The previous centre is then kept as a
-    provisional value.
+    refused (explicit non-2xx or malformed ``status``), throttled, errored,
+    truncated (``finish_reason == "length"``) or ungraded row is missing and
+    never proves a band complete. Duplicate prompt ids count once. A band needs
+    MIN_BAND_SAMPLES graded prompts, else the observed centre is withheld
+    (``incomplete-bands``); so is an all-zero denominator (``zero-quality``).
+    The previous centre is then kept as a provisional value. A report that is
+    not an object with a list of row objects is a ValueError.
     """
     bands: Dict[str, Dict[str, float]] = {band: {"q_d": 0.0, "q": 0.0, "n": 0.0} for band in BAND_ORDER}
     support = {band: 0 for band in BAND_ORDER}
     missing = {band: 0 for band in BAND_ORDER}
     domains: Dict[str, Dict[str, float]] = {}
-    # ponytail: the last row for a prompt wins; a re-graded duplicate is the same prompt.
-    rows = {str(row.get("id")): row for row in report.get("results") or [] if row.get("model") == model_id}
+    # The last row for a prompt wins; a re-graded duplicate is the same prompt.
+    rows = {str(row.get("id")): row for row in result_rows(report) if row.get("model") == model_id}
     for prompt_id, row in rows.items():
         if prompt_id not in difficulties:
             continue
@@ -2085,7 +2118,9 @@ def difficulty_center(
         domain = str(row.get("domain") or "unlabelled")
         domain_row = domains.setdefault(domain, {"graded": 0.0, "missing": 0.0})
         quality = row.get("quality")
-        ungraded = row.get("error") or row.get("status") == 429 or row.get("finish_reason") == "length" or quality is None
+        ungraded = (
+            not row_served(row) or bool(row.get("error")) or row.get("finish_reason") == "length" or quality is None
+        )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
         if ungraded:
             missing[band] += 1
@@ -2132,13 +2167,15 @@ def calibrate(root: Path, report_path: Path, out_path: Optional[Path]) -> int:
     Reads the active pool and the holdout labels, scores every model in the
     report with ``difficulty_center`` and reports the pool centre next to the
     observed one. It writes nothing to the pool or the generated catalog: a
-    candidate centre is never marked adopted. Adoption stays a reviewed edit of
-    ``config/nuri-models.yaml``.
+    candidate centre is never marked adopted, and ``out_path`` is created
+    exclusively so it can never be the pool, the input report or a link to
+    either. Adoption stays a reviewed edit of ``config/nuri-models.yaml``.
     """
     report = json.loads(report_path.read_text(encoding="utf-8"))
+    results = result_rows(report)
     pool = Pool((root / POOL_PATH).read_text(encoding="utf-8"))
     difficulties = holdout_difficulties(root)
-    models = sorted({str(row.get("model")) for row in report.get("results") or [] if row.get("model")})
+    models = sorted({str(row.get("model")) for row in results if row.get("model")})
     rows: List[Dict[str, Any]] = []
     for model_id in models:
         previous = pool.block(model_id)
@@ -2161,10 +2198,19 @@ def calibrate(root: Path, report_path: Path, out_path: Optional[Path]) -> int:
             }
         )
     text = json.dumps(rows, indent=2) + "\n"
-    if out_path:
-        out_path.write_text(text, encoding="utf-8")
-    else:
+    if out_path is None:
         sys.stdout.write(text)
+        return 0
+    # Exclusive creation: O_CREAT | O_EXCL fails for an existing file, a symlink
+    # (even a dangling one) and a hard link alike, so the advisory output can
+    # never replace the pool, the input report or anything linked to them.
+    try:
+        with open(out_path, "x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError:
+        raise ActorError(
+            "--calibrate-out refuses to overwrite %s; the advisory calibration only creates a new file" % out_path
+        ) from None
     return 0
 
 
@@ -2718,7 +2764,8 @@ def run(args: argparse.Namespace) -> int:
         fastest = min(
             (
                 float(summary["latency_ms"]["p50_ms"])
-                for _entry, summary, _center in graded                if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
+                for _entry, summary, _center in graded
+                if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
             ),
             default=None,
         )
@@ -2754,8 +2801,8 @@ def run(args: argparse.Namespace) -> int:
     (root / POOL_PATH).write_text(pool.render(), encoding="utf-8")
     report_text = render_report(result, measurements, notes)
     if args.replay_report and measurements:
-        # ponytail: four hand-written cases stand in for a held-out set; add a
-        # #451 bench harness when a graded replay exists.
+        # Four hand-written cases stand in for a held-out set; add a #451 bench
+        # harness when a graded replay exists.
         cases_path = Path(args.replay_cases) if args.replay_cases else None
         cases = json.loads(cases_path.read_text(encoding="utf-8")) if cases_path else replay_cases()
         replay_rows = replay_centers(pool_text, (root / POOL_PATH).read_text(encoding="utf-8"), cases)
@@ -2828,7 +2875,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--calibrate",
         help="offline, advisory: score this eval report (bench/nuri/eval_model.py output) against the pool; writes nothing to the pool",
     )
-    parser.add_argument("--calibrate-out", help="write the advisory calibration JSON here (default: stdout)")
+    parser.add_argument(
+        "--calibrate-out",
+        help="write the advisory calibration JSON to this new file (default: stdout); an existing path is refused",
+    )
     return parser
 
 

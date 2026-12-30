@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
+import io
 import itertools
 import json
 import subprocess
@@ -1156,6 +1158,88 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual("mid", actor.difficulty_band(0.45))
         self.assertEqual("easy", actor.difficulty_band(0.44))
 
+    def test_a_failed_or_malformed_status_is_missing_even_with_a_quality(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def graded(prompt, **extra):
+            return {"model": "m", "id": prompt, "quality": 1.0, "error": None, **extra}
+
+        def report(*hard_rows):
+            return {
+                "results": [graded(i) for i in ("e1", "e2", "m1", "m2")]
+                + [graded(i, **extra) for i, extra in hard_rows]
+            }
+
+        # An upstream refusal recorded only as a status, with no error string and
+        # the judge quality left in place, is not evidence for a band: with both
+        # hard rows refused the centre is withheld instead of a perfect 0.55.
+        refused = ({"easy": 2, "mid": 2, "hard": 0}, {"easy": 0, "mid": 0, "hard": 2})
+        for status in (503, 500, 404, 429, 302, 199, 0):
+            for extra in ({"status": status}, {"status": status, "finish_reason": "length"}):
+                with self.subTest(extra=extra):
+                    center = actor.difficulty_center(
+                        report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                    )
+                    self.assertEqual(
+                        ("provisional-previous", "incomplete-bands", None, 0.85),
+                        (center["provenance"], center["withheld"], center["observed"], center["center"]),
+                    )
+                    self.assertEqual(refused, (center["support"], center["missing"]))
+
+        # A status that does not read as an HTTP code is malformed, so also missing.
+        for status in ("200", "503", True, False, 200.0, [200], {"code": 200}, ""):
+            with self.subTest(status=status):
+                center = actor.difficulty_center(
+                    report(("h1", {"status": status}), ("h2", {"status": status})),
+                    "m",
+                    difficulties,
+                    previous_center=0.85,
+                )
+                self.assertEqual(
+                    ("provisional-previous", 0, 2),
+                    (center["provenance"], center["support"]["hard"], center["missing"]["hard"]),
+                )
+
+        # An absent status (hand-written replays) or a null one (eval_model.py
+        # when the request never completed, with error set) is the eval report
+        # format: the row is judged on its error, finish_reason and quality alone.
+        # A 2xx status is a served row.
+        served = ({"easy": 2, "mid": 2, "hard": 2}, {"easy": 0, "mid": 0, "hard": 0}, "verified")
+        for extra in ({}, {"status": None}, {"status": 200}, {"status": 201}, {"status": 299}):
+            with self.subTest(extra=extra):
+                center = actor.difficulty_center(
+                    report(("h1", extra), ("h2", extra)), "m", difficulties, previous_center=0.85
+                )
+                self.assertEqual(served, (center["support"], center["missing"], center["provenance"]))
+                self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, center["center"], places=4)
+
+    def test_malformed_result_entries_are_rejected_cleanly(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in difficulties]
+
+        # A report that is not an object, a results list that is not a list of
+        # rows, or a row that is not an object raises a ValueError naming the
+        # problem, never an AttributeError from inside the band loop.
+        for report, message in (
+            ([{"model": "m", "id": "e1"}], "JSON object"),
+            ("results", "JSON object"),
+            ({"results": {"model": "m"}}, "list of result rows"),
+            ({"results": "graded"}, "list of result rows"),
+            ({"results": graded + [None]}, "list of result rows"),
+            ({"results": graded + ["graded"]}, "list of result rows"),
+            ({"results": graded + [["model", "m"]]}, "list of result rows"),
+        ):
+            with self.subTest(report=report), self.assertRaisesRegex(ValueError, message):
+                actor.difficulty_center(report, "m", difficulties)
+        # A missing or null results list is an empty report, not an error.
+        for report in ({}, {"results": None}):
+            with self.subTest(report=report):
+                center = actor.difficulty_center(report, "m", difficulties)
+                self.assertEqual(
+                    ({"easy": 0, "mid": 0, "hard": 0}, "provisional-fallback"),
+                    (center["support"], center["provenance"]),
+                )
+
     def test_paired_replay_reports_actual_scorer_choices_without_claiming_quality(self):
         def pool(center):
             return (
@@ -2088,6 +2172,71 @@ class RunTests(unittest.TestCase):
             self.assertEqual(0, code)
             row = json.loads(out.read_text(encoding="utf-8"))[0]
             self.assertEqual((None, "incomplete-bands", False), (row["observed"], row["withheld"], row["adopted"]))
+
+    def test_offline_calibration_rejects_a_malformed_report_before_writing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), [])
+            report_path.write_text(
+                json.dumps({"results": [{"model": "m", "id": "e1", "quality": 1.0}, None]}), encoding="utf-8"
+            )
+            pool_before = (root / actor.POOL_PATH).read_bytes()
+            out = Path(work) / "calibration.json"
+            stderr = io.StringIO()
+
+            with contextlib.redirect_stderr(stderr):
+                code = actor.main(["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)])
+
+            self.assertEqual(1, code)
+            self.assertIn("list of result rows", stderr.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(pool_before, (root / actor.POOL_PATH).read_bytes())
+
+    def test_offline_calibration_refuses_to_overwrite_an_existing_path(self):
+        graded = {"quality": 1.0, "error": None, "status": 200}
+        rows = [dict(graded, id=i) for i in ("e1", "e2", "m1", "m2", "h1", "h2")]
+        with tempfile.TemporaryDirectory() as work:
+            root, report_path = self.calibration_root(Path(work), rows)
+            pool_path = root / actor.POOL_PATH
+            pool_before = pool_path.read_bytes()
+            report_before = report_path.read_bytes()
+
+            def calibrate(out):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = actor.main(
+                        ["--root", str(root), "--calibrate", str(report_path), "--calibrate-out", str(out)]
+                    )
+                return code, stderr.getvalue()
+
+            # An existing file, the pool, the input report, a symlink to the
+            # pool, a dangling symlink and a hard link to the pool are all
+            # refused with one clean error; nothing behind any of them changes.
+            existing = Path(work) / "existing.json"
+            existing.write_text("keep", encoding="utf-8")
+            link = Path(work) / "link.json"
+            os.symlink(pool_path, link)
+            dangling = Path(work) / "dangling.json"
+            os.symlink(Path(work) / "nowhere.json", dangling)
+            hard = Path(work) / "hard.json"
+            os.link(pool_path, hard)
+            for out in (existing, pool_path, report_path, link, dangling, hard):
+                with self.subTest(out=out.name):
+                    code, stderr = calibrate(out)
+                    self.assertEqual(1, code)
+                    self.assertIn("refuses to overwrite", stderr)
+                    self.assertNotIn("Traceback", stderr)
+                    self.assertEqual(pool_before, pool_path.read_bytes())
+                    self.assertEqual(report_before, report_path.read_bytes())
+            self.assertEqual("keep", existing.read_text(encoding="utf-8"))
+            self.assertEqual(pool_before, hard.read_bytes())
+            self.assertTrue(link.is_symlink() and dangling.is_symlink())
+
+            # A new path is written and the pool stays untouched.
+            out = Path(work) / "calibration.json"
+            self.assertEqual((0, ""), calibrate(out))
+            self.assertEqual(1, len(json.loads(out.read_text(encoding="utf-8"))))
+            self.assertEqual(pool_before, pool_path.read_bytes())
 
     def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as work:
