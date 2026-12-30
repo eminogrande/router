@@ -45,6 +45,7 @@ Index of Markdown documentation in the `router/` repo.
 | [SERVING_CONTROL.md](SERVING_CONTROL.md) | Immutable managed releases, gateway admission, activation, rollback, and deployment prerequisites. |
 | [HMM_GO_SELECTION.md](HMM_GO_SELECTION.md) | Architecture, classifier-facts (`policy_router_v5`) split, and rollback story for Go-owned HMM roster ownership and deterministic arm selection. |
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
+| [IMAGE_ROUTING_RESCUE.md](IMAGE_ROUTING_RESCUE.md) | How image turns keep their image parts, which catalog facts exclude text-only or capped routes, and the rescue walk for a capable route. |
 | [ISSUE_379_DIAGNOSTICS.md](ISSUE_379_DIAGNOSTICS.md) | Offline replay of outage, listing failure and credit/quota recovery across consecutive Auto turns, with observed gaps and owning issues. |
 | [ISSUE_410_DIAGNOSTICS.md](ISSUE_410_DIAGNOSTICS.md) | Offline replay of the nightly probe across bindings, plans and capabilities: when a model-wide fail streak disables a route, and what that hides. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
