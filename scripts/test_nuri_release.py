@@ -9,12 +9,45 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "nuri-release.sh"
+
+
+def release_settings(source: str, name: str) -> set[str]:
+    """One of the updater's settings sets, parsed from deploy/nuri/release.py."""
+    block = re.search(rf"^{name} = \{{(.*?)\}}", source, re.S | re.M).group(1)
+    return set(re.findall(r"'([A-Z0-9_]+)'", block))
+
+
+def server_settings(compose: str) -> set[str]:
+    """Environment settings the Compose file declares for the server service."""
+    lines = compose.splitlines()
+    start = lines.index("  server:") + 1
+    end = next(i for i in range(start, len(lines))
+               if lines[i] and not lines[i].startswith("    "))
+    service = lines[start:end]
+    environment = service.index("    environment:") + 1
+    settings: set[str] = set()
+    for line in service[environment:]:
+        if not line.startswith("      "):
+            break
+        match = re.match(r"      ([A-Z][A-Z0-9_]+):", line)
+        if match:
+            settings.add(match.group(1))
+    return settings
+
+
+def unallowed_new_settings(compose: str, updater: str) -> set[str]:
+    """Server settings the Compose file declares that the updater may refuse."""
+    shipped = release_settings(updater, "SHIPPED_SETTINGS")
+    allowed = release_settings(updater, "NEW_SETTINGS")
+    return server_settings(compose) - shipped - allowed
+
 
 CHANGELOG = """# 402 Router changelog
 
@@ -110,33 +143,11 @@ class ComposeTests(unittest.TestCase):
     def test_every_setting_a_release_adds_is_allowed_to_be_new(self) -> None:
         # A setting the release declares and the running container does not have
         # yet must be allowed, or the host refuses to install a release that only
-        # adds a setting. A setting that was already declared before is not new,
-        # so it needs no allowance.
+        # adds a setting. The shipped baseline is checked in beside the allowlist,
+        # so this runs in a depth-1 release checkout with no git history.
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
         updater = (REPO / "deploy/nuri/release.py").read_text()
-        block = re.search(r"NEW_SETTINGS = \{(.*?)\}", updater, re.S).group(1)
-        allowed = {name.strip().strip("',\"") for name in re.findall(r"'([A-Z0-9_]+)'", block)}
-
-        def server_settings(text: str) -> set[str]:
-            body = text.split("\n  server:\n", 1)[1]
-            return set(re.findall(r"^\s+([A-Z][A-Z0-9_]+):", body, re.M))
-
-        compose = "deploy/nuri/docker-compose.prod.yml"
-        head = server_settings((REPO / compose).read_text())
-        # The last change to the Compose file is the baseline: anything the file
-        # added since then is new to a host that still runs the older one.
-        last_change = subprocess.run(["git", "log", "-1", "--format=%H", "--", compose], cwd=REPO,
-                                     capture_output=True, text=True).stdout.strip()
-        parent = subprocess.run(["git", "rev-parse", f"{last_change}^"], cwd=REPO,
-                                capture_output=True, text=True).stdout.strip()
-        if not last_change or not parent:
-            self.skipTest("the checkout has no history for the Compose file")
-        shown = subprocess.run(["git", "show", f"{parent}:{compose}"], cwd=REPO,
-                               capture_output=True, text=True)
-        if shown.returncode != 0:
-            self.skipTest("the checkout has no history for the Compose file")
-        before = server_settings(shown.stdout)
-        new_settings = head - before
-        self.assertEqual(new_settings - allowed, set(),
+        self.assertEqual(unallowed_new_settings(compose, updater), set(),
                          "the updater must allow every setting the release adds")
 
     def test_local_overrides_come_from_the_environment_file(self) -> None:
@@ -167,6 +178,99 @@ class ComposeTests(unittest.TestCase):
         for key in ("ROUTER_FREE_CHAT_KEY", "ROUTER_FREE_CHAT_MODEL"):
             self.assertEqual(server["environment"][key], env[key])
         self.assertEqual(server["build"]["args"]["ROUTER_SHA"], env["ROUTER_SHA"])
+
+
+class HistoryFreeSettingsGuardTests(unittest.TestCase):
+    """Run the settings guard on synthetic checkouts that have no usable history."""
+
+    GUARD = ("scripts.test_nuri_release.ComposeTests."
+             "test_every_setting_a_release_adds_is_allowed_to_be_new")
+    UNALLOWED = "ROUTER_SYNTHETIC_UNALLOWED"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def git(self, repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(repo), *args], check=check,
+                              capture_output=True, text=True)
+
+    def compose_with(self, setting: str) -> str:
+        text = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        if setting:
+            anchor = '    ports:\n      - "127.0.0.1:${NURI_PORT:-8080}:8080"\n'
+            self.assertEqual(text.count(anchor), 1)
+            text = text.replace(anchor, f"      {setting}: synthetic\n{anchor}")
+        return text
+
+    def write_checkout(self, directory: Path, setting: str) -> None:
+        (directory / "deploy/nuri").mkdir(parents=True, exist_ok=True)
+        (directory / "scripts").mkdir(exist_ok=True)
+        shutil.copy2(REPO / "deploy/nuri/release.py", directory / "deploy/nuri/release.py")
+        shutil.copy2(REPO / "scripts/test_nuri_release.py",
+                     directory / "scripts/test_nuri_release.py")
+        (directory / "deploy/nuri/docker-compose.prod.yml").write_text(self.compose_with(setting))
+
+    def plain_checkout(self, setting: str) -> Path:
+        checkout = self.root / "plain"
+        self.write_checkout(checkout, setting)
+        self.assertFalse((checkout / ".git").exists())
+        return checkout
+
+    def shallow_checkout(self, setting: str) -> Path:
+        origin = self.root / "origin"
+        self.write_checkout(origin, setting)
+        compose = origin / "deploy/nuri/docker-compose.prod.yml"
+        compose.write_text("# previous committed stack\n" + compose.read_text())
+        self.git(origin, "init", "-q", "-b", "paymentrequired")
+        self.git(origin, "config", "user.name", "guard test")
+        self.git(origin, "config", "user.email", "guard-test@example.com")
+        self.git(origin, "config", "commit.gpgsign", "false")
+        self.git(origin, "add", ".")
+        self.git(origin, "commit", "-q", "-m", "first")
+        self.write_checkout(origin, setting)
+        self.git(origin, "add", ".")
+        self.git(origin, "commit", "-q", "-m", "second")
+
+        checkout = self.root / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth", "1", origin.as_uri(), str(checkout)],
+                       check=True)
+        self.assertTrue((checkout / ".git" / "shallow").exists())
+        self.assertEqual(self.git(checkout, "rev-list", "--count", "HEAD").stdout.strip(), "1")
+        self.assertNotEqual(self.git(checkout, "rev-parse", "--verify", "HEAD^", check=False).returncode, 0)
+        return checkout
+
+    def run_guard(self, checkout: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "unittest", self.GUARD],
+            cwd=checkout,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_unallowed_setting_fails_in_a_depth_one_shallow_checkout(self) -> None:
+        result = self.run_guard(self.shallow_checkout(self.UNALLOWED))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+        self.assertIn(self.UNALLOWED, result.stderr)
+
+    def test_committed_compose_passes_in_a_depth_one_shallow_checkout(self) -> None:
+        result = self.run_guard(self.shallow_checkout(""))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+
+    def test_unallowed_setting_fails_without_git_history(self) -> None:
+        result = self.run_guard(self.plain_checkout(self.UNALLOWED))
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+        self.assertIn(self.UNALLOWED, result.stderr)
+
+    def test_committed_compose_passes_without_git_history(self) -> None:
+        result = self.run_guard(self.plain_checkout(""))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped", result.stderr)
 
 
 class ReleaseScriptTests(unittest.TestCase):
