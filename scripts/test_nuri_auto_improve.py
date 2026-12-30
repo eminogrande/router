@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +60,15 @@ def chunk(start: str, end: str) -> str:
 
 # The script's shared Python helpers, written into the work directory as it does.
 HELPERS = chunk("cat > \"$WORK/nuri_auto.py\" <<'PY'\n", "\nPY\n").split("\n", 1)[1]
+# The measure result block, extracted verbatim.
+MEASURE = chunk(
+    'python3 - "$WORK" "$CONFIG" "$MIN_MEASURE_SAMPLES" "$ROOT" "$MEASURE_CODE" \\\n',
+    "\nPY\n",
+).split("<<'PY'\n", 1)[1]
+
+# The snapshot manifest block and the rollback function, extracted verbatim.
+SNAPSHOT_MANIFEST = chunk('python3 - "$WORK" "$SNAP"', "\n# --- 1. probe")
+ROLLBACK = chunk("rollback_to() {", "\n# --- guard")
 
 
 def write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -124,6 +135,198 @@ class ReleaseComposeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("no Compose file", result.stderr)
             self.assertEqual(result.stdout, "")
+
+
+class MeasureTests(unittest.TestCase):
+    """Runs the script's own measure gate with synthetic reports and no network."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "work"
+        (self.root / "config").mkdir(parents=True)
+        self.work.mkdir()
+        self.config = self.root / "config/nuri-models.yaml"
+        self.work_config = self.work / "measure.yaml"
+        self.work_report = self.work / "measure.json"
+        (self.work / "nuri_auto.py").write_text(HELPERS)
+        # JSON is valid YAML; the stub keeps these tests stdlib-only.
+        (self.work / "yaml.py").write_text(
+            "import json\n"
+            "def safe_load(text):\n"
+            "    return json.loads(text)\n"
+            "def safe_dump(payload, **kwargs):\n"
+            "    return json.dumps(payload, indent=2) + '\\n'\n"
+        )
+        scorer = self.root / "sidecars/nuri-scorer"
+        scorer.mkdir(parents=True)
+        (scorer / "capability_table.py").write_text(
+            "def load_capability_table(path):\n"
+            "    return {'models': ['synthetic']}\n"
+        )
+
+    def profile(self, coding: float, overall: float, speed: float) -> dict:
+        return {
+            "enabled": True,
+            "provider": "synthetic",
+            "tier": "tier",
+            "capability": overall,
+            "skills": {"coding": coding, "overall_win_rate": overall},
+            "speed_score": speed,
+        }
+
+    def summary(self, graded, succeeded: int = 3, p50: float = 1000.0, **extra) -> dict:
+        counts = isinstance(graded, int) and not isinstance(graded, bool)
+        summary = {
+            "requests": succeeded + int(extra.get("errors") or 0),
+            "succeeded": succeeded,
+            "errors": 0,
+            "graded": graded,
+            "ungraded": succeeded - graded if counts else 0,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.8},
+            "latency_ms": {"p50_ms": p50},
+            "total_cost_usd": 0.001,
+        }
+        summary.update(extra)
+        return summary
+
+    def run_measure(self, before: dict, measured: dict, report: dict, min_samples: int = 3):
+        self.config.write_text(json.dumps(before), encoding="utf-8")
+        self.work_config.write_text(json.dumps(measured), encoding="utf-8")
+        self.work_report.write_text(json.dumps(report), encoding="utf-8")
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-",
+                str(self.work),
+                str(self.config),
+                str(min_samples),
+                str(self.root),
+                "0",
+            ],
+            input=MEASURE,
+            cwd=self.work,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        return payload, json.loads(self.config.read_text(encoding="utf-8"))
+
+    def test_measure_requires_enough_graded_answers_and_keeps_the_previous_profile(self):
+        # #392: succeeded counts inference answers, not grades. Only the fully
+        # graded healthy peer may update; the fast under-evidenced target keeps
+        # its old profile and cannot set the speed reference.
+        before = {
+            "models": {
+                "healthy": self.profile(0.1, 0.1, 0.5),
+                "target": self.profile(0.2, 0.2, 0.9),
+            }
+        }
+        measured = {
+            "models": {
+                "healthy": self.profile(0.88, 0.88, 0.5),
+                "target": self.profile(0.77, 0.77, 0.9),
+            }
+        }
+        legacy_errors = self.summary(2, succeeded=2)
+        legacy_errors.pop("graded")
+        legacy_errors.pop("ungraded")
+        partial = self.summary(3)
+        partial.pop("graded")
+        cases = [
+            ("zero graded", self.summary(0)),
+            ("one graded", self.summary(1)),
+            ("just under", self.summary(2)),
+            ("true inference errors", self.summary(2, succeeded=3, errors=2, requests=5)),
+            ("judge failure not a zero grade", self.summary(2, judge_failures=3, ungraded=1)),
+            ("legacy inference errors", legacy_errors),
+            ("partial report without graded", partial),
+            ("graded above succeeded", self.summary(4, ungraded=0)),
+            ("negative graded", self.summary(-1, ungraded=0)),
+            ("non-integer graded", self.summary("3", ungraded=0)),
+            ("boolean graded", self.summary(True, ungraded=0)),
+        ]
+        for label, target_summary in cases:
+            with self.subTest(case=label):
+                report = {
+                    "models": {
+                        "healthy": self.summary(3, p50=1000.0),
+                        "target": target_summary,
+                    }
+                }
+                payload, config = self.run_measure(before, measured, report)
+                self.assertTrue(payload["applied"])
+                self.assertEqual(["healthy"], payload["accepted"])
+                self.assertEqual(["target"], payload["reverted"])
+                self.assertIn("insufficient evidence", payload["line"])
+                self.assertEqual(before["models"]["target"], config["models"]["target"])
+                self.assertEqual(0.88, config["models"]["healthy"]["skills"]["coding"])
+                # The rejected fast target (p50 10 ms) must not make the
+                # healthy 1000 ms peer look slow.
+                self.assertEqual(1.0, config["models"]["healthy"]["speed_score"])
+                self.assertEqual(3, config["models"]["healthy"]["measured"]["samples"])
+
+    def test_measure_updates_the_model_when_the_minimum_graded_answers_are_reached(self):
+        before = {
+            "models": {
+                "healthy": self.profile(0.1, 0.1, 0.5),
+                "target": self.profile(0.2, 0.2, 0.9),
+            }
+        }
+        measured = {
+            "models": {
+                "healthy": self.profile(0.88, 0.88, 0.5),
+                "target": self.profile(0.77, 0.77, 0.9),
+            }
+        }
+        report = {
+            "models": {
+                "healthy": self.summary(3, p50=1000.0),
+                "target": self.summary(3, p50=10.0),
+            }
+        }
+        payload, config = self.run_measure(before, measured, report)
+        self.assertTrue(payload["applied"])
+        self.assertEqual({"healthy", "target"}, set(payload["accepted"]))
+        self.assertEqual([], payload["reverted"])
+        self.assertEqual(0.77, config["models"]["target"]["skills"]["coding"])
+        self.assertEqual(3, config["models"]["target"]["measured"]["samples"])
+        self.assertEqual(1.0, config["models"]["target"]["speed_score"])
+        self.assertEqual(0.05, config["models"]["healthy"]["speed_score"])
+
+    def test_legacy_report_without_graded_field_still_uses_succeeded(self):
+        before = {"models": {"target": self.profile(0.2, 0.2, 0.9)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        summary = self.summary(3, p50=1000.0)
+        summary.pop("graded")
+        summary.pop("ungraded")
+        payload, config = self.run_measure(before, measured, {"models": {"target": summary}})
+        self.assertTrue(payload["applied"])
+        self.assertEqual(["target"], payload["accepted"])
+        self.assertEqual(0.77, config["models"]["target"]["skills"]["coding"])
+        self.assertEqual(3, config["models"]["target"]["measured"]["samples"])
+
+    def test_measure_reports_insufficient_evidence_without_writing(self):
+        before = {"models": {"target": self.profile(0.2, 0.2, 0.9)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        report = {"models": {"target": self.summary(1)}}
+        payload, config = self.run_measure(before, measured, report)
+        self.assertFalse(payload["applied"])
+        self.assertIn("insufficient evidence", payload["line"])
+        self.assertEqual(before, config)
+
+    def test_measure_still_keeps_a_refusal_only_model(self):
+        before = {"models": {"target": dict(self.profile(0.2, 0.2, 0.9), refusal_only=True)}}
+        measured = {"models": {"target": self.profile(0.77, 0.77, 0.9)}}
+        report = {"models": {"target": self.summary(3, p50=1000.0)}}
+        payload, config = self.run_measure(before, measured, report)
+        self.assertFalse(payload["applied"])
+        self.assertEqual(before, config)
 
 
 class PromoteTests(unittest.TestCase):
@@ -394,6 +597,206 @@ class PromoteTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("snapshot is incomplete", result.stderr)
         self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.1\n")
+
+    def write_manifest(self, mount: object, digest: str | None = None) -> None:
+        config = (self.snap / "nuri-models.yaml").read_bytes()
+        (self.snap / "manifest.json").write_text(json.dumps({
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "artifact_version": "v0.3.0",
+            "config_sha256": digest or hashlib.sha256(config).hexdigest(),
+            "config_mount": mount,
+        }))
+
+    def test_snapshot_creation_records_the_served_pool_provenance(self) -> None:
+        # #321: the manifest must name the /config mount the scorer served when
+        # the snapshot was taken, so a rollback can tell ownership periods apart.
+        write(self.snap / "nuri-models.yaml", "models:\n  a: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        history = self.root / "history"
+        old = [history / "20260101T000000Z", history / "20260102T000000Z"]
+        for path in old:
+            path.mkdir(parents=True, exist_ok=True)
+        write(self.state, json.dumps({"last_promote": None, "candidate_version": None}))
+        body = f"HISTORY='{history}'\nKEEP_HISTORY=1\n" + SNAPSHOT_MANIFEST
+        result = self.run_bash(str(self.artifacts), body, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = json.loads((self.snap / "manifest.json").read_text())
+        self.assertEqual(manifest["config_mount"], str((self.root / "config").resolve()))
+        self.assertEqual(manifest["artifact_version"], "v0.3.0")
+        self.assertEqual(manifest["config_sha256"], hashlib.sha256(
+            (self.snap / "nuri-models.yaml").read_bytes()).hexdigest())
+        self.assertFalse(any(path.exists() for path in old))
+        self.assertTrue(self.snap.is_dir())
+
+    def test_restore_reverts_the_pool_config_of_a_verified_snapshot(self) -> None:
+        # Valid recovery: the snapshot was taken under the mount the scorer
+        # serves now and the config hashes to its manifest, so both the pool
+        # config and the served artifact version come back.
+        write(self.snap / "nuri-models.yaml", "models:\n  snap: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(str((self.root / "config").resolve()))
+        write(self.root / "config/nuri-models.yaml", "models:\n  live: {enabled: true}\n", 0o644)
+        write(self.env_file, "A=1\nNURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(),
+                         "models:\n  snap: {enabled: true}\n")
+        self.assertEqual(self.env_file.read_text(), "A=1\nNURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.assertEqual(json.loads((self.work / "restore.json").read_text())["config"], "restored")
+
+    def test_restore_refuses_a_snapshot_taken_under_another_pool_mount(self) -> None:
+        # #321 pre-switch snapshot: taken before the host bind became the served
+        # pool. Its bytes must not overwrite the now-live pool, while the
+        # snapshot's artifact version still comes back for recovery.
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(RELEASE_CONFIG)
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_config_whose_hash_does_not_match_its_manifest(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  tampered: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(str((self.root / "config").resolve()), digest="0" * 64)
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("hash", restore["config_reason"])
+
+    def test_restore_refuses_non_string_config_mounts_without_crashing(self) -> None:
+        # A malformed manifest must not crash the restore: the pool overwrite is
+        # refused, while the artifact version and restore.json are still written.
+        live = "models:\n  now-served: {enabled: true}\n"
+        for bad_mount in (123, True, {"path": RELEASE_CONFIG}, [RELEASE_CONFIG]):
+            with self.subTest(config_mount=bad_mount):
+                write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+                write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+                self.write_manifest(bad_mount)
+                write(self.root / "config/nuri-models.yaml", live, 0o644)
+                write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+                result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                                       config=str(self.root / "config"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+                self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+                self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+                restore = json.loads((self.work / "restore.json").read_text())
+                self.assertEqual(restore["config"], "refused")
+                self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_config_mount_with_an_embedded_nul(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest("\x00")
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_pre_321_manifest_without_a_config_mount(self) -> None:
+        # Snapshots taken before #321 recorded the config hash but no mount;
+        # they cannot prove the served pool, so the pool overwrite is refused
+        # while the artifact version still comes back.
+        write(self.snap / "nuri-models.yaml", "models:\n  pre321: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        manifest = {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "artifact_version": "v0.3.0",
+            "config_sha256": hashlib.sha256(
+                (self.snap / "nuri-models.yaml").read_bytes()).hexdigest(),
+        }
+        (self.snap / "manifest.json").write_text(json.dumps(manifest))
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "v0.3.0")
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        restore = json.loads((self.work / "restore.json").read_text())
+        self.assertEqual(restore["config"], "refused")
+        self.assertIn("pool mount", restore["config_reason"])
+
+    def test_restore_refuses_a_pool_config_without_a_verified_manifest(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  old-format: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        result = self.run_bash(str(self.artifacts), 'restore_snapshot "$SNAP"\n',
+                               config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertEqual(self.env_file.read_text(), "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.assertEqual(json.loads((self.work / "restore.json").read_text())["config"], "refused")
+
+    def test_rollback_reports_a_refused_pool_config_while_recovering_the_artifact(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(RELEASE_CONFIG)
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        body = (ROLLBACK
+                + 'wait_for_version() { [ "$1" = v0.3.0 ]; }\n'
+                + 'rollback_to "$SNAP" "post-promotion health failed"\n'
+                + 'echo "rollback_line:$ROLLBACK_LINE"\n'
+                + 'echo "status:$STATUS"\n')
+        result = self.run_bash(str(self.artifacts), body, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0", self.env_file.read_text())
+        self.assertIn("reverted to v0.3.0; pool config NOT restored", result.stdout)
+        self.assertIn("status:partial rollback", result.stdout)
+
+    def test_rollback_reports_a_refused_pool_config_when_the_scorer_does_not_come_back(self) -> None:
+        write(self.snap / "nuri-models.yaml", "models:\n  stale: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(RELEASE_CONFIG)
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        write(self.env_file, "NURI_ARTIFACT_VERSION=v0.3.1\n")
+        body = (ROLLBACK
+                + 'wait_for_version() { return 1; }\n'
+                + 'rollback_to "$SNAP" "post-promotion health failed"\n'
+                + 'echo "rollback_line:$ROLLBACK_LINE"\n'
+                + 'echo "status:$STATUS"\n')
+        result = self.run_bash(str(self.artifacts), body, config=str(self.root / "config"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_text(), live)
+        self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0", self.env_file.read_text())
+        self.assertIn("restored v0.3.0 but the scorer did not come back; pool config NOT restored",
+                      result.stdout)
+        self.assertIn("status:rollback failed", result.stdout)
 
 
 if __name__ == "__main__":
