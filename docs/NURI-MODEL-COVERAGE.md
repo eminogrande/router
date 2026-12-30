@@ -16,6 +16,7 @@ python3 scripts/nuri_model_coverage.py \
 - `--confirmation FILE` requires a second findings snapshot with a later `generated_at` so a drop counts as `unavailable` only when both listings dropped it.
 - `--expected-endpoints FILE` supplies the offline operator's independent list of configured endpoints. Accepts a JSON array of endpoint keys or one key per line (`#` comment lines are ignored). It scopes deployment completeness without removing evidence: expected endpoints plus discovered endpoints are checked, unexpected discovered endpoints are flagged for review, and catalog or pool endpoints outside that scope are reported separately under `global_only`. Empty, duplicate or malformed lists exit `1`.
 - Without `--expected-endpoints` the strict default is unchanged: every catalog, pool and discovered endpoint is in scope and an absent endpoint fails completeness.
+- `--evaluation-report FILE` (repeatable) supplies explicit offline `bench/nuri/eval_model.py` JSON reports as measurement evidence. A report proves a model only when `dry_run` is explicitly false, the report does not carry an explicit incomplete or failed status/flag, `judge_models` lists exactly three distinct nonempty judge IDs, per-prompt `results` exist, every result row names a nonempty model string (a null, non-object or unattributed row rejects the whole report), and at least three unique prompts were graded for that exact model ID within that single report: `model` and `selected_model` equal the ID, no error, a valid graded `quality` in `[0, 1]`, and three valid judge scores per prompt. Prompts are never pooled across unlike reports or runs, aggregate `models` summaries alone are score-only claims and never count, and NaN, infinite or oversized numeric values simply fail validation without crashing. Dry-run, alias-only, duplicate-prompt, incomplete or malformed reports leave the model provisional or unknown. A report with three valid graded prompts plus some failed or ungraded rows still proves `measured` for that revision, but the remaining failed/ungraded rows are counted and kept for review in the plan instead of implying complete coverage. Report hashes are recorded under `inputs.evaluation_reports_sha256`.
 - `--endpoint-names` adds the provider key beside the opaque `endpoint-NN` label for local operator use. Default output uses labels only, including the scope summary and global-only section.
 - Exit code `0` complete, `2` completeness check failed (reports still written), `1` input error.
 - On the real checkout, drop `--root`: it defaults to the repository root and reads `config/nuri-models.yaml`, `internal/router/catalog/catalog_discovered.go`, `internal/providers/*.go` and `config/nuri-lifecycle.json`.
@@ -32,7 +33,7 @@ python3 scripts/nuri_model_coverage.py \
 
 ## Report contract
 
-JSON schema `nuri-model-coverage-v1`, deterministic: sorted offers, sorted endpoints, no timestamps, and input SHA-256 hashes under `inputs`. Same inputs produce the same bytes.
+JSON schema `nuri-model-coverage-v1`, deterministic: sorted offers, sorted endpoints, sorted `evaluation_plan`, no timestamps, and input SHA-256 hashes under `inputs`. Same inputs produce the same bytes.
 
 The Markdown tables separate IDs advertised in a successful listing from unconfirmed rows, including missing IDs and failed listings. JSON `counts` includes both columns. Filter `offers` by `listed: true` to count current advertisements. An inventory can account for a failed listing while availability remains unknown.
 
@@ -40,8 +41,9 @@ Each distinct `(endpoint, upstream_id)` offer appears once with one primary `out
 
 | Outcome | Meaning |
 | --- | --- |
-| `measured` | Canonical model has a numeric domain score in the pool, including for a planned binding |
-| `awaiting_measurement` | Bound or planned by the lifecycle plan, not measured yet |
+| `measured` | An explicit offline evaluation report proves the exact canonical ID with at least 3 unique successfully graded prompts, 3 valid judge scores per prompt, `selected_model` equal to that ID, no dry run and no score-only summary claim |
+| `provisional` | Bound or planned, with numeric skill scores in the pool but no verified evaluation report; copied estimates stay provisional |
+| `unknown` | Bound or planned, with no skill scores and no verified evaluation report |
 | `verified_fold` | Same-model advertised id folded into an existing binding |
 | `unpriced` | No published price and no same-provider price to inherit |
 | `needs_review` | Ambiguous id, unconfirmed drop, conflicting rows or no decision |
@@ -51,6 +53,22 @@ Each distinct `(endpoint, upstream_id)` offer appears once with one primary `out
 | `unknown_listing` | Listing failed or endpoint absent from the snapshot: unknown, never deletion |
 
 Each offer includes its `canonical_id`, `binding`, `reason` and `price_source` (`published`, `estimated`, `catalog` or `none`). Use `planned` to distinguish a proposed binding from a current one. A measured canonical model can still have a new, untested binding.
+
+### Evidence labels and the incremental evaluation plan
+
+`measured` means a supplied offline evaluation report graded the exact canonical model ID; `provisional` means the pool carries numeric skill scores without that proof; `unknown` means there are no skill scores and no proof. A copied numeric score is never promoted to `measured` by the pool row alone.
+
+JSON `evaluation_plan` lists the gaps: one entry per deduplicated, actual, listed, bound, enabled canonical model whose evidence is `provisional` or `unknown`, plus any measured model that still has failed or ungraded evaluation rows marked with a `review` note. Each entry has `model_id`, `evidence`, `refusal_only`, `binding_planned` and the sorted `upstream_ids` of the offers folded into that canonical model. Aliases folded by the lifecycle plan appear once under their canonical ID with all contributing upstream IDs; distinct builds such as `vendorx/quix-1017` and `vendorx/quix-1214` keep separate rows; static catalog models with no pool row are included as `unknown`. A planned-only unbound model keeps `binding_planned: true` so it is distinguished from an active bound target (`binding_planned: false`). Models already proved `measured` with no remaining failures are omitted. The Markdown report prints the same plan as a table with Binding and Review columns. It does not claim every active model is verified when no eligible offers exist or when coverage completeness is false.
+
+How to consume the plan offline:
+
+1. Regenerate the plan locally with `--endpoint-names` before you pick a target. The default report redacts provider prefixes in canonical IDs, so a default `model_id` can read `endpoint-01/...` and is not usable as an evaluation target. Keep the default redacted report for sharing and never publish the named plan: it contains provider keys and upstream IDs.
+2. Pick one `model_id` row from the named plan. `refusal_only: true` marks an abliterated/uncensored pool row; keep its refusal-only serving gate unchanged. Rows with `binding_planned: true` are proposed bindings, not active serving targets; review `review` rows for remaining failed or ungraded results before treating a model as complete.
+3. Prepare the evaluation input for that exact ID. `bench/nuri/eval_model.py` evaluates a model that exists in the config it is given, so a catalog-only target (in the catalog, no row in the live pool) needs its own evaluation-only config: a separate file that lists the exact ID under `models` with the same provider and tier metadata as the catalog binding plus that binding's `input_usd`/`output_usd` prices, so the report's cost accounting matches the real route. Pass it with `--config /path/to/eval-only.yaml`. Never add, enable or edit the target in the live pool (`config/nuri-models.yaml`) for an evaluation; the evaluation-only file stays a local, throwaway artifact.
+4. Run the evaluation and save its JSON report. `--dry-run` is the deterministic offline mock: it makes no network call and produces no evidence (a dry-run report is rejected), so use it only to check the command line. A live run adds the `weave-auto` route plus the three judge models on top of the target itself, so it costs more than the target alone and needs its own separately bounded budget and approval. Coverage never runs that command, makes no network call and spends nothing; running an evaluation is an operator action under the existing spend rules, never something this report triggers.
+5. Re-run coverage with `--evaluation-report report.json`. The model moves to `measured` and leaves the plan only when a single report passes every proof check above (at least 3 unique graded prompts and a valid three-judge panel) and no failed or ungraded rows remain flagged for review.
+
+A grade is not endpoint proof. An evaluation report proves that the model revision with the exact ID was graded (`selected_model` matches); it does not prove which binding or endpoint actually served the request. `verified_served` stays `null` in coverage; binding proof still requires `scripts/nuri_binding_probe.py --samples` (`docs/NURI-BINDING-PROBE.md`). The coverage schema and offer fields consumed by the probe and `scripts/nuri_refresh_checklist.py` are unchanged; the checklist reports `measured`, `provisional`, `unknown` and `verified_fold` counts as inventory, never as health, and legacy `awaiting_measurement` coverage outcomes remain accepted as inventory.
 
 - `listed` means discovery actually saw this ID on this endpoint. Check the endpoint status before interpreting a false value.
 - `eligible` is false for a disabled model or confirmed removal. Otherwise it is null because eligibility depends on the request, credentials and live router. Skipping an endpoint during discovery does not disable serving.
@@ -74,13 +92,14 @@ Identity, folding and price rules stay in their owner: the report imports `scrip
 python3 -m unittest scripts.test_nuri_model_coverage -v
 ```
 
-Offline only. Covers deterministic reruns, reordered providers/rows/scope lines and repeated pages, missing and conflicting outcomes, active versus global-only conflicts, endpoint absent from snapshot, missing expected endpoints, unexpected discovered endpoints, malformed and empty scopes, failed and partial listings, an unavailable listing, confirmed versus unconfirmed drops, aliases and two unpriced aliases in one group, distinct builds, mixed pricing, disabled and curated endpoints, global identity matching, opaque labels, and read-only behaviour.
+Offline only. Covers deterministic reruns, reordered providers/rows/scope lines and repeated pages, missing and conflicting outcomes, active versus global-only conflicts, endpoint absent from snapshot, missing expected endpoints, unexpected discovered endpoints, malformed and empty scopes, failed and partial listings, an unavailable listing, confirmed versus unconfirmed drops, aliases and two unpriced aliases in one group, distinct builds, mixed pricing, disabled and curated endpoints, global identity matching, opaque labels, provisional copied skills versus unknown missing skills, verified reports versus dry-run, score-only, alias, duplicate-prompt, invalid-score, duplicate/missing judge-ID, explicit incomplete/failed status, NaN/oversized numeric and cross-report pooling failures, partial report review flags, malformed and unattributable result rows rejecting the whole report, per-model review for attributable failures, no-eligible and incomplete-report Markdown wording, the deduplicated evaluation plan with folded aliases, separate builds, planned-only bindings, static catalog models without a pool row and `refusal_only`, legacy checklist inventory acceptance, and read-only behaviour.
 
 ## Limits and operator action
 
 - The report reads the snapshot it is given; it cannot tell a provider-side removal from a partial listing. Treat `unknown_listing` as unknown and re-run discovery.
 - The report preserves distinct advertised IDs and follows the lifecycle rules for folding. The findings schema lacks capability evidence. Verify image and tool support with separate probes.
 - `plan` mirrors the lifecycle actor: providers without a Go constant are `policy_skipped`, so a new provider needs its constant before offers can be planned.
-- By default, provider prefixes in canonical IDs use opaque labels. Upstream IDs and binding strings remain literal for reconciliation. Treat reports as local operator data.
+- By default, provider prefixes in canonical IDs use opaque labels, so plan `model_id` values need a local `--endpoint-names` run before they can be used as evaluation targets. Upstream IDs and binding strings remain literal for reconciliation. Treat reports as local operator data and do not publish a named plan.
 - Prices marked `estimated` are inherited from the same provider only; re-check when the provider publishes a price.
+- Numeric pool skills without a passing `--evaluation-report` are only `provisional`, never `measured`. The report proves a graded model revision, not a live endpoint; the incremental evaluation plan is offline advice, not a scheduler or spending authorization.
 - Operator action on `FAIL`: fix the conflicting or missing rows in the snapshot or catalog, or correct the expected endpoint list if it is wrong, then rerun before any lifecycle edit. Operator action on `needs_review`, unexpected endpoints or global-only conflicts: decide by hand; the report neither binds nor enables anything.

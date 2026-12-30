@@ -123,7 +123,7 @@ def check_discovery(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -
 
 
 ATTENTION_OUTCOMES = ("needs_review", "unpriced", "unknown_listing")
-INVENTORY_OUTCOMES = ("measured", "awaiting_measurement", "verified_fold")
+INVENTORY_OUTCOMES = ("measured", "provisional", "unknown", "verified_fold", "awaiting_measurement")
 
 
 def check_normalize(doc: Any, as_of: datetime, max_age: float, inputs: Inputs) -> Dict[str, Any]:

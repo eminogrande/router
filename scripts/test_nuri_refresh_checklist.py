@@ -252,9 +252,13 @@ class ChecklistTest(unittest.TestCase):
         self.assertEqual(self.row(report, "normalize")["detail"]["not_listed"], ["beta"])
 
     def test_inventory_counts_are_reported_not_scored(self):
-        states, report = self.states({**GOOD, "normalize": coverage(awaiting_measurement=3)})
+        states, report = self.states({**GOOD, "normalize": coverage(
+            awaiting_measurement=3, provisional=2, unknown=4)})
         self.assertEqual(states["normalize"], "pass")
-        self.assertEqual(self.row(report, "normalize")["detail"]["inventory"]["awaiting_measurement"], 3)
+        inventory = self.row(report, "normalize")["detail"]["inventory"]
+        self.assertEqual(inventory["awaiting_measurement"], 3)
+        self.assertEqual(inventory["provisional"], 2)
+        self.assertEqual(inventory["unknown"], 4)
 
     # --- 5, 6, 7. probe rows --
 

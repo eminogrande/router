@@ -39,7 +39,7 @@ Exit code `0` only when every step passed, `3` when any step is review, failed, 
 
 The checklist reads these files; it does not own a catalog, a scorer or a scheduler. A missing input stays visible even when its producer is still under development. The judge IDs reflect the requested panel. They cannot prove which upstream models answered.
 
-A step never passes on a dry run, a skipped row, an unknown schema, a stale or undated report, or on inventory alone: `counts.measured` and `counts.awaiting_measurement` are reported as `inventory` in the step detail and are not health.
+A step never passes on a dry run, a skipped row, an unknown schema, a stale or undated report, or on inventory alone: `counts.measured`, `counts.provisional`, `counts.unknown` and `counts.verified_fold` (plus legacy `awaiting_measurement`) are reported as `inventory` in the step detail and are not health. Legacy `awaiting_measurement` outcomes from older coverage reports remain accepted as inventory. Coverage's `evaluation_plan` is offline advice for the benchmark step; it never proves service or replaces a fresh `--benchmark` report, planned-only or review rows stay visible, and `provisional` copied skills are never treated as measured.
 
 ## States
 
