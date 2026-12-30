@@ -45,12 +45,7 @@ func responsesToOpenAIChatResponse(body []byte, requestModel string, toolValidat
 				reasoning.WriteString(summary)
 			}
 		case "message":
-			item.Get("content").ForEach(func(_, part jsonpath.Result) bool {
-				if part.Get("type").String() == "output_text" {
-					text.WriteString(part.Get("text").String())
-				}
-				return true
-			})
+			appendResponsesMessageParts(item, &text, &reasoning)
 		case "function_call":
 			call := ledger.Close(index, item.Get("call_id").String(), item.Get("name").String(), item.Get("arguments").String()).Accept(toolValidator)
 			if call.Suppression != ToolCallNotSuppressed {

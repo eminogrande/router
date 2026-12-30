@@ -59,11 +59,10 @@ func TestSeedToolCallGate_ReleasesProseImmediately(t *testing.T) {
 	assert.Equal(t, "\n<sea shell", partial.Feed("a shell"), "held bytes release once the prefix diverges")
 }
 
-func driveSeedAnthropic(t *testing.T, thinkTags bool, events ...string) (string, ResponseSummary) {
+func driveSeedAnthropic(t *testing.T, events ...string) (string, ResponseSummary) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	translator := NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(thinkTags).
 		WithSeedToolCallMarkup(seedDeclared)
 	translator.Header().Set("Content-Type", "text/event-stream")
 	translator.WriteHeader(http.StatusOK)
@@ -90,7 +89,7 @@ func jsonStringLiteralNoHTMLEscape(s string) []byte {
 const seedStopChunk = `data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n" + "data: [DONE]\n\n"
 
 func TestAnthropicSSETranslator_SeedToolCallAfterThinkTag(t *testing.T) {
-	body, summary := driveSeedAnthropic(t, true,
+	body, summary := driveSeedAnthropic(t,
 		seedChunk("<think>need a shell</think>\n\n<seed:tool"),
 		seedChunk(`_call><function_name>Bash</function_name><argument>{"command": "ls"}</arg`),
 		seedChunk("ument></seed:tool_call>"),
@@ -106,7 +105,7 @@ func TestAnthropicSSETranslator_SeedToolCallAfterThinkTag(t *testing.T) {
 
 func TestAnthropicSSETranslator_SeedToolCallUnparseableForwardedAsText(t *testing.T) {
 	markup := `<seed:tool_call><function_name>Bash</function_name><argument>{"command": </argument></seed:tool_call>`
-	body, summary := driveSeedAnthropic(t, false, seedChunk(markup), seedStopChunk)
+	body, summary := driveSeedAnthropic(t, seedChunk(markup), seedStopChunk)
 	assert.Contains(t, body, strings.ReplaceAll(markup, `"`, `\"`), "unparseable markup is forwarded as text")
 	assert.Zero(t, summary.SeedToolCallsRecovered)
 	assert.Zero(t, summary.ToolUseBlocks, "no synthetic tool_use is added")
@@ -114,14 +113,14 @@ func TestAnthropicSSETranslator_SeedToolCallUnparseableForwardedAsText(t *testin
 
 func TestOpenAIToAnthropicResponse_SeedToolCallMarkup(t *testing.T) {
 	body := []byte(`{"id":"c1","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"<seed:tool_call><function_name>Bash</function_name><argument>{\"command\": \"echo hello\"}</argument></seed>tool_call>"},"finish_reason":"stop"}]}`)
-	out, _, err := openAIToAnthropicResponse(body, "m", nil, false, false, seedDeclared, usage.Facts{}, 1)
+	out, _, err := openAIToAnthropicResponse(body, "m", nil, false, seedDeclared, usage.Facts{}, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "tool_use", gjson.GetBytes(out, "stop_reason").String())
 	require.Len(t, gjson.GetBytes(out, "content").Array(), 1)
 	assert.Equal(t, "Bash", gjson.GetBytes(out, "content.0.name").String())
 	assert.Equal(t, "echo hello", gjson.GetBytes(out, "content.0.input.command").String())
 
-	untouched, _, err := openAIToAnthropicResponse(body, "m", nil, false, false, nil, usage.Facts{}, 1)
+	untouched, _, err := openAIToAnthropicResponse(body, "m", nil, false, nil, usage.Facts{}, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "end_turn", gjson.GetBytes(untouched, "stop_reason").String())
 	assert.Contains(t, gjson.GetBytes(untouched, "content.0.text").String(), "<seed:tool_call>")

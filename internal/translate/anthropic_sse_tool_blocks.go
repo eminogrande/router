@@ -18,6 +18,9 @@ func (t *AnthropicSSETranslator) emitToolCallDelta(tc jsonpath.Result) error {
 	if _, ok := t.toolBlocks[idx]; ok {
 		return nil
 	}
+	if err := t.drainThinkSplitter(); err != nil {
+		return err
+	}
 	sig := tc.Get("function.thought_signature").Str
 	if sig == "" {
 		sig = tc.Get("thought_signature").Str

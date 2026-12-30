@@ -68,12 +68,11 @@ func writeOpenAIMessageFromAnthropic(jw *jsonWriter, content jsonpath.Result, le
 	var toolCallBlocks []AcceptedToolCall
 	var issues []toolcheck.Issue
 
+	var splitter thinkTagSplitter
 	content.ForEach(func(index, block jsonpath.Result) bool {
 		switch block.Get("type").String() {
 		case "text":
-			if t := block.Get("text").String(); t != "" {
-				textParts = append(textParts, t)
-			}
+			appendAnthropicTextBlock(&splitter, block, &textParts, &thinkingParts)
 		case "thinking":
 			if t := block.Get("thinking").String(); t != "" {
 				thinkingParts = append(thinkingParts, t)
@@ -91,6 +90,8 @@ func writeOpenAIMessageFromAnthropic(jw *jsonWriter, content jsonpath.Result, le
 		}
 		return true
 	})
+
+	appendAnthropicTextBlockSegments(&splitter, &textParts, &thinkingParts)
 
 	jw.Key("content")
 	if len(textParts) > 0 {
@@ -172,11 +173,11 @@ func AnthropicToOpenAIError(body []byte) []byte {
 }
 
 func OpenAIToAnthropicResponse(body []byte, requestModel string) ([]byte, error) {
-	out, _, err := openAIToAnthropicResponse(body, requestModel, nil, false, false, nil, usage.ParseOpenAI(jsonpath.GetBytes(body, "usage")), 1)
+	out, _, err := openAIToAnthropicResponse(body, requestModel, nil, false, nil, usage.ParseOpenAI(jsonpath.GetBytes(body, "usage")), 1)
 	return out, err
 }
 
-func openAIToAnthropicResponse(body []byte, requestModel string, toolValidator *toolcheck.Validator, thinkTagReasoning, escapeNormalize bool, seedToolNames map[string]string, facts usage.Facts, clientInputScale float64) ([]byte, []toolcheck.Issue, error) {
+func openAIToAnthropicResponse(body []byte, requestModel string, toolValidator *toolcheck.Validator, escapeNormalize bool, seedToolNames map[string]string, facts usage.Facts, clientInputScale float64) ([]byte, []toolcheck.Issue, error) {
 	if !jsonpath.ValidBytes(body) {
 		return nil, nil, fmt.Errorf("unmarshal openai response: invalid JSON")
 	}
@@ -193,7 +194,7 @@ func openAIToAnthropicResponse(body []byte, requestModel string, toolValidator *
 	message := firstChoice.Get("message")
 	finishReason := firstChoice.Get("finish_reason").String()
 	calls, issues := acceptedChatToolCalls(message.Get("tool_calls"), toolValidator, escapeNormalize)
-	reasoning, text := anthropicReasoningAndText(message, thinkTagReasoning)
+	reasoning, text := anthropicReasoningAndText(message)
 	if len(calls) == 0 && len(seedToolNames) > 0 && !message.Get("tool_calls.0").Exists() && leadsWithSeedToolCall(text) {
 		if seedCalls, ok := parseSeedToolCalls(text, seedToolNames); ok {
 			calls, issues = acceptedSeedToolCalls(seedCalls, toolValidator, escapeNormalize)
@@ -237,27 +238,16 @@ func writeAnthropicThinkingBlock(jw *jsonWriter, thinking string) {
 	jw.EndObj()
 }
 
-func anthropicReasoningAndText(message jsonpath.Result, thinkTagReasoning bool) (string, string) {
+func anthropicReasoningAndText(message jsonpath.Result) (string, string) {
 	reasoning := message.Get("reasoning_content").String()
 	if reasoning == "" {
 		reasoning = message.Get("reasoning").String()
 	}
 	text := message.Get("content").String()
-	if thinkTagReasoning && text != "" {
-
-		var splitter thinkTagSplitter
-		segs := append(splitter.Feed(text), splitter.Flush()...)
-		var think, prose strings.Builder
-		for _, seg := range segs {
-			if seg.kind == segThinking {
-				think.WriteString(seg.text)
-			} else {
-				prose.WriteString(seg.text)
-			}
-		}
-
-		reasoning += think.String()
-		text = prose.String()
+	if text != "" {
+		think, prose := splitLeadingThink(text)
+		reasoning += think
+		text = prose
 	}
 	return reasoning, text
 }

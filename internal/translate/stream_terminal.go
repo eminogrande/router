@@ -34,6 +34,9 @@ func (t *SSETranslator) handleMessageStop() error {
 	if streamTerminal(t.lifecycle) {
 		return nil
 	}
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
 	if t.lifecycle.State() == StreamIdle {
 		if err := t.lifecycle.Start(); err != nil {
 			return err
