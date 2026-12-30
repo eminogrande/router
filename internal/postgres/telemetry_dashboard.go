@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"weave-os/router/internal/postgres/dbbudget"
@@ -9,7 +10,13 @@ import (
 	"weave-os/router/internal/telemetry/turnrecord"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+)
+
+const (
+	undefinedTableCode  = "42P01"
+	undefinedColumnCode = "42703"
 )
 
 func dashboardInstallationFilter(installationID string) (pgtype.UUID, error) {
@@ -101,14 +108,24 @@ func telemetryPerson(id string, linked bool, displayName, email string, last pgt
 }
 
 func (r *TelemetryRepo) paidWalletPeople(ctx context.Context, installation pgtype.UUID) ([]sqlc.GetTelemetryDashboardPaidWalletPeopleRow, error) {
-	var present bool
-	if err := dbbudget.NewDBTXWithTimeout(r.tx, dashboardQueryTimeout).QueryRow(ctx, x402PaymentsTableExistsQuery).Scan(&present); err != nil {
+	usable, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).HasX402PayerSchema(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if !present {
+	if !usable {
 		return nil, nil
 	}
-	return dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardPaidWalletPeople(ctx, installation)
+	payers, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetTelemetryDashboardPaidWalletPeople(ctx, installation)
+	if payerSchemaVanished(err) {
+		return nil, nil
+	}
+	return payers, err
 }
 
-const x402PaymentsTableExistsQuery = `SELECT to_regclass('router.x402_payments') IS NOT NULL`
+func payerSchemaVanished(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == undefinedTableCode || pgErr.Code == undefinedColumnCode
+}

@@ -1084,6 +1084,24 @@ WHERE p.state = 'paid'
   AND (sqlc.narg(installation_id)::uuid IS NULL OR t.installation_id = sqlc.narg(installation_id)::uuid)
 GROUP BY p.payer;
 
+-- The payment edge creates router.x402_payments at runtime and adds the
+-- identity columns payer and paid_at to an older table in one upgrade step.
+-- A router whose payment edge is disabled can still have that older table,
+-- and the people list must not fail on it, so the probe requires every
+-- column the payer list reads before the list reads them.
+-- name: HasX402PayerSchema :one
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns c
+        WHERE c.table_schema = 'router'
+          AND c.table_name = 'x402_payments'
+          AND c.column_name = required.column_name
+    )
+);
+
 -- Subscription accounts registered to the pool with their latest quota reading.
 -- A seat registered to several installations appears once; its quota is a
 -- property of the physical subscription, not of who borrowed it.

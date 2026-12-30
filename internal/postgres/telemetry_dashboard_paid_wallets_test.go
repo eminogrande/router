@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -35,9 +36,12 @@ type peopleFixture struct {
 // the fix the adapter only asks the roster query, whose rows attribute every
 // x402 turn to the internal router key's user, so the wallet never appears.
 type peopleFakeDB struct {
-	paidTable      bool
+	payerSchema    bool
 	roster         []peopleFixture
 	payers         []peopleFixture
+	payerErr       error
+	probeSQL       string
+	payerSQL       string
 	rosterQueries  int
 	payerQueries   int
 	payerQueryArgs []any
@@ -51,8 +55,12 @@ func (db *peopleFakeDB) Query(_ context.Context, sql string, args ...any) (pgx.R
 	fixtures := db.roster
 	if strings.Contains(sql, "x402_payments") {
 		db.payerQueries++
+		db.payerSQL = sql
 		db.payerQueryArgs = args
 		fixtures = db.payers
+		if db.payerErr != nil {
+			return nil, db.payerErr
+		}
 	} else {
 		db.rosterQueries++
 	}
@@ -67,8 +75,9 @@ func (db *peopleFakeDB) Query(_ context.Context, sql string, args ...any) (pgx.R
 }
 
 func (db *peopleFakeDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
-	if strings.Contains(sql, "to_regclass('router.x402_payments')") {
-		return fixtureRow{value: db.paidTable}
+	if strings.Contains(sql, "x402_payments") {
+		db.probeSQL = sql
+		return fixtureRow{value: db.payerSchema}
 	}
 	return failedRow{err: errors.New("unexpected single-row query: " + sql)}
 }
@@ -110,9 +119,9 @@ func TestTelemetryDashboardPeopleListsPaidX402Wallets(t *testing.T) {
 	internalKeyUserID := uuid.NewString()
 	paidAt := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	db := &peopleFakeDB{
-		paidTable: true,
-		roster:    []peopleFixture{{id: internalKeyUserID, linked: true, lastRequestAt: paidAt}},
-		payers:    []peopleFixture{{id: payer, displayName: payer, lastRequestAt: paidAt}},
+		payerSchema: true,
+		roster:      []peopleFixture{{id: internalKeyUserID, linked: true, lastRequestAt: paidAt}},
+		payers:      []peopleFixture{{id: payer, displayName: payer, lastRequestAt: paidAt}},
 	}
 	repo := postgres.NewTelemetryRepo(db)
 
@@ -138,7 +147,7 @@ func TestTelemetryDashboardPeopleListsPaidX402Wallets(t *testing.T) {
 
 func TestTelemetryDashboardPeopleScopesPaidWalletsToTheInstallation(t *testing.T) {
 	installation := uuid.New()
-	db := &peopleFakeDB{paidTable: true, payers: []peopleFixture{{
+	db := &peopleFakeDB{payerSchema: true, payers: []peopleFixture{{
 		id:            "0x5b411320a0a33c96aefd0bd77bff0af739269ffb",
 		displayName:   "0x5b411320a0a33c96aefd0bd77bff0af739269ffb",
 		lastRequestAt: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC),
@@ -155,24 +164,94 @@ func TestTelemetryDashboardPeopleScopesPaidWalletsToTheInstallation(t *testing.T
 	assert.Equal(t, installation, uuid.UUID(filter.Bytes))
 }
 
-func TestTelemetryDashboardPeopleWithoutThePaymentTable(t *testing.T) {
+func TestTelemetryDashboardPeopleSkipsPayersWhenThePayerSchemaIsUnusable(t *testing.T) {
 	internalKeyUserID := uuid.NewString()
 	db := &peopleFakeDB{
-		paidTable: false,
-		roster:    []peopleFixture{{id: internalKeyUserID, linked: true, lastRequestAt: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}},
+		payerSchema: false,
+		roster:      []peopleFixture{{id: internalKeyUserID, linked: true, lastRequestAt: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}},
+		payers:      []peopleFixture{{id: paidX402Wallet, displayName: paidX402Wallet}},
 	}
 	repo := postgres.NewTelemetryRepo(db)
 
 	people, err := repo.GetTelemetryDashboardPeople(context.Background(), "")
-	require.NoError(t, err, "a router without the payment edge has no router.x402_payments table")
-	assert.Len(t, people, 1)
-	assert.Equal(t, internalKeyUserID, people[0].ID)
-	assert.Zero(t, db.payerQueries)
+	require.NoError(t, err, "a router without the payment edge, or with an older payment table, lists no payers")
+	assert.Equal(t, []string{internalKeyUserID}, personIDs(people), "the roster people stay listed")
+	assert.Zero(t, db.payerQueries, "the payer list is never read from a table that cannot answer it")
+}
+
+// The payment edge adds payer and paid_at to an older table in one upgrade
+// step, so a table without them is the legacy shape. The probe must guard
+// every column the payer list reads, or the whole people list fails on it.
+func TestX402PayerProbeGuardsEveryColumnThePayerListReads(t *testing.T) {
+	db := &peopleFakeDB{payerSchema: true, payers: []peopleFixture{{id: paidX402Wallet, displayName: paidX402Wallet}}}
+	repo := postgres.NewTelemetryRepo(db)
+
+	_, err := repo.GetTelemetryDashboardPeople(context.Background(), "")
+	require.NoError(t, err)
+	require.NotEmpty(t, db.probeSQL, "the people list probes the payer schema before reading it")
+	for _, column := range payerListColumns(db.payerSQL) {
+		assert.Contains(t, db.probeSQL, "('"+column+"')", "the probe must guard the column the payer list reads")
+	}
+}
+
+func TestTelemetryDashboardPeopleKeepsTheRosterWhenThePayerSchemaVanishes(t *testing.T) {
+	for _, code := range []string{"42P01", "42703"} {
+		t.Run(code, func(t *testing.T) {
+			internalKeyUserID := uuid.NewString()
+			db := &peopleFakeDB{
+				payerSchema: true,
+				roster:      []peopleFixture{{id: internalKeyUserID, linked: true}},
+				payers:      []peopleFixture{{id: paidX402Wallet, displayName: paidX402Wallet}},
+				payerErr:    &pgconn.PgError{Code: code, Message: "no such column"},
+			}
+			repo := postgres.NewTelemetryRepo(db)
+
+			people, err := repo.GetTelemetryDashboardPeople(context.Background(), "")
+			require.NoError(t, err, "a payment table that lost its shape between probe and read must not fail the people list")
+			assert.Equal(t, []string{internalKeyUserID}, personIDs(people))
+		})
+	}
+}
+
+func TestTelemetryDashboardPeopleStillFailsOnOtherPayerErrors(t *testing.T) {
+	db := &peopleFakeDB{
+		payerSchema: true,
+		roster:      []peopleFixture{{id: uuid.NewString(), linked: true}},
+		payers:      []peopleFixture{{id: paidX402Wallet, displayName: paidX402Wallet}},
+		payerErr:    errors.New("connection reset"),
+	}
+	repo := postgres.NewTelemetryRepo(db)
+
+	_, err := repo.GetTelemetryDashboardPeople(context.Background(), "")
+	require.ErrorIs(t, err, db.payerErr, "only a missing table or column is tolerated")
+}
+
+var payerListColumn = regexp.MustCompile(`\bp\.([a-z_]+)`)
+
+func payerListColumns(payerSQL string) []string {
+	seen := make(map[string]bool)
+	var columns []string
+	for _, match := range payerListColumn.FindAllStringSubmatch(payerSQL, -1) {
+		if !seen[match[1]] {
+			seen[match[1]] = true
+			columns = append(columns, match[1])
+		}
+	}
+	return columns
+}
+
+func personIDs(people []turnrecord.TelemetryPerson) []string {
+	ids := make([]string, 0, len(people))
+	for _, person := range people {
+		ids = append(ids, person.ID)
+	}
+	return ids
 }
 
 // The payment edge creates router.x402_payments at boot, never through a
-// migration, so these tests create that runtime table themselves.
-const x402PaymentsDDL = `CREATE TABLE IF NOT EXISTS router.x402_payments (
+// migration, so these tests create that runtime table themselves in the
+// shape they need and drop it again.
+const x402PaymentsDDL = `CREATE TABLE router.x402_payments (
 	payment BYTEA PRIMARY KEY,
 	idempotency BYTEA UNIQUE,
 	binding BYTEA NOT NULL UNIQUE,
@@ -184,6 +263,17 @@ const x402PaymentsDDL = `CREATE TABLE IF NOT EXISTS router.x402_payments (
 	payer TEXT,
 	paid_at TIMESTAMPTZ
 )`
+
+func createX402PaymentsTable(ctx context.Context, t *testing.T, pool *pgxpool.Pool, ddl string) {
+	t.Helper()
+	_, err := pool.Exec(ctx, "DROP TABLE IF EXISTS router.x402_payments")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, ddl)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.WithoutCancel(ctx), "DROP TABLE IF EXISTS router.x402_payments")
+	})
+}
 
 const (
 	paidX402Wallet    = "0x5b411320a0a33c96aefd0bd77bff0af739269ffb"
@@ -201,8 +291,12 @@ type x402Fixture struct {
 
 func seedPaidX402Wallet(ctx context.Context, t *testing.T, pool *pgxpool.Pool) x402Fixture {
 	t.Helper()
-	_, err := pool.Exec(ctx, x402PaymentsDDL)
-	require.NoError(t, err)
+	createX402PaymentsTable(ctx, t, pool, x402PaymentsDDL)
+	return seedX402Installations(ctx, t, pool)
+}
+
+func seedX402Installations(ctx context.Context, t *testing.T, pool *pgxpool.Pool) x402Fixture {
+	t.Helper()
 	fixture := x402Fixture{
 		installation:      uuid.New(),
 		otherInstallation: uuid.New(),
@@ -212,13 +306,13 @@ func seedPaidX402Wallet(ctx context.Context, t *testing.T, pool *pgxpool.Pool) x
 	fixture.otherPaidAt = fixture.paidAt.Add(2 * time.Minute)
 	cleanup := context.WithoutCancel(ctx)
 	for _, id := range []uuid.UUID{fixture.installation, fixture.otherInstallation} {
-		_, err = pool.Exec(ctx, "INSERT INTO router.model_router_installations (id, external_id, name) VALUES ($1, $2, $2)", id, id.String()[:30])
+		_, err := pool.Exec(ctx, "INSERT INTO router.model_router_installations (id, external_id, name) VALUES ($1, $2, $2)", id, id.String()[:30])
 		require.NoError(t, err)
 		t.Cleanup(func() {
 			_, _ = pool.Exec(cleanup, "DELETE FROM router.model_router_installations WHERE id = $1", id)
 		})
 	}
-	_, err = pool.Exec(ctx, "INSERT INTO router.model_router_users (id, installation_id, email) VALUES ($1, $2, $3)",
+	_, err := pool.Exec(ctx, "INSERT INTO router.model_router_users (id, installation_id, email) VALUES ($1, $2, $3)",
 		fixture.internalUser, fixture.installation, "key-owner@example.invalid")
 	require.NoError(t, err)
 	return fixture

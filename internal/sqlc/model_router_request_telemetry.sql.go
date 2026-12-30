@@ -2794,6 +2794,44 @@ func (q *Queries) GetTelemetryTimeseriesWeeklyAll(ctx context.Context, arg GetTe
 	return items, nil
 }
 
+const hasX402PayerSchema = `-- name: HasX402PayerSchema :one
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns c
+        WHERE c.table_schema = 'router'
+          AND c.table_name = 'x402_payments'
+          AND c.column_name = required.column_name
+    )
+)
+`
+
+// The payment edge creates router.x402_payments at runtime and adds the
+// identity columns payer and paid_at to an older table in one upgrade step.
+// A router whose payment edge is disabled can still have that older table,
+// and the people list must not fail on it, so the probe requires every
+// column the payer list reads before the list reads them.
+//
+//	SELECT NOT EXISTS (
+//	    SELECT 1
+//	    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+//	    WHERE NOT EXISTS (
+//	        SELECT 1
+//	        FROM information_schema.columns c
+//	        WHERE c.table_schema = 'router'
+//	          AND c.table_name = 'x402_payments'
+//	          AND c.column_name = required.column_name
+//	    )
+//	)
+func (q *Queries) HasX402PayerSchema(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasX402PayerSchema)
+	var not_exists bool
+	err := row.Scan(&not_exists)
+	return not_exists, err
+}
+
 const insertRequestTelemetry = `-- name: InsertRequestTelemetry :exec
 INSERT INTO router.model_router_request_telemetry (
     installation_id,
