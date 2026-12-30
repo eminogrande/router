@@ -382,25 +382,6 @@ models:
     input_usd: 0.08
     output_usd: 0.4
 
-  # New on 2026-12-22: both answer text and tool calls. Quality fields are
-  # uncalibrated priors copied from the closest entry of the same family.
-  synthetic/glm-5.3-flash:
-    enabled: true
-    provider: synthetic
-    tier: fast
-    capability: 0.50
-    difficulty_center: 0.20
-    input_usd: 0.15
-    output_usd: 0.50
-
-  synthetic/gpt-oss-120b:
-    enabled: true
-    provider: synthetic
-    tier: mid
-    capability: 0.50
-    difficulty_center: 0.42
-    input_usd: 0.10
-    output_usd: 0.10
 
   # --- Abliterated / uncensored models (refusal turns only) -------------------
   # Prices come from the AllModels catalog bindings. Quality fields are priors

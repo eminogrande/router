@@ -7,7 +7,7 @@ export interface ModelPricing {
 	cacheReadMultiplier: number;
 }
 
-export const PRICING_VERSION = "catalog-sha256:a9893a6fb6845e8c";
+export const PRICING_VERSION = "catalog-sha256:695c35aaabf02413";
 
 export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.freeze({
 	"amazon/ergo-1.0": { inputUsdPerMillion: 1, outputUsdPerMillion: 3, cacheReadMultiplier: 0.03 },
@@ -141,7 +141,6 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"synthetic/deepseek-v4.1-flash-1214": { inputUsdPerMillion: 0.6, outputUsdPerMillion: 1.2, cacheReadMultiplier: 0.05 },
 	"synthetic/glm-4.7-flash": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
 	"synthetic/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
-	"synthetic/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.26666666666666666 },
 	"synthetic/gpt-oss-120b": { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.1, cacheReadMultiplier: 0.2 },
 	"synthetic/inkling-2-mini": { inputUsdPerMillion: 0.08, outputUsdPerMillion: 0.4, cacheReadMultiplier: 0.25 },
 	"synthetic/kimi-k3.1-pro": { inputUsdPerMillion: 2, outputUsdPerMillion: 10, cacheReadMultiplier: 0.1 },
@@ -157,7 +156,7 @@ export const MODEL_PRICING: Readonly<Record<string, ModelPricing>> = Object.free
 	"z-ai/glm-5.2": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"z-ai/glm-5.3": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 	"z-ai/glm-5.3-abliterated": { inputUsdPerMillion: 1.055, outputUsdPerMillion: 2.11, cacheReadMultiplier: 0.15 },
-	"z-ai/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.2 },
+	"z-ai/glm-5.3-flash": { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.5, cacheReadMultiplier: 0.26666666666666666 },
 	"z-ai/glm-5.3-flash-abliterated": { inputUsdPerMillion: 0.1266, outputUsdPerMillion: 0.5275, cacheReadMultiplier: 0.20833333333333334 },
 	"z-ai/glm-5.4": { inputUsdPerMillion: 1.4, outputUsdPerMillion: 4.4, cacheReadMultiplier: 0.18571428571428572 },
 });
