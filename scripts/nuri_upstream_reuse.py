@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""Offline, read-only upstream reuse and fork-drift report (#398).
+
+Given two revisions that are already present locally -- an upstream revision
+and a fork revision -- this reports, without merging, fetching, committing or
+pushing anything:
+
+* the merge base, the paths both sides changed since that base (overlapping
+  paths) and the paths the read-only ``git merge-tree`` preview cannot merge
+  (conflict paths), reported separately;
+* how each fork-differing path classifies: shared serving code, generated
+  file, or fork-only addition;
+* what upstream already provides for discovery, provider alias maps, model
+  choices, credentials, dispatch, folding, selected-versus-served, billing
+  and failover, taken from a versioned seam inventory;
+* findings that need a person before the change lands:
+    conflict               the merge preview cannot merge the path
+    duplicate_seam         a fork file re-declares a symbol upstream provides
+    upstream_supersedes    upstream now declares the symbol the fork patch adds
+    seam_removed           the fork deletes a path upstream still provides
+    unindexed              a fork-differing path is absent from the drift index
+    index_count_mismatch   the drift index no longer sums to the differing paths
+
+No network call is made: revisions must already exist in the repository, and
+the only git commands used are read-only plumbing (rev-parse, merge-base, diff,
+cat-file and the in-memory ``merge-tree --write-tree`` preview that
+``scripts/nuri-sync-upstream.sh --dry-run`` also uses).
+
+Exit codes: 0 no findings, 3 at least one finding, 2 input error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+SCHEMA = "nuri-upstream-reuse-v1"
+EXIT_CLEAN = 0
+EXIT_INPUT = 2
+EXIT_FINDINGS = 3
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_SEAMS = HERE / "fixtures" / "nuri_upstream_reuse" / "upstream_seams.json"
+DEFAULT_INDEX = Path("docs/NURI-CHANGES-vs-UPSTREAM.md")
+
+GIT_ENV_FLAGS = ("GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+
+GENERATED_PREFIXES = ("internal/sqlc/", "internal/proxy/testdata/golden/")
+GENERATED_PATTERNS = (
+    "*.generated.go",
+    "*.generated.ts",
+    "*.generated.json",
+    "*.pb.go",
+    "*_gen.go",
+    "go.sum",
+)
+GENERATED_PATHS = {
+    "export/model_catalog.json",
+    "internal/router/catalog/catalog_discovered.go",
+}
+
+TEST_PATH_RE = re.compile(
+    r"(_test\.go$|\.test\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.py$|[^/]*_test\.py$|(^|/)tests?/)"
+)
+
+DECLARATION_RES = (
+    re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[\(\[]"),
+    re.compile(r"^\s*type\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*(?:const|var)\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)"),
+    re.compile(r"^\s*class\s+([A-Za-z_]\w*)"),
+    re.compile(
+        r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+        r"(?:function|class|interface|type|const|let|var)\s+([A-Za-z_$][\w$]*)"
+    ),
+)
+COMMENT_PREFIXES = ("//", "#", "*", "/*", "--")
+
+INDEX_ROW_RE = re.compile(
+    r"^-\s+\*\*Row\s+(\d+)\*\*\s+[-\u2014]\s+(\d+)\s+path\(s\)(?:\s*\[[^\]]*\])?\s*:\s*(.*)$"
+)
+INDEX_ENTRY_RE = re.compile(r"`([^`]+)`")
+
+CHECKLIST = """## Reuse checklist (before each routing change)
+
+1. Name the upstream seam first: run `scripts/nuri_upstream_reuse.py --upstream <ref> --fork <ref>`
+   and read "What upstream already provides". Extend that seam instead of adding a parallel one.
+2. discovery: extend `ModelLister` / `ParseModelIDs` in `internal/providers` instead of adding a
+   second lister or a second model-list parser.
+3. folding: keep folding the same model across providers in the fork-only reconciliation code;
+   upstream ships no pool lifecycle to extend.
+4. selected versus served: keep the picked-model funding and notice seams in `internal/proxy`
+   and record the binding that actually served the turn.
+5. billing: keep exactly-once accounting in `internal/billing`; a fork addition must never debit,
+   refund or record usage twice.
+6. failover: keep every callable route in the rescue walk; a new rescue filter needs a named
+   exception.
+7. Record every differing path in the drift index (`docs/NURI-CHANGES-vs-UPSTREAM.md`, path
+   coverage appendix) so the next comparison stays reproducible.
+8. Keep the report read-only: the checker never merges, fetches, commits or pushes.
+"""
+
+
+class InputError(Exception):
+    """The report cannot be produced from the supplied inputs."""
+
+
+# --- git plumbing (read-only) ---------------------------------------------
+
+def git(repo: Path, *args: str) -> Tuple[int, str, str]:
+    env = dict(os.environ)
+    for flag in GIT_ENV_FLAGS:
+        key, _, value = flag.partition("=")
+        env[key] = value
+    result = subprocess.run(
+        ["git", "--no-pager", "-C", str(repo), "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return result.returncode, result.stdout, result.stderr
+
+
+def require_repo(repo: Path) -> Path:
+    if not repo.is_dir():
+        raise InputError("repository path not found: %s" % repo)
+    code, out, err = git(repo, "rev-parse", "--show-toplevel")
+    if code != 0:
+        raise InputError("not a git repository: %s (%s)" % (repo, err.strip() or "rev-parse failed"))
+    return Path(out.strip())
+
+
+def resolve(repo: Path, ref: str) -> str:
+    code, out, err = git(repo, "rev-parse", "--verify", "%s^{commit}" % ref)
+    if code != 0:
+        raise InputError("unknown revision: %s (%s)" % (ref, err.strip() or "not found"))
+    return out.strip()
+
+
+def merge_base(repo: Path, upstream: str, fork: str) -> str:
+    code, out, err = git(repo, "merge-base", upstream, fork)
+    if code != 0 or not out.strip():
+        raise InputError(
+            "no merge base between %s and %s; unshallow the repository first (%s)"
+            % (upstream, fork, err.strip() or "merge-base failed")
+        )
+    return out.strip()
+
+
+def name_status(repo: Path, base: str, rev: str) -> Dict[str, str]:
+    code, out, err = git(repo, "diff", "--no-renames", "--name-status", "-z", base, rev)
+    if code != 0:
+        raise InputError("git diff failed for %s..%s: %s" % (base, rev, err.strip()))
+    fields = out.split("\0")
+    paths: Dict[str, str] = {}
+    index = 0
+    while index + 1 < len(fields):
+        status = fields[index]
+        path = fields[index + 1]
+        index += 2
+        if not status or not path:
+            continue
+        if status.startswith("R"):  # --no-renames keeps this unreachable
+            index += 1
+            continue
+        paths[path] = status[0]
+    return paths
+
+
+def exists_at(repo: Path, rev: str, path: str) -> bool:
+    code, _, _ = git(repo, "cat-file", "-e", "%s:%s" % (rev, path))
+    return code == 0
+
+
+def added_declarations(repo: Path, base: str, rev: str) -> Dict[str, Set[str]]:
+    """Map each changed path to the symbol names its added lines declare."""
+    code, out, err = git(repo, "diff", "--no-renames", "-U0", "--no-color", base, rev)
+    if code != 0:
+        raise InputError("git diff failed for %s..%s: %s" % (base, rev, err.strip()))
+    declared: Dict[str, Set[str]] = {}
+    current: Optional[str] = None
+    for line in out.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null":
+                current = None
+            else:
+                current = target[2:] if target.startswith("b/") else target
+            continue
+        if not current or not line.startswith("+") or line.startswith("+++"):
+            continue
+        symbol = declared_symbol(line[1:])
+        if symbol:
+            declared.setdefault(current, set()).add(symbol)
+    return declared
+
+
+def declared_symbol(line: str) -> Optional[str]:
+    stripped = line.strip()
+    if not stripped or stripped.startswith(COMMENT_PREFIXES):
+        return None
+    for pattern in DECLARATION_RES:
+        match = pattern.match(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def merge_tree_conflicts(repo: Path, upstream: str, fork: str) -> List[str]:
+    code, out, err = git(repo, "merge-tree", "-h")
+    if "--write-tree" not in (out + err):
+        raise InputError(
+            "this git has no in-memory merge preview (needs git 2.38+); "
+            "upgrade git or run scripts/nuri-sync-upstream.sh --dry-run instead"
+        )
+    code, out, err = git(repo, "merge-tree", "--write-tree", "--name-only", upstream, fork)
+    if code not in (0, 1):
+        raise InputError("git merge-tree failed: %s" % (err.strip() or out.strip()))
+    if code == 0:
+        return []
+    lines = out.splitlines()
+    conflicts: List[str] = []
+    for line in lines[1:]:  # line 0 is the merged tree object name
+        if not line.strip():
+            break
+        conflicts.append(line.strip())
+    return sorted(set(conflicts))
+
+
+# --- classification --------------------------------------------------------
+
+def is_generated(path: str) -> bool:
+    if path in GENERATED_PATHS:
+        return True
+    if any(path.startswith(prefix) for prefix in GENERATED_PREFIXES):
+        return True
+    return any(fnmatch.fnmatch(path, pattern) for pattern in GENERATED_PATTERNS)
+
+
+def is_test_path(path: str) -> bool:
+    return bool(TEST_PATH_RE.search(path))
+
+
+def classify(path: str, status: str, upstream_has_path: bool) -> str:
+    if is_generated(path):
+        return "generated"
+    if not upstream_has_path:
+        return "fork_only"
+    return "shared"
+
+
+# --- drift index -----------------------------------------------------------
+
+def index_entries(text: str) -> Tuple[List[str], int]:
+    """Return (covered path patterns, declared path total) from the coverage appendix.
+
+    Every backticked span on a row line is one entry. Entries may be a path, a
+    directory prefix (``internal/dispatch/``), a root marker (``./``), a brace
+    expansion (``internal/api/{keys.go,config*.go}``) or a glob.
+    """
+    entries: List[str] = []
+    declared = 0
+    for line in text.splitlines():
+        match = INDEX_ROW_RE.match(line.strip())
+        if not match:
+            continue
+        declared += int(match.group(2))
+        for span in INDEX_ENTRY_RE.findall(match.group(3)):
+            token = span.strip()
+            if token:
+                entries.append(token)
+    return entries, declared
+
+
+def expand_entry(entry: str) -> List[str]:
+    """Expand ``a/{b,c}d`` into ``abd`` and ``acd``; other entries pass through."""
+    if "{" not in entry or "}" not in entry:
+        return [entry]
+    prefix, rest = entry.split("{", 1)
+    body, _, suffix = rest.partition("}")
+    expanded: List[str] = []
+    for alternative in body.split(","):
+        expanded.extend(expand_entry(prefix + alternative.strip() + suffix))
+    return expanded
+
+
+def index_covers(path: str, entries: Sequence[str]) -> bool:
+    for entry in entries:
+        for pattern in expand_entry(entry):
+            if pattern == "./":
+                if "/" not in path:
+                    return True
+            elif pattern.endswith("/"):
+                if path.startswith(pattern):
+                    return True
+            elif any(token in pattern for token in "*?["):
+                if fnmatch.fnmatch(path, pattern):
+                    return True
+            elif pattern == path:
+                return True
+    return False
+
+
+# --- inventory -------------------------------------------------------------
+
+def load_inventory(path: Path) -> Dict[str, Any]:
+    try:
+        inventory = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise InputError("seam inventory not found: %s" % path)
+    except ValueError as error:
+        raise InputError("seam inventory is not valid JSON: %s" % error)
+    if not isinstance(inventory, Mapping) or inventory.get("schema_version") != "nuri-upstream-seams-v1":
+        raise InputError("expected a nuri-upstream-seams-v1 inventory in %s" % path)
+    areas = inventory.get("areas")
+    if not isinstance(areas, list) or not areas:
+        raise InputError("seam inventory has no areas: %s" % path)
+    return dict(inventory)
+
+
+def seam_symbols(inventory: Mapping[str, Any]) -> Dict[str, str]:
+    """Map each upstream-provided symbol name to the path that provides it."""
+    symbols: Dict[str, str] = {}
+    for area in inventory["areas"]:
+        for seam in area.get("symbols", []) or []:
+            name, path = seam.get("name"), seam.get("path")
+            if isinstance(name, str) and isinstance(path, str):
+                symbols.setdefault(name, path)
+    return symbols
+
+
+def seam_paths(inventory: Mapping[str, Any]) -> Set[str]:
+    paths: Set[str] = set()
+    for area in inventory["areas"]:
+        for seam in area.get("symbols", []) or []:
+            if isinstance(seam.get("path"), str):
+                paths.add(seam["path"])
+        for path in area.get("upstream_paths", []) or []:
+            if isinstance(path, str):
+                paths.add(path)
+    return paths
+
+
+# --- report ----------------------------------------------------------------
+
+def build_report(
+    repo: Path,
+    upstream_ref: str,
+    fork_ref: str,
+    inventory: Mapping[str, Any],
+    index_path: Optional[Path],
+    index_text: Optional[str],
+) -> Dict[str, Any]:
+    upstream_oid = resolve(repo, upstream_ref)
+    fork_oid = resolve(repo, fork_ref)
+    base = merge_base(repo, upstream_oid, fork_oid)
+
+    upstream_changes = name_status(repo, base, upstream_oid)
+    fork_changes = name_status(repo, base, fork_oid)
+    overlapping = sorted(set(upstream_changes) & set(fork_changes))
+    conflicts = merge_tree_conflicts(repo, upstream_oid, fork_oid)
+
+    classes: Dict[str, List[str]] = {"shared": [], "generated": [], "fork_only": []}
+    fork_rows: List[Dict[str, str]] = []
+    for path in sorted(fork_changes):
+        upstream_has_path = exists_at(repo, upstream_oid, path)
+        kind = classify(path, fork_changes[path], upstream_has_path)
+        classes[kind].append(path)
+        fork_rows.append({"path": path, "status": fork_changes[path], "class": kind})
+
+    fork_added = added_declarations(repo, base, fork_oid)
+    upstream_added = added_declarations(repo, base, upstream_oid)
+    symbols = seam_symbols(inventory)
+    provided_paths = seam_paths(inventory)
+
+    findings: List[Dict[str, Any]] = []
+    for path in conflicts:
+        findings.append(
+            {
+                "kind": "conflict",
+                "path": path,
+                "detail": "both sides changed this path and the read-only merge preview cannot merge it",
+            }
+        )
+
+    for path in sorted(fork_added):
+        if is_test_path(path):
+            continue
+        for symbol in sorted(fork_added[path]):
+            upstream_path = symbols.get(symbol)
+            if upstream_path is None or upstream_path == path:
+                continue
+            # Only a redeclaration inside the same directory is provable drift:
+            # a name that collides across packages is legitimate.
+            if PurePosixPath(path).parent != PurePosixPath(upstream_path).parent:
+                continue
+            findings.append(
+                {
+                    "kind": "duplicate_seam",
+                    "path": path,
+                    "symbol": symbol,
+                    "upstream_path": upstream_path,
+                    "detail": "declares %s next to %s, which upstream already provides; extend that seam instead"
+                    % (symbol, upstream_path),
+                }
+            )
+
+    # Any symbol both sides newly declare is drift a person should look at: the
+    # upstream side may now provide what the fork patch adds. Test paths are
+    # skipped so shared helpers in tests do not read as avoidable drift.
+    fork_declared: Dict[str, List[str]] = {}
+    for path, names in fork_added.items():
+        if not is_test_path(path):
+            fork_declared[path] = sorted(names)
+    upstream_declared: Dict[str, List[str]] = {}
+    for path, names in upstream_added.items():
+        if not is_test_path(path):
+            upstream_declared[path] = sorted(names)
+    for path in sorted(fork_declared):
+        for symbol in fork_declared[path]:
+            upstream_paths = sorted(p for p, names in upstream_declared.items() if symbol in names)
+            if not upstream_paths:
+                continue
+            findings.append(
+                {
+                    "kind": "upstream_supersedes",
+                    "path": path,
+                    "symbol": symbol,
+                    "upstream_path": upstream_paths[0],
+                    "detail": "upstream now declares %s in %s; the fork patch may be avoidable"
+                    % (symbol, upstream_paths[0]),
+                }
+            )
+
+    for path in sorted(fork_changes):
+        if fork_changes[path] == "D" and path in provided_paths and exists_at(repo, upstream_oid, path):
+            findings.append(
+                {
+                    "kind": "seam_removed",
+                    "path": path,
+                    "detail": "the fork deletes a path upstream still provides",
+                }
+            )
+
+    index_block: Optional[Dict[str, Any]] = None
+    if index_text is not None:
+        entries, declared = index_entries(index_text)
+        index_block = {
+            "path": str(index_path) if index_path else None,
+            "declared_paths": declared,
+            "actual_paths": len(fork_changes),
+            "entries": len(entries),
+        }
+        for row in fork_rows:
+            if not index_covers(row["path"], entries):
+                findings.append(
+                    {
+                        "kind": "unindexed",
+                        "path": row["path"],
+                        "class": row["class"],
+                        "detail": "differing path (%s) is missing from the drift index" % row["class"],
+                    }
+                )
+        if declared != len(fork_changes):
+            findings.append(
+                {
+                    "kind": "index_count_mismatch",
+                    "declared": declared,
+                    "actual": len(fork_changes),
+                    "detail": "the drift index declares %d path(s) but %d path(s) differ"
+                    % (declared, len(fork_changes)),
+                }
+            )
+
+    findings.sort(
+        key=lambda f: (
+            f["kind"],
+            f.get("path", ""),
+            f.get("symbol", ""),
+            f.get("upstream_path", ""),
+        )
+    )
+
+    fork_path_set = set(fork_changes)
+    areas: List[Dict[str, Any]] = []
+    seams: List[Dict[str, Any]] = []
+    for area in inventory["areas"]:
+        upstream_paths = [p for p in area.get("upstream_paths", []) or []]
+        row = {
+            "area": area["area"],
+            "label": area.get("label", area["area"]),
+            "concern": area.get("concern", area["area"]),
+            "upstream_paths": upstream_paths,
+            "symbols": [dict(s) for s in area.get("symbols", []) or []],
+            "fork_touched": sorted(p for p in upstream_paths if p in fork_path_set),
+            "fork_only_paths": [p for p in area.get("fork_only_paths", []) or []],
+            "why_fork_specific": area.get("why_fork_specific", ""),
+        }
+        seams.append(row)
+        if area.get("comparison"):
+            areas.append(row)
+
+    return {
+        "schema_version": SCHEMA,
+        "upstream": {"ref": upstream_ref, "oid": upstream_oid},
+        "fork": {"ref": fork_ref, "oid": fork_oid},
+        "merge_base": base,
+        "overlapping_paths": overlapping,
+        "conflict_paths": conflicts,
+        "classification": classes,
+        "fork_paths": fork_rows,
+        "areas": areas,
+        "seams": seams,
+        "fork_specific": [dict(entry) for entry in inventory.get("fork_specific", []) or []],
+        "index": index_block,
+        "findings": findings,
+        "counts": {
+            "overlapping": len(overlapping),
+            "conflicts": len(conflicts),
+            "shared": len(classes["shared"]),
+            "generated": len(classes["generated"]),
+            "fork_only": len(classes["fork_only"]),
+            "findings": len(findings),
+        },
+    }
+
+
+def bullet_list(paths: Sequence[str]) -> List[str]:
+    return ["- `%s`" % path for path in paths] or ["- none"]
+
+
+def render_markdown(report: Mapping[str, Any]) -> str:
+    lines: List[str] = [
+        "# Upstream reuse and fork-drift report",
+        "",
+        "Read-only preview: nothing was merged, fetched, committed or pushed.",
+        "",
+        "## Revisions",
+        "",
+        "- upstream: `%s` %s" % (report["upstream"]["ref"], report["upstream"]["oid"]),
+        "- fork: `%s` %s" % (report["fork"]["ref"], report["fork"]["oid"]),
+        "- merge base: %s" % report["merge_base"],
+        "",
+        "## Merge preview",
+        "",
+        "### Overlapping paths (%d)" % len(report["overlapping_paths"]),
+        "",
+    ]
+    lines += bullet_list(report["overlapping_paths"])
+    lines += ["", "### Conflict paths (%d)" % len(report["conflict_paths"]), ""]
+    lines += bullet_list(report["conflict_paths"])
+
+    classes = report["classification"]
+    lines += ["", "## Fork drift classification", ""]
+    for title, key in (
+        ("Shared serving code", "shared"),
+        ("Generated files", "generated"),
+        ("Fork-only additions", "fork_only"),
+    ):
+        lines += ["### %s (%d)" % (title, len(classes[key])), ""]
+        lines += bullet_list(classes[key])
+        lines.append("")
+
+    lines += [
+        "## What upstream already provides",
+        "",
+        "| Concern | Upstream provides | Fork-only carriers | Why fork-specific |",
+        "| --- | --- | --- | --- |",
+    ]
+    for seam in report["seams"]:
+        lines.append(
+            "| %s | %s | %s | %s |"
+            % (
+                seam["concern"],
+                ", ".join("`%s`" % p for p in seam["upstream_paths"]) or "none",
+                ", ".join("`%s`" % p for p in seam["fork_only_paths"]) or "none",
+                seam["why_fork_specific"] or "extends an upstream seam",
+            )
+        )
+    lines += ["", "## After-sync comparison", ""]
+    lines += [
+        "| Area | Upstream seam paths | Fork touched | Fork-only carriers |",
+        "| --- | --- | --- | --- |",
+    ]
+    for area in report["areas"]:
+        lines.append(
+            "| %s | %s | %s | %s |"
+            % (
+                area["label"],
+                ", ".join("`%s`" % p for p in area["upstream_paths"]) or "none",
+                ", ".join("`%s`" % p for p in area["fork_touched"]) or "none",
+                ", ".join("`%s`" % p for p in area["fork_only_paths"]) or "none",
+            )
+        )
+
+    lines += ["", "## Findings (%d)" % len(report["findings"]), ""]
+    if report["findings"]:
+        for finding in report["findings"]:
+            label = finding["kind"]
+            if finding.get("path"):
+                label += " " + finding["path"]
+            if finding.get("symbol"):
+                label += " (%s)" % finding["symbol"]
+            lines.append("- %s: %s" % (label, finding["detail"]))
+    else:
+        lines.append("- none")
+
+    lines += ["", CHECKLIST.rstrip("\n"), ""]
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--repo", default=".", help="repository to inspect (default: %(default)s)")
+    parser.add_argument("--upstream", help="upstream revision, already present locally")
+    parser.add_argument("--fork", help="fork revision, already present locally")
+    parser.add_argument("--seams", default=str(DEFAULT_SEAMS), help="seam inventory JSON (default: %(default)s)")
+    parser.add_argument("--index", help="drift index markdown (default: <repo>/%s)" % DEFAULT_INDEX)
+    parser.add_argument("--no-index", action="store_true", help="skip the drift index checks")
+    parser.add_argument("--json-out", help="write the machine-readable report here")
+    parser.add_argument("--markdown-out", help="write the summary here (default: stdout)")
+    parser.add_argument(
+        "--print-checklist",
+        action="store_true",
+        help="print the worker reuse checklist and exit without reading a repository",
+    )
+    return parser
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.print_checklist:
+        sys.stdout.write(CHECKLIST)
+        return EXIT_CLEAN
+
+    if not args.upstream or not args.fork:
+        raise InputError("--upstream and --fork are required unless --print-checklist is used")
+
+    repo = require_repo(Path(args.repo).resolve())
+    inventory = load_inventory(Path(args.seams))
+
+    index_path: Optional[Path] = None
+    index_text: Optional[str] = None
+    if not args.no_index:
+        index_path = Path(args.index) if args.index else repo / DEFAULT_INDEX
+        try:
+            index_text = index_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise InputError("drift index file not found: %s (pass --no-index to skip)" % index_path)
+        except OSError as error:
+            raise InputError("drift index file could not be read: %s (%s)" % (index_path, error))
+
+    report = build_report(repo, args.upstream, args.fork, inventory, index_path, index_text)
+    markdown = render_markdown(report)
+    if args.json_out:
+        Path(args.json_out).write_text(
+            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+        )
+    if args.markdown_out:
+        Path(args.markdown_out).write_text(markdown, encoding="utf-8")
+    else:
+        sys.stdout.write(markdown)
+    return EXIT_FINDINGS if report["findings"] else EXIT_CLEAN
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return run(args)
+    except InputError as error:
+        print("nuri-upstream-reuse:", error, file=sys.stderr)
+        return EXIT_INPUT
+
+
+if __name__ == "__main__":
+    sys.exit(main())
