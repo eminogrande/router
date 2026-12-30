@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,13 +26,26 @@ func (r *settlingLookupRow) Scan(dest ...any) error {
 		if i >= len(values) {
 			return fmt.Errorf("unexpected scan destination %d", i)
 		}
+		value := values[i]
 		switch p := d.(type) {
 		case *string:
-			*p = values[i].(string)
+			v, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("scan destination %d: got %T, want string", i, value)
+			}
+			*p = v
 		case *[]byte:
-			*p = values[i].([]byte)
+			v, ok := value.([]byte)
+			if !ok {
+				return fmt.Errorf("scan destination %d: got %T, want []byte", i, value)
+			}
+			*p = v
 		case *time.Time:
-			*p = values[i].(time.Time)
+			v, ok := value.(time.Time)
+			if !ok {
+				return fmt.Errorf("scan destination %d: got %T, want time.Time", i, value)
+			}
+			*p = v
 		default:
 			return fmt.Errorf("unexpected scan destination %T", d)
 		}
@@ -147,6 +161,45 @@ func TestSettlingReclaimNeverSettlesSpentProofAgain(t *testing.T) {
 	require.Contains(t, replay.Body.String(), "settlement_unknown")
 	require.EqualValues(t, 1, fx.generations.Load())
 	require.EqualValues(t, 1, fx.settles.Load())
+	var state string
+	require.NoError(t, fx.pool.QueryRow(t.Context(), `SELECT state FROM router.x402_payments WHERE state IN ('settling','paid')`).Scan(&state))
+	require.Equal(t, "settling", state)
+}
+
+// A stale settling row whose first /settle was served but whose answer never
+// arrived must not reach a second /settle once /verify rejects the spent proof:
+// the reclaim stops at verification and leaves the row for reconciliation.
+func TestSettlingReclaimVerifyFailureNeverSettlesTwice(t *testing.T) {
+	fx := newExactRecoveryFixture(t)
+	const path = "/v1/messages"
+	var settleCalls atomic.Int32
+	fx.ambiguous.Store(true)
+	transport := fx.server.Client().Transport
+	fx.server.Client().Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/settle" {
+			settleCalls.Add(1)
+		}
+		return transport.RoundTrip(r)
+	})
+	proof := paidProof(t, 93)
+	first := paidPost(t.Context(), fx.start(fx.generate), path, proof, "settling-verify-failure", paidInput)
+	require.Contains(t, first.Body.String(), "settlement_unknown")
+	require.EqualValues(t, 1, settleCalls.Load())
+	verifiesBefore := fx.verifies.Load()
+
+	// The facilitator keeps the spent authorization, so /verify now fails.
+	fx.decline.Store(true)
+	_, err := fx.pool.Exec(t.Context(), `UPDATE router.x402_payments
+		SET settling_at=now()-interval '10 minutes'
+		WHERE state='settling'`)
+	require.NoError(t, err)
+	replay := paidPost(t.Context(), fx.start(fx.generate), path, proof, "settling-verify-failure", paidInput)
+	require.Equal(t, http.StatusConflict, replay.Code, replay.Body.String())
+	require.Contains(t, replay.Body.String(), "settlement_unknown")
+	// The reclaim reached /verify, was refused there, and went no further.
+	require.Equal(t, verifiesBefore+1, fx.verifies.Load())
+	require.EqualValues(t, 1, settleCalls.Load())
+	require.EqualValues(t, 1, fx.generations.Load())
 	var state string
 	require.NoError(t, fx.pool.QueryRow(t.Context(), `SELECT state FROM router.x402_payments WHERE state IN ('settling','paid')`).Scan(&state))
 	require.Equal(t, "settling", state)
