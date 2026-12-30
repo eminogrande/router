@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -20,25 +21,45 @@ import auto_worker_report as awr  # noqa: E402
 EXAMPLE = NURI_ROOT / "auto_worker_capture_example.json"
 
 
-def _load(mutate=None) -> dict:
+def _data(mutate=None) -> dict:
     data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     if mutate:
         mutate(data)
-    return awr.build_report(awr.load_capture_from(data))
+    return data
+
+
+def _load(mutate=None) -> dict:
+    return awr.build_report(awr.load_capture_from(_data(mutate)))
 
 
 def _row(report: dict, task_id: str) -> dict:
     return next(r for r in report["rows"] if r["task_id"] == task_id)
 
 
-class AutoWorkerReportTests(unittest.TestCase):
+def _task(data: dict, task_id: str, revision: str | None = None) -> dict:
+    rows = [t for t in data["tasks"] if t["task_id"] == task_id]
+    return next(t for t in rows if revision is None or t["submission_revision"] == revision)
+
+
+class AttributionTests(unittest.TestCase):
     def test_single_model_all_turns(self):
         row = _row(_load(), "t-single")
         self.assertEqual(row["attribution"], "single_model")
         self.assertEqual(row["verified_serving"], [{"provider": "prov-a", "model": "m-a"}])
-        self.assertEqual(row["initial_selection"], "m-a")
+        self.assertEqual(row["initial_selection"], {"provider": "prov-a", "model": "m-a"})
+        self.assertEqual(row["decision_reason"], "session_pin")  # x-router-decision is a reason, not a model
         self.assertEqual(row["outcome"], "passed_uncorrected")
         self.assertEqual(row["tokens"], {"input": 9000, "output": 1200})
+        self.assertEqual(row["turn_facts"]["r1"]["0"]["state"], "served")
+        self.assertEqual(row["evidence"], "router_reported_dispatch")
+
+    def test_primary_model_unknown_without_trusted_metadata(self):
+        def drop_primary(data):
+            for t in data["tasks"]:
+                t.pop("primary_model", None)
+        row = _row(_load(drop_primary), "t-single")
+        self.assertIsNone(row["initial_selection"])
+        self.assertEqual(row["attribution"], "single_model")
 
     def test_switched_models_kept_separate(self):
         report = _load()
@@ -47,62 +68,150 @@ class AutoWorkerReportTests(unittest.TestCase):
         self.assertEqual(len(row["verified_serving"]), 2)
         self.assertEqual(report["single_model"]["tasks"], 3)
         self.assertEqual(report["mixed_model"]["tasks"], 2)
+        self.assertEqual(report["unknown_attribution"]["tasks"], 1)
+        self.assertEqual(report["mixed_model"]["tasks"], 2)
 
-    def test_fallback_marked_and_never_counted_for_original_pick(self):
+    def test_fallback_from_may_be_a_provider_and_is_never_a_model(self):
         row = _row(_load(), "t-fallback")
         self.assertEqual(row["attribution"], "fallback")
-        self.assertEqual(row["verified_serving"],
-                         [{"provider": "prov-a", "model": "m-a"}, {"provider": "prov-c", "model": "m-c"}])
-        self.assertEqual(row["initial_selection"], "m-a")
+        self.assertEqual(row["verified_serving"], [{"provider": "prov-a", "model": "m-a"},
+                                                   {"provider": "prov-c", "model": "m-c"}])
+        self.assertEqual(row["turn_facts"]["r2"]["0"]["fallback_from"], "prov-a")
         self.assertEqual(row["outcome"], "corrected_by_fresh_worker")
+        self.assertEqual((row["original_revision"], row["final_revision"]), ("r1", "r2"))
 
-    def test_missing_evidence_stays_unknown(self):
+    def test_single_model_needs_every_successful_turn_verified(self):
+        def drop_provider(data):
+            next(t for t in data["turns"] if t["task_id"] == "t-single" and t["turn"] == 1)["provider"] = None
+        self.assertEqual(_row(_load(drop_provider), "t-single")["attribution"], "unknown")
+
+        def fail_turn(data):
+            next(t for t in data["turns"] if t["task_id"] == "t-single" and t["turn"] == 1)["status"] = 503
+        row = _row(_load(fail_turn), "t-single")
+        self.assertEqual(row["turn_facts"]["r1"]["1"]["state"], "failed")
+        self.assertEqual(row["attribution"], "single_model")
+        self.assertEqual(row["verified_serving"], [{"provider": "prov-a", "model": "m-a"}])
+
+        def only_failed(data):
+            data["turns"] = [t for t in data["turns"] if not (t["task_id"] == "t-single" and t["turn"] == 0)]
+            next(t for t in data["turns"] if t["task_id"] == "t-single")["status"] = 503
+        self.assertEqual(_row(_load(only_failed), "t-single")["attribution"], "unknown")
+
+    def test_qualified_blank_and_case_insensitive_aliases_never_serve(self):
         row = _row(_load(), "t-missing")
-        self.assertEqual(row["attribution"], "unknown")
-        self.assertEqual(row["verified_serving"], [])
-        self.assertIsNone(row["cost_usd"])
+        self.assertEqual((row["requested"], row["attribution"], row["verified_serving"]), ("402-router/auto", "unknown", []))
+        self.assertIsNone(awr.classify_turn({"model": "Auto "}, "auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "auto", "provider": "p"}, "Auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "402-router/AUTO", "provider": "p"}, "402-router/auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": "  ", "provider": "p"}, "auto")["served"])
+        self.assertIsNone(awr.classify_turn({"model": None, "provider": "p", "status": 200}, "auto")["served"])
+        self.assertEqual(awr.classify_turn({"model": "m-z", "provider": "p", "status": 200}, "auto")["state"], "served")
+        with self.assertRaises(awr.InvalidCapture):
+            awr.load_capture_from(_data(lambda d: _task(d, "t-single").__setitem__("requested", " ")))
 
-    def test_alias_and_bare_200_are_never_serving_models(self):
-        self.assertEqual(awr.classify_turn({"model": "auto"}, "auto"), {"served": None, "state": "unknown"})
-        self.assertEqual(awr.classify_turn({"model": "Auto "}, "auto")["state"], "unknown")
-        self.assertEqual(awr.classify_turn({"model": None, "status": 200}, "auto")["state"], "unknown")
-        self.assertEqual(awr.classify_turn({"model": "m-z", "status": 200}, "auto")["state"], "served")
 
-    def test_local_pass_then_independent_fail(self):
-        row = _row(_load(), "t-later-fail")
-        self.assertEqual(row["outcome"], "corrected_by_reviewer")
-        self.assertEqual(row["fix_rounds"], {"fresh_worker": 0, "reviewer": 1})
+class OutcomeTests(unittest.TestCase):
+    def test_reviewer_fix_needs_final_independent_pass(self):
+        self.assertEqual(_row(_load(), "t-later-fail")["outcome"], "corrected_by_reviewer")
 
-    def test_ci_and_tool_failures_are_not_incorrect_results(self):
+        def final_fails(data):
+            next(c for c in _task(data, "t-later-fail", "r2")["checks"])["result"] = "fail"
+        self.assertEqual(_row(_load(final_fails), "t-later-fail")["outcome"], "incorrect")
+
+        def final_missing(data):
+            _task(data, "t-later-fail", "r2")["checks"] = []
+        self.assertEqual(_row(_load(final_missing), "t-later-fail")["outcome"], "unknown")
+
+        def fail_without_fix(data):
+            _task(data, "t-later-fail", "r2")["fixes"] = []
+        self.assertEqual(_row(_load(fail_without_fix), "t-later-fail")["outcome"], "incorrect")
+
+    def test_ci_tool_and_quota_failures_stay_separate(self):
         report = _load()
-        row = _row(report, "t-ci")
-        self.assertEqual(row["outcome"], "ci_or_tool_failure")
+        self.assertEqual(_row(report, "t-ci")["outcome"], "ci_or_tool_failure")
         self.assertNotIn("ci_or_tool_failure", report["single_model"]["outcomes"].get("incorrect", []))
+        self.assertEqual(awr._outcome([{"revision": "r1", "suite": "ci", "kind": "quota", "result": "fail"}], [], "r1"),
+                         "ci_or_tool_failure")
 
     def test_local_only_pass_is_not_independent(self):
         def only_local(data):
-            next(t for t in data["tasks"] if t["task_id"] == "t-single")["checks"] = [
-                {"revision": "r1", "suite": "local", "kind": "test", "result": "pass"}]
+            _task(data, "t-single")["checks"] = [{"revision": "r1", "suite": "local", "kind": "test", "result": "pass"}]
         self.assertEqual(_row(_load(only_local), "t-single")["outcome"], "unknown")
 
-    def test_replay_does_not_double_count(self):
-        data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
-        tasks, turns = data["tasks"], data["turns"]
-        doubled = dict(data, tasks=tasks + copy.deepcopy(tasks), turns=turns + copy.deepcopy(turns))
+
+class ReplayAndValidationTests(unittest.TestCase):
+    def test_replay_dedupes_tasks_and_turns(self):
+        data = _data()
+        doubled = dict(data, tasks=data["tasks"] + copy.deepcopy(data["tasks"]),
+                       turns=data["turns"] + copy.deepcopy(data["turns"]))
         report = awr.build_report(awr.load_capture_from(doubled))
         self.assertEqual(report["tasks"], 6)
-        self.assertAlmostEqual(report["cost_usd_known_sum"], 0.17)
+        self.assertAlmostEqual(report["cost_usd_known_sum"], 0.23)
+        self.assertEqual(_row(report, "t-single")["tokens"], {"input": 9000, "output": 1200})
 
-    def test_no_ranking_and_mixed_never_in_single(self):
+    def test_conflicts_unknown_revisions_and_bad_rows_are_rejected(self):
+        def turn_conflict(d):
+            t = copy.deepcopy(next(t for t in d["turns"] if t["task_id"] == "t-single"))
+            t["model"] = "m-other"
+            d["turns"].append(t)
+
+        def unknown_turn_revision(d):
+            next(t for t in d["turns"] if t["task_id"] == "t-single")["submission_revision"] = "r9"
+
+        def unknown_check_revision(d):
+            _task(d, "t-single")["checks"][0]["revision"] = "r9"
+
+        def conflicting_requested(d):
+            _task(d, "t-fallback", "r2")["requested"] = "Auto"
+
+        def null_check(d):
+            _task(d, "t-single")["checks"] = [None]
+
+        def bad_enum(d):
+            _task(d, "t-single")["checks"][0]["result"] = "ok"
+
+        def bad_fix(d):
+            _task(d, "t-fallback", "r2")["fixes"] = [{"revision": "r2", "by": "root"}]
+
+        def nan_cost(d):
+            _task(d, "t-single")["cost_usd"] = math.nan
+
+        def negative_tokens(d):
+            next(t for t in d["turns"] if t["task_id"] == "t-single")["output_tokens"] = -1
+
+        def fractional_tokens(d):
+            next(t for t in d["turns"] if t["task_id"] == "t-single")["output_tokens"] = 1.5
+
+        def unsafe_label(d):
+            _task(d, "t-single")["task_id"] = "t-single\n| injected"
+
+        def structured_label(d):
+            _task(d, "t-single")["submission_revision"] = {"sha": "r1"}
+
+        def checks_not_a_list(d):
+            _task(d, "t-single")["checks"] = {"r1": "pass"}
+        for mutate in (turn_conflict, unknown_turn_revision, unknown_check_revision, conflicting_requested,
+                       null_check, bad_enum, bad_fix, nan_cost, negative_tokens, fractional_tokens,
+                       unsafe_label, structured_label, checks_not_a_list):
+            with self.subTest(mutate=mutate.__name__), self.assertRaises(awr.InvalidCapture):
+                awr.load_capture_from(_data(mutate))
+
+    def test_known_zero_cost_stays_zero(self):
+        def zero_cost(d):
+            _task(d, "t-ci")["cost_usd"] = 0
+        report = _load(zero_cost)
+        self.assertEqual(_row(report, "t-ci")["cost_usd"], 0)
+        self.assertEqual(report["cost_known_tasks"], 4)
+        self.assertEqual(report["cost_usd_known_sum"], 0.23)
+
+    def test_no_ranking_no_prompt_fields_no_md_out(self):
         report = _load()
         self.assertIsNone(report["ranking"])
-        mixed_ids = {r["task_id"] for r in report["rows"] if r["attribution"] in ("switched_models", "fallback")}
-        self.assertEqual(mixed_ids, {"t-switched", "t-fallback"})
-
-    def test_renders_without_prompt_or_completion_fields(self):
-        md = awr.render_markdown(_load())
-        self.assertIn("| t-single | auto | m-a | prov-a/m-a | single_model | passed_uncorrected |", md)
+        md = awr.render_markdown(report)
+        self.assertIn("| t-single | auto | prov-a/m-a | r1 | r1 | session_pin | prov-a/m-a | single_model | passed_uncorrected |", md)
         self.assertNotIn("prompt", md.lower())
+        with self.assertRaises(SystemExit):
+            awr.main(["--capture", str(EXAMPLE), "--md-out", str(EXAMPLE)])
 
 
 if __name__ == "__main__":
