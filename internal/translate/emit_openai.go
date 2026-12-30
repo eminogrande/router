@@ -69,10 +69,7 @@ func (e *RequestEnvelope) PrepareOpenAI(in http.Header, opts EmitOptions) (provi
 	if err != nil {
 		return providers.PreparedRequest{}, err
 	}
-	if guided, guideErr := AppendReplyGuidance(body, FormatOpenAI, opts.ReplyGuidance); guideErr == nil {
-		body = guided
-	}
-	return providers.PreparedRequest{Body: body, Headers: headers, Stats: stats, ResponseToolNames: toolNames}, nil
+	return providers.PreparedRequest{Body: WithReplyGuidance(body, FormatOpenAI, opts.ReplyGuidance), Headers: headers, Stats: stats, ResponseToolNames: toolNames}, nil
 }
 
 func applySessionAffinity(body []byte, headers http.Header, opts EmitOptions) ([]byte, error) {

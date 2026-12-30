@@ -52,10 +52,7 @@ func (e *RequestEnvelope) PrepareGemini(_ http.Header, opts EmitOptions) (provid
 		if e.Stream() {
 			headers.Set(GeminiStreamHintHeader, "true")
 		}
-		if guided, guideErr := AppendReplyGuidance(body, FormatGemini, opts.ReplyGuidance); guideErr == nil {
-			body = guided
-		}
-		return providers.PreparedRequest{Body: body, Headers: headers}, nil
+		return providers.PreparedRequest{Body: WithReplyGuidance(body, FormatGemini, opts.ReplyGuidance), Headers: headers}, nil
 	}
 
 	var stats providers.RequestMutationStats
@@ -94,10 +91,7 @@ func (e *RequestEnvelope) PrepareGemini(_ http.Header, opts EmitOptions) (provid
 	if e.Stream() {
 		headers.Set(GeminiStreamHintHeader, "true")
 	}
-	if guided, guideErr := AppendReplyGuidance(body, FormatGemini, opts.ReplyGuidance); guideErr == nil {
-		body = guided
-	}
-	return providers.PreparedRequest{Body: body, Headers: headers, Stats: stats}, nil
+	return providers.PreparedRequest{Body: WithReplyGuidance(body, FormatGemini, opts.ReplyGuidance), Headers: headers, Stats: stats}, nil
 }
 
 const GeminiStreamHintHeader = "X-Router-Gemini-Stream"

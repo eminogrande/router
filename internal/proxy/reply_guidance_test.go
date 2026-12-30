@@ -199,6 +199,39 @@ func TestReplyGuidance_StrictOutputFormatIsNotGuided(t *testing.T) {
 	}
 }
 
+func guidanceSurfaceByName(name string) guidanceSurface {
+	for _, surface := range guidanceSurfaces() {
+		if surface.name == name {
+			return surface
+		}
+	}
+	panic("unknown surface " + name)
+}
+
+// A native Responses request can carry a strict structured output that the chat
+// conversion drops, so the envelope no longer reports it. The guidance must not
+// leak into the native instructions in that case.
+func TestReplyGuidance_NativeCodexStructuredOutputIsNotGuided(t *testing.T) {
+	surface := guidanceSurfaceByName("openai responses")
+	keys := []flags.Key{flags.KeyReplyGuidanceActionFirst, flags.KeyReplyGuidanceTerse, flags.KeyReplyGuidanceMinimalChanges}
+	cases := map[string]string{
+		"json schema with a boolean schema": `{"model":"auto","stream":true,"text":{"format":{"type":"json_schema","name":"out","strict":true,"schema":true}},"input":"hi"}`,
+		"json lines":                        `{"model":"auto","stream":true,"text":{"format":{"type":"json_lines"}},"input":"hi"}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, _ := surface.run(t, guidanceCtx(keys...), []byte(body))
+			for _, fragment := range guidanceFragments() {
+				assert.NotContains(t, string(out), fragment)
+			}
+		})
+	}
+	t.Run("plain text is still guided", func(t *testing.T) {
+		out, _ := surface.run(t, guidanceCtx(keys...), []byte(guidanceResponsesBody))
+		assert.Contains(t, string(out), translate.ReplyGuidanceActionFirst)
+	})
+}
+
 func TestReplyGuidance_PreservesToolsRoutingInputAndRequestBytes(t *testing.T) {
 	for _, surface := range guidanceSurfaces() {
 		t.Run(surface.name, func(t *testing.T) {

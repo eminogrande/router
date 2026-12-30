@@ -166,6 +166,30 @@ func TestAppendReplyGuidance_SkipsFragmentAlreadyPresentAndIsIdempotent(t *testi
 	assert.Equal(t, string(once), string(twice))
 }
 
+func TestAppendReplyGuidance_DeveloperRoleContentIsNotDuplicated(t *testing.T) {
+	stringContent := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"developer","content":"rules\n\n` + translate.ReplyGuidanceTerse + `"},{"role":"user","content":"hi"}]}`)
+	out, err := translate.AppendReplyGuidance(stringContent, translate.FormatOpenAI, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, string(stringContent), string(out), "guidance already present in a developer message is not appended again")
+	assert.Equal(t, 1, strings.Count(string(out), translate.ReplyGuidanceTerse))
+
+	arrayContent := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"developer","content":[{"type":"text","text":"rules"},{"type":"text","text":"` + translate.ReplyGuidanceActionFirst + `"}]},{"role":"user","content":"hi"}]}`)
+	out, err = translate.AppendReplyGuidance(arrayContent, translate.FormatOpenAI, []string{translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	assert.Equal(t, string(arrayContent), string(out), "guidance in developer array content is not appended again")
+	assert.Equal(t, 1, strings.Count(string(out), translate.ReplyGuidanceActionFirst))
+}
+
+func TestAppendReplyGuidance_GeminiSnakeCaseIsIdempotent(t *testing.T) {
+	snake := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"system_instruction":{"parts":[{"text":"You are Gemini."}]}}`)
+	once, err := translate.AppendReplyGuidance(snake, translate.FormatGemini, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	twice, err := translate.AppendReplyGuidance(once, translate.FormatGemini, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, string(once), string(twice), "snake_case system_instruction keeps its key across passes and never stacks guidance")
+	assert.Equal(t, 1, strings.Count(string(twice), translate.ReplyGuidanceTerse))
+}
+
 func TestAppendReplyGuidance_IncompatibleTargetFieldsLeaveBodyUnchanged(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -198,6 +222,18 @@ func TestAppendReplyGuidance_TransformationErrorKeepsOriginalBody(t *testing.T) 
 	body := []byte(`[]`)
 	out, _ := translate.AppendReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
 	assert.Equal(t, string(body), string(out), "a guidance-only failure leaves the original body intact")
+}
+
+func TestWithReplyGuidance_KeepsOriginalBytesOnFailureAndEmptyInput(t *testing.T) {
+	body := []byte(`[]`)
+	out := translate.WithReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
+	assert.Equal(t, string(body), string(out), "a guidance-only failure returns the original bytes")
+	assert.Nil(t, translate.WithReplyGuidance(nil, translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceTerse}),
+		"a nil source body stays nil, so native Responses requests without a body are untouched")
+
+	plain := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+	assert.Equal(t, string(plain), string(translate.WithReplyGuidance(plain, translate.FormatOpenAI, nil)),
+		"no fragments leaves the body unchanged")
 }
 
 func TestAppendReplyGuidance_PreservesUnrelatedFieldsOnEveryFormat(t *testing.T) {

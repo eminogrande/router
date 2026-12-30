@@ -45,10 +45,7 @@ func (e *RequestEnvelope) PrepareOpenAIResponses(in http.Header, opts EmitOption
 	if err != nil {
 		return providers.PreparedRequest{}, err
 	}
-	if guided, guideErr := AppendReplyGuidance(body, FormatOpenAIResponses, opts.ReplyGuidance); guideErr == nil {
-		body = guided
-	}
-	return providers.PreparedRequest{Body: body, Endpoint: providers.EndpointResponses, Stats: stats, ResponseToolNames: toolNames}, nil
+	return providers.PreparedRequest{Body: WithReplyGuidance(body, FormatOpenAIResponses, opts.ReplyGuidance), Endpoint: providers.EndpointResponses, Stats: stats, ResponseToolNames: toolNames}, nil
 }
 
 func applyResponsesSessionAffinity(body []byte, opts EmitOptions) ([]byte, error) {

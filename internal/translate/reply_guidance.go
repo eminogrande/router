@@ -44,6 +44,17 @@ func AppendReplyGuidance(body []byte, format Format, fragments []string) ([]byte
 	return out, nil
 }
 
+func WithReplyGuidance(body []byte, format Format, fragments []string) []byte {
+	if len(body) == 0 || len(fragments) == 0 {
+		return body
+	}
+	out, err := AppendReplyGuidance(body, format, fragments)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
 func replyGuidanceText(body []byte, format Format, fragments []string) string {
 	if len(fragments) == 0 {
 		return ""
@@ -65,7 +76,7 @@ func replyGuidanceSystemText(body []byte, format Format) string {
 	case FormatAnthropic:
 		return systemTextGJSON(jsonpath.GetBytes(body, "system"))
 	case FormatOpenAI:
-		return openAISystemText(body)
+		return strings.Join(openAISystemTextParts(jsonpath.GetBytes(body, "messages")), "\n")
 	case FormatOpenAIResponses:
 		instructions := jsonpath.GetBytes(body, "instructions")
 		if instructions.Type == jsonpath.String {

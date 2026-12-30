@@ -24,6 +24,6 @@ func messagesEmitOptions(ctx context.Context, s *Service, body []byte, env *tran
 		KeepCrossVendorTaskTools:          s.ingress.TaskToolsCrossVendor(ctx),
 		AppendAutonomySystem:              s.autonomySystemAppendApplies(ctx, body, env, routeRes.TurnType),
 		AppendWorkspaceSystem:             s.workspaceSystemAppendApplies(ctx, body, env, routeRes.TurnType),
-		ReplyGuidance:                     replyGuidance(ctx, env, requestedModel, routeRes.TurnType),
+		ReplyGuidance:                     replyGuidance(ctx, s.ingress, env, requestedModel, routeRes.TurnType),
 	}
 }

@@ -25,3 +25,15 @@ func (f Formats) AutonomySystemAppend(ctx context.Context) bool {
 func (f Formats) WorkspaceSystemAppend(ctx context.Context) bool {
 	return flags.BoolOr(ctx, flags.KeyCCWorkspaceSystemAppend, f.CCWorkspaceSystemAppend)
 }
+
+func (f Formats) ReplyGuidanceActionFirstEnabled(ctx context.Context) bool {
+	return flags.BoolOr(ctx, flags.KeyReplyGuidanceActionFirst, f.ReplyGuidanceActionFirst)
+}
+
+func (f Formats) ReplyGuidanceTerseEnabled(ctx context.Context) bool {
+	return flags.BoolOr(ctx, flags.KeyReplyGuidanceTerse, f.ReplyGuidanceTerse)
+}
+
+func (f Formats) ReplyGuidanceMinimalChangesEnabled(ctx context.Context) bool {
+	return flags.BoolOr(ctx, flags.KeyReplyGuidanceMinimalChanges, f.ReplyGuidanceMinimalChanges)
+}

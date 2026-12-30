@@ -1,3 +1,6 @@
+Created: 2026-12-30
+Last edited: 2026-12-30
+
 # Reply guidance (Auto requests)
 
 Operator-opt-in, off-by-default reply instructions appended to the outbound system text of **Auto** coding requests on the OpenAI Chat, OpenAI Responses and Anthropic Messages surfaces. Routing, retries, billing, tools, token limits and returned bytes are untouched: guidance is added only to the prepared upstream request body, after every other field is derived.
@@ -38,7 +41,7 @@ Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `in
 
 ## When it is skipped
 
-- Flags off (default, and the published default is off). Off produces today's bytes exactly.
+- Flags off. The published default is off; a deployment can turn a flag on at start-up with its `ROUTER_REPLY_GUIDANCE_*` environment variable, and an org override wins over the deployment default. Off produces today's bytes exactly.
 - Requested model is not Auto (`auto`, `weave-auto`, `weave-auto-beta`, or the `weave-auto-efficient` profile).
 - Turn type is not main loop, tool result or sub-agent dispatch (classifier, compaction, title, recap and probe turns are untouched, so the classifier scoring input is byte-identical).
 - The request declares strict structured output (`env.StructuredJSONOutput()`: `response_format`/`text.format`/`output_config.format` other than text).
@@ -60,6 +63,21 @@ Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `in
 - Not applied to inbound Gemini requests (Gemini is an outbound target only here), nor to utility turns.
 - The appended text is part of the cached system prefix on Anthropic and of the `prompt_cache_key` computation only when the client/provider recomputes it; the router's own derived cache keys are computed before guidance is appended so they match the off state.
 - Request bodies with an existing non-system developer framing beyond the first chat message keep their own ordering; guidance goes into the first system/developer message or a new leading system message.
+
+## Measured effect (2026-12-30)
+
+Small synthetic paired run for maintainers; it does not prove a general benefit.
+
+Setup: 60 requests to included endpoints, 2 models x 6 synthetic cases x 5 arms (off, action-first, terse, minimal changes, combined), random order within task/model, the exact current fragments sent as direct Chat system messages, with no router or harness in the path.
+
+- Each guided setting passed 9/12 cases.
+- Total tokens summed on matched successes vs off: action-first +1.6% (9 matched), terse -22.1% (8 matched), minimal changes +11.9% (9 matched), combined +24.2% (9 matched).
+- Terse saved 444 tokens net, one handoff case alone saved 453 tokens.
+- One 429 response counted as a failure with no retry.
+- Text-only tool naming check: 0/10 on both models, including off. A separate follow-up was 10/10 with the correct read-only tool and arguments given a structured schema, with no execution.
+- The changed prompt prevents causal inference. No general benefit is proven; keep the flags opt-in and off by default.
+
+To repeat with fresh synthetic tasks: write new cases with no private data or model identifiers, run every arm over the same tasks and models in randomized order within task/model, decode the upstream request body to confirm the exact fragment text, and report per-arm failures, instruction overhead (the input tokens the fragment adds), and total tokens on matched successes against off.
 
 ## Paired testing
 

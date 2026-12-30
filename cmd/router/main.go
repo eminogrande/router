@@ -912,6 +912,7 @@ func main() {
 	ingressFormats.OpenAIResponsesBroad, ingressFormats.EscapeNormalize = openAIResponsesBroad, escapeNormalize
 	ingressFormats.CCOrchToolsCrossVendor, ingressFormats.CCTaskToolsCrossVendor = ccOrchToolsCrossVendor, ccTaskToolsCrossVendor
 	ingressFormats.CCAutonomySystemAppend, ingressFormats.CCWorkspaceSystemAppend = ccAutonomySystemAppend, ccWorkspaceSystemAppend
+	ingressFormats.ReplyGuidanceActionFirst, ingressFormats.ReplyGuidanceTerse, ingressFormats.ReplyGuidanceMinimalChanges = replyGuidanceActionFirst, replyGuidanceTerse, replyGuidanceMinimalChanges
 	seatUsage := postgres.NewSeatUsageRepo(pool)
 	errorJournal := newErrorJournalStore(pool, logger)
 	usageObserver := newUsageObserver(logger, seatUsage)
