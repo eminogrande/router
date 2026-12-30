@@ -18,6 +18,7 @@ sys.path.insert(0, str(NURI_ROOT))
 
 import latency  # noqa: E402
 import tool_coverage  # noqa: E402
+import nuri_model_coverage as coverage  # noqa: E402
 from eval_model import coverage_sample  # noqa: E402
 
 HOLDOUT = NURI_ROOT / "holdout" / "prompts.jsonl"
@@ -377,6 +378,87 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(row["tools_rejected"], 3)
         self.assertEqual(row["verified_tools_grades"], 0)
 
+    def census_rows(self, rows: list[dict]) -> dict[str, dict[str, int]]:
+        payload = graded_report(MODEL, ["p-base"])
+        payload["results"] = rows or payload["results"]
+        return tool_coverage.tools_row_census([payload])
+
+    def test_credited_answers_follow_the_coverage_owner_completion_rule(self):
+        base = graded_report(MODEL, ["p-1"])["results"][0]
+        cases = {
+            "p-stop": ({"finish_reason": "stop"}, True),
+            "p-end-turn": ({"finish_reason": "end_turn"}, True),
+            "p-claimed-stop": ({"finish_reason": "stop", "answer_complete": True}, True),
+            "p-empty": ({"finish_reason": ""}, False),
+            "p-tool-calls": ({"finish_reason": "tool_calls"}, False),
+            "p-length": ({"finish_reason": "length"}, False),
+            "p-null": ({"finish_reason": None}, False),
+            "p-missing": ({"finish_reason": None, "id": "p-missing"}, False),
+            "p-unclaimed-stop": ({"finish_reason": "stop", "answer_complete": False}, False),
+            "p-null-claim": ({"finish_reason": "stop", "answer_complete": None}, False),
+            "p-reasonless-claim": ({"finish_reason": None, "answer_complete": True}, False),
+        }
+        rows = []
+        expected = {}
+        for prompt_id, (override, credited) in cases.items():
+            row = {**base, **override, "id": prompt_id}
+            if prompt_id == "p-missing":
+                row.pop("finish_reason")
+            rows.append(row)
+            expected[prompt_id] = credited
+        census = self.census_rows(rows)[MODEL]
+        self.assertEqual(census["rows"], len(cases))
+        self.assertEqual(census["credited"], sum(1 for credited in expected.values() if credited))
+        self.assertEqual(census["rejected"], sum(1 for credited in expected.values() if not credited))
+        for row in rows:
+            self.assertEqual(
+                coverage.actor.row_claims_complete_answer(row),
+                expected[row["id"]],
+                row["id"],
+            )
+
+    def test_credited_answers_require_an_exact_200_status(self):
+        base = graded_report(MODEL, ["p-1"])["results"][0]
+        rows = [
+            {**base, "id": "p-200", "status": 200},
+            {**base, "id": "p-absent"},
+            {**base, "id": "p-201", "status": 201},
+            {**base, "id": "p-204", "status": 204},
+            {**base, "id": "p-500", "status": 500},
+            {**base, "id": "p-string", "status": "200"},
+            {**base, "id": "p-bool", "status": True},
+            {**base, "id": "p-null", "status": None},
+        ]
+        rows[1].pop("status")
+        census = self.census_rows(rows)[MODEL]
+        self.assertEqual(census["rows"], 8)
+        self.assertEqual(census["credited"], 2)
+        self.assertEqual(census["rejected"], 6)
+        for row in rows:
+            owner_status = row.get("status", 200) == 200
+            self.assertEqual(owner_status, row["id"] in {"p-200", "p-absent"}, row["id"])
+
+    def test_credited_answers_require_the_exact_selected_model(self):
+        base = graded_report(MODEL, ["p-1"])["results"][0]
+        rows = [
+            {**base, "id": "p-exact", "selected_model": MODEL},
+            {**base, "id": "p-absent"},
+            {**base, "id": "p-null", "selected_model": None},
+            {**base, "id": "p-empty", "selected_model": ""},
+            {**base, "id": "p-padded", "selected_model": " %s " % MODEL},
+            {**base, "id": "p-rerouted", "selected_model": "synthetic/model-b"},
+        ]
+        rows[1].pop("selected_model")
+        census = self.census_rows(rows)[MODEL]
+        self.assertEqual(census["rows"], 6)
+        self.assertEqual(census["credited"], 1)
+        self.assertEqual(census["rejected"], 5)
+        for row in rows:
+            self.assertEqual(row.get("selected_model") == MODEL, row["id"] == "p-exact", row["id"])
+            self.assertEqual(
+                coverage.valid_graded_row(row, MODEL), row["id"] == "p-exact", row["id"]
+            )
+
     def test_successful_answers_are_counted_apart_from_verified_grades(self):
         pool = write_pool(self.root / "pool.yaml", {MODEL: entry(skills={"coding": 0.5})})
         payload = graded_report(MODEL, ["p-1", "p-2", "p-3"])
@@ -528,6 +610,22 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertIn("--sample coverage --limit 12", short["operator_action"])
         self.assertIn("--sample coverage --limit 30", default["operator_action"])
         self.assertIn("eval_model.py defaults to --limit 30", short["operator_action"])
+
+    def test_balanced_sample_budgets_no_tool_prompts_and_says_so(self):
+        report = self.build(limit=12, sample_mode="balanced")
+        plan = report["calibration_plan"]
+        self.assertEqual(report["sample"]["tool_labelled"], 0)
+        self.assertEqual(plan["tool_prompts_per_model"], 0)
+        self.assertEqual(plan["budget"]["sample_mode"], "balanced")
+        self.assertEqual(plan["budget"]["answers"], 0)
+        self.assertEqual(plan["budget"]["total_requests"], 0)
+        self.assertEqual(plan["budget"]["target_upper_bound_usd"], 0.0)
+        self.assertIn("no tools prompt", plan["operator_action"])
+        self.assertIn("--sample coverage", plan["operator_action"])
+        codes = {gap["code"] for gap in report["missing_coverage"]}
+        self.assertIn("no_tool_prompt_in_sample", codes)
+        markdown = tool_coverage.render_markdown(report)
+        self.assertIn("no tools prompt", markdown)
 
     def test_calibration_plan_skips_disabled_and_refusal_only_entries(self):
         pool = write_pool(

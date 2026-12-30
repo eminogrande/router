@@ -16,7 +16,8 @@ It reuses the owners instead of re-deriving their rules:
 * ``stage1.extract_stage1`` -- the scorer's feature extractor, which separates
   declared tool schemas from observed tool calls and results.
 * ``nuri_model_coverage.usable_report`` / ``domain_evidence`` -- the proof rules
-  for a verified grade.
+  for a verified grade, and ``nuri_model_lifecycle.row_claims_complete_answer``
+  (#421) -- the completed-answer rule a credited row must satisfy too.
 * ``repo_tasks.load_tasks`` / ``evaluate_response`` -- the deterministic oracle
   that can verify a tool execution and a non-tool control offline.
 
@@ -64,7 +65,6 @@ DEFAULT_POOL = ROOT / "config" / "nuri-models.yaml"
 DEFAULT_TASKS = HERE / "repo_tasks" / "tasks.json"
 DEFAULT_LIMIT = 12
 EVAL_MODEL_DEFAULT_LIMIT = 30  # eval_model.py CLI default
-COMPLETED_FINISH_REASONS = ("stop", "end_turn")
 SAMPLE_MODES = ("coverage", "balanced")
 TOOL_DOMAIN = "tools"
 TOOL_ORACLE = "tool_recovery"
@@ -174,14 +174,19 @@ def summarize_sample(
 def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
     """Count tools-domain rows and credited answers per model in usable reports.
 
-    A credited answer is a row that came back without an error, an explicit 2xx
-    or absent status, a completed finish_reason (present and stop or end_turn),
-    and a verified or unclaimed identity. A reroute (selected_model different
-    from model) or an unknown identity (selected_model present but null, empty
-    or non-string) is refused. Missing, null or non-completed finish_reason
-    values (for example length or content_filter) are refused, matching the
-    completed-row rule used for verified grades. Absent status or selected_model
-    make no claim and are accepted, as the coverage owner does.
+    A credited answer is a row that came back without an error, with the exact
+    requested identity (``selected_model == model``), with ``status == 200`` or
+    no status claim, and with a completed answer by the coverage owner's own
+    rule (``nuri_model_lifecycle.row_claims_complete_answer``, #421):
+    ``finish_reason`` must be present and ``stop`` or ``end_turn``, and an
+    ``answer_complete`` key, when present, must be exactly true. That is the
+    completion test ``nuri_model_coverage.valid_graded_row`` applies to a
+    verified grade, so a row is never credited here and refused there. A
+    reroute, an absent, null, empty or padded identity, any other status
+    (including 2xx), an absent, empty, null or non-completed ``finish_reason``
+    (for example ``length``, ``content_filter`` or ``tool_calls``) and a
+    contradicted completion claim are all refused. Absent status makes no
+    claim and is accepted, as the coverage owner does.
     """
     census: dict[str, dict[str, int]] = {}
     for document in reports:
@@ -195,23 +200,13 @@ def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str
                 continue
             state = census.setdefault(model, {"rows": 0, "credited": 0, "rejected": 0})
             state["rows"] += 1
-            selected = row.get("selected_model", "absent")
-            has_identity = "selected_model" in row
-            rerouted = has_identity and isinstance(selected, str) and bool(selected.strip()) and selected.strip() != model
-            unknown_identity = has_identity and not (isinstance(selected, str) and selected.strip() == model)
-            status = row.get("status", "absent")
-            explicit_status = "status" in row
-            status_ok = not explicit_status or (
-                isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
-            )
-            finish_reason = row.get("finish_reason")
-            completed = isinstance(finish_reason, str) and finish_reason in COMPLETED_FINISH_REASONS
+            status = row.get("status", 200)
+            status_ok = isinstance(status, int) and not isinstance(status, bool) and status == 200
             answered = (
                 not row.get("error")
-                and not rerouted
-                and not unknown_identity
+                and row.get("selected_model") == model
                 and status_ok
-                and completed
+                and coverage.actor.row_claims_complete_answer(row)
             )
             if answered:
                 state["credited"] += 1
@@ -449,6 +444,18 @@ def calibration_plan(
         raw = models.get(target["model_id"]) or {}
         for prompt in tool_prompts:
             upper_bound += eval_model._cost(raw, eval_model._input_tokens(prompt), MAX_OUTPUT_TOKENS)
+    if per_model:
+        operator_action = (
+            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d for a target and re-run this check with --evaluation-report. "
+            "eval_model.py defaults to --limit %d; pass --limit %d so its %d tool prompt(s) match this budget. "
+            "This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check."
+        ) % (sample_mode, sample_limit, EVAL_MODEL_DEFAULT_LIMIT, sample_limit, per_model)
+    else:
+        operator_action = (
+            "The %s sample at --limit %d contains no tools prompt, so this budget is empty and sizes nothing; "
+            "the tier round-robin is a comparison plan, not a tools plan. Use --sample coverage --limit %d "
+            "(or --full) to select tool prompts and size the budget, then separately authorize the spend."
+        ) % (sample_mode, sample_limit, EVAL_MODEL_DEFAULT_LIMIT)
     return {
         "dry_run": True,
         "authorized": False,
@@ -482,15 +489,11 @@ def calibration_plan(
         "acceptance_criteria": [
             "one report grades at least %d distinct tools prompts for the exact model ID" % coverage.actor.MIN_SAMPLES,
             "three distinct nonempty judges, median grade, selected_model equal to the requested ID",
-            "no dry run, no error, no reroute, no unknown identity and a completed stop or end_turn finish_reason on every credited row",
+            "selected_model equal to the requested ID, status 200 or absent, no dry run, no error and a completed answer by the coverage owner's rule (finish_reason stop or end_turn, answer_complete true when present) on every credited row",
             "one oracle-verified tool execution and a passing non-tool control, and a binding attestation from the binding probe",
             "never overwrite a prior skill on insufficient evidence (#392)",
         ],
-        "operator_action": (
-            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d for a target and re-run this check with --evaluation-report. "
-            "eval_model.py defaults to --limit %d; pass --limit %d so its %d tool prompt(s) match this budget. "
-            "This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check."
-        ) % (sample_mode, sample_limit, EVAL_MODEL_DEFAULT_LIMIT, sample_limit, per_model),
+        "operator_action": operator_action,
     }
 
 
