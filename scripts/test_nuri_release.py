@@ -188,6 +188,28 @@ def unallowed_new_settings(compose: str, updater: str) -> set[str]:
     return server_settings(compose) - INITIAL_SERVER_SETTINGS - allowed
 
 
+def router_env_vars_read_by_go() -> set[str]:
+    """Every ``ROUTER_*`` environment variable name the Go binary reads.
+
+    The composition root (``cmd/router``), the sibling ``cmd/`` packages it
+    imports (such as ``cmd/sponsorconfig``) and everything under ``internal/``
+    read a setting through a string literal, whether directly (``config.GetOr``,
+    ``parseEnvInt``) or through the flag registry's ``EnvVar`` field. Generated
+    SQL code and test files never read one.
+    """
+    names: set[str] = set()
+    for source in (REPO / "cmd", REPO / "internal"):
+        for path in source.rglob("*.go"):
+            if "sqlc" in path.parts:
+                continue
+            if path.name.endswith("_test.go"):
+                continue
+            names.update(re.findall(r'"(ROUTER_[A-Z0-9_]+)"', path.read_text()))
+    if not names:
+        raise ValueError("no ROUTER_* environment variable found in the Go sources")
+    return names
+
+
 CHANGELOG = """# 402 Router changelog
 
 ## 402-v0.2.0 — 2026-12-20: Second fork release
@@ -313,6 +335,26 @@ class ComposeTests(unittest.TestCase):
             "every setting the release adds must be listed in NEW_SETTINGS in "
             "deploy/nuri/release.py",
         )
+
+    def test_deployed_router_settings_are_env_vars_the_binary_reads(self) -> None:
+        # The release Compose file and the updater's NEW_SETTINGS allow-list name
+        # environment variables for the server container. A name the Go binary
+        # never reads is silently ignored in production: the setting it was
+        # meant to carry keeps its built-in default while the deployment believes
+        # it configured something. The router must read every deployed name.
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        read = router_env_vars_read_by_go()
+        self.assertIn("ROUTER_RATE_LIMIT_COOLDOWN_SECONDS", read)
+        for name in sorted(server_settings(compose) | release_settings(updater, "NEW_SETTINGS")):
+            if name.startswith("ROUTER_"):
+                with self.subTest(setting=name):
+                    self.assertIn(
+                        name, read,
+                        "the deploy Compose file or NEW_SETTINGS in deploy/nuri/release.py "
+                        "sets a name the router binary never reads; use the name the Go "
+                        "source reads or drop the setting",
+                    )
 
     def test_local_overrides_come_from_the_environment_file(self) -> None:
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
