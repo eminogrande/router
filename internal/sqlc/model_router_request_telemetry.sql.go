@@ -1327,7 +1327,7 @@ LEFT JOIN LATERAL (
       AND rk.installation_id = u.installation_id
       AND rk.deleted_at IS NULL
       AND NULLIF(rk.name, '') IS NOT NULL
-    ORDER BY rk.created_at
+    ORDER BY rk.created_at, rk.id
     LIMIT 1
 ) subject_key ON TRUE
 WHERE u.deleted_at IS NULL
@@ -1360,7 +1360,9 @@ type GetTelemetryDashboardPeopleRow struct {
 // A linked user with no display name or email is named after their routing
 // key: the key that carried their requests when they have any, otherwise a
 // live key sharing their credential subject in the same installation. The
-// subject lookup is bounded (LIMIT 1) so several keys still yield one row.
+// subject lookup is bounded (LIMIT 1) so several keys still yield one row,
+// and it orders by creation time and key ID so equal timestamps still pick
+// one stable key.
 //
 //	WITH activity AS MATERIALIZED (
 //	    SELECT
@@ -1397,7 +1399,7 @@ type GetTelemetryDashboardPeopleRow struct {
 //	      AND rk.installation_id = u.installation_id
 //	      AND rk.deleted_at IS NULL
 //	      AND NULLIF(rk.name, '') IS NOT NULL
-//	    ORDER BY rk.created_at
+//	    ORDER BY rk.created_at, rk.id
 //	    LIMIT 1
 //	) subject_key ON TRUE
 //	WHERE u.deleted_at IS NULL

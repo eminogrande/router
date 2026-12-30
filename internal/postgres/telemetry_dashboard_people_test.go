@@ -61,6 +61,7 @@ func (inst *peopleInstallation) subject(ctx context.Context, t *testing.T) uuid.
 }
 
 type peopleKey struct {
+	id        uuid.UUID
 	name      *string
 	subject   uuid.UUID
 	deleted   bool
@@ -69,7 +70,10 @@ type peopleKey struct {
 
 func (inst *peopleInstallation) key(ctx context.Context, t *testing.T, key peopleKey) uuid.UUID {
 	t.Helper()
-	id := uuid.New()
+	id := key.id
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
 	createdAt := key.createdAt
 	if createdAt.IsZero() {
 		createdAt = peopleWindow
@@ -171,6 +175,14 @@ func TestTelemetryDashboardPeopleNameLinkedUsersAfterTheirRoutingKey(t *testing.
 	idle.key(ctx, t, peopleKey{name: strPtr("synthetic-key-idle-newer"), subject: idleSubject, createdAt: at})
 	idleUser := idle.user(ctx, t, peopleUser{displayName: strPtr(""), email: strPtr(""), subject: idleSubject})
 
+	// (b'') Equal key timestamps use the stable key ID as a tie-breaker. The
+	// higher ID is inserted first so insertion order cannot select the winner.
+	tiedSubject := shared.subject(ctx, t)
+	tiedAt := at.Add(-2 * time.Hour)
+	shared.key(ctx, t, peopleKey{id: uuid.MustParse("00000000-0000-0000-0000-000000000002"), name: strPtr("synthetic-key-tie-high"), subject: tiedSubject, createdAt: tiedAt})
+	shared.key(ctx, t, peopleKey{id: uuid.MustParse("00000000-0000-0000-0000-000000000001"), name: strPtr("synthetic-key-tie-low"), subject: tiedSubject, createdAt: tiedAt})
+	tiedUser := shared.user(ctx, t, peopleUser{subject: tiedSubject})
+
 	// (b') An idle user whose same-subject keys are all unnamed (NULL and '')
 	// has no key name to borrow.
 	unnamedSubject := shared.subject(ctx, t)
@@ -205,22 +217,26 @@ func TestTelemetryDashboardPeopleNameLinkedUsersAfterTheirRoutingKey(t *testing.
 	// from other tests in the shared database cannot affect the fan-out check.
 	all, err := repo.GetTelemetryDashboardPeople(ctx, "")
 	require.NoError(t, err)
-	ours := []string{activeUser.String(), nullUser.String(), idleUser.String(), unnamedUser.String(), namedUser.String(), emailUser.String(), bareUser.String(), unlinkedKey.String()}
+	ours := []string{activeUser.String(), nullUser.String(), idleUser.String(), tiedUser.String(), unnamedUser.String(), namedUser.String(), emailUser.String(), bareUser.String(), unlinkedKey.String()}
 	people := make(map[string]turnrecord.TelemetryPerson, len(ours))
+	matchingRows := 0
 	for _, person := range all {
 		for _, id := range ours {
 			if person.ID == id {
+				matchingRows++
 				people[id] = person
 			}
 		}
 	}
-	require.Len(t, people, len(ours), "one roster row per linked user plus one per unlinked key; no fan-out from the key lookup")
+	require.Equal(t, len(ours), matchingRows, "one roster row per linked user plus one per unlinked key; no fan-out from the key lookup")
+	require.Len(t, people, len(ours), "every scenario is present in the roster")
 
 	assert.Equal(t, "synthetic-key-alpha", people[activeUser.String()].DisplayName, "(a) empty display name and empty email fall back to the active key name")
 	assert.True(t, people[activeUser.String()].Linked)
 	assert.Equal(t, "synthetic-key-beta", people[nullUser.String()].DisplayName, "(a') NULL display name and NULL email fall back to the active key name")
 	assert.Equal(t, "synthetic-key-idle-oldest", people[idleUser.String()].DisplayName, "(b) idle user is named after the earliest live key sharing their subject")
 	assert.Nil(t, people[idleUser.String()].LastRequestAt, "(b) idle user has no activity")
+	assert.Equal(t, "synthetic-key-tie-low", people[tiedUser.String()].DisplayName, "(b'') equal timestamps use the stable key ID tie-breaker")
 	assert.Empty(t, people[unnamedUser.String()].DisplayName, "(b') no named key leaves the name empty")
 	assert.Equal(t, "synthetic-display-name", people[namedUser.String()].DisplayName, "(c) display name wins over the key name")
 	assert.Equal(t, "synthetic-email@example.test", people[emailUser.String()].DisplayName, "(c) non-empty email wins over the key name")
