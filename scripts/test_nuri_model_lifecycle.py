@@ -985,15 +985,119 @@ class MeasurementTests(unittest.TestCase):
         report = {
             "results": [
                 {"model": "m", "id": "easy", "quality": 1.0, "error": None},
+                {"model": "m", "id": "easy2", "quality": 1.0, "error": None},
                 {"model": "m", "id": "hard", "quality": 0.5, "error": None},
+                {"model": "m", "id": "hard2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "mid1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "mid2", "quality": 1.0, "error": None},
                 {"model": "m", "id": "broken", "quality": 1.0, "error": "boom"},
             ]
         }
 
-        center = actor.difficulty_center(report, "m", {"easy": 0.1, "hard": 0.9, "broken": 1.0})
+        center = actor.difficulty_center(
+            report, "m", {"easy": 0.1, "easy2": 0.1, "hard": 0.9, "hard2": 0.9, "mid1": 0.5, "mid2": 0.6, "broken": 1.0}
+        )
 
-        self.assertAlmostEqual((1.0 * 0.1 + 0.5 * 0.9) / 1.5, center, places=4)
-        self.assertIsNone(actor.difficulty_center({"results": []}, "m", {"easy": 0.1}))
+        # Each band's own quality-weighted mean (hard: 0.9 with weights 0.5 and
+        # 1.0), averaged over the fixed mix. The errored row is missing, not support.
+        self.assertAlmostEqual((0.1 + 0.55 + 0.9) / 3, center["center"], places=4)
+        self.assertEqual("verified", center["provenance"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+
+    def test_a_copied_low_centre_follows_the_task_mix_and_is_withheld_without_hard_rows(self):
+        # #437 reproduction: perfect distinct grades, labels 0.15 and 0.95.
+        difficulties = {"e1": 0.15, "e2": 0.15, "e3": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95, "h3": 0.95}
+
+        def report(ids):
+            return {"results": [{"model": "m", "id": i, "quality": 1.0, "error": None} for i in ids]}
+
+        easy_only = actor.difficulty_center(report(["e1", "e2", "e3"]), "m", difficulties)
+        self.assertEqual("provisional-fallback", easy_only["provenance"])
+        self.assertEqual(actor.PROVISIONAL_CENTER, easy_only["center"])
+        self.assertIsNone(easy_only["observed"])
+        self.assertEqual({"easy": 3, "mid": 0, "hard": 0}, easy_only["support"])
+
+        balanced = actor.difficulty_center(report(["e1", "e2", "e3", "m1", "m2", "h1", "h2", "h3"]), "m", difficulties)
+        self.assertEqual("verified", balanced["provenance"])
+        self.assertAlmostEqual((0.15 + 0.55 + 0.95) / 3, balanced["center"], places=4)
+
+        # Nine easy rows against three hard rows: the mix is fixed, so the
+        # observed-weighted drift to 0.35 cannot happen.
+        skewed = actor.difficulty_center(
+            report(["e1", "e2", "e3"] * 3 + ["m1", "m2", "h1", "h2", "h3"]), "m", difficulties
+        )
+        self.assertAlmostEqual(balanced["center"], skewed["center"], places=4)
+
+    def test_incomplete_evidence_keeps_the_previous_centre_and_a_verified_one_graduates(self):
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        graded = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "m2", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None},
+                {"model": "m", "id": "h2", "quality": 1.0, "error": None},
+            ]
+        }
+        # Throttled: both hard rows failed, so hard support is zero.
+        throttled = copy.deepcopy(graded)
+        throttled["results"][4]["error"] = "429"
+        throttled["results"][5]["error"] = "429"
+        kept = actor.difficulty_center(throttled, "m", difficulties, previous_center=0.85)
+        self.assertEqual((0.85, "provisional-previous"), (kept["center"], kept["provenance"]))
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 0}, kept["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 2}, kept["missing"])
+
+        # Truncated (quality 0) or ungraded (missing judge) hard rows count as
+        # missing, not as support.
+        truncated = copy.deepcopy(graded)
+        truncated["results"][4]["quality"] = 0.0
+        truncated["results"][5].pop("quality")
+        withheld = actor.difficulty_center(truncated, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", withheld["provenance"])
+        self.assertEqual(2, withheld["missing"]["hard"])
+
+        # With every band supported the stale 0.85 graduates to the observed mix.
+        graduated = actor.difficulty_center(graded, "m", difficulties, previous_center=0.85)
+        self.assertEqual("verified", graduated["provenance"])
+        self.assertAlmostEqual((0.15 + 0.95) / 2, graduated["center"], places=4)
+
+    def test_support_is_reported_by_difficulty_band_and_domain(self):
+        report = {
+            "results": [
+                {"model": "m", "id": "e1", "quality": 1.0, "error": None, "domain": "coding"},
+                {"model": "m", "id": "e2", "quality": 1.0, "error": None, "domain": "coding"},
+                {"model": "m", "id": "h1", "quality": 1.0, "error": None, "domain": "reasoning"},
+                {"model": "m", "id": "h2", "quality": 0.0, "error": "boom", "domain": "reasoning"},
+            ]
+        }
+        center = actor.difficulty_center(report, "m", {"e1": 0.15, "e2": 0.15, "h1": 0.95, "h2": 0.95})
+        self.assertEqual({"coding": {"graded": 2, "missing": 0}, "reasoning": {"graded": 1, "missing": 1}}, center["domains"])
+        self.assertEqual("hard", actor.difficulty_band(0.7))
+        self.assertEqual("mid", actor.difficulty_band(0.45))
+        self.assertEqual("easy", actor.difficulty_band(0.44))
+
+    def test_paired_replay_reports_actual_scorer_choices_without_claiming_quality(self):
+        def pool(center):
+            return (
+                "models:\n  syn/new:\n    enabled: true\n    provider: synthetic\n    tier: frontier/hard\n    capability: 0.8\n"
+                "    difficulty_center: %s\n    input_usd: 1.0\n    output_usd: 2.0\n"
+                "  syn/peer:\n    enabled: true\n    provider: synthetic\n    tier: balanced\n    capability: 0.8\n"
+                "    difficulty_center: 0.85\n    input_usd: 1.0\n    output_usd: 2.0\n" % center
+            )
+
+        rows = actor.replay_centers(pool("0.15"), pool("0.55"), actor.replay_cases())
+
+        self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in rows])
+        hard = next(row for row in rows if row["case"] == "hard")
+        # A copied low centre loses the hard turn to the verified peer before
+        # and after graduation; the replay shows the ranking, nothing more.
+        self.assertEqual(("syn/peer", "syn/peer"), (hard["before"]["model"], hard["after"]["model"]))
+        text = actor.render_replay(rows)
+        self.assertIn("not that the choice is better", text)
+        self.assertIn("| hard | 0.9 | `syn/peer`", text.replace("syn/peer", "`syn/peer`").replace("`syn/peer` (", "`syn/peer` ("))
 
 
 class DeterministicIdentityTests(unittest.TestCase):
@@ -1778,6 +1882,8 @@ class RunTests(unittest.TestCase):
                     "https://router.invalid/v1/chat/completions",
                     "--gofmt",
                     "",
+                    "--replay-report",
+                    str(Path(work) / "replay.json"),
                     "--report",
                     str(report_path),
                 ]
@@ -1796,6 +1902,17 @@ class RunTests(unittest.TestCase):
             self.assertIn("### Bound", body)
             self.assertIn("### Measured and offered", body)
             self.assertIn("### Retired", body)
+            # One easy and one hard graded row: hard support is below the band
+            # minimum, so the observed centre is withheld and the row keeps the
+            # provisional fallback while staying enabled (#437).
+            pool_text = (root / actor.POOL_PATH).read_text(encoding="utf-8")
+            self.assertIn("# Center provisional-fallback: 0.55. Support easy=1 mid=0 hard=1", pool_text)
+            self.assertIn("enabled: true", pool_text)
+            self.assertIn("0.55 (provisional-fallback; easy 1 / mid 0 / hard 1 graded)", body)
+            self.assertIn("keeps a provisional-fallback difficulty centre", body)
+            replay = json.loads((Path(work) / "replay.json").read_text(encoding="utf-8"))
+            self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
+            self.assertIn("### Paired offline replay through the real scorer", body)
 
     def test_a_run_binds_modality_variants_separately_and_is_idempotent(self):
         with tempfile.TemporaryDirectory() as work:

@@ -112,6 +112,24 @@ python3 -m unittest scripts.test_nuri_model_coverage -v
 
 Offline only. Covers deterministic reruns, reordered providers/rows/scope lines and repeated pages, missing and conflicting outcomes, active versus global-only conflicts, endpoint absent from snapshot, missing expected endpoints, unexpected discovered endpoints, malformed and empty scopes, failed and partial listings, an unavailable listing, confirmed versus unconfirmed drops, aliases and two unpriced aliases in one group, distinct builds, mixed pricing, disabled and curated endpoints, global identity matching, opaque labels, provisional copied skills versus unknown missing skills, verified reports versus dry-run, score-only, alias, duplicate-prompt, invalid-score, duplicate/missing judge-ID, explicit incomplete/failed status, NaN/oversized numeric and cross-report pooling failures, partial report review flags, malformed and unattributable result rows rejecting the whole report, per-model review for attributable failures, no-eligible and incomplete-report Markdown wording, the deduplicated evaluation plan with folded aliases, separate builds, planned-only bindings, static catalog models without a pool row and `refusal_only`, legacy checklist inventory acceptance, and read-only behaviour.
 
+## Difficulty centre evidence (#437)
+
+`scripts/nuri_model_lifecycle.py` derives a pool row's `difficulty_center` from the holdout grades. Before #437 the value was one quality-weighted mean over whatever prompts the run graded, so perfect grades on three easy prompts gave 0.15, three easy plus three hard gave 0.55, and nine easy plus three hard gave 0.35. The scorer's hard-turn term is 65% centre, so a copied or skewed low centre kept outranking a later skill gain.
+
+Now each difficulty band (`easy` < 0.45, `mid` 0.45 to 0.70, `hard` >= 0.70, on the holdout `target_difficulty`) contributes its own quality-weighted mean, and the centre is the mean of the three bands against a fixed balanced reference mix. The observed mix cannot shift it. A band counts as supported only with at least two graded, non-errored, non-zero-quality rows. Rows with an error, zero quality (truncation) or no grade (missing judge) count as missing, never as support.
+
+The pool comment and the pull request table record provenance next to the #425/#392 values: `verified` (every band supported), `provisional-previous` (incomplete; the row keeps its existing centre) or `provisional-fallback` (incomplete and no previous centre; the row keeps 0.55). The route stays `enabled: true` in every case; the rescue walk and funding are untouched. A new model graduates from a stale prior on the first run that supports every band.
+
+Paired replay: pass `--replay-report PATH` (and optionally `--replay-cases CASES.json`) to score four synthetic held-out cases, hard, easy, tools and escalation, through the real `sidecars/nuri-scorer` `score_candidates` with the pool before and after the run. The replay reports which model the scorer ranked first and its quality term. It has no answers to grade, so it cannot show a better choice; a weight or policy change needs a graded matched replay first. The replay runs on stdlib and `pyyaml` only.
+
+```sh
+python3 scripts/nuri_model_lifecycle.py --root . --findings findings.json --providers synthetic \
+  --measure --replay-report /tmp/replay.json --report /tmp/body.md
+python3 -m unittest scripts.test_nuri_model_lifecycle.MeasurementTests -v
+```
+
+Rollback: revert the pull request that changed the pool row; the previous centre is in the diff. False positives: a model genuinely strong only on easy prompts keeps a provisional centre until hard evidence exists, which is the intended withholding, not a fault. A holdout whose prompts lack `target_difficulty` (or rows without a `domain`) are counted under `unlabelled` and do not support any band.
+
 ## Limits and operator action
 
 - The report reads the snapshot it is given; it cannot tell a provider-side removal from a partial listing. Treat `unknown_listing` as unknown and re-run discovery.

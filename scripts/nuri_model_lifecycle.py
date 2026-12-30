@@ -75,6 +75,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -144,6 +145,17 @@ MIN_SAMPLES = 3
 DEFAULT_SPEED_SCORE = 0.5
 SPEED_FLOOR = 0.05
 SKILL_ORDER = ("coding", "reasoning", "tools", "general")
+# Difficulty bands (#437). The centre is reported against this fixed reference mix,
+# never against whichever bands a run happened to sample.
+EASY_BAND = (0.0, 0.45)
+MID_BAND = (0.45, 0.70)
+HARD_BAND = (0.70, 1.0)
+BAND_ORDER = ("easy", "mid", "hard")
+REFERENCE_MIX = {"easy": 1.0, "mid": 1.0, "hard": 1.0}
+MIN_BAND_SAMPLES = 2
+# A band counts as supported only with this share of the reference weight in
+# graded rows; below it the centre is withheld (incomplete evidence).
+PROVISIONAL_CENTER = 0.55
 
 KEY_RE = re.compile(r"^  (?P<id>[^\s#]\S*):\s*$")
 FIELD_RE = re.compile(r"^ {4,}\S")
@@ -1951,7 +1963,7 @@ def pool_fields(entry: Dict[str, Any], tier: str) -> List[str]:
         "provider: %s" % entry["provider"],
         "tier: %s" % tier,
         "capability: %s" % number(0.5),
-        "difficulty_center: %s" % number(0.55),
+        "difficulty_center: %s" % number(PROVISIONAL_CENTER),
         "speed_score: %s" % number(DEFAULT_SPEED_SCORE),
         "input_usd: %s" % number(entry["input"]),
         "output_usd: %s" % number(entry["output"]),
@@ -1959,7 +1971,12 @@ def pool_fields(entry: Dict[str, Any], tier: str) -> List[str]:
 
 
 def measured_fields(
-    entry: Dict[str, Any], tier: str, summary: Dict[str, Any], center: float, speed: float, measured_on: str
+    entry: Dict[str, Any],
+    tier: str,
+    summary: Dict[str, Any],
+    center: Dict[str, Any],
+    speed: float,
+    measured_on: str,
 ) -> List[str]:
     skills = summary.get("skill_win_rates") or {}
     fields = [
@@ -1967,7 +1984,7 @@ def measured_fields(
         "provider: %s" % entry["provider"],
         "tier: %s" % tier,
         "capability: %s" % number(summary["overall_win_rate"]),
-        "difficulty_center: %s" % number(center),
+        "difficulty_center: %s" % number(center["center"]),
         "speed_score: %s" % number(speed),
         "skills:",
     ]
@@ -1975,26 +1992,91 @@ def measured_fields(
         if domain in skills:
             fields.append("  %s: %s" % (domain, number(skills[domain])))
     fields.append("  overall_win_rate: %s" % number(summary["overall_win_rate"]))
-    fields.append("# Measured %s by scripts/nuri_model_lifecycle.py." % measured_on)
+    fields.append(
+        "# Center %s: %s. Support easy=%d mid=%d hard=%d graded rows (%s). %s"
+        % (
+            center["provenance"],
+            number(center["center"]),
+            center["support"]["easy"],
+            center["support"]["mid"],
+            center["support"]["hard"],
+            "complete" if center["complete"] else "incomplete",
+            "Measured %s by scripts/nuri_model_lifecycle.py." % measured_on,
+        )
+    )
     fields.append("input_usd: %s" % number(entry["input"]))
     fields.append("output_usd: %s" % number(entry["output"]))
     return fields
 
 
-def difficulty_center(report: Dict[str, Any], model_id: str, difficulties: Dict[str, float]) -> Optional[float]:
-    weighted = 0.0
-    total = 0.0
+def pool_center(block: Optional[List[str]]) -> Optional[float]:
+    """The centre already in the pool, which may be a verified or a provisional value."""
+    for line in block or []:
+        match = re.match(r"\s*difficulty_center:\s*([0-9.]+)\s*$", line)
+        if match:
+            return float(match.group(1))
+    return None
+
+
+def difficulty_band(difficulty: float) -> str:
+    if difficulty < EASY_BAND[1]:
+        return "easy"
+    if difficulty < HARD_BAND[0]:
+        return "mid"
+    return "hard"
+
+
+def difficulty_center(
+    report: Dict[str, Any], model_id: str, difficulties: Dict[str, float], previous_center: Optional[float] = None
+) -> Optional[Dict[str, Any]]:
+    """Quality-weighted centre over a fixed balanced reference mix (#437).
+
+    Each difficulty band contributes its own quality-weighted mean, weighted by
+    its reference weight rather than by how many rows the run happened to grade in
+    it. A band with fewer than MIN_BAND_SAMPLES graded rows is missing evidence:
+    the observed centre is withheld and the previous centre is kept as a
+    provisional value. Successful rows and missing rows are counted separately.
+    """
+    bands: Dict[str, Dict[str, float]] = {band: {"weighted": 0.0, "weight": 0.0} for band in BAND_ORDER}
+    support = {band: 0 for band in BAND_ORDER}
+    missing = {band: 0 for band in BAND_ORDER}
+    domains: Dict[str, Dict[str, float]] = {}
     for row in report.get("results") or []:
-        if row.get("model") != model_id or row.get("error") or row.get("id") not in difficulties:
+        if row.get("model") != model_id or row.get("id") not in difficulties:
             continue
-        quality = float(row.get("quality") or 0.0)
+        band = difficulty_band(difficulties[row["id"]])
+        quality = float(row.get("quality") or 0.0) if not row.get("error") else 0.0
+        domain = str(row.get("domain") or "unlabelled")
+        domain_row = domains.setdefault(domain, {"graded": 0.0, "missing": 0.0})
         if quality <= 0.0:
+            missing[band] += 1
+            domain_row["missing"] += 1
             continue
-        weighted += quality * difficulties[row["id"]]
-        total += quality
-    if total <= 0.0:
-        return None
-    return round(weighted / total, 4)
+        bands[band]["weighted"] += quality * difficulties[row["id"]]
+        bands[band]["weight"] += quality
+        support[band] += 1
+        domain_row["graded"] += 1
+    supported = {band: support[band] >= MIN_BAND_SAMPLES for band in BAND_ORDER}
+    observed = None
+    if all(supported.values()):
+        weighted = sum(REFERENCE_MIX[band] * bands[band]["weighted"] / bands[band]["weight"] for band in BAND_ORDER)
+        observed = round(weighted / sum(REFERENCE_MIX.values()), 4)
+    complete = observed is not None
+    if complete:
+        center, provenance = observed, "verified"
+    elif previous_center is not None:
+        center, provenance = float(previous_center), "provisional-previous"
+    else:
+        center, provenance = PROVISIONAL_CENTER, "provisional-fallback"
+    return {
+        "center": center,
+        "observed": observed,
+        "provenance": provenance,
+        "complete": complete,
+        "support": support,
+        "missing": missing,
+        "domains": {name: {"graded": int(v["graded"]), "missing": int(v["missing"])} for name, v in domains.items()},
+    }
 
 
 def measure(root: Path, entry: Dict[str, Any], url: str, limit: int, concurrency: int, timeout: float) -> Dict[str, Any]:
@@ -2142,15 +2224,28 @@ def render_report(result: Dict[str, Any], measurements: Sequence[Dict[str, Any]]
                     skill_cell(skills, "coding"),
                     skill_cell(skills, "reasoning"),
                     skill_cell(skills, "general"),
-                    number(entry["center"]),
+                    "%s (%s; easy %d / mid %d / hard %d graded)"
+                    % (
+                        number(entry["center"]),
+                        entry.get("center_evidence", {}).get("provenance", "untracked"),
+                        entry.get("center_evidence", {}).get("support", {}).get("easy", 0),
+                        entry.get("center_evidence", {}).get("support", {}).get("mid", 0),
+                        entry.get("center_evidence", {}).get("support", {}).get("hard", 0),
+                    ),
                     number(round(float(latency), 1)) if latency is not None else "—",
                     number(entry["speed"]),
                 )
             )
         lines.append("")
         lines.append(
-            "Difficulty centre is the quality-weighted mean of the holdout prompts' `target_difficulty` over the"
-            " graded answers. Speed is relative to the fastest model this run measured; a single-model run keeps"
+            "Difficulty centre is the mean over a fixed balanced easy/mid/hard reference mix of each band's"
+            " quality-weighted `target_difficulty`. A band with fewer than %d graded rows withholds the observed"
+            " centre; the row then keeps its previous centre or the %s provisional fallback and stays eligible."
+            " Provenance follows #425/#392: verified, provisional-previous or provisional-fallback."
+            % (MIN_BAND_SAMPLES, number(PROVISIONAL_CENTER))
+        )
+        lines.append(
+            "Speed is relative to the fastest model this run measured; a single-model run keeps"
             " the 0.5 default until the daily pool measurement rewrites it."
         )
         lines.append("")
@@ -2348,6 +2443,119 @@ def diff_evidence(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
     return list(difflib.unified_diff(left, right, fromfile="evidence-before", tofile="evidence-after", lineterm=""))
 
 
+def replay_centers(pool_text_before: str, pool_text_after: str, cases: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Paired offline replay through the real nuri scorer (#437).
+
+    Each synthetic case is scored twice, before and after, with the same roster.
+    It reports the actual choices and never claims a quality gain: a replay has
+    no answers to grade, only the scorer's ranking.
+    """
+    sidecar = Path(__file__).resolve().parents[1] / "sidecars" / "nuri-scorer"
+    sys.path.insert(0, str(sidecar))
+    # score_candidates is pure; only the NuriScorer service needs httpx, numpy,
+    # xgboost and a loaded artifact. Stub them so the replay runs on stdlib + pyyaml.
+    stubs = [sys.modules.get(name) or types.ModuleType(name) for name in ("httpx", "numpy", "artifacts")]
+    stubs[2].LoadedArtifact = object
+    stubs[1].seterr = lambda **_: None
+    for name, module in zip(("httpx", "numpy", "artifacts"), stubs):
+        sys.modules[name] = module
+    try:
+        from capability_table import load_capability_table  # type: ignore
+        from scorer import RoutingPrefs, score_candidates  # type: ignore
+        from stage1 import Stage1Features  # type: ignore
+    finally:
+        sys.path.remove(str(sidecar))
+
+    def table_for(text: str) -> Dict[str, Any]:
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / POOL_PATH.name
+            path.write_text(text, encoding="utf-8")
+            return load_capability_table(path)
+
+    before, after = table_for(pool_text_before), table_for(pool_text_after)
+    routing = RoutingPrefs()
+    rows: List[Dict[str, Any]] = []
+    for case in cases:
+        features = Stage1Features(**case["stage1"])
+        candidates = case["candidates"]
+        picks = {}
+        for label, table in (("before", before), ("after", after)):
+            decision = score_candidates(
+                case["difficulty"],
+                features,
+                candidates,
+                table=table,
+                reason="nuri_stage2_xgb",
+                task_domain=case.get("domain"),
+                routing=routing,
+            )
+            picks[label] = {"model": decision.model, "quality": round(decision.quality_score, 4)}
+        rows.append({"case": case["id"], "difficulty": case["difficulty"], **picks})
+    return rows
+
+
+def replay_cases() -> List[Dict[str, Any]]:
+    """Synthetic held-out cases: hard, easy, tool and escalation (#205, #377)."""
+    candidates = [
+        {"roster_id": "syn/new", "catalog_id": "syn/new", "provider": "synthetic", "tier": "frontier/hard"},
+        {"roster_id": "syn/peer", "catalog_id": "syn/peer", "provider": "synthetic", "tier": "balanced"},
+    ]
+    stage = lambda **kw: {  # noqa: E731
+        "estimated_input_tokens": 4000,
+        "has_tools": False,
+        "consecutive_tool_errors": 0,
+        "turn_index": 1,
+        "has_images": False,
+        "session_pinned": False,
+        "prompt_chars": 2000,
+        "latest_user_chars": 1500,
+        "message_count": 2,
+        "tool_call_count": 0,
+        **kw,
+    }
+    return [
+        {"id": "hard", "difficulty": 0.9, "domain": "reasoning", "stage1": stage(), "candidates": candidates},
+        {"id": "easy", "difficulty": 0.1, "domain": "general", "stage1": stage(), "candidates": candidates},
+        {"id": "tools", "difficulty": 0.5, "domain": "tools", "stage1": stage(has_tools=True, tool_call_count=2), "candidates": candidates},
+        {
+            "id": "escalation",
+            "difficulty": 0.6,
+            "domain": "coding",
+            "stage1": stage(has_tools=True, tool_call_count=3, consecutive_tool_errors=2),
+            "candidates": candidates,
+        },
+    ]
+
+
+def render_replay(rows: Sequence[Dict[str, Any]]) -> str:
+    lines = [
+        "",
+        "### Paired offline replay through the real scorer",
+        "",
+        "Synthetic held-out cases scored with the pool before and after this run. The replay has no answers to",
+        "grade: it shows which model the scorer ranks first, not that the choice is better. No weight or policy",
+        "change follows from it (#437).",
+        "",
+        "| Case | Difficulty | Before | After | Changed |",
+        "| --- | ---: | --- | --- | --- |",
+    ]
+    for row in rows:
+        lines.append(
+            "| %s | %s | %s (%s) | %s (%s) | %s |"
+            % (
+                row["case"],
+                number(row["difficulty"]),
+                row["before"]["model"],
+                number(row["before"]["quality"]),
+                row["after"]["model"],
+                number(row["after"]["quality"]),
+                "yes" if row["before"]["model"] != row["after"]["model"] else "no",
+            )
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     findings = load_findings(Path(args.findings))
@@ -2370,7 +2578,7 @@ def run(args: argparse.Namespace) -> int:
             raise ActorError("measurement needs WEAVE_ROUTER_KEY; the actor never measures without the router key")
         difficulties = holdout_difficulties(root)
         measured_on = str(findings.get("generated_at", ""))[:10] or "on an unrecorded date"
-        graded: List[Tuple[Dict[str, Any], Dict[str, Any], float]] = []
+        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
@@ -2391,17 +2599,32 @@ def run(args: argparse.Namespace) -> int:
                     % (entry["model_id"], (report.get("models") or {}).get(entry["model_id"], {}).get("succeeded", 0))
                 )
                 continue
-            center = difficulty_center(report, entry["model_id"], difficulties)
+            center = difficulty_center(report, entry["model_id"], difficulties, previous_center=pool_center(previous))
             if center is None:
                 restore_pool_row(pool, entry["model_id"], previous)
                 notes.append("- `%s` produced no graded answer on a labelled holdout prompt." % entry["model_id"])
                 continue
+            if not center["complete"]:
+                notes.append(
+                    "- `%s` keeps a %s difficulty centre of %s: graded support easy=%d mid=%d hard=%d "
+                    "(missing easy=%d mid=%d hard=%d) is incomplete, so the observed centre is withheld."
+                    % (
+                        entry["model_id"],
+                        center["provenance"],
+                        number(center["center"]),
+                        center["support"]["easy"],
+                        center["support"]["mid"],
+                        center["support"]["hard"],
+                        center["missing"]["easy"],
+                        center["missing"]["mid"],
+                        center["missing"]["hard"],
+                    )
+                )
             graded.append((entry, summary, center))
         fastest = min(
             (
                 float(summary["latency_ms"]["p50_ms"])
-                for _entry, summary, _center in graded
-                if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
+                for _entry, summary, _center in graded                if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
             ),
             default=None,
         )
@@ -2416,7 +2639,15 @@ def run(args: argparse.Namespace) -> int:
             )
             if entry["model_id"] in state["models"]:
                 state["models"][entry["model_id"]]["hmm_target"] = True
-            measurements.append({"model_id": entry["model_id"], "summary": summary, "center": center, "speed": speed})
+            measurements.append(
+                {
+                    "model_id": entry["model_id"],
+                    "summary": summary,
+                    "center": center["center"],
+                    "center_evidence": center,
+                    "speed": speed,
+                }
+            )
     elif result["offer"]:
         notes.append(
             "- Not measured in this run: the actor ran without `--measure`, so %d bound model(s) stay out of the pool."
@@ -2428,6 +2659,14 @@ def run(args: argparse.Namespace) -> int:
         subprocess.run([args.gofmt, "-w", str(generated_path)], check=True, cwd=root)
     (root / POOL_PATH).write_text(pool.render(), encoding="utf-8")
     report_text = render_report(result, measurements, notes)
+    if args.replay_report and measurements:
+        # ponytail: four hand-written cases stand in for a held-out set; add a
+        # #451 bench harness when a graded replay exists.
+        cases_path = Path(args.replay_cases) if args.replay_cases else None
+        cases = json.loads(cases_path.read_text(encoding="utf-8")) if cases_path else replay_cases()
+        replay_rows = replay_centers(pool_text, (root / POOL_PATH).read_text(encoding="utf-8"), cases)
+        Path(args.replay_report).write_text(json.dumps(replay_rows, indent=2), encoding="utf-8")
+        report_text += render_replay(replay_rows)
     if args.report:
         Path(args.report).write_text(report_text, encoding="utf-8")
     if args.evidence_out or args.evidence_baseline:
@@ -2489,6 +2728,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--evidence-out", help="write the frozen identity evidence snapshot here")
     parser.add_argument("--evidence-baseline", help="compare the frozen identity evidence with this snapshot")
     parser.add_argument("--evidence-diff", help="write the stable identity evidence diff here")
+    parser.add_argument("--replay-cases", help="JSON list of synthetic scorer cases for the paired centre replay")
+    parser.add_argument("--replay-report", help="write the paired before/after scorer replay here")
     return parser
 
 
