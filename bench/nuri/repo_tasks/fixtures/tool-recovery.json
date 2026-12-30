@@ -1,0 +1,4 @@
+{
+  "prompt": "A tool call read_file path=docs/setup.md failed with ENOENT. Recover by listing docs, then read docs/setup.md and report request_timeout_seconds. Return tool_calls, answer and failure_class as JSON data.",
+  "input": {"failed_tool": "read_file", "tool_error": "ENOENT docs/setup.md", "directory_listing": ["docs/setup.md"], "file_content": "request_timeout_seconds: 30"}
+}

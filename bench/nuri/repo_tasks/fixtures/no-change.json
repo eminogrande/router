@@ -1,0 +1,4 @@
+{
+  "prompt": "Check whether this configuration is valid. Do not change it. Return status, answer and changes as JSON data.",
+  "input": {"config": {"request_timeout_seconds": 30, "enabled": true}, "request": "validate only; no edits"}
+}

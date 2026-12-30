@@ -1,0 +1,4 @@
+{
+  "prompt": "The enabled_models list is stale. Remove retired-model-v1 and enable model-new-v2 while keeping model-smart-v2. Return enabled_models as JSON data.",
+  "input": {"enabled_models": ["retired-model-v1", "model-smart-v2"], "retired": ["retired-model-v1"], "candidate": "model-new-v2"}
+}

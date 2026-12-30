@@ -1,0 +1,4 @@
+{
+  "prompt": "A test fails: test_normalize_tags_skips_blank expected ['a'] but got ['a', '']. Source: def normalize_tags(values): return [v.strip() for v in values]. Return failing_test, root_cause and fixed_expression as JSON data.",
+  "input": {"test": "test_normalize_tags_skips_blank", "expected": ["a"], "actual": ["a", ""], "source": "def normalize_tags(values):\n    return [v.strip() for v in values]"}
+}

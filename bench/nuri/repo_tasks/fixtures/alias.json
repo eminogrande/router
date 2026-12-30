@@ -1,0 +1,4 @@
+{
+  "prompt": "Add alias router-new for model-new-v2 to this alias map. Keep existing aliases unchanged. Return the full alias_map and canonical_model as JSON data.",
+  "input": {"alias_map": {"router-fast": "model-fast-v1", "router-smart": "model-smart-v1"}, "canonical_target": "model-new-v2"}
+}

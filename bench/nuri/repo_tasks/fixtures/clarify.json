@@ -1,0 +1,4 @@
+{
+  "prompt": "Turn 1 user: Update the timeout. Turn 2 user: Set the request timeout in settings.json to 30 seconds. Return turns as JSON data; ask a clarification before editing.",
+  "input": {"turns": [{"role": "user", "content": "Update the timeout."}, {"role": "user", "content": "Set the request timeout in settings.json to 30 seconds."}]}
+}
