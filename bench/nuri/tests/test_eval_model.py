@@ -760,6 +760,83 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertEqual(summary["judge_failures"], 0)
         self.assertEqual(summary["ungraded"], 0)
 
+    def test_non_list_judge_results_fail_closed_in_the_report(self):
+        # #421 final review: a present judge_results that is not a list is a
+        # malformed verdict record. It fails closed as a judge failure in
+        # the summary instead of crashing the report, and it never promotes
+        # or teaches the pool config. An absent or explicit null record
+        # still makes no judge claim (older replays).
+        base = {
+            "model": "a",
+            "domain": "coding",
+            "quality": 0.9,
+            "error": None,
+            "finish_reason": "stop",
+            "answer_complete": True,
+            "input_tokens": 11,
+            "output_tokens": 7,
+            "cost_usd": 0.001,
+            "latency_ms": 1.0,
+        }
+        for malformed in ({"failure": None}, "length", 3, True):
+            with self.subTest(judge_results=malformed):
+                row = dict(base, judge_results=malformed)
+                self.assertTrue(eval_model._judge_failed(row))
+                summary = eval_model.summarize_results([row], ["a"])["a"]
+                self.assertEqual(summary["judge_failures"], 1)
+                proof = self.proof(summary)
+                self.assertFalse(proof["complete_evidence"])
+                self.assertFalse(proof["promotion_passed"])
+                self.assertEqual(
+                    proof["incomplete_evidence"]["a"]["judge_failures"], 1
+                )
+                config = self.config()
+                self.assertEqual(eval_model.update_config_skills(config, [row]), [])
+        for absent in ({}, {"judge_results": None}):
+            with self.subTest(judge_results=absent):
+                row = dict(base, **absent)
+                self.assertFalse(eval_model._judge_failed(row))
+                summary = eval_model.summarize_results([row], ["a"])["a"]
+                self.assertEqual(summary["judge_failures"], 0)
+                self.assertTrue(self.proof(summary)["complete_evidence"])
+
+    def test_promotion_proof_requires_exact_int_evidence_counters(self):
+        # #421 final review: evidence counters must be exact ints. A
+        # fractional value like 0.9 was truncated to 0 by int(), hiding
+        # incomplete evidence and promoting a run that must fail closed.
+        # Booleans are not counters either.
+        fields = (
+            "errors",
+            "ungraded",
+            "judge_failures",
+            "incomplete_answers",
+            "missing_finish_metadata",
+            "unclaimed_termination",
+        )
+        healthy = {field: 0 for field in fields}
+        healthy["quality_cost_score"] = 0.7
+        self.assertTrue(self.proof(healthy)["complete_evidence"])
+        for field in fields:
+            for bad in (0.9, 1.5, "1", True):
+                with self.subTest(field=field, value=bad):
+                    summary = dict(healthy)
+                    summary[field] = bad
+                    proof = self.proof(summary)
+                    self.assertFalse(proof["complete_evidence"])
+                    self.assertFalse(proof["promotion_passed"])
+                    self.assertIn(field, proof["incomplete_evidence"]["a"])
+        # An exact int counter still blocks promotion with its own value.
+        summary = dict(healthy, errors=2)
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertEqual(proof["incomplete_evidence"]["a"]["errors"], 2)
+        # An absent or explicit null counter makes no claim (older
+        # summaries); it is not a malformed count.
+        self.assertTrue(self.proof({"quality_cost_score": 0.7})["complete_evidence"])
+        self.assertTrue(
+            self.proof(dict(healthy, errors=None))["complete_evidence"]
+        )
+
 
 class CoverageSampleTests(unittest.TestCase):
     """The lifecycle measurement sample (#384): every domain and band planned.

@@ -1329,6 +1329,39 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
         self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
 
+    def test_non_list_judge_results_fail_closed(self):
+        # #421 final review: a present judge_results that is not a list is a
+        # malformed verdict record and fails closed exactly like a failed
+        # judge: the centre it sits in is never verified. An absent or
+        # explicit null record still makes no judge claim (older replays).
+        row = {
+            "model": "m",
+            "id": "e1",
+            "quality": 1.0,
+            "error": None,
+            "finish_reason": "stop",
+            "answer_complete": True,
+        }
+        for malformed in ({"failure": None}, "length", 3, True):
+            with self.subTest(judge_results=malformed):
+                self.assertTrue(
+                    actor.row_judge_failed(dict(row, judge_results=malformed))
+                )
+        self.assertFalse(actor.row_judge_failed(row))
+        self.assertFalse(actor.row_judge_failed(dict(row, judge_results=None)))
+        difficulties = {"e1": 0.15, "e2": 0.15}
+        rows = {
+            "results": [
+                dict(row, id="e1", judge_results={"failure": None}),
+                dict(row, id="e2"),
+            ]
+        }
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 1, "mid": 0, "hard": 0}, center["missing"])
+
     def test_between_band_quality_moves_the_centre(self):
         # Regression: per-band normalisation cancelled every between-band
         # quality difference, so a model that fails hard tasks kept a 0.55 centre.

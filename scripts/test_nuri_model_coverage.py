@@ -422,6 +422,33 @@ class CoverageReportTest(unittest.TestCase):
                 rows[0].update(override)
                 self.assertFalse(coverage.valid_graded_row(rows[0], "talios-2"))
 
+    def test_failed_or_malformed_judge_verdicts_are_not_graded_evidence(self):
+        # #421 final review: a row whose recorded judge verdicts failed (or
+        # whose verdict record is malformed) is incomplete evidence. It is
+        # never a valid graded row and never proves a model as measured,
+        # however healthy the remaining quorum scored it.
+        failed = {"model": "j1", "score": None, "failure": "length"}
+        healthy = {"model": "j2", "score": 0.8, "failure": None}
+        for verdicts in (
+            [healthy, failed, healthy],
+            {"failure": None},
+            "length",
+            3,
+        ):
+            with self.subTest(judge_results=verdicts):
+                rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+                rows[0]["judge_results"] = verdicts
+                self.assertFalse(coverage.valid_graded_row(rows[0], "talios-2"))
+                proved, review = coverage.evaluation_evidence([eval_report(rows)])
+                self.assertEqual(set(), proved)
+                self.assertEqual(1, review["talios-2"])
+        # A healthy verdict record still proves the model.
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+        rows[0]["judge_results"] = [healthy, healthy, healthy]
+        self.assertTrue(coverage.valid_graded_row(rows[0], "talios-2"))
+        proved, _ = coverage.evaluation_evidence([eval_report(rows)])
+        self.assertEqual({"talios-2"}, proved)
+
     def test_partial_report_keeps_measured_model_visible_for_review(self):
         rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout"),
                 eval_row("p5", scores=())]

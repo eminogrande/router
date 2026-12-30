@@ -17,7 +17,8 @@ Outcomes (one per offer):
   measured              an explicit offline evaluation report proves the exact
                         canonical model ID graded on >=3 unique prompts with
                         three valid judge scores each, an explicit
-                        complete-answer claim, exact selected_model,
+                        complete-answer claim, no failed or malformed judge
+                        verdicts, exact selected_model,
                         no dry run and no score-only summary claims
   provisional           bound (or planned) with numeric skill scores in the pool
                         but no verified evaluation report (copied estimates)
@@ -170,6 +171,10 @@ def valid_graded_row(row: Dict[str, Any], model: str) -> bool:
     # as graded evidence. An explicit null, a non-stop reason and a legacy row
     # that omits both completion keys claim nothing and prove nothing.
     if not actor.row_claims_complete_answer(row):
+        return False
+    # #421 final review: a failed or malformed judge verdict record is
+    # incomplete evidence too; the row never proves a model as measured.
+    if actor.row_judge_failed(row):
         return False
     scores = row.get("judge_scores")
     if not isinstance(scores, list) or len(scores) != 3 or not all(unit_score(score) for score in scores):

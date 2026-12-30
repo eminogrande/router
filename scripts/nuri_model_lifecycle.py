@@ -707,9 +707,10 @@ def row_claims_complete_answer(row: Dict[str, Any]) -> bool:
 
     ``bench/nuri/eval_model.py`` records both ``answer_complete`` and
     ``finish_reason`` on every row. A row may promote, teach the pool config or
-    verify a lifecycle centre only when it explicitly claims completion:
-    ``answer_complete`` true, AND a present ``finish_reason`` in the accepted
-    stop reasons. A row that omits both keys (an older hand-written replay),
+    verify a lifecycle centre only when it explicitly claims completion.
+    The rule matches the evaluator: ``finish_reason`` is required and must be
+    an accepted stop reason; ``answer_complete`` must be true whenever the key
+    is present. A row that omits both keys (an older hand-written replay),
     that carries an explicit null, or that claims completion without naming a
     reason (partial metadata) makes no claim at all and is not evidence, just
     like a truncated answer. A contradiction fails closed.
@@ -730,11 +731,13 @@ def row_judge_failed(row: Dict[str, Any]) -> bool:
     failed judge is incomplete evidence: the row is missing support and can
     never mark a lifecycle centre verified. Rows without recorded verdicts
     (older hand-written replays) make no judge claim; a malformed verdict
-    entry fails closed.
+    entry or a present non-list verdict record fails closed.
     """
     verdicts = row.get("judge_results")
     if not isinstance(verdicts, list):
-        return False
+        # Absent or explicit null makes no judge claim; a present non-list
+        # record is malformed and fails closed (#421 final review).
+        return "judge_results" in row and verdicts is not None
     return any(
         not isinstance(verdict, dict) or bool(verdict.get("failure"))
         for verdict in verdicts
@@ -2205,7 +2208,8 @@ def difficulty_center(
     ``model``; ``null`` is missing), throttled, errored, incompletely
     terminated (``finish_reason`` other than ``stop``/``end_turn``, or an
     omitted ``answer_complete``/``finish_reason`` that claims nothing, #421),
-    judge-failed (any recorded verdict with a failure, #421 re-review) or
+    judge-failed (any recorded verdict with a failure, or a present non-list
+    verdict record, #421 re-review) or
     ungraded row is missing and never proves a band complete. Only an
     absent ``status`` or ``selected_model`` is read as
     making no claim, for older hand-written replays; an omission cannot prove

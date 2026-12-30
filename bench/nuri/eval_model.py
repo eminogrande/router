@@ -498,14 +498,18 @@ def judge_quorum(judge_models: Sequence[str]) -> int:
 def termination_state(row: Mapping[str, Any]) -> str:
     """The termination evidence a result row carries (#421).
 
-    ``complete``: the row explicitly claims a normally stopped answer with
-    both ``answer_complete`` true and a present accepted ``finish_reason``.
+    The rule: ``finish_reason`` is required and must be an accepted stop
+    reason; ``answer_complete`` must be true whenever the key is present.
+
+    ``complete``: the row claims a normally stopped answer - a present
+    accepted ``finish_reason``, with ``answer_complete`` true when present.
     ``incomplete``: the row claims a cut-short answer and names the reason.
-    ``unknown``: the row claims a termination without naming a reason - a
-    cut-short claim, or a completion claim whose ``finish_reason`` is absent
-    or null (partial metadata claims nothing, #421 re-review).
+    ``unknown``: a boolean ``answer_complete`` claim without a named accepted
+    reason - a cut-short claim, or a completion claim whose ``finish_reason``
+    is absent or null (partial metadata claims nothing, #421 re-review).
     ``unclaimed``: the row makes no claim at all - a legacy replay row that
-    omits ``answer_complete`` and ``finish_reason``, or an explicit null.
+    omits ``answer_complete`` and ``finish_reason``, an explicit null
+    ``answer_complete``, or a reason-only row with a null ``finish_reason``.
     Only ``complete`` is evidence; an omission can never promote.
     """
     answer_complete = row.get("answer_complete") if "answer_complete" in row else None
@@ -913,11 +917,14 @@ def _judge_failed(row: Mapping[str, Any]) -> bool:
     A quorum of healthy judges still grades the row in the report, but a
     failed judge is incomplete evidence: the row never promotes and never
     teaches the pool config. Rows without recorded verdicts (older replays)
-    make no judge claim; a malformed verdict entry fails closed.
+    make no judge claim; a malformed verdict entry or a present non-list
+    verdict record fails closed.
     """
     verdicts = row.get("judge_results")
     if not isinstance(verdicts, list):
-        return False
+        # Absent or explicit null makes no judge claim; a present non-list
+        # record is malformed and fails closed (#421 final review).
+        return "judge_results" in row and verdicts is not None
     return any(
         not isinstance(verdict, dict) or bool(verdict.get("failure"))
         for verdict in verdicts
@@ -948,6 +955,7 @@ def summarize_results(
         unclaimed = 0
         judge_calls = 0
         judge_cost = 0.0
+        judge_failures = 0
         for row in rows:
             state = termination_state(row)
             if state == "incomplete":
@@ -959,15 +967,23 @@ def summarize_results(
                 # evidence, exactly like an explicit null. A request error is
                 # already visible as an error and is not double counted.
                 unclaimed += 1
-            for verdict in row.get("judge_results") or []:
+            verdicts = row.get("judge_results")
+            if verdicts is None:
+                continue
+            if not isinstance(verdicts, list):
+                # #421 final review: a present non-list verdict record is
+                # malformed; count it as a judge failure instead of crashing
+                # the report, exactly as _judge_failed fails closed.
+                judge_failures += 1
+                continue
+            for verdict in verdicts:
                 judge_calls += 1
+                if not isinstance(verdict, dict):
+                    judge_failures += 1
+                    continue
                 judge_cost += float(verdict.get("cost_usd") or 0.0)
-        judge_failures = sum(
-            1
-            for row in rows
-            for verdict in row.get("judge_results") or []
-            if verdict.get("failure")
-        )
+                if verdict.get("failure"):
+                    judge_failures += 1
         summaries[model] = {
             "requests": len(rows),
             "succeeded": len(successful),
@@ -1018,6 +1034,16 @@ def anti_collapse_check(
     }
 
 
+def _exact_counter(value: Any) -> bool:
+    """Whether an evidence counter is an exact int (#421 final review).
+
+    Fractions, strings and booleans are not counts; coercing them with
+    ``int()`` truncated a fractional failure count to zero and promoted
+    incomplete evidence. A present malformed counter fails closed instead.
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def promotion_proof(
     summaries: Mapping[str, Mapping[str, Any]],
     all_enabled: Sequence[str],
@@ -1037,7 +1063,7 @@ def promotion_proof(
     # never promotes, regardless of the scores.
     incomplete_evidence = {
         model: {
-            field: int(summary.get(field) or 0)
+            field: summary.get(field)
             for field in (
                 "errors",
                 "ungraded",
@@ -1046,7 +1072,12 @@ def promotion_proof(
                 "missing_finish_metadata",
                 "unclaimed_termination",
             )
-            if int(summary.get(field) or 0)
+            # #421 final review: a present counter must be an exact int. A
+            # malformed counter (a fraction like 0.9, a string, a bool)
+            # fails closed as incomplete evidence instead of being
+            # truncated to zero by int(). An absent counter makes no claim.
+            if summary.get(field) is not None
+            and (not _exact_counter(summary.get(field)) or summary.get(field))
         }
         for model, summary in summaries.items()
     }
