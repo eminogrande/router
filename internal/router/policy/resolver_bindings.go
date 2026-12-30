@@ -9,7 +9,7 @@ func (r *Resolver) hasBinding(req router.Request, id string, providerSet, gatewa
 	if len(gateways) > 0 {
 		return len(gatewayBindings(id, gateways, req.CustomBindings)) > 0
 	}
-	allowedBindings, _ := r.providerBindings(id, providerSet, req)
+	allowedBindings, _ := r.providerBindings(id, providerSet, r.allowedProviders(providerSet), req)
 	return len(allowedBindings) > 0
 }
 
@@ -55,39 +55,17 @@ func splitEffort(armID string) (string, string) {
 	return armID, ""
 }
 
-func gatewayBindings(id string, gateways map[string]struct{}, custom map[string][]string) []catalog.IndexedBinding {
-	aliased := make(map[string]struct{}, len(custom[id]))
-	for _, provider := range custom[id] {
-		if _, ok := gateways[provider]; ok {
-			aliased[provider] = struct{}{}
-		}
-	}
-	if len(aliased) == 0 {
+func (r *Resolver) providerSets(req router.Request) (enabled, policyAllowed map[string]struct{}) {
+	enabled = r.enabledProviders(req)
+	policyAllowed = r.policyAllowedFor(enabled, req.GatewayProviders)
+	return enabled, policyAllowed
+}
+
+func (r *Resolver) policyAllowedFor(providerSet, gateways map[string]struct{}) map[string]struct{} {
+	if len(gateways) > 0 {
 		return nil
 	}
-	return catalog.EnumerateBindingsWithCustom(id, aliased, custom)
-}
-
-func (r *Resolver) providerBindings(id string, providerSet map[string]struct{}, req router.Request) ([]catalog.IndexedBinding, ExclusionReason) {
-	preference := catalog.PreferredProviderFor(id, req.PreferredProvider, req.PlanProviders)
-	allowed := catalog.EnumerateBindingsWithCustomPreferring(id, r.allowedProviders(providerSet, preference.Provider), req.CustomBindings, preference)
-	if len(allowed) > 0 {
-		return allowed, ""
-	}
-	if len(catalog.EnumerateBindingsWithCustomPreferring(id, providerSet, req.CustomBindings, preference)) > 0 {
-		return nil, ExclusionProviderPolicy
-	}
-	return nil, ExclusionNoProvider
-}
-
-func (r *Resolver) allowedProviders(in map[string]struct{}, preferredProvider string) map[string]struct{} {
-	allowed := make(map[string]struct{}, len(in))
-	for provider := range in {
-		if r.providerPolicy.Allows(provider) || provider == preferredProvider {
-			allowed[provider] = struct{}{}
-		}
-	}
-	return allowed
+	return r.allowedProviders(providerSet)
 }
 
 func (r *Resolver) enabledProviders(req router.Request) map[string]struct{} {

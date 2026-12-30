@@ -3,20 +3,20 @@ package translate
 import (
 	"encoding/json"
 
-	"github.com/tidwall/gjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 func (e *RequestEnvelope) SplitPlainTail(parts int) []*RequestEnvelope {
 	if e == nil || parts < 2 {
 		return nil
 	}
-	messages := gjson.GetBytes(e.body, "messages").Array()
+	messages := jsonpath.GetBytes(e.body, "messages").Array()
 	if len(messages) < parts+1 {
 		return nil
 	}
 	raw := rawMessageList(messages)
 	for _, message := range raw[1:] {
-		if !plainHistoryMessage(gjson.Parse(message)) {
+		if !plainHistoryMessage(jsonpath.Parse(message)) {
 			return nil
 		}
 	}
@@ -112,22 +112,22 @@ func splitText(text string, parts int) []string {
 
 func (e *RequestEnvelope) singleUserText() (string, bool) {
 	if e.format == FormatGemini {
-		contents := gjson.GetBytes(e.body, "contents")
+		contents := jsonpath.GetBytes(e.body, "contents")
 		if contents.Get("#").Int() != 1 {
 			return "", false
 		}
 		text := contents.Get("0.parts.0.text")
-		if !text.Exists() || text.Type != gjson.String {
+		if !text.Exists() || text.Type != jsonpath.String {
 			return "", false
 		}
 		return text.String(), true
 	}
-	messages := gjson.GetBytes(e.body, "messages")
+	messages := jsonpath.GetBytes(e.body, "messages")
 	if messages.Get("#").Int() != 1 {
 		return "", false
 	}
 	content := messages.Get("0.content")
-	if !content.Exists() || content.Type != gjson.String {
+	if !content.Exists() || content.Type != jsonpath.String {
 		return "", false
 	}
 	return content.String(), true
