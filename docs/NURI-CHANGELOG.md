@@ -2,6 +2,14 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.44 — 2026-12-30: Chat fallback and subscription routing
+
+- Auto can try another route when the first model cannot represent a Chat Completions or Responses request. The fallback keeps the request's tool history and checks the serving provider's credentials and billing rules (#438).
+- Both CodeFast Unlimited endpoints can now receive requests for DeepSeek V4.1 Flash 1214. The catalog keeps the 1017 and 1214 builds separate. The provider may return a generic model name, so a successful request alone cannot confirm the exact build (#440).
+- Sponsored free chat retains its four approved models. Existing sponsors need no allowlist change.
+
+The scoring profiles from 402-v0.3.43 remain in use. No database migration or scorer restart is required.
+
 ## 402-v0.3.43 — 2026-12-30: Incremental open-model calibration
 
 - Added three open-model profiles for existing bindings and refreshed six profiles from complete general and coding samples. Aligned four fallback price pairs with the catalog. Reasoning, tool and refusal-only measurements remain pending.
