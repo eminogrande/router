@@ -188,7 +188,7 @@ func TestHandoverSummaryChatProtocolUsesChatFormat(t *testing.T) {
 	assert.False(t, gjson.GetBytes(prep.Body, "system").Exists(), "chat requests must not carry a top-level system prompt")
 	assert.Equal(t, "system", gjson.GetBytes(prep.Body, "messages.0.role").String())
 	assert.Equal(t, "gpt-5.5", gjson.GetBytes(prep.Body, "model").String())
-	assert.Equal(t, float64(800), gjson.GetBytes(prep.Body, "max_tokens").Float())
+	assert.Equal(t, int64(800), gjson.GetBytes(prep.Body, "max_tokens").Int())
 	assert.NotContains(t, string(prep.Body), "thinking")
 }
 
