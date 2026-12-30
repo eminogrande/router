@@ -41,7 +41,8 @@ idempotency key alone never grants access to a different request's result.
 A new request ID fences
 abandoned generation. No database connection stays open during generation or
 facilitator calls. Persisting the result and taking the single right to settle
-are atomic. Never reclaim settlement. Finish recording the outcome independently
+are atomic. Never reclaim an active settlement; a settling row older than 30 seconds
+may be reclaimed to retry only for an identical request after re-verification. Finish recording the outcome independently
 of a client disconnect. If final recording fails after confirmation, deliver
 the receipt and durable result when possible and flag reconciliation.
 

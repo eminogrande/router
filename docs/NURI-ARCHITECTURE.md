@@ -174,7 +174,8 @@ reconnects:
   Proof, body and idempotency key must all match on replay, even after the nonce is spent. Only the one-way binding
   and the sealed output persist; the binding secret is a SHA-256 digest, which is always a valid AES-256-GCM key.
 - Only a verified payer may reserve a payment or idempotency key. Unfinished generation can be reclaimed after five
-  minutes, fenced by a new request ID; a settling payment is never reclaimed.
+  minutes, fenced by a new request ID; a settling payment is never reclaimed while active, and a settling row older
+  than 30 seconds is reclaimed to retry only for an identical request after re-verification.
 - `prepare` commits the complete result and consumes the only permission to call `/settle` in one atomic write. A
   crash from that point on requires reconciliation, never a second charge.
 - The route token travels NUL-separated inside the encrypted result because HTTP header values cannot contain NUL;

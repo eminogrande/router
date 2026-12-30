@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const settlingReclaimAge = 30 * time.Second
+
 type PostgresJournal struct{ db PostgresDB }
 
 func NewPostgresJournal(ctx context.Context, db PostgresDB) (*PostgresJournal, error) {
@@ -24,6 +26,7 @@ func NewPostgresJournal(ctx context.Context, db PostgresDB) (*PostgresJournal, e
 		binding BYTEA NOT NULL UNIQUE,
 		request_id TEXT NOT NULL UNIQUE,
 		started TIMESTAMPTZ NOT NULL DEFAULT now(),
+		settling_at TIMESTAMPTZ,
 		state TEXT NOT NULL CHECK (state IN ('generating','retry','settling','paid')),
 		result BYTEA,
 		receipt TEXT NOT NULL DEFAULT '',
@@ -34,7 +37,8 @@ func NewPostgresJournal(ctx context.Context, db PostgresDB) (*PostgresJournal, e
 		return nil, err
 	}
 	_, err = db.Exec(ctx, `ALTER TABLE router.x402_payments
-		ADD COLUMN IF NOT EXISTS payer TEXT, ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`)
+		ADD COLUMN IF NOT EXISTS payer TEXT, ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ,
+		ADD COLUMN IF NOT EXISTS settling_at TIMESTAMPTZ`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,12 +74,14 @@ func bindExact(r *http.Request, resource, proof string, body []byte) exactReques
 type exactRecord struct {
 	id, state, receipt string
 	result             []byte
+	settlingAt         time.Time
 }
 
 func (j *PostgresJournal) lookup(ctx context.Context, req exactRequest) (exactRecord, error) {
 	var rec exactRecord
-	err := j.db.QueryRow(ctx, `SELECT request_id, state, receipt, CASE WHEN state='paid' THEN result END
-		FROM router.x402_payments WHERE binding=$1`, req.binding).Scan(&rec.id, &rec.state, &rec.receipt, &rec.result)
+	err := j.db.QueryRow(ctx, `SELECT request_id, state, receipt, CASE WHEN state='paid' THEN result END,
+		COALESCE(settling_at, started)
+		FROM router.x402_payments WHERE binding=$1`, req.binding).Scan(&rec.id, &rec.state, &rec.receipt, &rec.result, &rec.settlingAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return exactRecord{}, nil
 	}
@@ -93,7 +99,8 @@ func (j *PostgresJournal) claim(ctx context.Context, req exactRequest, payer, no
 		return err == nil, err
 	}
 	tag, err = j.db.Exec(ctx, `UPDATE router.x402_payments SET state='generating', request_id=$2, started=now()
-		WHERE binding=$1 AND (state='retry' OR (state='generating' AND started < now()-interval '5 minutes'))`, req.binding, id)
+		WHERE binding=$1 AND (state='retry' OR (state='generating' AND started < now()-interval '5 minutes')
+		OR (state='settling' AND COALESCE(settling_at, started) < $3))`, req.binding, id, time.Now().Add(-settlingReclaimAge))
 	return tag.RowsAffected() == 1, err
 }
 
@@ -106,7 +113,7 @@ func (j *PostgresJournal) prepare(ctx context.Context, req exactRequest, id stri
 		return false
 	}
 	sealed := req.cipher.Seal(nil, nil, result, req.binding)
-	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET result=$2,state='settling'
+	tag, err := j.db.Exec(ctx, `UPDATE router.x402_payments SET result=$2,state='settling',settling_at=now()
 		WHERE request_id=$1 AND state='generating'`, id, sealed)
 	return err == nil && tag.RowsAffected() == 1
 }
