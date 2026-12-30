@@ -114,8 +114,8 @@ func logAttempt(ctx context.Context, mode capture.Mode, attempt dispatch.Attempt
 		"body_translated", diagnosis.BodyTranslated,
 		"message", sanitisedAttemptMessage(err),
 	}
-	upstreamErrCode, upstreamErrType, upstreamErrBody := upstreamErrorLogValues(mode, err)
-	fields = append(fields, "upstream_err_code", upstreamErrCode, "upstream_err_type", upstreamErrType, "upstream_err_body", upstreamErrBody)
+	upstreamErrType, upstreamErrBody := upstreamErrorLogValues(mode, err)
+	fields = append(fields, "upstream_err_type", upstreamErrType, "upstream_err_body", upstreamErrBody)
 	if status == http.StatusForbidden {
 		fields = append(fields, "forbidden_reason", dispatch.ForbiddenReason(err))
 	}

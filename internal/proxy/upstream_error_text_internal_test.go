@@ -38,44 +38,41 @@ func TestRedactedUpstreamErrorTextRedactsSecretsAndCapsLength(t *testing.T) {
 	require.LessOrEqual(t, len(capped), maxRedactedUpstreamErrorTextBytes)
 }
 
-func TestUpstreamErrorTokensAreAllowlisted(t *testing.T) {
-	require.Empty(t, upstreamErrorCode(nil))
+func TestUpstreamErrorTypeUsesTheKnownProviderErrorTypeList(t *testing.T) {
+	require.Empty(t, upstreamErrorType(nil))
 	require.Empty(t, upstreamErrorType(errors.New("transport blew up")))
 
-	typed := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"bad","type":"invalid_request_error","code":"context_length_exceeded"}}`)}
-	require.Equal(t, "context_length_exceeded", upstreamErrorCode(typed))
-	require.Equal(t, "invalid_request_error", upstreamErrorType(typed))
+	known := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"bad","type":"invalid_request_error"}}`)}
+	require.Equal(t, "invalid_request_error", upstreamErrorType(known))
 
-	topLevel := &providers.UpstreamStatusError{Status: http.StatusBadRequest, Body: []byte(`{"code":"rate_limit_exceeded"}`)}
-	require.Equal(t, "rate_limit_exceeded", upstreamErrorCode(topLevel))
-	require.Empty(t, upstreamErrorType(topLevel))
+	topLevel := &providers.UpstreamStatusError{Status: http.StatusBadRequest, Body: []byte(`{"type":"rate_limit_error"}`)}
+	require.Equal(t, "rate_limit_error", upstreamErrorType(topLevel))
 
 	for name, body := range map[string]string{
-		"spaces":          `{"code":"invalid request"}`,
-		"credential-like": `{"code":"sk-live-abcdef1234567890"}`,
-		"too-long":        `{"code":"` + strings.Repeat("a", 65) + `"}`,
-		"json":            `{"code":"{\"a\":1}"}`,
-		"not-a-string":    `{"code":42}`,
-		"non-json-body":   `not json`,
+		"arbitrary-opaque": `{"type":"customer_identifier_a1b2c3d4"}`,
+		"spaces":           `{"type":"invalid request"}`,
+		"credential-like":  `{"type":"sk-live-abcdef1234567890"}`,
+		"too-long":         `{"type":"` + strings.Repeat("a", 65) + `"}`,
+		"json":             `{"type":"{\"a\":1}"}`,
+		"not-a-string":     `{"type":42}`,
+		"non-json-body":    `not json`,
 	} {
 		err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(body)}
-		require.Empty(t, upstreamErrorCode(err), name)
+		require.Empty(t, upstreamErrorType(err), name)
 	}
 }
 
 func TestUpstreamErrorLogValuesKeepFreeTextBehindCapture(t *testing.T) {
-	err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"messages[0].content is invalid","code":"invalid_request_error"}}`)}
+	err := &providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"messages[0].content is invalid","type":"invalid_request_error"}}`)}
 
-	code, errType, body := upstreamErrorLogValues(capture.Off, err)
-	require.Equal(t, "invalid_request_error", code)
-	require.Empty(t, errType)
+	errType, body := upstreamErrorLogValues(capture.Off, err)
+	require.Equal(t, "invalid_request_error", errType)
 	require.Empty(t, body)
 
-	code, errType, body = upstreamErrorLogValues(capture.Full, err)
-	require.Equal(t, "invalid_request_error", code)
-	require.Empty(t, errType)
+	errType, body = upstreamErrorLogValues(capture.Full, err)
+	require.Equal(t, "invalid_request_error", errType)
 	require.Equal(t, "messages[0].content is invalid", body)
 
-	require.Equal(t, " code=invalid_request_error", journalUpstreamErrorSuffix(err))
+	require.Equal(t, " type=invalid_request_error", journalUpstreamErrorSuffix(err))
 	require.Empty(t, journalUpstreamErrorSuffix(errors.New("transport blew up")))
 }

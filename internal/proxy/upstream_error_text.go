@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"errors"
-	"regexp"
 	"strings"
 
 	"weave-os/router/internal/errorjournal"
@@ -15,8 +14,6 @@ import (
 
 const maxRedactedUpstreamErrorTextBytes = 160
 
-var upstreamErrorTokenPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
-
 func redactedUpstreamErrorText(err error) string {
 	text := upstreamErrorText(err)
 	if text == "" {
@@ -25,58 +22,46 @@ func redactedUpstreamErrorText(err error) string {
 	return observability.Preview(logsafe.String(errorjournal.Redact(text)), maxRedactedUpstreamErrorTextBytes)
 }
 
-func upstreamErrorCode(err error) string {
-	return upstreamErrorToken(err, "error.code", "code")
-}
-
 func upstreamErrorType(err error) string {
-	return upstreamErrorToken(err, "error.type", "type")
-}
-
-func upstreamErrorToken(err error, paths ...string) string {
-	var body []byte
-	var resp *providers.UpstreamErrorResponse
-	var statusErr *providers.UpstreamStatusError
-	switch {
-	case errors.As(err, &resp):
-		body = resp.Body
-	case errors.As(err, &statusErr):
-		body = statusErr.Body
-	default:
-		return ""
-	}
+	body := upstreamErrorBody(err)
 	if !jsonpath.ValidBytes(body) {
 		return ""
 	}
-	for _, path := range paths {
-		field := jsonpath.GetBytes(body, path)
-		if field.Type != jsonpath.String {
+	for _, path := range []string{"error.type", "type"} {
+		value := jsonpath.GetBytes(body, path)
+		if value.Type != jsonpath.String {
 			continue
 		}
-		token := logsafe.String(errorjournal.Redact(strings.TrimSpace(field.String())))
-		if upstreamErrorTokenPattern.MatchString(token) {
-			return token
+		if known, ok := providers.KnownProviderErrorType(strings.TrimSpace(value.String())); ok {
+			return string(known)
 		}
 	}
 	return ""
 }
 
-func upstreamErrorLogValues(mode capture.Mode, err error) (code string, errType string, body string) {
-	code = upstreamErrorCode(err)
+func upstreamErrorBody(err error) []byte {
+	var resp *providers.UpstreamErrorResponse
+	var statusErr *providers.UpstreamStatusError
+	switch {
+	case errors.As(err, &resp):
+		return resp.Body
+	case errors.As(err, &statusErr):
+		return statusErr.Body
+	}
+	return nil
+}
+
+func upstreamErrorLogValues(mode capture.Mode, err error) (errType string, body string) {
 	errType = upstreamErrorType(err)
 	if mode != capture.Off {
 		body = redactedUpstreamErrorText(err)
 	}
-	return code, errType, body
+	return errType, body
 }
 
 func journalUpstreamErrorSuffix(err error) string {
-	var suffix strings.Builder
-	if code := upstreamErrorCode(err); code != "" {
-		suffix.WriteString(" code=" + code)
+	if errType := upstreamErrorType(err); errType != "" {
+		return " type=" + errType
 	}
-	if typ := upstreamErrorType(err); typ != "" {
-		suffix.WriteString(" type=" + typ)
-	}
-	return suffix.String()
+	return ""
 }

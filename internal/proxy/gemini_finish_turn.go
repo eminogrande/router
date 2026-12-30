@@ -74,7 +74,7 @@ func finishGeminiTurn(ctx context.Context, s *Service, t *geminiFinishedTurn) er
 	settleGeminiTurn(ctx, s, t, usage, geminiSubscriberTelemetry(ctx, s, t, usage, geminiObs))
 	demotionLogFields := strikeGeminiArms(ctx, s, t)
 	servedCredentialSource, servedSubscriptionTier := s.servedCredentialLogValues(ctx)
-	upstreamErrCode, upstreamErrType, upstreamErrBody := upstreamErrorLogValues(s.effectiveCaptureMode(ctx), t.proxyErr)
+	upstreamErrType, upstreamErrBody := upstreamErrorLogValues(s.effectiveCaptureMode(ctx), t.proxyErr)
 	fields := []any{
 		logsafe.Attr("requested_model", t.feats.Model),
 		logsafe.Attr("baseline_model", s.baselineFor(ctx, t.feats.Model)),
@@ -94,7 +94,6 @@ func finishGeminiTurn(ctx context.Context, s *Service, t *geminiFinishedTurn) er
 		logsafe.Attr("error_class", classifyTurnError(t.proxyErr, "", 0)),
 		logsafe.Attr("failure_owner", turnFailureOwnerFor(ctx, t.proxyErr, classifyTurnError(t.proxyErr, "", 0))),
 		logsafe.Attr("upstream_status", upstreamStatus(t.proxyErr)),
-		logsafe.Attr("upstream_err_code", upstreamErrCode),
 		logsafe.Attr("upstream_err_type", upstreamErrType),
 		logsafe.Attr("upstream_err_body", upstreamErrBody),
 		logsafe.Attr("credential_source", servedCredentialSource),

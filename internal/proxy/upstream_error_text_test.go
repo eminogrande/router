@@ -95,7 +95,6 @@ func TestAttemptLogKeepsTheUpstream4xxMessageWhenCaptureIsOn(t *testing.T) {
 	attempts := turnLogRecords(t, logs, "Upstream attempt ")
 	require.NotEmpty(t, attempts)
 	require.Equal(t, "invalid_request_error", attempts[0].attr(t, "upstream_err_type"))
-	require.Equal(t, "context_length_exceeded", attempts[0].attr(t, "upstream_err_code"))
 	text := fmt.Sprint(attempts[0].attr(t, "upstream_err_body"))
 	require.Contains(t, text, "messages[0].content")
 	require.NotContains(t, text, "sk-live-abcdef1234567890")
@@ -141,18 +140,20 @@ func TestCaptureOffKeepsEchoedRequestTextAndCredentialsOutOfAttemptAndCompletion
 		require.Equal(t, "400", fmt.Sprint(attempt.attr(t, "upstream_status")))
 		require.Empty(t, attempt.attr(t, "upstream_err_body"))
 		require.Equal(t, "invalid_request_error", attempt.attr(t, "upstream_err_type"))
-		require.Equal(t, "context_length_exceeded", attempt.attr(t, "upstream_err_code"))
+		_, hasCode := attempt.Attrs["upstream_err_code"]
+		require.False(t, hasCode)
 	}
 	completions := turnLogRecords(t, logs, "ProxyOpenAIChatCompletion complete")
 	require.NotEmpty(t, completions)
 	for _, completion := range completions {
 		require.Equal(t, "400", fmt.Sprint(completion.attr(t, "upstream_status")))
 		require.Empty(t, completion.attr(t, "upstream_err_body"))
-		require.Equal(t, "context_length_exceeded", completion.attr(t, "upstream_err_code"))
+		require.Equal(t, "invalid_request_error", completion.attr(t, "upstream_err_type"))
 	}
 	require.NotContains(t, logs.String(), "private customer prompt")
 	require.NotContains(t, logs.String(), "sk-live-abcdef1234567890")
 	require.NotContains(t, logs.String(), "user@example.com")
+	require.NotContains(t, logs.String(), "context_length_exceeded")
 }
 
 func TestCaptureOffKeepsEchoedRequestTextAndCredentialsOutOfTheErrorJournal(t *testing.T) {
@@ -164,10 +165,11 @@ func TestCaptureOffKeepsEchoedRequestTextAndCredentialsOutOfTheErrorJournal(t *t
 	events := journal.all()
 	require.NotEmpty(t, events)
 	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatus)
-	require.Equal(t, "upstream returned status 400 (buffered) code=context_length_exceeded type=invalid_request_error", events[0].Message)
+	require.Equal(t, "upstream returned status 400 (buffered) type=invalid_request_error", events[0].Message)
 	require.NotContains(t, events[0].Message, "private customer prompt")
 	require.NotContains(t, events[0].Message, "sk-live-abcdef1234567890")
 	require.NotContains(t, events[0].Message, "user@example.com")
+	require.NotContains(t, events[0].Message, "context_length_exceeded")
 }
 
 func TestErrorJournalKeepsFreeTextOutOfTheMessageEvenWhenCaptureIsOn(t *testing.T) {
@@ -180,20 +182,52 @@ func TestErrorJournalKeepsFreeTextOutOfTheMessageEvenWhenCaptureIsOn(t *testing.
 	require.NotEmpty(t, events)
 	require.NotContains(t, events[0].Message, "private customer prompt")
 	require.NotContains(t, events[0].Message, "sk-live-abcdef1234567890")
-	require.Contains(t, events[0].Message, "code=context_length_exceeded")
+	require.Contains(t, events[0].Message, "type=invalid_request_error")
 }
 
-func TestUntrustedUpstreamTokensAreDroppedFromStructuredMetadata(t *testing.T) {
+func TestArbitraryUpstreamCodeAndTypeStayOutOfLogsAndJournalWithCaptureOff(t *testing.T) {
+	opaque := "customer_identifier_a1b2c3d4"
+	journal := &capturedJournal{}
 	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
 		Status: http.StatusBadRequest,
-		Body:   []byte(`{"error":{"message":"bad","type":"has space in it","code":"sk-live-abcdef1234567890"}}`),
+		Body:   []byte(`{"error":{"message":"rejected","type":"` + opaque + `","code":"` + opaque + `"}}`),
 	})
 
-	logs := loggedTurnWithJournal(t, stubs, choices, &capturedJournal{}, capture.Off)
+	logs := loggedTurnWithJournal(t, stubs, choices, journal, capture.Off)
+
+	attempts := turnLogRecords(t, logs, "Upstream attempt ")
+	require.NotEmpty(t, attempts)
+	require.Equal(t, "400", fmt.Sprint(attempts[0].attr(t, "upstream_status")))
+	require.Empty(t, attempts[0].attr(t, "upstream_err_type"))
+	require.Empty(t, attempts[0].attr(t, "upstream_err_body"))
+	require.NotContains(t, logs.String(), opaque)
+	require.NotContains(t, logs.String(), "rejected")
+
+	events := journal.all()
+	require.NotEmpty(t, events)
+	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatus)
+	require.Equal(t, "upstream returned status 400 (buffered)", events[0].Message)
+	require.NotContains(t, events[0].Message, opaque)
+}
+
+func TestArbitraryUpstreamCodeAndTypeStayOutOfLogsAndJournalWithCaptureOn(t *testing.T) {
+	opaque := "customer_identifier_a1b2c3d4"
+	journal := &capturedJournal{}
+	choices, stubs := failingRoutes(t, &providers.UpstreamErrorResponse{
+		Status: http.StatusBadRequest,
+		Body:   []byte(`{"error":{"message":"rejected","type":"` + opaque + `","code":"` + opaque + `"}}`),
+	})
+
+	logs := loggedTurnWithJournal(t, stubs, choices, journal, capture.Full)
 
 	attempts := turnLogRecords(t, logs, "Upstream attempt ")
 	require.NotEmpty(t, attempts)
 	require.Empty(t, attempts[0].attr(t, "upstream_err_type"))
-	require.Empty(t, attempts[0].attr(t, "upstream_err_code"))
-	require.Equal(t, "400", fmt.Sprint(attempts[0].attr(t, "upstream_status")))
+	require.Equal(t, "rejected", attempts[0].attr(t, "upstream_err_body"))
+	require.NotContains(t, logs.String(), opaque)
+
+	events := journal.all()
+	require.NotEmpty(t, events)
+	require.Equal(t, "upstream returned status 400 (buffered)", events[0].Message)
+	require.NotContains(t, events[0].Message, opaque)
 }
