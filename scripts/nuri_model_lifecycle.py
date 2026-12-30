@@ -708,18 +708,37 @@ def row_claims_complete_answer(row: Dict[str, Any]) -> bool:
     ``bench/nuri/eval_model.py`` records both ``answer_complete`` and
     ``finish_reason`` on every row. A row may promote, teach the pool config or
     verify a lifecycle centre only when it explicitly claims completion:
-    ``answer_complete`` true, and a present ``finish_reason`` in the accepted
-    stop reasons. A row that omits both keys (an older hand-written replay) or
-    that carries an explicit null makes no claim at all and is not evidence,
-    just like a truncated answer. A contradiction fails closed.
+    ``answer_complete`` true, AND a present ``finish_reason`` in the accepted
+    stop reasons. A row that omits both keys (an older hand-written replay),
+    that carries an explicit null, or that claims completion without naming a
+    reason (partial metadata) makes no claim at all and is not evidence, just
+    like a truncated answer. A contradiction fails closed.
     """
     if "answer_complete" in row:
         if row["answer_complete"] is not True:
             return False
-        return "finish_reason" not in row or row["finish_reason"] in ("stop", "end_turn")
+        return row.get("finish_reason") in ("stop", "end_turn")
     if "finish_reason" in row:
         return row["finish_reason"] in ("stop", "end_turn")
     return False
+
+
+def row_judge_failed(row: Dict[str, Any]) -> bool:
+    """Whether any recorded judge verdict failed (#421 re-review).
+
+    A quorum of healthy judges still grades the row in the eval report, but a
+    failed judge is incomplete evidence: the row is missing support and can
+    never mark a lifecycle centre verified. Rows without recorded verdicts
+    (older hand-written replays) make no judge claim; a malformed verdict
+    entry fails closed.
+    """
+    verdicts = row.get("judge_results")
+    if not isinstance(verdicts, list):
+        return False
+    return any(
+        not isinstance(verdict, dict) or bool(verdict.get("failure"))
+        for verdict in verdicts
+    )
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2185,7 +2204,8 @@ def difficulty_center(
     (a present ``selected_model`` that is not a nonempty string equal to
     ``model``; ``null`` is missing), throttled, errored, incompletely
     terminated (``finish_reason`` other than ``stop``/``end_turn``, or an
-    omitted ``answer_complete``/``finish_reason`` that claims nothing, #421) or
+    omitted ``answer_complete``/``finish_reason`` that claims nothing, #421),
+    judge-failed (any recorded verdict with a failure, #421 re-review) or
     ungraded row is missing and never proves a band complete. Only an
     absent ``status`` or ``selected_model`` is read as
     making no claim, for older hand-written replays; an omission cannot prove
@@ -2215,6 +2235,7 @@ def difficulty_center(
             or not row_attributable(row)
             or bool(row.get("error"))
             or not row_claims_complete_answer(row)
+            or row_judge_failed(row)
             or quality is None
         )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)

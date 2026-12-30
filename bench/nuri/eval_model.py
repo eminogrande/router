@@ -498,9 +498,12 @@ def judge_quorum(judge_models: Sequence[str]) -> int:
 def termination_state(row: Mapping[str, Any]) -> str:
     """The termination evidence a result row carries (#421).
 
-    ``complete``: the row explicitly claims a normally stopped answer.
+    ``complete``: the row explicitly claims a normally stopped answer with
+    both ``answer_complete`` true and a present accepted ``finish_reason``.
     ``incomplete``: the row claims a cut-short answer and names the reason.
-    ``unknown``: the row claims a cut-short answer without naming a reason.
+    ``unknown``: the row claims a termination without naming a reason - a
+    cut-short claim, or a completion claim whose ``finish_reason`` is absent
+    or null (partial metadata claims nothing, #421 re-review).
     ``unclaimed``: the row makes no claim at all - a legacy replay row that
     omits ``answer_complete`` and ``finish_reason``, or an explicit null.
     Only ``complete`` is evidence; an omission can never promote.
@@ -509,7 +512,11 @@ def termination_state(row: Mapping[str, Any]) -> str:
     raw_reason = row.get("finish_reason") if "finish_reason" in row else None
     reason = raw_reason if isinstance(raw_reason, str) and raw_reason else None
     if answer_complete is True:
-        if "finish_reason" in row and reason not in ACCEPTED_STOP_REASONS:
+        if "finish_reason" not in row:
+            # A completion claim without a named stop reason is partial
+            # metadata, not evidence (#421 re-review).
+            return "unknown"
+        if reason not in ACCEPTED_STOP_REASONS:
             return "incomplete" if reason else "unknown"
         return "complete"
     if answer_complete is False:
@@ -900,6 +907,23 @@ def _has_grade(row: Mapping[str, Any]) -> bool:
     return not row.get("error") and math.isfinite(_finite_unit(row.get("quality"), math.nan))
 
 
+def _judge_failed(row: Mapping[str, Any]) -> bool:
+    """Whether any recorded judge verdict failed (#421 re-review).
+
+    A quorum of healthy judges still grades the row in the report, but a
+    failed judge is incomplete evidence: the row never promotes and never
+    teaches the pool config. Rows without recorded verdicts (older replays)
+    make no judge claim; a malformed verdict entry fails closed.
+    """
+    verdicts = row.get("judge_results")
+    if not isinstance(verdicts, list):
+        return False
+    return any(
+        not isinstance(verdict, dict) or bool(verdict.get("failure"))
+        for verdict in verdicts
+    )
+
+
 def summarize_results(
     results: Sequence[Mapping[str, Any]], models: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
@@ -1007,14 +1031,17 @@ def promotion_proof(
         for model in singles
     )
     beats_every = complete and beats_evaluated
-    # #421: a win measured on truncated answers, missing termination metadata,
-    # legacy rows that never claimed completion or quorum-less abstentions is
-    # incomplete evidence and never promotes, regardless of the scores.
+    # #421: a win measured on errored requests, truncated answers, missing
+    # termination metadata, legacy rows that never claimed completion,
+    # quorum-less abstentions or failed judges is incomplete evidence and
+    # never promotes, regardless of the scores.
     incomplete_evidence = {
         model: {
             field: int(summary.get(field) or 0)
             for field in (
+                "errors",
                 "ungraded",
+                "judge_failures",
                 "incomplete_answers",
                 "missing_finish_metadata",
                 "unclaimed_termination",
@@ -1048,13 +1075,14 @@ def update_config_skills(
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
         # #421: only explicit, complete evidence teaches the pool config. A
-        # truncated answer, missing termination metadata or a legacy replay
-        # row that never claimed completion keeps its measured score in the
-        # report but never updates a skill.
+        # truncated answer, missing termination metadata, a legacy replay
+        # row that never claimed completion or a row with a failed judge
+        # keeps its measured score in the report but never updates a skill.
         if (
             row["model"] not in AUTO_MODELS
             and _has_grade(row)
             and claims_complete_answer(row)
+            and not _judge_failed(row)
         ):
             grouped[str(row["model"])].append(row)
     updated = []

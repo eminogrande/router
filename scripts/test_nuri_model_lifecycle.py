@@ -1262,6 +1262,73 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual("verified", verified["provenance"])
         self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, verified["support"])
 
+    def test_a_failed_judge_never_verifies_a_centre(self):
+        # #421 re-review: two good judges and one failed judge keep the row's
+        # quorum grade in the report, but the failed judge is incomplete
+        # evidence: the band it sits in is missing, never verified support.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+
+        def verdict(score, failure=None):
+            return {
+                "model": "judge",
+                "score": score,
+                "finish_reason": "stop" if failure is None else failure,
+                "failure": failure,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+            }
+
+        def report(judge_results):
+            return {
+                "results": [
+                    {
+                        "model": "m",
+                        "id": prompt,
+                        "quality": 1.0,
+                        "error": None,
+                        "finish_reason": "stop",
+                        "answer_complete": True,
+                        "judge_results": judge_results(prompt),
+                    }
+                    for prompt in difficulties
+                ]
+            }
+
+        mixed = report(
+            lambda prompt: [verdict(1.0), verdict(None, "length"), verdict(1.0)]
+            if prompt == "h1"
+            else [verdict(1.0), verdict(1.0), verdict(1.0)]
+        )
+        center = actor.difficulty_center(mixed, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 1}, center["support"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 1}, center["missing"])
+        # The same rows with every judge healthy still verify.
+        healthy = report(lambda prompt: [verdict(1.0), verdict(1.0), verdict(1.0)])
+        self.assertEqual(
+            "verified",
+            actor.difficulty_center(healthy, "m", difficulties, previous_center=0.85)["provenance"],
+        )
+
+    def test_partial_completion_metadata_never_verifies_a_centre(self):
+        # #421 re-review: answer_complete=True without finish_reason is a
+        # partial claim and must fail closed in the lifecycle exactly as it
+        # does in the evaluator.
+        difficulties = {"e1": 0.15, "e2": 0.15, "m1": 0.55, "m2": 0.55, "h1": 0.95, "h2": 0.95}
+        partial = {"model": "m", "id": "e1", "quality": 1.0, "error": None, "answer_complete": True}
+        self.assertFalse(actor.row_claims_complete_answer(partial))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason=None)))
+        self.assertFalse(actor.row_claims_complete_answer(dict(partial, finish_reason="length")))
+        self.assertTrue(actor.row_claims_complete_answer(dict(partial, finish_reason="stop")))
+        rows = {"results": [dict(partial, id=prompt) for prompt in difficulties]}
+        center = actor.difficulty_center(rows, "m", difficulties, previous_center=0.85)
+        self.assertEqual("provisional-previous", center["provenance"])
+        self.assertEqual("incomplete-bands", center["withheld"])
+        self.assertEqual({"easy": 0, "mid": 0, "hard": 0}, center["support"])
+        self.assertEqual({"easy": 2, "mid": 2, "hard": 2}, center["missing"])
+
     def test_between_band_quality_moves_the_centre(self):
         # Regression: per-band normalisation cancelled every between-band
         # quality difference, so a model that fails hard tasks kept a 0.55 centre.

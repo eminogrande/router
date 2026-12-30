@@ -655,6 +655,90 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertAlmostEqual(summary["judge_cost_usd"], 54e-6)
         self.assertAlmostEqual(summary["total_cost_usd"], 72e-6)
 
+    def test_mixed_judge_row_keeps_quorum_but_never_promotes_or_teaches(self):
+        # #421 re-review: two good judges and one exhausted judge still form
+        # a quorum, so the row keeps its median grade in the report. The
+        # failed judge is incomplete evidence all the same: it can never
+        # promote and never teach the pool config.
+        judges = self.judges()
+        judges["judge-b"] = self.completion("", "length")
+        row, _ = self.run_live(self.completion("full answer", "stop"), judges)
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["judge_failures"], 1)
+        self.assertEqual(summary["graded"], 1)
+        self.assertEqual(summary["ungraded"], 0)
+        proof = self.proof(summary)
+        self.assertTrue(proof["beats_every_single_model"])
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        self.assertEqual(proof["incomplete_evidence"]["a"]["judge_failures"], 1)
+        config = self.config()
+        self.assertEqual(eval_model.update_config_skills(config, [row]), [])
+        self.assertEqual(config["models"]["a"], EvalModelTests.entry(0.8, 1.0))
+
+    def test_error_rows_block_promotion_even_when_the_score_wins(self):
+        # #421 re-review: a run with request errors is incomplete evidence.
+        # The successful rows may outscore every peer, but an errored request
+        # never promotes, whether it failed before a response or served an
+        # HTTP 200 with no content.
+        good, _ = self.run_live(self.completion("full answer", "stop"), self.judges())
+        empty, _ = self.run_live(self.completion("", "stop"), self.judges())
+        self.assertEqual(empty["status"], 200)
+        self.assertIsNotNone(empty["error"])
+        for rows in ([empty], [good, empty]):
+            with self.subTest(rows=len(rows)):
+                summary = eval_model.summarize_results(rows, ["a"])["a"]
+                self.assertEqual(summary["errors"], 1)
+                proof = self.proof(summary)
+                self.assertFalse(proof["complete_evidence"])
+                self.assertFalse(proof["promotion_passed"])
+                self.assertEqual(proof["incomplete_evidence"]["a"]["errors"], 1)
+        # A request that never reached a response is the same refusal, with
+        # or without termination metadata on the error row.
+        for metadata in (
+            {},
+            {"answer_complete": None, "finish_reason": None},
+            {"answer_complete": True, "finish_reason": "stop"},
+        ):
+            with self.subTest(metadata=metadata):
+                failed = dict(good, error="connection failed", quality=0.0, **metadata)
+                summary = eval_model.summarize_results([good, failed], ["a"])["a"]
+                self.assertEqual(summary["errors"], 1)
+                proof = self.proof(summary)
+                self.assertFalse(proof["complete_evidence"])
+                self.assertFalse(proof["promotion_passed"])
+
+    def test_partial_completion_metadata_claims_nothing(self):
+        # #421 re-review: answer_complete=True without a finish_reason is a
+        # partial claim, not evidence. It must fail closed exactly like the
+        # lifecycle's row_claims_complete_answer: no promotion, no teaching.
+        partial = {
+            "model": "a",
+            "domain": "coding",
+            "quality": 0.9,
+            "error": None,
+            "answer_complete": True,
+            "latency_ms": 1.0,
+        }
+        self.assertNotEqual(eval_model.termination_state(partial), "complete")
+        self.assertFalse(eval_model.claims_complete_answer(partial))
+        summary = eval_model.summarize_results([partial], ["a"])["a"]
+        self.assertEqual(summary["missing_finish_metadata"], 1)
+        proof = self.proof(summary)
+        self.assertFalse(proof["complete_evidence"])
+        self.assertFalse(proof["promotion_passed"])
+        config = self.config()
+        self.assertEqual(eval_model.update_config_skills(config, [partial]), [])
+        self.assertEqual(config["models"]["a"], EvalModelTests.entry(0.8, 1.0))
+        # An explicit null reason is the same partial claim; naming an
+        # accepted stop reason is what makes the claim complete.
+        self.assertFalse(
+            eval_model.claims_complete_answer(dict(partial, finish_reason=None))
+        )
+        self.assertTrue(
+            eval_model.claims_complete_answer(dict(partial, finish_reason="stop"))
+        )
+
     def test_dry_run_rows_are_complete_evidence(self):
         args = SimpleNamespace(dry_run=True, judge_models=list(eval_model.DEFAULT_JUDGE_MODELS))
         row = asyncio.run(
