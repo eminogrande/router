@@ -28,9 +28,9 @@ synthetic and authored for this repository.
 | `status` | `success`, `failed`, `timeout`, `unserved`, `unfinished` |
 | `first_pass` | boolean; true only with `status=success` and zero corrections |
 | `failure_kind` | required when `status=failed`: `provider`, `quota`, `wrong_answer`, `measurement`; rejected on `success` rows |
-| `elapsed_ms`, `cost_usd` | finite numbers >= 0 |
+| `elapsed_ms`, `cost_usd` | `elapsed_ms` is a finite number >= 0; `cost_usd` is a finite number >= 0 or `null` when cost is unknown (never imputed to 0) |
 | `corrections` | integer >= 0 |
-| `served_model` | nonempty string; the baseline arm must serve the preselected `baseline_model` |
+| `served_model` | nonempty string; the baseline arm must serve the preselected `baseline_model`. The literal `"unknown"` preserves an unverified served identity on Auto arms and fails closed as inconclusive |
 | `issue_id`, `task_class`, `domain` | clustering and stratification; `task_class` is `simple` or `difficult`; identical for a task across all arms |
 | `window_id`, `judge_version`, `harness_version` | must equal the frozen plan values on every row |
 
@@ -38,8 +38,12 @@ Timeouts, unserved and unfinished trials count as end-to-end failures. A trial
 is *unanswered* when it timed out, went unserved, or failed with a `provider`
 or `quota` refusal; wrong answers are answered and never count as unanswered.
 Endpoint failures are reported separately from wrong answers and measurement
-failures. Unknown costs stay unknown: an arm with zero successes has
-`cost_per_success = null`, never an imputed number.
+failures. Unknown costs stay unknown: `cost_usd: null` keeps the arm's
+`unknown_cost_trials` count, `cost_usd_total` and `cost_per_success` null, and
+the decision fails closed on unverified billing. An unknown served model
+identity (`served_model: "unknown"`) is preserved and fails closed as
+inconclusive; it is never treated as a known model. Unknown costs and unknown
+identities are never imputed.
 
 ### Predeclared plan JSON
 
@@ -140,7 +144,10 @@ a rerun cannot overwrite its own evidence.
 - Offline paired evidence only; a replay of selection shows coverage and routing
   choices, not the quality of unseen answers.
 - Trial rows are operator-assembled; the #385 pilot does not emit them, and the
-  six-task pilot is not a calibrated benchmark.
+  six-task pilot is not a calibrated benchmark. #387's offline planner
+  (`bench/nuri/comparison_plan.py`, `docs/NURI-COMPARISON-PLAN.md`) emits a
+  compatible plan (90% Auto / 10% pinned open plus matched Weave replay) without
+  running anything live.
 - Synthetic fixtures only here; no production data, live calls or billing
   verification happens in this tool. Unverified billing defers the conclusion.
 - Public scores may prioritize exact revisions for testing but never replace

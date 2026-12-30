@@ -2,9 +2,9 @@
 """Offline paired evidence report for Auto vs a fixed open baseline (#436).
 
 Standard library only. Reads an operator-assembled trial JSONL (task_id,
-policy, trial, status, first_pass, elapsed_ms, corrections, cost_usd,
-served_model, issue_id, task_class, domain, window_id, judge_version,
-harness_version) and a predeclared plan that freezes the window, judge,
+policy, trial, status, first_pass, elapsed_ms, corrections, cost_usd (null
+when unknown), served_model, issue_id, task_class, domain, window_id,
+judge_version, harness_version) and a predeclared plan that freezes the window, judge,
 harness and decision margins before any outcome is viewed. The #385 pilot
 (bench/nuri/repo_tasks.py, PR #445) consumes submission JSON and emits
 aggregate reports; it does not emit this trial JSONL. Operators assemble
@@ -91,7 +91,11 @@ def _nonempty_str(value: object) -> bool:
 
 def load_plan(path: Path) -> dict[str, Any]:
     """Parse and validate the predeclared plan; fail closed on any defect."""
-    plan = json.loads(path.read_text(encoding="utf-8"))
+    return validate_plan(json.loads(path.read_text(encoding="utf-8")))
+
+
+def validate_plan(plan: Any) -> dict[str, Any]:
+    """Validate an already-parsed plan object; fail closed on any defect."""
     if not isinstance(plan, dict) or plan.get("schema") != PLAN_SCHEMA:
         raise ValueError(f"plan schema must be {PLAN_SCHEMA}")
     errors: list[str] = []
@@ -181,10 +185,17 @@ def load_trials(path: Path, plan: Mapping[str, Any]) -> list[dict[str, Any]]:
         corrections = row.get("corrections")
         if isinstance(corrections, bool) or not isinstance(corrections, int) or corrections < 0:
             errors.append(f"{where}: corrections must be an integer >= 0")
-        for key_name in ("elapsed_ms", "cost_usd"):
-            number = _finite(row.get(key_name))
-            if number is None or number < 0:
-                errors.append(f"{where}: {key_name} must be a finite number >= 0")
+        elapsed = _finite(row.get("elapsed_ms"))
+        if elapsed is None or elapsed < 0:
+            errors.append(f"{where}: elapsed_ms must be a finite number >= 0")
+        # cost_usd may be null: the run could not measure or verify billing.
+        # The unknown value is preserved as null, never imputed to 0.
+        if "cost_usd" not in row:
+            errors.append(f"{where}: cost_usd must be a finite number >= 0 or null when unknown")
+        elif row.get("cost_usd") is not None:
+            cost = _finite(row.get("cost_usd"))
+            if cost is None or cost < 0:
+                errors.append(f"{where}: cost_usd must be a finite number >= 0 or null when unknown")
         if not _nonempty_str(row.get("served_model")):
             errors.append(f"{where}: served_model must be a nonempty string")
         for key_name in ("issue_id", "domain"):
@@ -228,6 +239,12 @@ def _unanswered(row: Mapping[str, Any]) -> bool:
     )
 
 
+def _unknown_identity(row: Mapping[str, Any]) -> bool:
+    """A trial whose served model is the literal placeholder "unknown"."""
+    served = row.get("served_model")
+    return isinstance(served, str) and served.strip().lower() == "unknown"
+
+
 @dataclass
 class ArmSummary:
     policy: str
@@ -240,11 +257,13 @@ class ArmSummary:
     measurement_failures: int
     unanswered: int
     unfinished: int
-    cost_usd_total: float
+    cost_usd_total: float | None
     cost_per_success: float | None
     mean_elapsed_ms: float
     mean_corrections: float
     served_models: list[str]
+    unknown_cost_trials: int = 0
+    unknown_serving_identity: int = 0
     outcomes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -254,13 +273,14 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
             policy=policy, tasks=0, trials=0, success_rate=0.0, first_pass_rate=0.0,
             endpoint_failures=0, wrong_answers=0, measurement_failures=0, unanswered=0,
             unfinished=0, cost_usd_total=0.0, cost_per_success=None, mean_elapsed_ms=0.0,
-            mean_corrections=0.0, served_models=[],
+            mean_corrections=0.0, served_models=[], unknown_cost_trials=0, unknown_serving_identity=0,
         )
     by_task: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         by_task.setdefault(row["task_id"], []).append(row)
     outcomes: dict[str, dict[str, Any]] = {}
     for task_id, task_rows in sorted(by_task.items()):
+        known_costs = [r["cost_usd"] for r in task_rows if r["cost_usd"] is not None]
         outcomes[task_id] = {
             "issue_id": task_rows[0]["issue_id"],
             "task_class": task_rows[0]["task_class"],
@@ -268,7 +288,7 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
             "success": statistics.fmean(1.0 if r["status"] == "success" else 0.0 for r in task_rows),
             "first_pass": statistics.fmean(1.0 if r["first_pass"] else 0.0 for r in task_rows),
             "unanswered": statistics.fmean(1.0 if _unanswered(r) else 0.0 for r in task_rows),
-            "cost": statistics.fmean(r["cost_usd"] for r in task_rows),
+            "cost": statistics.fmean(known_costs) if len(known_costs) == len(task_rows) else None,
             "elapsed": statistics.fmean(r["elapsed_ms"] for r in task_rows),
             "corrections": statistics.fmean(r["corrections"] for r in task_rows),
             "trials": len(task_rows),
@@ -277,7 +297,8 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
         }
     endpoint = sum(1 for r in rows if _unanswered(r))
     successes = sum(1 for r in rows if r["status"] == "success")
-    cost_total = sum(r["cost_usd"] for r in rows)
+    unknown_costs = sum(1 for r in rows if r["cost_usd"] is None)
+    cost_total = None if unknown_costs else sum(r["cost_usd"] for r in rows)
     return ArmSummary(
         policy=policy,
         tasks=len(outcomes),
@@ -290,10 +311,12 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
         unanswered=sum(1 for r in rows if _unanswered(r)),
         unfinished=sum(1 for r in rows if r["status"] == "unfinished"),
         cost_usd_total=cost_total,
-        cost_per_success=cost_total / successes if successes else None,
+        cost_per_success=cost_total / successes if cost_total is not None and successes else None,
         mean_elapsed_ms=statistics.fmean(r["elapsed_ms"] for r in rows),
         mean_corrections=statistics.fmean(r["corrections"] for r in rows),
         served_models=sorted({r["served_model"] for r in rows}),
+        unknown_cost_trials=unknown_costs,
+        unknown_serving_identity=sum(1 for r in rows if _unknown_identity(r)),
         outcomes=outcomes,
     )
 
@@ -483,7 +506,10 @@ def _class_cost_elapsed(rows: Sequence[Mapping[str, Any]], task_class: str) -> t
     if not class_rows:
         return None, 0.0
     successes = sum(1 for r in class_rows if r["status"] == "success")
-    cost = sum(r["cost_usd"] for r in class_rows) / successes if successes else None
+    if any(r["cost_usd"] is None for r in class_rows) or not successes:
+        cost = None
+    else:
+        cost = sum(r["cost_usd"] for r in class_rows) / successes
     return cost, statistics.fmean(r["elapsed_ms"] for r in class_rows)
 
 
@@ -511,6 +537,12 @@ def decide(
         if summary.measurement_failures:
             reasons.append(
                 f"{role} arm has {summary.measurement_failures} measurement failures; unknown grading cannot support a decision"
+            )
+            return "inconclusive", reasons
+    for role, summary in (("candidate", cand_summary), ("incumbent", inc_summary), ("baseline", base_summary)):
+        if summary.unknown_serving_identity:
+            reasons.append(
+                f"{role} arm has {summary.unknown_serving_identity} trials with unknown served model identity; fail closed"
             )
             return "inconclusive", reasons
     if any(c.verdict == "insufficient" for c in comparisons.values()):
@@ -641,6 +673,8 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
                 "unfinished": s.unfinished,
                 "cost_usd_total": s.cost_usd_total,
                 "cost_per_success": s.cost_per_success,
+                "unknown_cost_trials": s.unknown_cost_trials,
+                "unknown_serving_identity": s.unknown_serving_identity,
                 "mean_elapsed_ms": s.mean_elapsed_ms,
                 "mean_corrections": s.mean_corrections,
                 "served_models": s.served_models,
@@ -675,7 +709,8 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
             "The upstream arm is descriptive and never gates the decision.",
             "A recommendation is not a promotion: weekly review, holdout checks, a bounded rollout plan and rollback are still required.",
             "Trial rows are operator-assembled; the #385 pilot (repo_tasks.py) emits aggregate reports, not this JSONL.",
-            "Unknown costs stay unknown; no cheaper-route claim is made without verified billing.",
+            "Unknown costs (cost_usd null) stay unknown and fail closed; no cheaper-route claim is made without verified billing.",
+            "A served_model of \"unknown\" is preserved and fails closed as unknown serving identity.",
             "Route changes list which paired tasks changed served model; the why needs routing decision traces this input does not carry.",
         ],
     }

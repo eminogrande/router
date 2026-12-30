@@ -159,6 +159,40 @@ class PairedReportTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("no cheaper-route claim", " ".join(report["reasons"]))
 
+    def test_null_cost_is_preserved_unknown_and_fails_closed(self):
+        rows = make_rows(specs())
+        candidate = next(r for r in rows if r["policy"] == CAND)
+        candidate["cost_usd"] = None
+        report, code = build(rows)
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+        arm = report["arms"]["candidate"]
+        self.assertEqual(arm["unknown_cost_trials"], 1)
+        self.assertIsNone(arm["cost_usd_total"])
+        self.assertIsNone(arm["cost_per_success"])
+        self.assertIn("billing unverified", " ".join(report["reasons"]))
+        for bad in ("abc", -1, True):
+            with self.subTest(cost=bad):
+                mutated = [dict(r) for r in rows]
+                next(r for r in mutated if r["policy"] == CAND)["cost_usd"] = bad
+                with self.assertRaises(ValueError):
+                    build(mutated)
+
+    def test_unknown_served_model_identity_is_preserved_and_fails_closed(self):
+        rows = make_rows(specs())
+        next(r for r in rows if r["policy"] == CAND)["served_model"] = "unknown"
+        report, code = build(rows)
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["arms"]["candidate"]["unknown_serving_identity"], 1)
+        self.assertIn("unknown", report["arms"]["candidate"]["served_models"])
+        self.assertIn("unknown served model identity", " ".join(report["reasons"]))
+        # The pinned baseline arm still must serve the preselected model.
+        base_rows = make_rows(specs())
+        next(r for r in base_rows if r["policy"] == BASE)["served_model"] = "unknown"
+        with self.assertRaises(ValueError):
+            build(base_rows)
+
     def test_mismatched_trial_sets_are_excluded(self):
         spec = specs()
         inc = {t: "failed" for t, _, _ in spec if t != "s1"}
