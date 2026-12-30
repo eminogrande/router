@@ -32,6 +32,17 @@ def candidate(model: str, *, supports_images: bool = True) -> dict[str, object]:
     }
 
 
+def unmeasured_candidate(model: str, *, price: float = 0.0) -> dict[str, object]:
+    return {
+        "roster_id": model,
+        "catalog_id": model,
+        "provider": "custom",
+        "capabilities": {"tier": "frontier", "supports_images": True},
+        "effective_input_usd_per_1m": price,
+        "effective_output_usd_per_1m": price,
+    }
+
+
 def media_features() -> object:
     return extract_stage1({"has_images": True, "estimated_input_tokens": 100})
 
@@ -65,6 +76,33 @@ def test_media_turn_prefers_the_cheapest_image_capable_model() -> None:
         task_domain="general",
     )
     assert decision.model == "cheap"
+
+
+def test_easy_media_turn_keeps_the_cheapest_unmeasured_newcomer() -> None:
+    table = {"measured/strong": capability("measured/strong", price=5.0, skill=0.99)}
+    decision = score_candidates(
+        0.2,
+        media_features(),
+        [candidate("measured/strong"), unmeasured_candidate("custom/free")],
+        table=table,
+        task_domain="general",
+    )
+    assert decision.model == "custom/free"
+
+
+def test_all_unmeasured_hard_media_turn_keeps_cheapest_media_choice() -> None:
+    table = {"measured/unrelated": capability("measured/unrelated", price=1.0)}
+    decision = score_candidates(
+        0.95,
+        media_features(),
+        [
+            unmeasured_candidate("custom/pricey", price=5.0),
+            unmeasured_candidate("custom/free"),
+        ],
+        table=table,
+        task_domain="general",
+    )
+    assert decision.model == "custom/free"
 
 
 def test_media_turn_skips_an_over_cap_cheap_model_for_the_cheapest_healthy_one() -> None:

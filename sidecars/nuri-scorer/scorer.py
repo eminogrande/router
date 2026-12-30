@@ -804,7 +804,7 @@ def score_candidates(
         ]
         if forced:
             chosen = forced[0]
-    if chosen is None and stage1.has_images:
+    if chosen is None and stage1.has_images and not cold_start_prior:
         chosen = min(
             selectable,
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),

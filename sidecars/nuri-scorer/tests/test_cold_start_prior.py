@@ -102,6 +102,27 @@ def test_calibrated_model_beats_unmeasured_newcomer_on_hard_turns(
     assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
 
 
+def test_hard_media_turn_does_not_bypass_cold_start_prior() -> None:
+    # Both candidates can read the image, but the free newcomer's lower
+    # adjusted score must still lose to the calibrated model on a hard turn.
+    candidates = [
+        dict(
+            unmeasured(),
+            capabilities={"tier": "frontier", "supports_images": True},
+        ),
+        dict(offered(STRONG)[0], capabilities={"supports_images": True}),
+    ]
+    decision = score_candidates(
+        0.95,
+        extract_stage1({"has_images": True, "estimated_input_tokens": 1500}),
+        candidates,
+        table=strong_table(),
+        task_domain="reasoning",
+    )
+    assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
+    assert decision.model == STRONG
+
+
 def test_newcomer_speed_and_price_cannot_flip_a_hard_turn() -> None:
     # A near-tie plus a free endpoint must not decide a high-difficulty turn,
     # and a newcomer cannot buy the win with the medium-band speed bonus.
