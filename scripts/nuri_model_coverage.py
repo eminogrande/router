@@ -116,6 +116,22 @@ def unit_score(value: Any) -> bool:
         return False
 
 
+def attributable_rows(rows: Sequence[Any]) -> bool:
+    """Every result row must name the model it belongs to.
+
+    A row that is null, not an object, or without a nonempty model string is
+    unattributable: the whole report is rejected instead of counting its other
+    rows as proof.
+    """
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        model = row.get("model")
+        if not isinstance(model, str) or not model.strip():
+            return False
+    return True
+
+
 def usable_report(document: Any) -> bool:
     """A report envelope must explicitly exclude dry runs, incomplete states and bad judge panels."""
     if not isinstance(document, dict) or document.get("schema_version") != EVALUATION_SCHEMA:
@@ -141,7 +157,9 @@ def usable_report(document: Any) -> bool:
     if len({judge.strip() for judge in judges}) != 3:
         return False
     rows = document.get("results")
-    return isinstance(rows, list) and bool(rows)
+    if not isinstance(rows, list) or not rows:
+        return False
+    return attributable_rows(rows)
 
 
 def valid_graded_row(row: Dict[str, Any], model: str) -> bool:

@@ -289,6 +289,47 @@ class CoverageReportTest(unittest.TestCase):
         self.assertNotIn("talios-2", {e["model_id"] for e in result["evaluation_plan"]})
         self.assertIn("Incremental evaluation plan", markdown)
 
+    def test_malformed_result_rows_reject_the_whole_report(self):
+        good = [eval_row("p1"), eval_row("p2"), eval_row("p3")]
+        malformed = {
+            "null_row": good + [None],
+            "non_dict_row": good + ["not-a-row"],
+            "absent_model": good + [{"id": "p4", "selected_model": "talios-2",
+                                      "judge_scores": [0.8, 0.9, 0.7], "quality": 0.8, "error": None}],
+            "non_string_model": good + [{"id": "p4", "model": 7, "selected_model": "talios-2",
+                                         "judge_scores": [0.8, 0.9, 0.7], "quality": 0.8, "error": None}],
+            "empty_model": good + [{"id": "p4", "model": "", "selected_model": "",
+                                    "judge_scores": [0.8, 0.9, 0.7], "quality": 0.8, "error": None}],
+            "whitespace_model": good + [{"id": "p4", "model": "   ", "selected_model": "   ",
+                                         "judge_scores": [0.8, 0.9, 0.7], "quality": 0.8, "error": None}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, rows in malformed.items():
+                path = Path(tmp) / (name + ".json")
+                path.write_text(json.dumps(eval_report(rows)), encoding="utf-8")
+                with self.subTest(case=name):
+                    code, result, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                               names=True, reports=[path])
+                    self.assertEqual(0, code)
+                    by = {(r["provider"], r["upstream_id"]): r for r in result["offers"]}
+                    self.assertEqual("provisional", by[("alpha_gateway", "talios-2")]["outcome"])
+                    entry = next(e for e in result["evaluation_plan"] if e["model_id"] == "talios-2")
+                    self.assertNotIn("review", entry)
+
+    def test_attributable_failures_keep_a_per_model_review(self):
+        rows = [eval_row("p1"), eval_row("p2"), eval_row("p3"), eval_row("p4", error="timeout")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "partial.json"
+            path.write_text(json.dumps(eval_report(rows)), encoding="utf-8")
+            code, result, _ = run_tool(FIXTURE / "findings.json", FIXTURE / "catalog.json",
+                                       names=True, reports=[path])
+        self.assertEqual(0, code)
+        by = {(r["provider"], r["upstream_id"]): r for r in result["offers"]}
+        self.assertEqual("measured", by[("alpha_gateway", "talios-2")]["outcome"])
+        entry = next(e for e in result["evaluation_plan"] if e["model_id"] == "talios-2")
+        self.assertEqual("measured", entry["evidence"])
+        self.assertIn("1 failed or ungraded", entry["review"])
+
     def test_evidence_is_not_pooled_across_unlike_reports(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
@@ -365,8 +406,10 @@ class CoverageReportTest(unittest.TestCase):
             fpath.write_text(json.dumps(findings), encoding="utf-8")
             code, report, markdown = run_tool(fpath, cpath, root=root, names=True)
         self.assertEqual(0, code)
+        plan_ids = [entry["model_id"] for entry in report["evaluation_plan"]]
+        self.assertEqual(len(plan_ids), len(set(plan_ids)))
+        self.assertEqual(1, plan_ids.count("talios-2"))
         by_model = {entry["model_id"]: entry for entry in report["evaluation_plan"]}
-        self.assertEqual(1, len([m for m in by_model if m == "talios-2"]))
         self.assertEqual(["beta-talios-2", "payg:talios-2", "talios-2"], by_model["talios-2"]["upstream_ids"])
         self.assertEqual("provisional", by_model["talios-2"]["evidence"])
         self.assertTrue(by_model["talios-2"]["refusal_only"])
