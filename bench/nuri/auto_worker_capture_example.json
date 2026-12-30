@@ -20,15 +20,15 @@
      "checks": [{"revision": "r1", "suite": "independent", "kind": "ci_infrastructure", "result": "fail"}], "fixes": []}
   ],
   "turns": [
-    {"task_id": "t-single", "submission_revision": "r1", "turn": 0, "decision": "session_pin", "model": "m-a", "provider": "prov-a", "input_tokens": 3000, "output_tokens": 400},
-    {"task_id": "t-single", "submission_revision": "r1", "turn": 1, "decision": "session_pin", "model": "m-a", "provider": "prov-a", "input_tokens": 6000, "output_tokens": 800},
-    {"task_id": "t-switched", "submission_revision": "r1", "turn": 0, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
-    {"task_id": "t-switched", "submission_revision": "r1", "turn": 1, "decision": "session_pin", "model": "m-b", "provider": "prov-a", "switch_reason": "hmm_confident_upgrade"},
-    {"task_id": "t-fallback", "submission_revision": "r1", "turn": 0, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
-    {"task_id": "t-fallback", "submission_revision": "r2", "turn": 0, "decision": "session_pin", "model": "m-c", "provider": "prov-c", "switch_reason": "fallback", "fallback_from": "prov-a"},
-    {"task_id": "t-missing", "submission_revision": "r1", "turn": 0, "decision": "route_selection", "model": "402-router/auto", "provider": "402-router"},
-    {"task_id": "t-later-fail", "submission_revision": "r1", "turn": 0, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
-    {"task_id": "t-later-fail", "submission_revision": "r2", "turn": 0, "decision": "session_pin", "model": "m-a", "provider": "prov-a"},
-    {"task_id": "t-ci", "submission_revision": "r1", "turn": 0, "decision": "route_selection", "model": "m-a", "provider": "prov-a"}
+    {"task_id": "t-single", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "session_pin", "model": "m-a", "provider": "prov-a", "input_tokens": 3000, "output_tokens": 400},
+    {"task_id": "t-single", "submission_revision": "r1", "turn": 1, "status": 200, "decision": "session_pin", "model": "m-a", "provider": "prov-a", "input_tokens": 6000, "output_tokens": 800},
+    {"task_id": "t-switched", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-switched", "submission_revision": "r1", "turn": 1, "status": 200, "decision": "session_pin", "model": "m-b", "provider": "prov-a", "switch_reason": "hmm_confident_upgrade"},
+    {"task_id": "t-fallback", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-fallback", "submission_revision": "r2", "turn": 0, "status": 200, "decision": "session_pin", "model": "m-c", "provider": "prov-c", "switch_reason": "fallback", "fallback_from": "prov-a"},
+    {"task_id": "t-missing", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "route_selection", "model": "402-router/auto", "provider": "402-router"},
+    {"task_id": "t-later-fail", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "route_selection", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-later-fail", "submission_revision": "r2", "turn": 0, "status": 200, "decision": "session_pin", "model": "m-a", "provider": "prov-a"},
+    {"task_id": "t-ci", "submission_revision": "r1", "turn": 0, "status": 200, "decision": "route_selection", "model": "m-a", "provider": "prov-a"}
   ]
 }

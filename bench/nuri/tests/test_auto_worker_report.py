@@ -19,6 +19,7 @@ sys.path.insert(0, str(NURI_ROOT))
 import auto_worker_report as awr  # noqa: E402
 
 EXAMPLE = NURI_ROOT / "auto_worker_capture_example.json"
+# Synthetic successful turns carry an explicit HTTP 200 (see test_absent_status_is_unknown_not_success).
 
 
 def _data(mutate=None) -> dict:
@@ -89,13 +90,86 @@ class AttributionTests(unittest.TestCase):
             next(t for t in data["turns"] if t["task_id"] == "t-single" and t["turn"] == 1)["status"] = 503
         row = _row(_load(fail_turn), "t-single")
         self.assertEqual(row["turn_facts"]["r1"]["1"]["state"], "failed")
-        self.assertEqual(row["attribution"], "single_model")
-        self.assertEqual(row["verified_serving"], [{"provider": "prov-a", "model": "m-a"}])
+        self.assertEqual((row["attribution"], row["unknown_reason"]), ("unknown", "failed_turn"))  # a failed turn hides who wrote the task
 
         def only_failed(data):
             data["turns"] = [t for t in data["turns"] if not (t["task_id"] == "t-single" and t["turn"] == 0)]
             next(t for t in data["turns"] if t["task_id"] == "t-single")["status"] = 503
         self.assertEqual(_row(_load(only_failed), "t-single")["attribution"], "unknown")
+
+    def test_absent_status_is_unknown_not_success(self):
+        def drop_status(data):
+            next(t for t in data["turns"] if t["task_id"] == "t-single" and t["turn"] == 1).pop("status")
+        row = _row(_load(drop_status), "t-single")
+        # turn 0 still reports a verified route; the absent status on turn 1 still hides the task's attribution.
+        self.assertEqual((row["attribution"], row["unknown_reason"], row["verified_serving"]),
+                         ("unknown", "unknown_turn", [{"provider": "prov-a", "model": "m-a"}]))
+        self.assertEqual(awr.classify_turn({"model": "m-a", "provider": "prov-a"}, "auto"), {"served": None, "state": "unknown"})
+        self.assertEqual(awr.classify_turn({"model": "m-a", "provider": "prov-a", "status": 201}, "auto")["state"], "served")
+        self.assertEqual(awr.classify_turn({"model": "m-a", "provider": "prov-a", "status": 302}, "auto")["state"], "failed")
+
+    def test_revision_without_turns_or_gap_from_zero_is_unknown(self):
+        def revision_without_turns(data):
+            data["turns"] = [t for t in data["turns"] if not (t["task_id"] == "t-fallback" and t["submission_revision"] == "r2")]
+        row = _row(_load(revision_without_turns), "t-fallback")
+        self.assertEqual((row["attribution"], row["unknown_reason"]), ("unknown", "revision_without_turns"))
+
+        def gap(data):
+            next(t for t in data["turns"] if t["task_id"] == "t-switched" and t["turn"] == 0)["turn"] = 5
+        row = _row(_load(gap), "t-switched")
+        self.assertEqual((row["attribution"], row["unknown_reason"]), ("unknown", "turn_index_gap"))
+
+        def starts_at_one(data):
+            for t in data["turns"]:
+                if t["task_id"] == "t-single":
+                    t["turn"] += 1
+        self.assertEqual(_row(_load(starts_at_one), "t-single")["unknown_reason"], "turn_index_gap")
+        self.assertIsNone(_row(_load(), "t-single")["unknown_reason"])
+
+    def test_numeric_fields_validated_before_labels(self):
+        def turn(**fields):
+            def mutate(data):
+                next(t for t in data["turns"] if t["task_id"] == "t-single").update(fields)
+            return mutate
+        for mutate in (turn(status="200"), turn(status=True), turn(status=99), turn(status=600),
+                       turn(input_tokens="bad"), turn(output_tokens="400"), turn(input_tokens=1.0)):
+            with self.subTest(mutate=mutate), self.assertRaises(awr.InvalidCapture):
+                awr.load_capture_from(_data(mutate))
+        report = _load(turn(status=204, input_tokens=0))
+        self.assertEqual(_row(report, "t-single")["tokens"], {"input": 6000, "output": 1200})  # 0 + 6000 stays known
+
+    def test_markdown_and_html_labels_rejected(self):
+        def label(value):
+            def mutate(data):
+                _task(data, "t-ci")["task_id"] = value
+                for t in data["turns"]:
+                    if t["task_id"] == "t-ci":
+                        t["task_id"] = value
+            return mutate
+        for value in ("<b>x</b>|", "[x](http://evil)", "*a*", "`a`", "_a_", "a&amp;b", "a~b", "a#b", "a!b", "(a)", "-a", "a-", "a b", ""):
+            with self.subTest(value=value), self.assertRaises(awr.InvalidCapture):
+                awr.load_capture_from(_data(label(value)))
+        for value in ("a", "r1", "prov-a", "402-router/auto", "session_pin", "sha256:abc", "a.b+c@d-e_f"):
+            self.assertTrue(awr._label(value), value)
+
+    def test_primary_unknown_without_provider_or_on_alias(self):
+        def no_provider(data):
+            _task(data, "t-single").pop("primary_provider")
+        row = _row(_load(no_provider), "t-single")
+        self.assertIsNone(row["initial_selection"])
+        self.assertEqual(row["attribution"], "single_model")
+
+        def no_model(data):
+            _task(data, "t-single").pop("primary_model")
+        self.assertIsNone(_row(_load(no_model), "t-single")["initial_selection"])
+
+        def alias_primary(data):
+            _task(data, "t-single")["primary_model"] = "402-router/Auto"
+        self.assertIsNone(_row(_load(alias_primary), "t-single")["initial_selection"])
+
+        def requested_primary(data):
+            _task(data, "t-single")["primary_model"] = "Auto"
+        self.assertIsNone(_row(_load(requested_primary), "t-single")["initial_selection"])
 
     def test_qualified_blank_and_case_insensitive_aliases_never_serve(self):
         row = _row(_load(), "t-missing")
@@ -103,8 +177,8 @@ class AttributionTests(unittest.TestCase):
         self.assertIsNone(awr.classify_turn({"model": "Auto "}, "auto")["served"])
         self.assertIsNone(awr.classify_turn({"model": "auto", "provider": "p"}, "Auto")["served"])
         self.assertIsNone(awr.classify_turn({"model": "402-router/AUTO", "provider": "p"}, "402-router/auto")["served"])
-        self.assertIsNone(awr.classify_turn({"model": "  ", "provider": "p"}, "auto")["served"])
-        self.assertIsNone(awr.classify_turn({"model": None, "provider": "p", "status": 200}, "auto")["served"])
+        self.assertEqual(awr.classify_turn({"model": None, "provider": "p", "status": 200}, "auto")["state"], "unknown")
+        self.assertEqual(awr.classify_turn({"model": "  ", "provider": "p", "status": 200}, "auto")["state"], "unknown")
         self.assertEqual(awr.classify_turn({"model": "m-z", "provider": "p", "status": 200}, "auto")["state"], "served")
         with self.assertRaises(awr.InvalidCapture):
             awr.load_capture_from(_data(lambda d: _task(d, "t-single").__setitem__("requested", " ")))
@@ -207,6 +281,7 @@ class ReplayAndValidationTests(unittest.TestCase):
     def test_no_ranking_no_prompt_fields_no_md_out(self):
         report = _load()
         self.assertIsNone(report["ranking"])
+        self.assertEqual(report["by_attribution"], {"single_model": 3, "switched_models": 1, "fallback": 1, "unknown": 1})
         md = awr.render_markdown(report)
         self.assertIn("| t-single | auto | prov-a/m-a | r1 | r1 | session_pin | prov-a/m-a | single_model | passed_uncorrected |", md)
         self.assertNotIn("prompt", md.lower())

@@ -42,9 +42,17 @@ metadata), and is `unknown` when absent.
 What is never a serving model: a requested alias, an Auto alias
 (`auto`, `router`, `nuri-auto`, `weave-auto`, also qualified like
 `402-router/auto`, case-insensitive), a blank or non-label value, or a turn
-with a failed HTTP status. A bare HTTP 200 with no model/provider is not
-evidence of who wrote the turn. Where evidence is missing or partial the
-attribution stays `unknown`, and no single-model credit is earned.
+with a failed HTTP status. A turn needs an **explicit** integer 2xx `status`
+to count as served; an absent status is `unknown`, not success, and a bare
+HTTP 200 with no model/provider is not evidence of who wrote the turn.
+
+The whole task is `unknown` (with an `unknown_reason`) when any turn failed
+or is unknown, any revision has no turns, or a revision's turn indices do
+not run `0..n-1` without a gap. In those cases the report still lists the
+routes that were verified, but the task earns no single-model credit. The
+planned primary route is likewise `unknown` unless both `primary_provider`
+and `primary_model` are present and the model is not the requested alias or
+an Auto alias.
 
 ## Operator checklist
 
@@ -60,19 +68,27 @@ attribution stays `unknown`, and no single-model credit is earned.
    or `reviewer`.
 4. For every turn, capture `x-router-decision`, `x-router-model`,
    `x-router-provider`, `x-router-switch-reason` /
-   `x-router-fallback-from` when present, plus the HTTP `status`. Leave a
-   field out rather than guess.
+   `x-router-fallback-from` when present, and the HTTP `status` as an
+   integer. Leave a field out rather than guess; a turn without a status
+   makes the task `unknown`. Number turns `0, 1, 2, ...` per revision and
+   record at least one turn for every revision.
 5. Run the command above. Identical `(task_id, revision)` task rows and
    `(task_id, revision, turn)` turn rows are counted once; conflicting rows,
    unknown revisions and a repeated `task_id` with a different `requested`
-   or primary route are rejected.
+   or primary route are rejected. `status` must be null or an integer HTTP
+   status, token counts null or non-negative integers, and every other
+   label must start and end with a letter or digit and contain only
+   letters, digits and `. _ / : + @ -` so no markdown or HTML can reach the
+   report.
 
 ## Report fields
 
 Per task: requested alias, planned primary route (or unknown), decision
 reason, original and final revision, reported serving provider/model set,
 per-turn facts keyed by revision and turn (`turn_facts`), attribution
-(`single_model`, `switched_models`, `fallback`, `unknown`), outcome
+(`single_model`, `switched_models`, `fallback`, `unknown`), the
+`unknown_reason` (`failed_turn`, `unknown_turn`, `revision_without_turns`,
+`turn_index_gap`; null when attributed), outcome
 (`passed_uncorrected`, `corrected_by_fresh_worker`,
 `corrected_by_reviewer`, `incorrect`, `ci_or_tool_failure`, `unknown`),
 independent checks at the final revision, fix rounds by role, elapsed time,
@@ -86,8 +102,10 @@ serving model.
 ## Limits
 
 - No ranking: groups are reported side by side, never ranked per model.
-- Single-model credit needs every successful turn to report a concrete
-  provider and model; partial coverage, aliases and failed turns earn none.
+- Single-model credit needs every turn of every revision to report an
+  explicit 2xx status with a concrete provider and model, with turn indices
+  `0..n-1` per revision. A failed turn, a turn without a status, partial
+  coverage, aliases and gaps earn none.
 - Credit (`passed_uncorrected`, `corrected_by_*`) requires an independent
   test **pass at the final revision** and no unaddressed independent failure.
   A failed or missing final independent test yields `incorrect` or `unknown`,

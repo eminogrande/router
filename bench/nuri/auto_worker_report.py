@@ -6,7 +6,9 @@ It never calls the network, runs inference, changes scores or routing.
 
 Input schema (``nuri_auto_capture_v1``), synthetic example in
 ``auto_worker_capture_example.json``. Every label is a short printable scalar
-(no whitespace, no nested values); the tool rejects anything else.
+(no whitespace, no nested values); the tool rejects anything else. A label
+starts and ends with a letter or digit and may contain only letters, digits and
+``. _ / : + @ -`` in between, so no markdown or HTML can enter the report.
 
 - ``tasks[]``: one row per PR revision, oldest first. ``task_id`` (opaque local
   ID), ``requested`` (the alias the worker asked for, usually ``auto``),
@@ -22,22 +24,27 @@ Input schema (``nuri_auto_capture_v1``), synthetic example in
   (``session_pin``, ``fallback``...), never a model, so without this field the
   initial selection is unknown.
 - ``turns[]``: ``task_id``, ``submission_revision`` (a known task revision),
-  ``turn`` (int), and the router response headers captured for that turn:
+  ``turn`` (int, ``0..n-1`` per revision with no gap), the HTTP ``status``
+  (integer; required for any serving credit), and the router response
+  headers captured for that turn:
   ``decision`` (``x-router-decision``), ``model`` (``x-router-model``),
   ``provider`` (``x-router-provider``), ``switch_reason``
   (``x-router-switch-reason``), ``fallback_from`` (``x-router-fallback-from``,
-  which may name a provider, so it is only a fallback signal), plus optional
-  ``status`` and integer ``input_tokens``/``output_tokens``.
+  which may name a provider, so it is only a fallback signal), plus integer
+  ``input_tokens``/``output_tokens``.
 
 Rules that come from the router's own contract (docs/ENDPOINTS.md):
 
 - ``x-router-model``/``x-router-provider`` are what the router says it
   dispatched. They are not provider attestation.
-- A turn counts as served only when both headers are present, the HTTP status
-  is absent or 2xx, and the model is not the requested alias or any Auto
+- A turn counts as served only when the HTTP status is an explicit 2xx and
+  both headers are present. An absent status is ``unknown``, a non-2xx status
+  is ``failed``. The model must not be the requested alias or any Auto
   alias (``auto``, ``router``, ``nuri-auto``, ``weave-auto``, also qualified
-  like ``402-router/auto``; case-insensitive). Otherwise it is ``failed`` or
-  ``unknown`` and the task cannot earn single-model credit.
+  like ``402-router/auto``; case-insensitive).
+- Any failed or unknown turn, a revision without turns, or a gap in a
+  revision's turn indices makes the whole task ``unknown``; it earns no
+  single-model credit.
 - ``switch_reason=fallback`` or any ``fallback_from`` value marks a fallback.
 - Nothing here ranks models. Mixed-model tasks are reported apart from
   single-model ones and never compared per model.
@@ -50,6 +57,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -63,6 +71,7 @@ FAILURE_KINDS = frozenset(CHECK_KINDS[1:])
 FIX_BY = ("fresh_worker", "reviewer")
 MAX_ITEMS = 100_000
 MAX_LABEL = 128
+LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._/:+@-]*[A-Za-z0-9])?")
 EVIDENCE = "router_reported_dispatch"
 TURN_FIELDS = ("decision", "model", "provider", "switch_reason", "fallback_from", "status",
                "input_tokens", "output_tokens")
@@ -73,7 +82,7 @@ class InvalidCapture(ValueError):
 
 
 def _label(value: Any) -> bool:
-    return isinstance(value, str) and 0 < len(value) <= MAX_LABEL and value.isprintable() and not any(ch.isspace() for ch in value)
+    return isinstance(value, str) and len(value) <= MAX_LABEL and LABEL_RE.fullmatch(value) is not None
 
 
 def _number(value: Any, label: str, where: str, integer: bool = False) -> int | float | None:
@@ -123,13 +132,16 @@ def _turn_row(turn: Any, where: str) -> dict[str, Any]:
     if isinstance(turn.get("turn"), bool) or not isinstance(turn.get("turn"), int) or turn["turn"] < 0:
         raise InvalidCapture(f"{where}: turn must be an integer >= 0")
     row = {k: turn.get(k) for k in ("task_id", "submission_revision", "turn")}
-    for key in TURN_FIELDS:
+    status = turn.get("status")
+    if status is not None and (isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599):
+        raise InvalidCapture(f"{where}: status must be null or an integer HTTP status")
+    row["status"] = status
+    for key in ("input_tokens", "output_tokens"):
+        row[key] = _number(turn.get(key), key, where, integer=True)
+    for key in ("decision", "model", "provider", "switch_reason", "fallback_from"):
         value = turn.get(key)
         if value is not None and not _label(value):
-            if key in ("input_tokens", "output_tokens"):
-                _number(value, key, where, integer=True)
-            elif key != "status" or isinstance(value, bool) or not isinstance(value, int):
-                raise InvalidCapture(f"{where}: {key} must be a label or null")
+            raise InvalidCapture(f"{where}: {key} must be a label or null")
         row[key] = value
     return row
 
@@ -197,14 +209,15 @@ def load_capture_from(data: Any) -> dict[str, list[dict[str, Any]]]:
 
 
 def _alias(model: Any, requested: str) -> bool:
-    return not _label(model) or model.strip().lower().rsplit("/", 1)[-1] in AUTO_ALIASES \
-        or model.strip().lower() == requested.strip().lower()
+    return not _label(model) or model.rsplit("/", 1)[-1].lower() in AUTO_ALIASES or model.lower() == requested.lower()
 
 
 def classify_turn(turn: Mapping[str, Any], requested: str) -> dict[str, Any]:
-    """Attribution facts for one turn. Only x-router-model/provider on a 2xx turn counts."""
+    """Attribution facts for one turn. Only x-router-model/provider on an explicit 2xx turn counts."""
     status = turn.get("status")
-    if status is not None and not 200 <= status < 300:
+    if status is None:
+        return {"served": None, "state": "unknown"}  # absent status is not evidence of success
+    if not 200 <= status < 300:
         return {"served": None, "state": "failed"}
     model, provider = turn.get("model"), turn.get("provider")
     if _alias(model, requested) or not _label(provider):
@@ -239,17 +252,28 @@ def attribute_task(rows: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[st
     ordered = sorted(turns, key=lambda t: (order[t["submission_revision"]], t["turn"]))
     facts = {(t["submission_revision"], t["turn"]): classify_turn(t, requested) for t in ordered}
     served = sorted({(f["served"]["provider"], f["served"]["model"]) for f in facts.values() if f["served"]})
-    states = {f["state"] for f in facts.values()}
-    if not served or "unknown" in states:
+    indices: dict[str, list[int]] = {rev: [] for rev in order}
+    for t in ordered:
+        indices[t["submission_revision"]].append(t["turn"])
+    # Any failed or unverified turn, a revision without turns or a gap in a revision's turn indices
+    # hides who wrote the task: the attribution is unknown, never a single-model credit.
+    reason = next((r for r in (
+        "revision_without_turns" if any(not v for v in indices.values()) else None,
+        "turn_index_gap" if any(v != list(range(len(v))) for v in indices.values()) else None,
+        next((f"{f['state']}_turn" for f in facts.values() if f["state"] in ("failed", "unknown")), None),
+    ) if r), None)
+    if reason:
         attribution = "unknown"
-    elif "fallback" in states:
+    elif "fallback" in {f["state"] for f in facts.values()}:
         attribution = "fallback"
     else:
         attribution = "switched_models" if len(served) > 1 else "single_model"
     checks = sorted((c for r in rows for c in r["checks"]), key=lambda c: (c["revision"], c["suite"], c["kind"]))
     fixes = [f for r in rows for f in r["fixes"]]
     final_revision = rows[-1]["submission_revision"]
-    primary = {"provider": first["primary_provider"], "model": first["primary_model"]} if first["primary_model"] else None
+    primary_model, primary_provider = first["primary_model"], first["primary_provider"]
+    primary = {"provider": primary_provider, "model": primary_model} \
+        if _label(primary_model) and _label(primary_provider) and not _alias(primary_model, requested) else None
     turn_facts: dict[str, dict[str, Any]] = {}
     for t in ordered:
         fact = {k: t[k] for k in TURN_FIELDS if t[k] is not None}
@@ -263,6 +287,7 @@ def attribute_task(rows: Sequence[Mapping[str, Any]], turns: Sequence[Mapping[st
         "decision_reason": ordered[0].get("decision") if ordered else None,
         "verified_serving": [{"provider": p, "model": m} for p, m in served],
         "attribution": attribution,
+        "unknown_reason": reason,
         "evidence": EVIDENCE,
         "outcome": _outcome(checks, fixes, final_revision),
         "checks_at_final_revision": sorted({c["suite"] for c in checks if c["revision"] == final_revision and c["kind"] == "test" and c["suite"] != "local"}),
@@ -298,7 +323,8 @@ def build_report(capture: Mapping[str, Any]) -> dict[str, Any]:
         "evidence": EVIDENCE,
         "ranking": None,
         "note": "No ranking. Routes are the router's own report of what it dispatched (x-router-* response headers), "
-                "not provider attestation. A failed or unverified turn earns no single-model credit.",
+                "not provider attestation. A failed turn, a turn without an explicit 2xx status, a revision without "
+                "turns or a gap in turn indices earns no single-model credit.",
         "rows": rows,
     }
 
