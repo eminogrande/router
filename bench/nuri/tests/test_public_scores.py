@@ -192,7 +192,7 @@ class PublicScoresTest(unittest.TestCase):
         self.assertTrue(all("reason" in p and p["public_rank"] is not None for p in report["priority"] if p["tier"] == "test_first"))
 
     def _study(
-        self, name: str, source: str, when: str, benchmark: str, *scores: tuple[str, float], components: list[str] | None = None, **overrides: Any
+        self, filename: str, source: str, when: str, benchmark: str, *scores: tuple[str, float], components: list[str] | None = None, **overrides: Any
     ) -> Path:
         snap = json.loads(BENCHLM.read_text())
         snap["source"] = {**snap["source"], "name": source, "retrieved_at": when}
@@ -201,7 +201,7 @@ class PublicScoresTest(unittest.TestCase):
             snap["task"]["components"] = components
         template = next(e for e in snap["entries"] if e["model_id"] == "qwen4-max")
         snap["entries"] = [{**template, "model_id": model_id, "name": model_id, "score": score, **overrides} for model_id, score in scores]
-        return self._snap(name, snap["entries"], source=snap["source"], task=snap["task"])
+        return self._snap(filename, snap["entries"], source=snap["source"], task=snap["task"])
 
     def test_older_same_source_snapshot_does_not_touch_fresh_ranks(self) -> None:
         pair = (("qwen4-max", 74.5), ("glm-5.4", 67.8))
@@ -235,13 +235,81 @@ class PublicScoresTest(unittest.TestCase):
             agreement = report["domains"]["coding"]["pairwise"]["public_score_vs_local_skill"]
             self.assertEqual((agreement["groups"], agreement["tau"]), (2, None))
             self.assertEqual([g["models"] for g in agreement["per_group"]], [1, 1])
+            # Aggregate counts are sums over studies: two singletons form no pair at all.
+            self.assertEqual((agreement["pairs"], agreement["concordant"], agreement["discordant"], agreement["models"]), (0, 0, 0, 2))
             self.assertEqual({(g["source"], g["benchmark"]) for g in agreement["per_group"]}, {("benchlm", "Bench A"), (second_source, "Bench B")})
+        # Two studies of two models each (each model's chosen study differs): one pair
+        # per study, never the six of a flattened set.
+        four = (("qwen4-max", 74.5), ("glm-5.4", 67.8)), (("qwen4-35b-a3b", 71.2), ("kimi-k3.1", 65.0))
+        report = self.report(self._study("a2.json", "benchlm", "2026-12-28", "Bench A", *four[0]), self._study("b2.json", "other", "2026-12-20", "Bench B", *four[1]))
+        agreement = report["domains"]["coding"]["pairwise"]["public_score_vs_local_skill"]
+        self.assertEqual((agreement["groups"], agreement["models"], agreement["pairs"]), (2, 4, 2))
+        self.assertEqual(agreement["concordant"] + agreement["discordant"], 2)
         # The same build in two studies with nothing in common is not a conflict either.
         first = self._study("a.json", "benchlm", "2026-12-28", "Bench A", qwen)
         second = self._study("b.json", "other", "2026-12-20", "Bench B", ("qwen4-max", 10.0), components=["other"])
         report = self.report(first, second)
         self.assertEqual(set(row(report, "qwen/qwen4-max")["flags"]) & {"conflict", "duplicate_benchmark"}, set())
         self.assertEqual(row(report, "qwen/qwen4-max")["public_score"], 74.5)
+
+    def test_excluded_observation_from_another_source_never_poisons_a_valid_score(self) -> None:
+        fresh = self._study("fresh.json", "benchlm", "2026-12-28", "BenchLM Coding", ("qwen4-max", 74.5))
+        for label, bad in (
+            ("stale", self._study("stale.json", "other", "2025-06-01", "BenchLM Coding", ("qwen4-max", 1.0))),
+            ("name-only", self._study("named.json", "other", "2026-12-20", "BenchLM Coding", ("unknown-source-id", 1.0), name="qwen4-max")),
+        ):
+            with self.subTest(label):
+                report = self.report(fresh, bad)
+                qwen = row(report, "qwen/qwen4-max")
+                self.assertEqual((qwen["public_score"], qwen["public_rank"]), (74.5, 1))
+                self.assertNotIn("conflict", qwen["flags"])
+                self.assertTrue(all("difference" not in r for r in report["domains"]["coding"]["cross_source"]))
+
+    def test_distinct_benchmarks_sharing_a_component_are_never_compared(self) -> None:
+        first = self._study("a.json", "benchlm", "2026-12-28", "Bench A", ("qwen4-max", 74.5), components=["swe-bench-verified"])
+        for label, patch in (("benchmark", {"task": {"benchmark": "Bench B", "components": ["swe-bench-verified"]}}), ("metric", {"metric": {"name": "accuracy", "direction": "higher", "scale": [0, 100]}})):
+            with self.subTest(label):
+                snap = json.loads(first.read_text())
+                snap.update({k: {**snap[k], **v} if isinstance(v, dict) else v for k, v in patch.items()})
+                report = self.report(first, self._snap(label + ".json", snap["entries"], source={**snap["source"], "name": "other"}, task=snap["task"], metric=snap["metric"]))
+                qwen = row(report, "qwen/qwen4-max")
+                self.assertEqual((qwen["public_score"], qwen["public_rank"]), (74.5, 1))
+                self.assertNotIn("conflict", qwen["flags"])
+                self.assertIn("duplicate_benchmark", qwen["flags"])  # overlap stays visible
+                records = report["domains"]["coding"]["cross_source"]
+                self.assertEqual(len(records), 1)
+                self.assertEqual((records[0]["shared_components"], records[0]["independent"], records[0]["comparable"]), (["swe-bench-verified"], False, False))
+                self.assertNotIn("difference", records[0])
+
+    def test_local_evidence_domain_outside_pool_and_snapshots_is_listed(self) -> None:
+        evidence = json.loads(EVIDENCE.read_text())
+        model = "deepseek/deepseek-v4.1-flash"
+        evidence["models"][model]["domains"]["tool_use"] = {"eligible": 60, "fresh_selections": 5, "sticky_repeats": 0, "verified_outcomes": {}}
+        path = self.tmp / "evidence.json"
+        path.write_text(json.dumps(evidence))
+        code = run(self.tmp / "out", BENCHLM, extra=("--local-evidence", str(path)))
+        self.assertEqual(code, 0)
+        report = json.loads((self.tmp / "out" / "report.json").read_text())
+        self.assertIn("tool_use", report["domains"])
+        item = row(report, model, "tool_use")
+        self.assertEqual((item["in_pool"], item["fresh_selections"], item["public_score"]), (True, 5, None))
+        self.assertIn("missing_public_score", item["flags"])
+
+    def test_same_source_date_and_benchmark_with_two_settings_keeps_every_observation(self) -> None:
+        first = self._study("a.json", "benchlm", "2026-12-28", "BenchLM Coding", ("qwen4-max", 74.5), ("glm-5.4", 67.8))
+        second = self._study("b.json", "benchlm", "2026-12-28", "BenchLM Coding", ("qwen4-max", 60.0), budget="none")
+        keys = []
+        for order in ((first, second), (second, first)):
+            qwen = row(self.report(*order), "qwen/qwen4-max")
+            public = qwen["public"]
+            self.assertEqual(len(public), 2, order)
+            self.assertEqual(sorted(v["settings"]["budget"] for v in public.values()), ["none", "unlimited"])
+            self.assertEqual(sorted(v["score"] for v in public.values()), [60.0, 74.5])
+            self.assertEqual(qwen["public_source"], "benchlm")
+            keys.append(sorted(public))
+        self.assertEqual(keys[0], keys[1])
+        self.assertTrue(all(k.startswith("benchlm (") for k in keys[0]), keys[0])
+        self.assertEqual(sum(k.endswith(" #2") for k in keys[0]), 1)
 
     def test_revision_substring_does_not_prove_the_build(self) -> None:
         snap = json.loads(BENCHLM.read_text())
@@ -271,6 +339,13 @@ class PublicScoresTest(unittest.TestCase):
         self.assertIn("task.benchmark is required", report["inputs"]["unavailable"][0]["error"])
         self.assertEqual([s["name"] for s in report["inputs"]["snapshots"]], ["benchlm"])
         self.assertEqual(report["inputs"]["catalog"]["file"], CATALOG.name)
+        # A snapshot without metric.name is listed, never a KeyError; good sources survive.
+        no_name = self.tmp / "no_name.json"
+        no_name.write_text(json.dumps({**json.loads(BENCHLM.read_text()), "metric": {"direction": "higher", "scale": [0, 100]}, "source": {**json.loads(BENCHLM.read_text())["source"], "name": "no-name"}}))
+        self.assertEqual(run(self.tmp / "out2", BENCHLM, no_name), 3)
+        report = json.loads((self.tmp / "out2" / "report.json").read_text())
+        self.assertIn("metric.name", report["inputs"]["unavailable"][0]["error"])
+        self.assertEqual([s["name"] for s in report["inputs"]["snapshots"]], ["benchlm"])
 
     def test_validation_rejects_structured_junk(self) -> None:
         snap = json.loads(BENCHLM.read_text())

@@ -17,6 +17,7 @@ import json
 import math
 import re
 import sys
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -45,7 +46,7 @@ IDENTITY_REVIEW_FLAGS = frozenset(
 # Rows carrying any of these stay listed as diagnostic leads but feed no rank,
 # percentile, pairwise statistic or prior proposal.
 EXCLUDED_FROM_STATS = IDENTITY_REVIEW_FLAGS | {"stale_evidence", "conflict", "settings_unknown", "invalid_score"}
-SELECTION_RULE = "public_score comes from the newest comparable source per build (then source name), never file order; excluded sources stay listed under public with their flags"
+SELECTION_RULE = "public_score comes from the newest comparable observation per build (then source name, then benchmark, metric and settings), never file order; every observation stays listed under public with its flags, same-label observations with a #n suffix"
 TIER_ORDER = ("test_first", "test_next", "needs_review", "catalog_review", "monitor")
 FLAG_HELP = {
     "unknown_build": "No catalog id resolves to this public name; nothing to test until catalogued.",
@@ -220,6 +221,7 @@ def validate_snapshot(snap: Mapping[str, Any], label: str = "snapshot") -> dict[
     metric = snap.get("metric")
     _need(isinstance(metric, Mapping), "%s: metric must be an object" % label)
     _need(metric.get("direction") in ("higher", "lower"), "%s: metric.direction must be higher or lower" % label)
+    _need(isinstance(metric.get("name"), str) and metric["name"], "%s: metric.name must be a non-empty string" % label)
     scale = metric.get("scale")
     _need(
         isinstance(scale, list) and len(scale) == 2 and all(_number(x) is not None for x in scale) and scale[0] < scale[1],
@@ -355,17 +357,15 @@ def resolve_identity(
 def _rank(entries: Sequence[Mapping[str, Any]]) -> None:
     """Assign competition ranks (1, 1, 3) in place by normalized score, ties by id.
 
-    Runs after every flag is known: excluded entries (unknown settings, stale,
-    conflicting, invalid, identity review) leave the group first, and a build listed
-    twice in one group is a conflicting duplicate, so every copy is excluded."""
-    builds: dict[str, list[dict[str, Any]]] = {}
-    for entry in entries:
-        builds.setdefault(entry["build"], []).append(entry)
-    for same in builds.values():
-        for dup in same[1:]:
-            for dup in same:
-                dup["flags"].add("conflict")
+    Runs after every flag is known: entries excluded so far (unknown settings, stale,
+    invalid, identity review) leave the group first, then a build listed twice among
+    the rest is a conflicting duplicate and every copy is excluded."""
     ordered = sorted((e for e in entries if e["score"] is not None and not e["flags"] & (EXCLUDED_FROM_STATS | {"unknown_build"})), key=lambda e: (-e["score"], e["entry"]["model_id"]))
+    copies = Counter(e["build"] for e in ordered)
+    for entry in ordered:
+        if copies[entry["build"]] > 1:
+            entry["flags"].add("conflict")
+    ordered = [e for e in ordered if "conflict" not in e["flags"]]
     for entry in ordered:
         entry["rank"] = 1 + sum(1 for other in ordered if other["score"] > entry["score"])
         entry["below"] = sum(1 for other in ordered if other["score"] < entry["score"])
@@ -414,19 +414,19 @@ def _grouped_tau(rows: Sequence[Mapping[str, Any]], field: str) -> dict[str, Any
     """Kendall tau-a over public points, computed per study; two studies never form one pair.
 
     With more than one study the aggregate tau is None and the per-study counts
-    stand in its place."""
+    are summed; no pair spans two studies."""
     groups: dict[tuple[str, ...], list[tuple[float, float]]] = {}
     for row in rows:
         if _number(row[field]) is not None:
             groups.setdefault(tuple(row["public_study"]), []).append((row["public_score"], row[field]))
-    result = _tau([pair for pairs in groups.values() for pair in pairs])
-    result["groups"] = len(groups)
-    result["per_group"] = [
+    per_group = [
         {"source": key[0], "retrieved_at": key[1], "benchmark": key[3], "settings": json.loads(key[8]), **_tau(pairs)}
         for key, pairs in sorted(groups.items())
     ]
-    if len(groups) > 1:
-        result["tau"] = None
+    result = {name: sum(group[name] for group in per_group) for name in ("models", "pairs", "concordant", "discordant")}
+    result["tau"] = per_group[0]["tau"] if len(per_group) == 1 else None
+    result["groups"] = len(groups)
+    result["per_group"] = per_group
     return result
 
 
@@ -477,9 +477,11 @@ def reconcile(
             )
 
     # Cross-source checks per build key: conflicts, settings, duplicate benchmarks.
+    # Observations already excluded (stale, invalid, identity review, unknown settings)
+    # stay out, so they flag no valid observation and form no pair.
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in flat:
-        if item["build"] is not None:
+        if item["build"] is not None and not item["flags"] & EXCLUDED_FROM_STATS:
             groups.setdefault((item["domain"], item["build"]), []).append(item)
     cross_source = []
     for (domain, key), items in sorted(groups.items()):
@@ -505,8 +507,10 @@ def reconcile(
                     first["flags"].add("incompatible_settings")
                     second["flags"].add("incompatible_settings")
                     record["settings_conflict"] = True
-                record["comparable"] = all(entry.get(field) is not None for entry in (first["entry"], second["entry"]) for field in SETTING_FIELDS) and not record.get("settings_conflict")
-                if first["score"] is not None and second["score"] is not None and record["comparable"]:
+                # A difference needs one benchmark: same name, components, metric and
+                # scale. Shared components alone stay a diagnostic, never a pair.
+                record["comparable"] = first["study"][3:8] == second["study"][3:8] and not record.get("settings_conflict")
+                if record["comparable"]:
                     record["scores"] = {first["source"]: first["score"], second["source"]: second["score"]}
                     record["difference"] = round(abs(first["score"] - second["score"]), 4)
                     if record["difference"] > settings["conflict_margin"]:
@@ -524,7 +528,11 @@ def reconcile(
 
     # Rows per domain: every pool model stays listed even with no public evidence.
     # Pool skill keys that are not overall summaries are domains.
-    domains = sorted({item["domain"] for item in flat} | {d for raw in pool.values() for d in raw.get("skills", {}) if not d.startswith("overall_")})
+    domains = sorted(
+        {item["domain"] for item in flat}
+        | {d for raw in pool.values() for d in raw.get("skills", {}) if not d.startswith("overall_")}
+        | {d for raw in local.values() for d in raw.get("domains", {})}
+    )
     per_model: dict[str, dict[str, list[dict[str, Any]]]] = {}
     unknown_builds = []
     for item in flat:
@@ -560,9 +568,14 @@ def reconcile(
             local_row = (local.get(model_id) or {}).get("domains", {}).get(domain, {})
             verified = local_row.get("verified_outcomes") or {}
             public = {}
+            labels: dict[str, int] = {}
             for item in sorted(items, key=lambda e: (e["source"], e["retrieved_at"], e["study"], e["entry"]["model_id"])):
-                # Several studies of one source keep separate keys; none overwrites another.
+                # Several studies of one source keep separate keys; a tie on source, date and
+                # benchmark (differing settings) gets a #n suffix in sorted order. None overwrites another.
                 label = item["source"] if sum(1 for e in items if e["source"] == item["source"]) == 1 else "%s (%s, %s)" % (item["source"], item["retrieved_at"], item["study"][3])
+                labels[label] = labels.get(label, 0) + 1
+                if labels[label] > 1:
+                    label = "%s #%d" % (label, labels[label])
                 public[label] = {
                     "score": item["score"],
                     "rank": item["rank"],
@@ -791,7 +804,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             lines.append("- Study %s (%s, %s): public vs local skill tau %s, n=%s models, %s pairs" % (group["source"], group["retrieved_at"], group["benchmark"], _fmt(group["tau"], 2), group["models"], group["pairs"]))
         for record in domain_report["cross_source"]:
             independence = "independent" if record["independent"] else "not independent, share %s" % ", ".join(record["shared_components"]) if record["independent"] is False else "independence unknown, components not declared"
-            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings differ or unknown)" if record["comparable"] is False else "one score invalid", independence))
+            lines.append("- Sources %s on `%s`: %s, %s" % (" vs ".join(record["sources"]), record["build"], ("differ by %s points" % _fmt(record["difference"])) if "difference" in record else "not comparable (settings or benchmark differ)", independence))
     if report["unknown_builds"]:
         lines += ["", "## Unknown builds", "", "| Source | Public name | Domain | Score | Flags |", "| --- | --- | --- | ---: | --- |"]
         for item in report["unknown_builds"]:

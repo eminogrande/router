@@ -2,8 +2,9 @@
 
 `bench/nuri/public_scores.py` compares dated public task-score snapshots with the
 router's frozen catalog, local skill estimates and Auto selection counts. It
-answers "which models deserve a local test next?", never "which model wins". It is
-offline, standard library only, and writes nothing but its own report.
+answers "which models deserve a local test next?", never "which model wins". The
+`report` command is offline and standard library only; `freeze` additionally reads
+the scorer pool YAML. Neither writes skills, config or scores.
 
 Everything under `fixtures/` is synthetic. The dates, sources, scores and model
 names there exist to exercise the rules; none is real public data.
