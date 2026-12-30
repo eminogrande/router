@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -171,11 +170,12 @@ def reconcile_alias(
     attestation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Share evidence only for non-empty IDs with matching builds and settings."""
-    result = lambda status, evidence, equivalent=False: {
-        "status": status,
-        "equivalent": equivalent,
-        "evidence": evidence,
-    }
+    def result(status: str, evidence: str, equivalent: bool = False) -> dict[str, Any]:
+        return {
+            "status": status,
+            "equivalent": equivalent,
+            "evidence": evidence,
+        }
     provider = requested.get("provider")
     wire_id = requested.get("upstream_id")
     if not all(isinstance(v, str) and v for v in (provider, wire_id, observed.get("provider"), observed.get("upstream_id"))):
