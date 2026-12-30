@@ -269,7 +269,7 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 			continue
 		}
 		if contextWindowExcluded {
-			diagnostics = append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: ExclusionContextWindow})
+			diagnostics = append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: r.windowExclusionReason(req, id, imageLimitExcluded, providerSet, gateways)})
 			continue
 		}
 		if imageLimitExcluded {
@@ -278,7 +278,7 @@ func (r *Resolver) Resolve(req router.Request) ResolvedCandidates {
 		}
 		contextWindow := catalog.ContextWindowFor(id)
 		if exceedsContextWindow(req, id, contextWindow) {
-			diagnostics = append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: ExclusionContextWindow})
+			diagnostics = append(diagnostics, Diagnostic{CatalogID: id, RosterID: rosterID, Reason: r.windowExclusionReason(req, id, false, providerSet, gateways)})
 			continue
 		}
 
