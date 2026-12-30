@@ -57,6 +57,11 @@ COLLAPSE_SOFT_SHARE = 0.65
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
 
+# Output length used to price a turn whose expected length Go cannot supply.
+# The scorer must not price an unknown reply as free, so it keeps a fixed
+# guess. Go sends the real length in `routing_knobs.expected_output_tokens`.
+DEFAULT_ESTIMATED_OUTPUT_TOKENS = 512
+
 
 def refusal_min_confidence() -> float:
     try:
@@ -339,6 +344,7 @@ def score_candidates(
     route_count: int = 0,
     refusal_detected: bool = False,
     routing: RoutingPrefs | None = None,
+    expected_output_tokens: int = DEFAULT_ESTIMATED_OUTPUT_TOKENS,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties.
 
@@ -347,6 +353,10 @@ def score_candidates(
 
     `routing` carries the operator preferences from `config/nuri-models.yaml`.
     Each one can be switched off, in which case it leaves the decision untouched.
+
+    `expected_output_tokens` is the output length Go expects for this turn; the
+    cost estimate uses it, and a turn Go cannot size keeps the documented
+    fallback instead of being priced as free.
 
     Candidate set rule: the scorer ranks exactly what Go offers and adds
     nothing. It does not restrict ranking to the pool table. Go owns pool
@@ -359,6 +369,7 @@ def score_candidates(
     """
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
+    output_tokens = _usable_output_tokens(expected_output_tokens)
     normalized = normalize_candidates(candidates, table=table)
     if isinstance(table, CapabilityTable) and table.disabled:
         configured_ids = table.keys() | table.disabled
@@ -449,10 +460,9 @@ def score_candidates(
             quality = 0.55 * learned_quality + 0.45 * fit
         if refusal_detected and capability.refusal_only:
             quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
-        estimated_output_tokens = 512
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
-            + estimated_output_tokens * capability.output_usd
+            + output_tokens * capability.output_usd
         ) / 1_000_000
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
         speed_bonus = (
@@ -583,6 +593,25 @@ def _quality_price_bias(request: Mapping[str, Any]) -> float:
         return 0.5
 
 
+def _usable_output_tokens(value: Any) -> int:
+    """Return a usable output length, or the documented fallback.
+
+    Only a plain non-negative integer is a length. A bool is an integer in
+    Python but never a token count, and a missing, negative or malformed
+    value must not price a turn as free.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return DEFAULT_ESTIMATED_OUTPUT_TOKENS
+    return value
+
+
+def _expected_output_tokens(request: Mapping[str, Any]) -> int:
+    """Expected output length for this turn, as Go supplied it."""
+    knobs = request.get("routing_knobs")
+    value = knobs.get("expected_output_tokens") if isinstance(knobs, Mapping) else None
+    return _usable_output_tokens(value)
+
+
 def _embedding_from_payload(payload: Any) -> Sequence[float]:
     if isinstance(payload, Mapping):
         vector = payload.get("embedding")
@@ -705,6 +734,7 @@ class NuriScorer:
             route_count=routing["route_count"],
             refusal_detected=refusal_signal(request),
             routing=self.routing,
+            expected_output_tokens=_expected_output_tokens(request),
         )
 
     def _fallback(
