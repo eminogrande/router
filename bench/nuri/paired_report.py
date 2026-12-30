@@ -21,14 +21,22 @@ count as independent evidence.
 
 Decision order is reliability first, then quality, then price/speed.
 Every comparison gates the decision, not only the primary one, and every
-task class with paired evidence must be sufficient and free of reliability
-regressions. Reliability regressions beyond the predeclared margin are
-rejected; a quality upgrade needs a positive gain whose interval excludes
-zero; a cheaper or faster route on simple tasks is allowed only when
-simple-task quality is demonstrably within the preset margin. Unknown costs
-stay unknown and are never treated as expensive. Insufficient support,
-inconclusive reliability and unverified billing fail closed and retain
-current routing. The report recommends; it never activates, deploys or
+task class with paired evidence must be sufficient and free of regressions.
+Three paired gates run on every comparison and class: success reliability
+(reliability_margin), first-pass non-regression (quality_margin) and
+availability — the paired unanswered (timeout/unserved) rate, gated
+separately from correctness so a success-rate gain never hides new timeouts.
+Regressions beyond the predeclared margin are rejected; a quality upgrade
+needs a positive gain whose interval excludes zero; a cheaper or faster
+route on simple tasks is allowed only when simple-task quality is
+demonstrably within the preset margin. a comparison still has missing pairs (one-sided tasks or mismatched trial
+sets), promotion fails closed even when the worst-case check passes: a
+missing task could overturn a class conclusion. Measurement failures leave
+grading unknown and fail closed. Global promotion requires paired evidence
+in every task class. Unknown costs stay unknown and are never treated as
+expensive.
+Insufficient support, inconclusive gates and unverified billing fail closed
+and retain current routing. The report recommends; it never activates, deploys or
 schedules anything, makes no network call and writes nothing but its two
 report files.
 
@@ -48,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import statistics
 import sys
@@ -228,6 +237,13 @@ class ArmSummary:
 
 
 def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
+    if not rows:
+        return ArmSummary(
+            policy=policy, tasks=0, trials=0, success_rate=0.0, first_pass_rate=0.0,
+            endpoint_failures=0, wrong_answers=0, measurement_failures=0, unanswered=0,
+            unfinished=0, cost_usd_total=0.0, cost_per_success=None, mean_elapsed_ms=0.0,
+            mean_corrections=0.0, served_models=[],
+        )
     by_task: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         by_task.setdefault(row["task_id"], []).append(row)
@@ -239,6 +255,7 @@ def summarize_arm(policy: str, rows: Sequence[Mapping[str, Any]]) -> ArmSummary:
             "domain": task_rows[0]["domain"],
             "success": statistics.fmean(1.0 if r["status"] == "success" else 0.0 for r in task_rows),
             "first_pass": statistics.fmean(1.0 if r["first_pass"] else 0.0 for r in task_rows),
+            "unanswered": statistics.fmean(1.0 if r["status"] in {"timeout", "unserved"} else 0.0 for r in task_rows),
             "cost": statistics.fmean(r["cost_usd"] for r in task_rows),
             "elapsed": statistics.fmean(r["elapsed_ms"] for r in task_rows),
             "corrections": statistics.fmean(r["corrections"] for r in task_rows),
@@ -312,6 +329,15 @@ def _reliability_verdict(ci: tuple[float, float], margin: float) -> str:
     return "pass_reliability"
 
 
+_SEVERITY = {"pass_reliability": 0, "inconclusive": 1, "reject_regression": 2}
+# (label, diff key, CI key, margin key) for the per-class gates in decide().
+_CLASS_GATES = (
+    ("reliability", "mean_diff", "ci95", "reliability_margin"),
+    ("first-pass quality", "first_pass_diff", "first_pass_ci95", "quality_margin"),
+    ("availability", "availability_diff", "availability_ci95", "reliability_margin"),
+)
+
+
 @dataclass
 class Comparison:
     name: str
@@ -325,6 +351,8 @@ class Comparison:
     ci95: tuple[float, float]
     first_pass_diff: float
     first_pass_ci95: tuple[float, float]
+    availability_diff: float
+    availability_ci95: tuple[float, float]
     by_class: dict[str, dict[str, Any]]
     verdict: str
     reasons: list[str]
@@ -350,8 +378,17 @@ def compare(
     missing = sorted((set(arm_a.outcomes) ^ set(arm_b.outcomes)) | set(trial_mismatch))
     clusters = _clusters(arm_a.outcomes, arm_b.outcomes, pairs, "success")
     fp_clusters = _clusters(arm_a.outcomes, arm_b.outcomes, pairs, "first_pass")
+    # Availability improvement: control unanswered minus candidate unanswered,
+    # so positive means the candidate left fewer tasks unanswered.
+    av_clusters = _clusters(arm_b.outcomes, arm_a.outcomes, pairs, "unanswered")
     mean_diff, lo, hi = cluster_bootstrap_ci(clusters, plan["bootstrap_replicates"], plan["seed"])
     fp_diff, fp_lo, fp_hi = cluster_bootstrap_ci(fp_clusters, plan["bootstrap_replicates"], plan["seed"] + 1)
+    av_diff, av_lo, av_hi = cluster_bootstrap_ci(av_clusters, plan["bootstrap_replicates"], plan["seed"] + 3)
+    gates = (
+        ("reliability", clusters, (mean_diff, lo, hi), plan["reliability_margin"]),
+        ("first-pass quality", fp_clusters, (fp_diff, fp_lo, fp_hi), plan["quality_margin"]),
+        ("availability", av_clusters, (av_diff, av_lo, av_hi), plan["reliability_margin"]),
+    )
     diffs = [d for group in clusters.values() for d in group]
     wins = sum(1 for d in diffs if d > EPS)
     losses = sum(1 for d in diffs if d < -EPS)
@@ -365,33 +402,52 @@ def compare(
         verdict = "insufficient"
         reasons.append("a single issue cluster cannot estimate sampling variance")
     else:
-        verdict = _reliability_verdict((mean_diff, lo, hi), plan["reliability_margin"])
-        if verdict == "reject_regression":
-            reasons.append("reliability regression beyond the predeclared margin")
-        elif verdict == "inconclusive":
-            reasons.append("reliability interval crosses the predeclared margin")
-        # Fail closed: missing pairs that could change the verdict block it.
-        for sign, label in ((-1.0, "all losses"), (+1.0, "all wins")):
-            augmented = {k: list(v) for k, v in clusters.items()}
-            for i, task_id in enumerate(missing):
-                augmented[f"missing-{i}"] = [sign]
-            worst = _reliability_verdict(
-                cluster_bootstrap_ci(augmented, plan["bootstrap_replicates"], plan["seed"]),
-                plan["reliability_margin"],
-            )
-            if len(pairs) + len(missing) >= plan["min_pairs"] and worst != verdict:
-                verdict = "insufficient"
-                reasons.append(f"missing pairs could change the decision ({label} case)")
-                break
+        verdict = "pass_reliability"
+        for label, _gate_clusters, ci, margin in gates:
+            gate_verdict = _reliability_verdict(ci, margin)
+            if _SEVERITY[gate_verdict] > _SEVERITY[verdict]:
+                verdict = gate_verdict
+            if gate_verdict == "reject_regression":
+                reasons.append(f"{label} regression beyond the predeclared margin")
+            elif gate_verdict == "inconclusive":
+                reasons.append(f"{label} interval crosses the predeclared margin")
+        # Fail closed: missing pairs that could change any gate block it.
+        if missing and len(pairs) + len(missing) >= plan["min_pairs"]:
+            for label, gate_clusters, ci, margin in gates:
+                gate_verdict = _reliability_verdict(ci, margin)
+                blocked = False
+                for sign, sign_label in ((-1.0, "all losses"), (+1.0, "all wins")):
+                    augmented = {k: list(v) for k, v in gate_clusters.items()}
+                    for i, task_id in enumerate(missing):
+                        augmented[f"missing-{i}"] = [sign]
+                    worst = _reliability_verdict(
+                        cluster_bootstrap_ci(augmented, plan["bootstrap_replicates"], plan["seed"]),
+                        margin,
+                    )
+                    if worst != gate_verdict:
+                        verdict = "insufficient"
+                        reasons.append(f"missing pairs could change the decision ({label} gate, {sign_label} case)")
+                        blocked = True
+                        break
+                if blocked:
+                    break
     by_class: dict[str, dict[str, Any]] = {}
     for task_class in sorted(TASK_CLASSES):
         class_pairs = [t for t in pairs if arm_a.outcomes[t]["task_class"] == task_class]
         class_clusters = _clusters(arm_a.outcomes, arm_b.outcomes, class_pairs, "success")
+        class_fp = _clusters(arm_a.outcomes, arm_b.outcomes, class_pairs, "first_pass")
+        class_av = _clusters(arm_b.outcomes, arm_a.outcomes, class_pairs, "unanswered")
         c_diff, c_lo, c_hi = cluster_bootstrap_ci(class_clusters, plan["bootstrap_replicates"], plan["seed"] + 2)
+        f_diff, f_lo, f_hi = cluster_bootstrap_ci(class_fp, plan["bootstrap_replicates"], plan["seed"] + 4)
+        a_diff, a_lo, a_hi = cluster_bootstrap_ci(class_av, plan["bootstrap_replicates"], plan["seed"] + 5)
         by_class[task_class] = {
             "pairs": len(class_pairs),
             "mean_diff": c_diff,
             "ci95": [c_lo, c_hi],
+            "first_pass_diff": f_diff,
+            "first_pass_ci95": [f_lo, f_hi],
+            "availability_diff": a_diff,
+            "availability_ci95": [a_lo, a_hi],
             "sufficient": len(class_pairs) >= plan["min_pairs_per_class"] and len(class_clusters) >= 2,
         }
     return Comparison(
@@ -406,6 +462,8 @@ def compare(
         ci95=(lo, hi),
         first_pass_diff=fp_diff,
         first_pass_ci95=(fp_lo, fp_hi),
+        availability_diff=av_diff,
+        availability_ci95=(av_lo, av_hi),
         by_class=by_class,
         verdict=verdict,
         reasons=reasons,
@@ -426,18 +484,27 @@ def decide(
     plan: Mapping[str, Any],
     cand_summary: ArmSummary,
     inc_summary: ArmSummary,
+    base_summary: ArmSummary,
     candidate_rows: Sequence[Mapping[str, Any]],
     incumbent_rows: Sequence[Mapping[str, Any]],
 ) -> tuple[str, list[str]]:
     """Reliability first, then quality, then price/speed. Never activates.
 
     Fail closed: every comparison and every task class with paired evidence
-    gates the decision; unknown costs stay unknown and unverified billing
-    defers the conclusion.
+    gates the decision on success, first-pass quality and availability;
+    measurement failures leave grading unknown, global promotion needs every
+    task class, any missing pair blocks promotion, and unknown costs stay
+    unknown.
     """
     reasons: list[str] = []
     for comp in comparisons.values():
         reasons.extend(f"{comp.name}: {r}" for r in comp.reasons)
+    for role, summary in (("candidate", cand_summary), ("incumbent", inc_summary), ("baseline", base_summary)):
+        if summary.measurement_failures:
+            reasons.append(
+                f"{role} arm has {summary.measurement_failures} measurement failures; unknown grading cannot support a decision"
+            )
+            return "inconclusive", reasons
     if any(c.verdict == "insufficient" for c in comparisons.values()):
         return "insufficient_evidence", reasons
     if any(c.verdict == "reject_regression" for c in comparisons.values()):
@@ -453,15 +520,14 @@ def decide(
             if not stats["sufficient"]:
                 reasons.append(f"{where} lack support for a class-level conclusion")
                 return "inconclusive", reasons
-            class_verdict = _reliability_verdict(
-                (stats["mean_diff"], *stats["ci95"]), plan["reliability_margin"]
-            )
-            if class_verdict == "reject_regression":
-                reasons.append(f"{where} regress beyond the predeclared reliability margin")
-                return "reject_regression", reasons
-            if class_verdict == "inconclusive":
-                reasons.append(f"{where} have inconclusive reliability; retaining current routing")
-                return "inconclusive", reasons
+            for label, diff_key, ci_key, margin_key in _CLASS_GATES:
+                class_verdict = _reliability_verdict((stats[diff_key], *stats[ci_key]), plan[margin_key])
+                if class_verdict == "reject_regression":
+                    reasons.append(f"{where} regress beyond the predeclared {label} margin")
+                    return "reject_regression", reasons
+                if class_verdict == "inconclusive":
+                    reasons.append(f"{where} have inconclusive {label}; retaining current routing")
+                    return "inconclusive", reasons
     if cand_summary.cost_per_success is None or inc_summary.cost_per_success is None:
         reasons.append("cost per success unknown for candidate or incumbent; billing unverified")
         return "inconclusive", reasons
@@ -480,7 +546,22 @@ def decide(
         if not simple["sufficient"] or simple["ci95"][0] < -plan["quality_margin"]:
             reasons.append("cheaper/faster on simple tasks but simple-task quality is not demonstrably within margin")
             return "no_change", reasons
-    reasons.append("reliability holds and the primary quality gain excludes zero")
+    for comp in comparisons.values():
+        for task_class in sorted(TASK_CLASSES):
+            if comp.by_class[task_class]["pairs"] == 0:
+                reasons.append(f"{comp.name}: no paired {task_class} tasks; global promotion requires every task class")
+                return "insufficient_evidence", reasons
+    # Conservative backstop beyond the worst-case check: a missing pair can
+    # overturn a class conclusion (e.g. a missing difficult task restored as
+    # a timeout), so no promotion while any comparison has missing pairs.
+    for comp in comparisons.values():
+        if comp.missing:
+            reasons.append(
+                f"{comp.name}: {len(comp.missing)} missing pairs (one-sided tasks or mismatched trials); "
+                "a missing task could overturn a class conclusion, so promotion fails closed"
+            )
+            return "insufficient_evidence", reasons
+    reasons.append("reliability, availability and first-pass quality hold and the primary quality gain excludes zero")
     return "promote_candidate", reasons
 
 
@@ -527,6 +608,7 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
         plan,
         summaries["candidate"],
         summaries["incumbent"],
+        summaries["baseline"],
         rows_by_policy.get(arms["candidate"], []),
         rows_by_policy.get(arms["incumbent"], []),
     )
@@ -569,6 +651,8 @@ def build_report(trials_path: Path, plan_path: Path) -> tuple[dict[str, Any], in
                 "ci95": list(c.ci95),
                 "mean_first_pass_diff": c.first_pass_diff,
                 "first_pass_ci95": list(c.first_pass_ci95),
+                "mean_availability_diff": c.availability_diff,
+                "availability_ci95": list(c.availability_ci95),
                 "by_class": c.by_class,
                 "verdict": c.verdict,
                 "reasons": c.reasons,
@@ -608,16 +692,17 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         )
     lines += [
         "",
-        "| comparison | pairs | missing | W/L/T | Δ success | 95% CI | Δ first pass | 95% CI | verdict |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| comparison | pairs | missing | W/L/T | Δ success | 95% CI | Δ first pass | 95% CI | Δ availability | 95% CI | verdict |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for name, comp in report["comparisons"].items():
         lo, hi = comp["ci95"]
         flo, fhi = comp["first_pass_ci95"]
+        alo, ahi = comp["availability_ci95"]
         lines.append(
             f"| {name} | {comp['pairs']} | {len(comp['missing_pairs'])} | {comp['wins']}/{comp['losses']}/{comp['ties']} "
             f"| {comp['mean_success_diff']:+.3f} | [{lo:+.3f}, {hi:+.3f}] | {comp['mean_first_pass_diff']:+.3f} "
-            f"| [{flo:+.3f}, {fhi:+.3f}] | {comp['verdict']} |"
+            f"| [{flo:+.3f}, {fhi:+.3f}] | {comp['mean_availability_diff']:+.3f} | [{alo:+.3f}, {ahi:+.3f}] | {comp['verdict']} |"
         )
     lines += ["", "Reasons:"]
     lines += [f"- {reason}" for reason in report["reasons"]]
@@ -632,6 +717,15 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _check_output_paths(args: argparse.Namespace) -> None:
+    """Outputs must not alias inputs or each other (same path, symlink, hard link)."""
+    outputs = [(flag, p) for flag, p in (("--json-out", args.json_out), ("--markdown-out", args.markdown_out)) if p is not None]
+    for i, (flag, out) in enumerate(outputs):
+        for other in [args.trials, args.plan] + [p for _, p in outputs[i + 1:]]:
+            if out.resolve() == other.resolve() or (out.exists() and other.exists() and os.path.samefile(out, other)):
+                raise ValueError(f"{flag} aliases {other}; report outputs must not overwrite inputs or each other")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Offline paired Auto vs fixed-baseline evidence report (#436).")
     parser.add_argument("--trials", type=Path, required=True, help="operator-assembled trial JSONL (docs/NURI-PAIRED-REPORT.md)")
@@ -640,6 +734,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--markdown-out", type=Path, help="write the Markdown summary here")
     args = parser.parse_args(argv)
     try:
+        _check_output_paths(args)
         report, exit_code = build_report(args.trials, args.plan)
     except (ValueError, OSError) as exc:
         print(f"input error: {exc}", file=sys.stderr)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -240,6 +241,212 @@ class PairedReportTests(unittest.TestCase):
             plan.write_text("{invalid", encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(paired_report.main(argv), 1)
+
+
+EXAMPLE_PLAN_PATH = NURI_ROOT / "paired_example_plan.json"
+
+
+def example_plan():
+    return json.loads(EXAMPLE_PLAN_PATH.read_text(encoding="utf-8"))
+
+
+def hundred_rows(candidate=None, control_kind="wrong_answer", n_simple=50):
+    """100 independent tasks (n_simple simple, rest difficult), trial 0 in all arms.
+
+    Controls succeed first-pass exactly when i % 10 >= 6; the candidate
+    succeeds first-pass everywhere unless a variation overrides it.
+    """
+    rows = []
+    for i in range(100):
+        task = f"t{i:03d}"
+        cls = "simple" if i < n_simple else "difficult"
+        for policy in (CAND, INC, BASE):
+            status, first_pass, corrections, kind = "success", True, 0, None
+            if policy == CAND and candidate is not None:
+                status, first_pass, corrections = candidate(i)
+            elif policy != CAND and i % 10 < 6:
+                status, first_pass, kind = "failed", False, control_kind
+            row = make_row(
+                task, policy, issue=f"i{i:03d}", cls=cls, status=status,
+                first_pass=first_pass, corrections=corrections,
+                window_id="2026-w50", judge_version="judge-v1", harness_version="harness-v1",
+            )
+            if kind is not None:
+                row["failure_kind"] = kind
+            rows.append(row)
+    return rows
+
+
+class PromotionGateTests(unittest.TestCase):
+    """Independent 100-task regressions on the committed example plan (#450)."""
+
+    def test_base_case_promotes(self):
+        report, code = build(hundred_rows(), example_plan())
+        self.assertEqual(report["decision"], "promote_candidate")
+        self.assertEqual(code, 0)
+        for comp in report["comparisons"].values():
+            self.assertEqual(comp["pairs"], 100)
+            self.assertEqual(comp["missing_pairs"], [])
+            self.assertEqual(comp["by_class"]["simple"]["pairs"], 50)
+            self.assertEqual(comp["by_class"]["difficult"]["pairs"], 50)
+
+    def test_timeouts_block_even_when_success_improves(self):
+        rows = hundred_rows(candidate=lambda i: ("timeout", False, 0) if i % 10 < 2 else ("success", True, 0))
+        report, code = build(rows, example_plan())
+        self.assertEqual(report["arms"]["candidate"]["unanswered"], 20)
+        self.assertEqual(report["arms"]["incumbent"]["unanswered"], 0)
+        for comp in report["comparisons"].values():
+            self.assertGreater(comp["mean_success_diff"], 0.0)
+            self.assertEqual(comp["verdict"], "reject_regression")
+            self.assertLess(comp["availability_ci95"][1], -0.05)
+            for stats in comp["by_class"].values():
+                self.assertLess(stats["availability_ci95"][1], -0.05)
+        self.assertEqual(report["decision"], "reject_regression")
+        self.assertEqual(code, 2)
+        self.assertIn("availability", " ".join(report["reasons"]))
+
+    def test_corrections_block_first_pass_regression(self):
+        rows = hundred_rows(candidate=lambda i: ("success", False, 3))
+        report, code = build(rows, example_plan())
+        self.assertEqual(report["arms"]["candidate"]["first_pass_rate"], 0.0)
+        for comp in report["comparisons"].values():
+            self.assertGreater(comp["mean_success_diff"], 0.0)
+            self.assertLess(comp["first_pass_ci95"][1], -0.05)
+        self.assertEqual(report["decision"], "reject_regression")
+        self.assertEqual(code, 2)
+        self.assertIn("first-pass", " ".join(report["reasons"]))
+
+    def test_measurement_failures_block_promotion(self):
+        report, code = build(hundred_rows(control_kind="measurement"), example_plan())
+        self.assertEqual(report["arms"]["incumbent"]["measurement_failures"], 60)
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown grading", " ".join(report["reasons"]))
+        # Measurement failures in the candidate arm also leave grading unknown.
+        rows = hundred_rows(candidate=lambda i: ("failed", False, 0) if i % 10 < 2 else ("success", True, 0))
+        for row in rows:
+            if row["policy"] == CAND and row["status"] == "failed":
+                row["failure_kind"] = "measurement"
+        report, code = build(rows, example_plan())
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+
+    def test_missing_difficult_class_blocks_global_promotion(self):
+        rows = hundred_rows()
+        for row in rows:
+            row["task_class"] = "simple"
+        report, code = build(rows, example_plan())
+        self.assertGreater(report["comparisons"]["candidate_vs_incumbent"]["mean_success_diff"], 0.0)
+        self.assertEqual(report["decision"], "insufficient_evidence")
+        self.assertEqual(code, 2)
+        self.assertIn("every task class", " ".join(report["reasons"]))
+
+    def test_missing_difficult_pair_blocks_promotion(self):
+        # 96 simple + 4 difficult; the candidate never ran t099. The three
+        # paired difficult tasks are tied and look sufficient, but restoring
+        # t099 as a candidate timeout makes the difficult class inconclusive,
+        # so any promotion with a missing pair must fail closed.
+        rows = [r for r in hundred_rows(n_simple=96) if not (r["policy"] == CAND and r["task_id"] == "t099")]
+        report, code = build(rows, example_plan())
+        comp = report["comparisons"]["candidate_vs_incumbent"]
+        self.assertEqual(comp["pairs"], 99)
+        self.assertEqual(comp["missing_pairs"], ["t099"])
+        self.assertEqual(report["decision"], "insufficient_evidence")
+        self.assertEqual(code, 2)
+        self.assertIn("missing pairs", " ".join(report["reasons"]))
+        restored = rows + [make_row(
+            "t099", CAND, issue="i099", cls="difficult", status="timeout",
+            window_id="2026-w50", judge_version="judge-v1", harness_version="harness-v1",
+        )]
+        report, code = build(restored, example_plan())
+        self.assertEqual(report["decision"], "inconclusive")
+        self.assertEqual(code, 2)
+
+    def _wide_spec(self):
+        return [(f"t{i}", "ABCDEFGHIJ"[i % 10], "simple" if i < 10 else "difficult") for i in range(20)]
+
+    def test_missing_pairs_fail_closed_on_first_pass_gate(self):
+        # Success diffs are robustly positive, first-pass diffs are zero on the
+        # pairs; one missing baseline pair could regress first pass, so the
+        # report must fail closed even though the success gate alone passes.
+        spec = self._wide_spec()
+        control = {t: "failed" for t, _, _ in spec}
+        rows = make_rows(spec, inc=control, base=control)
+        for row in rows:
+            if row["policy"] == CAND:
+                row["first_pass"] = False
+                row["corrections"] = 1
+        rows = [r for r in rows if not (r["policy"] == BASE and r["task_id"] == "t19")]
+        report, code = build(rows)
+        self.assertEqual(report["comparisons"]["candidate_vs_baseline"]["verdict"], "insufficient")
+        self.assertEqual(report["decision"], "insufficient_evidence")
+        self.assertEqual(code, 2)
+        self.assertIn("first-pass quality gate", " ".join(report["reasons"]))
+
+    def test_missing_pairs_fail_closed_on_availability_gate(self):
+        spec = self._wide_spec()
+        control = {t: "failed" for t, _, _ in spec}
+        rows = make_rows(spec, inc=control, base=control)
+        rows = [r for r in rows if not (r["policy"] == BASE and r["task_id"] == "t19")]
+        report, code = build(rows)
+        self.assertEqual(report["comparisons"]["candidate_vs_baseline"]["verdict"], "insufficient")
+        self.assertEqual(report["decision"], "insufficient_evidence")
+        self.assertEqual(code, 2)
+        self.assertIn("availability gate", " ".join(report["reasons"]))
+
+    def test_class_availability_regression_blocks_promotion(self):
+        # Global success stays within the reliability margin, but difficult
+        # tasks gain timeouts: the class-level availability gate must reject.
+        spec = specs(40, 4)
+        rows = make_rows(spec, cand={"d1": "timeout", "d2": "timeout"})
+        report, code = build(rows)
+        primary = report["comparisons"]["candidate_vs_incumbent"]
+        self.assertGreater(primary["ci95"][0], -0.05)
+        self.assertLess(primary["by_class"]["difficult"]["availability_ci95"][1], -0.05)
+        self.assertEqual(report["decision"], "reject_regression")
+        self.assertEqual(code, 2)
+
+    def test_declared_upstream_arm_without_trials_does_not_crash(self):
+        plan = make_plan()
+        plan["arms"]["upstream"] = "upstream-ref"
+        inc = {t: "failed" for t, _, _ in specs() if t != "s1"}
+        report, code = build(make_rows(specs(), inc=inc), plan)
+        self.assertEqual(report["arms"]["upstream"]["tasks"], 0)
+        self.assertEqual(report["arms"]["upstream"]["trials"], 0)
+        self.assertIsNone(report["arms"]["upstream"]["cost_per_success"])
+        self.assertEqual(report["decision"], "promote_candidate")
+        self.assertEqual(code, 0)
+        self.assertIn("upstream", paired_report.render_markdown(report))
+
+    def test_cli_rejects_outputs_aliasing_inputs_or_each_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trials, plan = root / "t.jsonl", root / "p.json"
+            trials.write_text("".join(json.dumps(r) + "\n" for r in make_rows(specs())), encoding="utf-8")
+            plan.write_text(json.dumps(make_plan()), encoding="utf-8")
+            before = trials.read_bytes()
+            base_argv = ["--trials", str(trials), "--plan", str(plan)]
+
+            def run(*extra):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    return paired_report.main(base_argv + list(extra))
+
+            hard = root / "hard.json"
+            os.link(trials, hard)
+            self.assertEqual(run("--json-out", str(hard)), 1)
+            link = root / "link.md"
+            link.symlink_to(plan)
+            self.assertEqual(run("--markdown-out", str(link)), 1)
+            same = root / "same.out"
+            self.assertEqual(run("--json-out", str(same), "--markdown-out", str(same)), 1)
+            self.assertEqual(run("--json-out", str(trials)), 1)
+            out_a = root / "a.json"
+            out_a.write_text("{}", encoding="utf-8")
+            out_b = root / "b.md"
+            os.link(out_a, out_b)
+            self.assertEqual(run("--json-out", str(out_a), "--markdown-out", str(out_b)), 1)
+            self.assertEqual(trials.read_bytes(), before)
+            self.assertFalse(same.exists())
 
 
 if __name__ == "__main__":

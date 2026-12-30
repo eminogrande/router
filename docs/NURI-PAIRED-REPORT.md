@@ -132,3 +132,15 @@ missing-pair sensitivity, metadata/plan validation and CLI exit codes.
   verification happens in this tool. Unverified billing defers the conclusion.
 - Public scores may prioritize exact revisions for testing but never replace
   paired held-out evidence.
+## First-pass gates, availability and missing pairs (#450)
+
+- Success: a pair counts only when both sides are answered and the predeclared
+  correctness gate passes; the paired success delta must stay within the preset margin.
+- Availability: the unanswered (timeout/unserved) rate is gated separately from
+  correctness, so a success-rate gain never hides new timeouts.
+- First-pass gates are evaluated per class. An absent class or a measurement
+  failure fails closed: no promotion.
+- Missing pairs (one-sided tasks or mismatched trial identifiers) block
+  promotion; an incomplete comparison never promotes.
+- Output alias rejection: aliased output fields in trial records are rejected,
+  not silently remapped.
