@@ -172,6 +172,16 @@ mounted pool when the file changes and keeps the last valid pool after a malform
 for a pool update. The loop's snapshots keep the pool config and the served version, never the environment file,
 so they never include secrets.
 
+Measured profiles require valid graded answers, not just inference successes (#392): the nightly loop
+requires `NURI_MIN_MEASURE_SAMPLES` (default 3) and the model lifecycle actor requires `MIN_SAMPLES`
+(3). Read the report's `graded` count as the evidence: `ungraded` rows and judge failures never count
+and are never treated as zero grades. A legacy report that predates the graded-split counters falls
+back to `succeeded`; a malformed or contradictory count (negative, non-integer or above `succeeded`),
+or a partial report with split counters but no `graded`, is treated as zero. A model below the threshold keeps its previous profile (or stays out of the pool on a first
+measurement), reports insufficient evidence, and is excluded from the speed reference. Re-measure it
+when a later run collects enough graded answers; no partial profile is written in the meantime. The
+pool's `measured.samples` records that graded answer count.
+
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,

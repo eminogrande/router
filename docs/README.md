@@ -71,6 +71,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-REPO-TASKS.md](NURI-REPO-TASKS.md) | Offline data-only repository task pilot with fixtures, deterministic oracles, blocked isolation result and blinded review (#385). |
 | [NURI-AUTO-WORKER-REPORT.md](NURI-AUTO-WORKER-REPORT.md) | Offline Auto worker outcome attribution: joins synthetic tasks to per-turn router headers and PR revisions, separates requested alias, initial selection, verified serving, fallback and unknown, no ranking (#405). |
 | [NURI-PAIRED-REPORT.md](NURI-PAIRED-REPORT.md) | Offline paired Auto vs fixed-baseline evidence report: operator-assembled trial JSONL, predeclared plan, fail-closed decision rule, offline rerun and rollback (#436). |
+| [NURI-COMPARISON-PLAN.md](NURI-COMPARISON-PLAN.md) | Offline comparison plan for Auto vs a pinned included open model: 90/10 live allocation, matched Weave replay, frozen panel and fail-closed evidence validation (#387). |
 | [NURI-PRE-MERGE-REVIEW.md](NURI-PRE-MERGE-REVIEW.md) | Offline independent pre-merge review and judge calibration verification: manual structured imports, rejection of self-review, stale, duplicate and Auto-fallback evidence, blinded calibration adjudication and finding attachment (#435). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
