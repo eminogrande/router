@@ -160,6 +160,10 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				if setErr != nil {
 					return fmt.Errorf("set codex reasoning effort: %w", setErr)
 				}
+				outBody, setErr = translate.AppendReplyGuidance(outBody, translate.FormatOpenAIResponses, nativeOpts.ReplyGuidance)
+				if setErr != nil {
+					return fmt.Errorf("append reply guidance: %w", setErr)
+				}
 				prep = providers.PreparedRequest{
 					Body:     outBody,
 					Endpoint: providers.EndpointResponses,

@@ -214,6 +214,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 		EnableServerSideFallback: s.rescueConfig.AnthropicServerSideFallbackEnabled(ctx),
 		StripThinkingHistory:     routeRes.StripsAllThinkingHistory(),
 		EnableExtendedContext:    shouldEnableExtendedContext(timing.Measure(ctx, timing.RequestAnalysis, env.FullTokenEstimate), outputReserveOAI),
+		ReplyGuidance:            replyGuidance(ctx, env, feats.Model, routeRes.TurnType),
 	}
 	effortServed := s.resolveEffort(ctx, decision, opts.Capabilities, routeRes.EscalateEffort)
 	effortServed.Apply(&opts)

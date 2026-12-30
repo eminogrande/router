@@ -225,7 +225,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		reqPricing: reqPricing, actPricing: actPricing, start: requestStart,
 	})
 
-	opts := messagesEmitOptions(ctx, s, body, env, routeRes, outputReserve)
+	opts := messagesEmitOptions(ctx, s, body, env, routeRes, outputReserve, feats.Model)
 	effortServed := s.resolveEffort(ctx, decision, opts.Capabilities, routeRes.EscalateEffort)
 	effortServed.Apply(&opts)
 

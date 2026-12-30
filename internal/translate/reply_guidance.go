@@ -1,0 +1,208 @@
+package translate
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"weave-os/router/internal/jsonpath"
+)
+
+const (
+	ReplyGuidanceActionFirst    = "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement."
+	ReplyGuidanceTerse          = "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim."
+	ReplyGuidanceMinimalChanges = "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact."
+)
+
+func AppendReplyGuidance(body []byte, format Format, fragments []string) ([]byte, error) {
+	text := replyGuidanceText(body, format, fragments)
+	if text == "" {
+		return body, nil
+	}
+	switch format {
+	case FormatAnthropic:
+		return appendAnthropicGuidance(body, text)
+	case FormatOpenAI:
+		return appendChatGuidance(body, text)
+	case FormatOpenAIResponses:
+		return appendResponsesGuidance(body, text)
+	case FormatGemini:
+		return appendGeminiGuidance(body, text)
+	}
+	return body, nil
+}
+
+func replyGuidanceText(body []byte, format Format, fragments []string) string {
+	if len(fragments) == 0 {
+		return ""
+	}
+	existing := strings.ToLower(replyGuidanceSystemText(body, format))
+	kept := make([]string, 0, len(fragments))
+	for _, fragment := range fragments {
+		fragment = strings.TrimSpace(fragment)
+		if fragment == "" || strings.Contains(existing, strings.ToLower(fragment)) {
+			continue
+		}
+		kept = append(kept, fragment)
+	}
+	return strings.Join(kept, "\n\n")
+}
+
+func replyGuidanceSystemText(body []byte, format Format) string {
+	switch format {
+	case FormatAnthropic:
+		return systemTextGJSON(jsonpath.GetBytes(body, "system"))
+	case FormatOpenAI:
+		return openAISystemText(body)
+	case FormatOpenAIResponses:
+		instructions := jsonpath.GetBytes(body, "instructions")
+		if instructions.Type == jsonpath.String {
+			return instructions.String()
+		}
+	case FormatGemini:
+		return geminiSystemText(body)
+	}
+	return ""
+}
+
+func appendAnthropicGuidance(body []byte, text string) ([]byte, error) {
+	system := jsonpath.GetBytes(body, "system")
+	switch {
+	case system.IsArray():
+		blocks := system.Array()
+		last := -1
+		for index := range blocks {
+			if blocks[index].Get("type").String() == "text" && blocks[index].Get("text").Type == jsonpath.String {
+				last = index
+			}
+		}
+		if last >= 0 {
+			out, err := jsonpath.SetBytes(body, fmt.Sprintf("system.%d.text", last), blocks[last].Get("text").String()+"\n\n"+text)
+			if err != nil {
+				return nil, fmt.Errorf("append anthropic guidance block: %w", err)
+			}
+			return out, nil
+		}
+		block, err := jsonpath.SetBytes([]byte(`{"type":"text"}`), "text", text)
+		if err != nil {
+			return nil, fmt.Errorf("build anthropic guidance block: %w", err)
+		}
+		out, err := jsonpath.SetRawBytes(body, "system.-1", block)
+		if err != nil {
+			return nil, fmt.Errorf("append anthropic guidance block: %w", err)
+		}
+		return out, nil
+	case system.Type == jsonpath.String && system.String() != "":
+		out, err := jsonpath.SetBytes(body, "system", system.String()+"\n\n"+text)
+		if err != nil {
+			return nil, fmt.Errorf("append anthropic guidance text: %w", err)
+		}
+		return out, nil
+	default:
+		out, err := jsonpath.SetBytes(body, "system", text)
+		if err != nil {
+			return nil, fmt.Errorf("set anthropic guidance text: %w", err)
+		}
+		return out, nil
+	}
+}
+
+func appendChatGuidance(body []byte, text string) ([]byte, error) {
+	first := jsonpath.GetBytes(body, "messages.0")
+	if first.Exists() && chatSystemRole(first.Get("role").String()) {
+		content := first.Get("content")
+		switch {
+		case content.Type == jsonpath.String && content.String() != "":
+			out, err := jsonpath.SetBytes(body, "messages.0.content", content.String()+"\n\n"+text)
+			if err != nil {
+				return nil, fmt.Errorf("append chat guidance text: %w", err)
+			}
+			return out, nil
+		case content.IsArray():
+			part, err := jsonpath.SetBytes([]byte(`{"type":"text"}`), "text", text)
+			if err != nil {
+				return nil, fmt.Errorf("build chat guidance part: %w", err)
+			}
+			out, err := jsonpath.SetRawBytes(body, "messages.0.content.-1", part)
+			if err != nil {
+				return nil, fmt.Errorf("append chat guidance part: %w", err)
+			}
+			return out, nil
+		}
+	}
+	return prependChatSystemMessage(body, text)
+}
+
+func chatSystemRole(role string) bool {
+	return role == "system" || role == "developer"
+}
+
+func prependChatSystemMessage(body []byte, text string) ([]byte, error) {
+	message, err := json.Marshal(struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}{Role: "system", Content: text})
+	if err != nil {
+		return nil, fmt.Errorf("build chat guidance message: %w", err)
+	}
+	messages := jsonpath.GetBytes(body, "messages")
+	raw := "[" + string(message) + "]"
+	if messages.IsArray() {
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(messages.Raw), "["), "]"))
+		if strings.TrimSpace(inner) != "" {
+			raw = "[" + string(message) + "," + inner + "]"
+		}
+	}
+	out, err := jsonpath.SetRawBytes(body, "messages", []byte(raw))
+	if err != nil {
+		return nil, fmt.Errorf("prepend chat guidance message: %w", err)
+	}
+	return out, nil
+}
+
+func appendResponsesGuidance(body []byte, text string) ([]byte, error) {
+	instructions := jsonpath.GetBytes(body, "instructions")
+	next := text
+	if instructions.Type == jsonpath.String && instructions.String() != "" {
+		next = instructions.String() + "\n\n" + text
+	}
+	out, err := jsonpath.SetBytes(body, "instructions", next)
+	if err != nil {
+		return nil, fmt.Errorf("set responses guidance: %w", err)
+	}
+	return out, nil
+}
+
+func appendGeminiGuidance(body []byte, text string) ([]byte, error) {
+	key := "systemInstruction"
+	if !jsonpath.GetBytes(body, key).Exists() && jsonpath.GetBytes(body, "system_instruction").Exists() {
+		key = "system_instruction"
+	}
+	if parts := jsonpath.GetBytes(body, key+".parts"); parts.IsArray() {
+		part, err := jsonpath.SetBytes([]byte(`{"text":""}`), "text", text)
+		if err != nil {
+			return nil, fmt.Errorf("build gemini guidance part: %w", err)
+		}
+		out, err := jsonpath.SetRawBytes(body, key+".parts.-1", part)
+		if err != nil {
+			return nil, fmt.Errorf("append gemini guidance part: %w", err)
+		}
+		return out, nil
+	}
+	if existing := jsonpath.GetBytes(body, key+".text"); existing.Type == jsonpath.String && existing.String() != "" {
+		out, err := jsonpath.SetBytes(body, key+".text", existing.String()+"\n\n"+text)
+		if err != nil {
+			return nil, fmt.Errorf("append gemini guidance text: %w", err)
+		}
+		return out, nil
+	}
+	part, err := jsonpath.SetBytes([]byte(`{"text":""}`), "text", text)
+	if err != nil {
+		return nil, fmt.Errorf("build gemini guidance part: %w", err)
+	}
+	out, err := jsonpath.SetRawBytes(body, key, []byte(`{"parts":[`+string(part)+`]}`))
+	if err != nil {
+		return nil, fmt.Errorf("set gemini guidance: %w", err)
+	}
+	return out, nil
+}

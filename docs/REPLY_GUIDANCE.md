@@ -1,0 +1,69 @@
+# Reply guidance (Auto requests)
+
+Operator-opt-in, off-by-default reply instructions appended to the outbound system text of **Auto** coding requests on the OpenAI Chat, OpenAI Responses and Anthropic Messages surfaces. Routing, retries, billing, tools, token limits and returned bytes are untouched: guidance is added only to the prepared upstream request body, after every other field is derived.
+
+## Fragments (exact text)
+
+`reply_guidance_action_first` (`ROUTER_REPLY_GUIDANCE_ACTION_FIRST`, `flags.KeyReplyGuidanceActionFirst`), `translate.ReplyGuidanceActionFirst`:
+
+```
+Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement.
+```
+
+`reply_guidance_terse` (`ROUTER_REPLY_GUIDANCE_TERSE`, `flags.KeyReplyGuidanceTerse`), `translate.ReplyGuidanceTerse`:
+
+```
+Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim.
+```
+
+`reply_guidance_minimal_changes` (`ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES`, `flags.KeyReplyGuidanceMinimalChanges`), `translate.ReplyGuidanceMinimalChanges`:
+
+```
+Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact.
+```
+
+Fragments are joined with a blank line in the order action-first, terse, minimal changes. Each flag is independent; any subset works.
+
+## Where guidance is applied
+
+| Surface | Hook | Outbound field |
+| --- | --- | --- |
+| Anthropic Messages (and chat/Responses requests served by an Anthropic-family provider) | `translate.PrepareAnthropic` → `translate.AppendReplyGuidance(FormatAnthropic)` | appended to the last `system` text block (keeps its `cache_control`), or a new string when `system` is empty |
+| OpenAI Chat outbound | `translate.PrepareOpenAI` → `FormatOpenAI` | merged into a first `system`/`developer` message, else a system message is prepended |
+| Responses outbound (translated) | `translate.PrepareOpenAIResponses` → `FormatOpenAIResponses` | `instructions` extended or created |
+| Responses outbound (Codex native passthrough) | `proxy.buildChatAttempt` | `instructions` extended or created |
+| Gemini outbound | `translate.PrepareGemini` → `FormatGemini` | new `systemInstruction.parts` text part |
+
+Decision point: `proxy.replyGuidance(ctx, env, requestedModel, turnType)` in `internal/proxy/reply_guidance.go`, set once per turn into `translate.EmitOptions.ReplyGuidance` in `messages_emit_options.go` and `openai_chat_entrypoint.go`. Every attempt (including retries and model switches) rebuilds the body from the original envelope with the same fragments.
+
+## When it is skipped
+
+- Flags off (default, and the published default is off). Off produces today's bytes exactly.
+- Requested model is not Auto (`auto`, `weave-auto`, `weave-auto-beta`, or the `weave-auto-efficient` profile).
+- Turn type is not main loop, tool result or sub-agent dispatch (classifier, compaction, title, recap and probe turns are untouched, so the classifier scoring input is byte-identical).
+- The request declares strict structured output (`env.StructuredJSONOutput()`: `response_format`/`text.format`/`output_config.format` other than text).
+- A fragment's exact text is already present in that target's system text (no stacking).
+- Provider/route selectors, credentials, funding, availability, token limits and tool definitions are never changed by this feature.
+
+## Interfaces
+
+- `translate.EmitOptions.ReplyGuidance []string`
+- `translate.AppendReplyGuidance(body []byte, format translate.Format, fragments []string) ([]byte, error)`
+- `proxy.replyGuidance(ctx context.Context, env *translate.RequestEnvelope, requestedModel string, turnType turntype.TurnType) []string`
+
+## Limitations
+
+- Best effort: an instruction, not enforcement. Compliance is unmeasured here; measure with the paired procedure below.
+- Context estimates and output limits are not recomputed after appending (the added text is a few dozen tokens).
+- Not applied to inbound Gemini requests (Gemini is an outbound target only here), nor to utility turns.
+- The appended text is part of the cached system prefix on Anthropic and of the `prompt_cache_key` computation only when the client/provider recomputes it; the router's own derived cache keys are computed before guidance is appended so they match the off state.
+- Request bodies with an existing non-system developer framing beyond the first chat message keep their own ordering; guidance goes into the first system/developer message or a new leading system message.
+
+## Paired testing
+
+For each option (off, action-first, terse, minimal changes, all combined) run the same synthetic tasks on the same models and budgets, decoding the upstream request body to confirm the fragment text. Record correction rounds, successful tool use, strict-format tasks, total tokens (including added input) and elapsed time. Compare against off on identical tasks. Strict schema and non-Auto tasks should be byte-identical.
+
+## Rollback
+
+- Per option: turn the flag off (org override or deployment env var). No other behavior changes; off is byte-compatible.
+- Full removal: revert this change, or delete `internal/translate/reply_guidance.go`, `internal/proxy/reply_guidance.go`, the three flag keys and registry entries, the `EmitOptions.ReplyGuidance` field and the `AppendReplyGuidance` call sites, the `cmd/router/main.go` defaults, and the tests. Bump `flags.RegistryVersion` and re-pin `TestRegistryVersionTracksRegistryMembership` when the registry keys are removed.

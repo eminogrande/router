@@ -52,6 +52,10 @@ func (e *RequestEnvelope) PrepareGemini(_ http.Header, opts EmitOptions) (provid
 		if e.Stream() {
 			headers.Set(GeminiStreamHintHeader, "true")
 		}
+		body, err = AppendReplyGuidance(body, FormatGemini, opts.ReplyGuidance)
+		if err != nil {
+			return providers.PreparedRequest{}, err
+		}
 		return providers.PreparedRequest{Body: body, Headers: headers}, nil
 	}
 
@@ -90,6 +94,10 @@ func (e *RequestEnvelope) PrepareGemini(_ http.Header, opts EmitOptions) (provid
 	headers := make(http.Header)
 	if e.Stream() {
 		headers.Set(GeminiStreamHintHeader, "true")
+	}
+	body, err = AppendReplyGuidance(body, FormatGemini, opts.ReplyGuidance)
+	if err != nil {
+		return providers.PreparedRequest{}, err
 	}
 	return providers.PreparedRequest{Body: body, Headers: headers, Stats: stats}, nil
 }

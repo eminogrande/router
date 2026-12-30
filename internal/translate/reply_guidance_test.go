@@ -1,0 +1,181 @@
+package translate_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"weave-os/router/internal/translate"
+)
+
+func replyGuidanceFragments() []string {
+	return []string{
+		translate.ReplyGuidanceActionFirst,
+		translate.ReplyGuidanceTerse,
+		translate.ReplyGuidanceMinimalChanges,
+	}
+}
+
+func TestAppendReplyGuidance_OffLeavesEveryFormatByteIdentical(t *testing.T) {
+	bodies := map[translate.Format]string{
+		translate.FormatAnthropic:       `{"model":"claude-opus-5","system":"You are Claude Code.","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"Read","description":"r","input_schema":{"type":"object"}}],"max_tokens":256}`,
+		translate.FormatOpenAI:          `{"model":"gpt-5.6-luna","messages":[{"role":"system","content":"You are Codex."},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}]}`,
+		translate.FormatOpenAIResponses: `{"model":"gpt-5.6-luna","instructions":"You are Codex.","input":[{"type":"message","role":"user","content":"hi"}]}`,
+		translate.FormatGemini:          `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"You are Gemini."}]}}`,
+	}
+	for format, body := range bodies {
+		for _, fragments := range [][]string{nil, {}} {
+			out, err := translate.AppendReplyGuidance([]byte(body), format, fragments)
+			require.NoError(t, err)
+			assert.Equal(t, body, string(out), "format %d fragments %v", format, fragments)
+		}
+	}
+}
+
+func TestAppendReplyGuidance_AnthropicAppendsIntoLastTextBlock(t *testing.T) {
+	env, err := translate.ParseAnthropic([]byte(claudeCodeCachedSystemBody))
+	require.NoError(t, err)
+	opts := translate.EmitOptions{TargetModel: "claude-opus-5", TargetProvider: "anthropic", ReplyGuidance: replyGuidanceFragments()}
+	prep, err := env.PrepareAnthropic(nil, opts)
+	require.NoError(t, err)
+
+	system := gjson.GetBytes(prep.Body, "system").Array()
+	require.Len(t, system, 2, "guidance merges into the existing system text instead of adding a block")
+	text := system[1].Get("text").String()
+	assert.Contains(t, text, "You are a Claude agent")
+	for _, fragment := range replyGuidanceFragments() {
+		assert.Contains(t, text, fragment)
+	}
+	assert.Equal(t, "ephemeral", system[1].Get("cache_control.type").String(), "the client cache breakpoint still covers the guidance")
+	assert.Len(t, gjson.GetBytes(prep.Body, "tools").Array(), 1)
+	assert.Equal(t, "Read", gjson.GetBytes(prep.Body, "tools.0.name").String(), "tool list unchanged")
+	assert.Equal(t, "256", gjson.GetBytes(prep.Body, "max_tokens").Raw)
+}
+
+func TestAppendReplyGuidance_AnthropicCreatesSystemWhenAbsent(t *testing.T) {
+	body := []byte(`{"model":"claude-opus-5","messages":[{"role":"user","content":"hi"}],"max_tokens":64}`)
+	out, err := translate.AppendReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	assert.Equal(t, translate.ReplyGuidanceActionFirst, gjson.GetBytes(out, "system").String())
+	assert.Equal(t, "hi", gjson.GetBytes(out, "messages.0.content").String())
+	assert.Equal(t, "64", gjson.GetBytes(out, "max_tokens").Raw)
+}
+
+func TestAppendReplyGuidance_AnthropicStringSystemIsExtended(t *testing.T) {
+	body := []byte(`{"model":"claude-opus-5","system":"You are Claude Code.","messages":[{"role":"user","content":"hi"}]}`)
+	out, err := translate.AppendReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, "You are Claude Code.\n\n"+translate.ReplyGuidanceTerse, gjson.GetBytes(out, "system").String())
+}
+
+func TestAppendReplyGuidance_ChatMergesIntoFirstSystemMessage(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"system","content":"You are Codex."},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}],"prompt_cache_key":"wv_keep"}`)
+	out, err := translate.AppendReplyGuidance(body, translate.FormatOpenAI, []string{translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	messages := gjson.GetBytes(out, "messages").Array()
+	require.Len(t, messages, 2)
+	assert.Equal(t, "You are Codex.\n\n"+translate.ReplyGuidanceActionFirst, messages[0].Get("content").String())
+	assert.Equal(t, "user", messages[1].Get("role").String())
+	assert.Equal(t, "hi", messages[1].Get("content").String())
+	assert.Equal(t, "wv_keep", gjson.GetBytes(out, "prompt_cache_key").String())
+	assert.JSONEq(t, string(gjson.GetBytes(body, "tools").Raw), gjson.GetBytes(out, "tools").Raw)
+}
+
+func TestAppendReplyGuidance_ChatPrependsWhenNoSystemMessage(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"user","content":"hi"}]}`)
+	out, err := translate.AppendReplyGuidance(body, translate.FormatOpenAI, []string{translate.ReplyGuidanceMinimalChanges})
+	require.NoError(t, err)
+	messages := gjson.GetBytes(out, "messages").Array()
+	require.Len(t, messages, 2)
+	assert.Equal(t, "system", messages[0].Get("role").String())
+	assert.Equal(t, translate.ReplyGuidanceMinimalChanges, messages[0].Get("content").String())
+	assert.Equal(t, "hi", messages[1].Get("content").String())
+}
+
+func TestAppendReplyGuidance_ChatHandlesDeveloperRoleAndPartContent(t *testing.T) {
+	developer := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"developer","content":"rules"},{"role":"user","content":"hi"}]}`)
+	out, err := translate.AppendReplyGuidance(developer, translate.FormatOpenAI, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, "rules\n\n"+translate.ReplyGuidanceTerse, gjson.GetBytes(out, "messages.0.content").String())
+	require.Len(t, gjson.GetBytes(out, "messages").Array(), 2)
+
+	parts := []byte(`{"model":"gpt-5.6-luna","messages":[{"role":"system","content":[{"type":"text","text":"rules"}]},{"role":"user","content":"hi"}]}`)
+	out, err = translate.AppendReplyGuidance(parts, translate.FormatOpenAI, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	content := gjson.GetBytes(out, "messages.0.content").Array()
+	require.Len(t, content, 2)
+	assert.Equal(t, "rules", content[0].Get("text").String())
+	assert.Equal(t, translate.ReplyGuidanceTerse, content[1].Get("text").String())
+}
+
+func TestAppendReplyGuidance_ResponsesSetsAndExtendsInstructions(t *testing.T) {
+	absent := []byte(`{"model":"gpt-5.6-luna","input":[{"type":"message","role":"user","content":"hi"}],"text":{"format":{"type":"json_schema","name":"x"}}}`)
+	out, err := translate.AppendReplyGuidance(absent, translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	assert.Equal(t, translate.ReplyGuidanceActionFirst, gjson.GetBytes(out, "instructions").String())
+	assert.JSONEq(t, string(gjson.GetBytes(absent, "text").Raw), gjson.GetBytes(out, "text").Raw, "explicit output format is untouched")
+
+	present := []byte(`{"model":"gpt-5.6-luna","instructions":"You are Codex.","input":[{"type":"message","role":"user","content":"hi"}]}`)
+	out, err = translate.AppendReplyGuidance(present, translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceActionFirst, translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, "You are Codex.\n\n"+translate.ReplyGuidanceActionFirst+"\n\n"+translate.ReplyGuidanceTerse, gjson.GetBytes(out, "instructions").String())
+	assert.JSONEq(t, string(gjson.GetBytes(present, "input").Raw), gjson.GetBytes(out, "input").Raw)
+
+	nullInstructions := []byte(`{"model":"gpt-5.6-luna","instructions":null,"input":"hi"}`)
+	out, err = translate.AppendReplyGuidance(nullInstructions, translate.FormatOpenAIResponses, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, translate.ReplyGuidanceTerse, gjson.GetBytes(out, "instructions").String())
+}
+
+func TestAppendReplyGuidance_GeminiAppendsSystemPart(t *testing.T) {
+	existing := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"You are Gemini."}]}}`)
+	out, err := translate.AppendReplyGuidance(existing, translate.FormatGemini, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	parts := gjson.GetBytes(out, "systemInstruction.parts").Array()
+	require.Len(t, parts, 2)
+	assert.Equal(t, "You are Gemini.", parts[0].Get("text").String())
+	assert.Equal(t, translate.ReplyGuidanceTerse, parts[1].Get("text").String())
+	assert.JSONEq(t, string(gjson.GetBytes(existing, "contents").Raw), gjson.GetBytes(out, "contents").Raw)
+
+	snake := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"system_instruction":{"parts":[{"text":"You are Gemini."}]}}`)
+	out, err = translate.AppendReplyGuidance(snake, translate.FormatGemini, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Len(t, gjson.GetBytes(out, "system_instruction.parts").Array(), 2)
+
+	absent := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	out, err = translate.AppendReplyGuidance(absent, translate.FormatGemini, []string{translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	assert.Equal(t, translate.ReplyGuidanceActionFirst, gjson.GetBytes(out, "systemInstruction.parts.0.text").String())
+}
+
+func TestAppendReplyGuidance_SkipsFragmentAlreadyPresentAndIsIdempotent(t *testing.T) {
+	body := []byte(`{"model":"claude-opus-5","system":"You are Claude Code.\n\n` + translate.ReplyGuidanceTerse + `","messages":[{"role":"user","content":"hi"}]}`)
+	out, err := translate.AppendReplyGuidance(body, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse, translate.ReplyGuidanceActionFirst})
+	require.NoError(t, err)
+	system := gjson.GetBytes(out, "system").String()
+	assert.Equal(t, 1, strings.Count(system, translate.ReplyGuidanceTerse), "duplicate guidance is not stacked")
+	assert.Equal(t, 1, strings.Count(system, translate.ReplyGuidanceActionFirst))
+
+	once, err := translate.AppendReplyGuidance([]byte(`{"model":"claude-opus-5","system":"base","messages":[]}`), translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	twice, err := translate.AppendReplyGuidance(once, translate.FormatAnthropic, []string{translate.ReplyGuidanceTerse})
+	require.NoError(t, err)
+	assert.Equal(t, string(once), string(twice))
+}
+
+func TestAppendReplyGuidance_PreservesUnrelatedFieldsOnEveryFormat(t *testing.T) {
+	for format, body := range map[translate.Format]string{
+		translate.FormatAnthropic:       `{"model":"m","stream":false,"max_tokens":64,"temperature":0.2,"tools":[{"name":"Read","description":"r","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`,
+		translate.FormatOpenAI:          `{"model":"m","stream":false,"max_tokens":64,"temperature":0.2,"tools":[{"type":"function","function":{"name":"read"}}],"messages":[{"role":"user","content":"hi"}]}`,
+		translate.FormatOpenAIResponses: `{"model":"m","stream":false,"max_output_tokens":64,"temperature":0.2,"tools":[{"type":"function","name":"read"}],"input":"hi"}`,
+	} {
+		out, err := translate.AppendReplyGuidance([]byte(body), format, replyGuidanceFragments())
+		require.NoError(t, err)
+		for _, key := range []string{"model", "stream", "temperature", "tools"} {
+			assert.Equal(t, gjson.Get(body, key).Raw, gjson.GetBytes(out, key).Raw, "format %d key %s", format, key)
+		}
+	}
+}
