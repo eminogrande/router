@@ -45,6 +45,7 @@ Index of Markdown documentation in the `router/` repo.
 | [HMM_GO_SELECTION.md](HMM_GO_SELECTION.md) | Architecture, classifier-facts (`policy_router_v5`) split, and rollback story for Go-owned HMM roster ownership and deterministic arm selection. |
 | [FAILOVER.md](FAILOVER.md) | Proxy rescue chain, strikes and cooldowns, overload circuit, context overflow and dispatch error classification. |
 | [ISSUE_379_DIAGNOSTICS.md](ISSUE_379_DIAGNOSTICS.md) | Offline replay of outage, listing failure and credit/quota recovery across consecutive Auto turns, with observed gaps and owning issues. |
+| [ISSUE_410_DIAGNOSTICS.md](ISSUE_410_DIAGNOSTICS.md) | Offline replay of the nightly probe across bindings, plans and capabilities: when a model-wide fail streak disables a route, and what that hides. |
 | [REQUEST_ENVELOPE.md](REQUEST_ENVELOPE.md) | Request envelope, emit overrides, model id normalization, in-band commands and history repair in `internal/translate`. |
 | [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md) | Operator-opt-in reply guidance fragments for Auto requests: flags, exact text, append locations, skip rules and rollback. |
 | [JSON_PATHS.md](JSON_PATHS.md) | Reading and editing JSON by path in `internal/jsonpath`: supported syntax, gjson parity, memory rules, and Go or sonic upgrades. |
@@ -71,7 +72,7 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-AUTO-WORKER-REPORT.md](NURI-AUTO-WORKER-REPORT.md) | Offline Auto worker outcome attribution: joins synthetic tasks to per-turn router headers and PR revisions, separates requested alias, initial selection, verified serving, fallback and unknown, no ranking (#405). |
 | [NURI-PAIRED-REPORT.md](NURI-PAIRED-REPORT.md) | Offline paired Auto vs fixed-baseline evidence report: operator-assembled trial JSONL, predeclared plan, fail-closed decision rule, offline rerun and rollback (#436). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
-| [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup and proposed Auto routing for separate billing plans. |
+| [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |
 
 ## Field notes
