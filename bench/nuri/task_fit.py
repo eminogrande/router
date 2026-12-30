@@ -631,9 +631,57 @@ def cheap_control(tasks: Sequence[Task], specialist_index: int | None = None) ->
     return evaluate_policy(tasks, table, forced_choices=assignments)
 
 
+def warmed_history_probe(
+    task_id: str,
+    warm_routes: int,
+    table: Mapping[str, ModelCapability] | None = None,
+    offered: Sequence[Mapping[str, Any]] | None = None,
+    routing: RoutingPrefs | None = None,
+) -> dict[str, Any]:
+    """Score a task once with the recorded routes and once with none.
+
+    Recorded picks are written through the service's own route history, exactly
+    as the live ``NuriScorer`` keeps them; no route count or share is injected.
+    Recovery with two picks never reaches the collapse threshold (10), so this
+    is the only place history measurably moves ranking.
+    """
+    task = next(task for task in synthetic_tasks() if task.task_id == task_id)
+    table = table or synthetic_table()
+    routing = routing or routing_prefs()
+    offered = list(offered) if offered is not None else candidates(table)
+    clean = _service(table, routing)
+    warm = _service(table, routing)
+    try:
+        clean_decision = _decide(clean, task, offered)
+        warm_model = clean_decision.model
+        for _ in range(warm_routes):
+            warm.record_route(warm_model)
+        warm_stats = warm.routing_stats()
+        warm_decision = _decide(warm, task, offered)
+    finally:
+        clean.close()
+        warm.close()
+    return {
+        "task_id": task.task_id,
+        "warm_model": warm_model,
+        "clean": {
+            "model": clean_decision.model,
+            "score": clean_decision.score,
+            "candidate_scores": dict(clean_decision.candidate_scores),
+        },
+        "warm": {
+            "model": warm_decision.model,
+            "score": warm_decision.score,
+            "candidate_scores": dict(warm_decision.candidate_scores),
+        },
+        "stats": warm_stats,
+    }
+
+
 def main() -> int:
-    sys.stdout.write(json.dumps(evaluate_policy(), indent=2, sort_keys=True) + "\n")
-    return 0
+    report = evaluate_policy()
+    sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return 0 if report["passes"] else 1
 
 
 if __name__ == "__main__":

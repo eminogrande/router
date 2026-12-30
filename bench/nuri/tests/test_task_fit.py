@@ -1,8 +1,12 @@
+import json
 import random
 import sys
 import unittest
+from contextlib import redirect_stdout
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import task_fit  # noqa: E402
@@ -90,6 +94,45 @@ class TaskFitRegressionTest(unittest.TestCase):
                     self.assertEqual(result["supplied_route"], supplied)
                     self.assertEqual(result["selected"], supplied)
                     self.assertTrue(result["completed"])
+
+
+    def test_main_prints_one_report_and_exits_zero_on_success(self):
+        buf = StringIO()
+        with redirect_stdout(buf):
+            code = task_fit.main()
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        report = json.loads(out)
+        self.assertTrue(report["passes"])
+        self.assertEqual(out.count('"mode"'), 1)
+
+    def test_main_exits_nonzero_when_report_fails(self):
+        by_id = {task.task_id: task for task in task_fit.synthetic_tasks()}
+        failing = task_fit.cheap_control([
+            by_id["easy-edit"], by_id["medium-coding"],
+            by_id["hard-reasoning"], by_id["hard-tool-build"],
+        ])
+        self.assertFalse(failing["passes"])
+        buf = StringIO()
+        with mock.patch.object(task_fit, "evaluate_policy", return_value=failing):
+            with redirect_stdout(buf):
+                code = task_fit.main()
+        self.assertNotEqual(code, 0)
+        report = json.loads(buf.getvalue())
+        self.assertFalse(report["passes"])
+
+    def test_warmed_history_measurably_changes_real_ranking(self):
+        probe = task_fit.warmed_history_probe(task_id="hard-reasoning", warm_routes=10)
+        self.assertEqual(probe["stats"]["route_count"], 10)
+        self.assertEqual(probe["warm_model"], task_fit.REASONER)
+        self.assertEqual(probe["clean"]["model"], task_fit.REASONER)
+        # The recorded routes must be seen by the real decision path: the
+        # specialist loses its lead and the peer wins.
+        self.assertNotEqual(probe["warm"]["model"], task_fit.REASONER)
+        self.assertLess(
+            probe["warm"]["candidate_scores"][task_fit.REASONER],
+            probe["clean"]["candidate_scores"][task_fit.REASONER] - 0.1,
+        )
 
     def test_recovery_sees_prior_outage_and_fallback_history(self):
         for row in self.core:
