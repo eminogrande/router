@@ -214,17 +214,23 @@ def sync(first, expected_commit=None, accept_stack=False):
     candidate = json.loads(run('docker', 'image', 'inspect', image))[0]
     labels = candidate['Config']['Labels']
     stack = labels['io.nuri.router.stack']
+    core = labels.get('io.nuri.router.stack.core')
     require(candidate['Os'] == 'linux' and candidate['Architecture'] == 'amd64'
             and labels['org.opencontainers.image.revision'] == sha and re.fullmatch('[0-9a-f]{64}', stack),
             'invalid release image')
-    require(not previous or previous['stack'] == stack or accept_stack,
+    core = core if isinstance(core, str) and re.fullmatch('[0-9a-f]{64}', core) else None
+    previous_core = previous.get('core') if isinstance(previous, dict) else None
+    # Equal core fingerprints prove the only stack change is the model pool. An
+    # older state or image without valid core metadata keeps the operator gate.
+    pool_only = core is not None and previous_core == core
+    require(not previous or previous['stack'] == stack or pool_only or accept_stack,
             'stack change requires operator review; rerun with --accept-stack')
     compose_file = stack_files(image, sha)
     snapshot, rollback = check_settings(current, image, first, compose_file)
     check_tag(tag, sha)
     require(latest() == (tag, sha) and server()['Image'] == old_id, 'release or host changed while staging')
     run('docker', 'image', 'tag', old_id, 'nuri-router-release:rollback')
-    pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack)))
+    pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack, core=core)))
     try:
         replace(snapshot, candidate['Id'], sha)
         pending.replace(state)

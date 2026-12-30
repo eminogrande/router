@@ -256,6 +256,20 @@ class ComposeTests(unittest.TestCase):
         for path in paths:
             self.assertIn(f"COPY --from=stack-stage /stack/{path} /stack/{path}\n", runtime)
 
+    def test_release_image_carries_separate_pool_and_core_fingerprints(self) -> None:
+        script = (REPO / "deploy/nuri/build-release.sh").read_text()
+        paths = re.search(r"^paths=\((.*?)\)", script, re.S | re.M).group(1).split()
+        core = re.search(r"^core_paths=\((.*?)\)", script, re.S | re.M)
+        self.assertIsNotNone(core)
+        assert core is not None
+        core_paths = core.group(1).split()
+        self.assertEqual(set(core_paths), set(paths) - {"config/nuri-models.yaml"})
+        for path in ("deploy/nuri/docker-compose.prod.yml", "db/migrations",
+                     "sidecars/nuri-scorer", "sidecars/nuri-embedder"):
+            self.assertIn(path, core_paths)
+        self.assertIn("io.nuri.router.stack.core=$core", script)
+        self.assertIn('index .Config.Labels "io.nuri.router.stack.core"', script)
+
     def test_release_image_stack_is_not_group_or_other_writable(self) -> None:
         # The host updater refuses a stack file that is group- or other-writable, so
         # the builder must not produce one and the build must catch it.

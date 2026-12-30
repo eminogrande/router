@@ -35,7 +35,8 @@ If a health check fails there, the timer reports failure and exits. It skips att
 replacement and rollback. A pending marker blocks further updates until an operator inspects the server.
 The release image carries the stack files (database files, model pool, Compose and sidecars) at `/stack`,
 and the updater serves Compose from that verified copy under its state directory, never from a checkout.
-A stack fingerprint change stops the timer until an operator accepts it once with `--accept-stack`.
+A non-pool stack fingerprint change stops the timer until an operator accepts it once with `--accept-stack`;
+a release that changes only `config/nuri-models.yaml` applies when the core fingerprint matches.
 For a new release the signed candidate may confirm that sponsored chat is paused while the rest of
 the service updates. See the [operator guide](../deploy/nuri/README.md#one-time-operator-activation).
 
