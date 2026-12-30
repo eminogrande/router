@@ -34,6 +34,52 @@ access and record the rotation privately. Never paste either value into an issue
 Give workers no live credentials. Supply service secrets at runtime through protected environment
 variables or a secret manager, never through prompt text, arguments or saved reports.
 
+## Rotate or remove a deployment provider key
+
+Provider keys are deployment configuration: the release Compose file declares them for `server`, the updater serves
+that file, and the router reads them at boot. The timer applies an environment-file edit only when a new release
+arrives, and a container still on the old value makes that release refuse ("running settings differ from the
+release"), so every edit ends with one recreate of `server` alone.
+
+1. Pause the timer (`systemctl stop nuri-router-release.timer`) and reconcile any
+   `/var/lib/nuri-router-release/pending.json` first. Create the replacement key at the provider before touching the
+   host.
+2. Edit the environment file the running server was created with — the path in `NURI_ENV_FILE` of
+   `/etc/nuri-router-release.conf` (`/opt/nuri-router/.env.prod` on a host activated with that name, else
+   `.env.production`; activation records it from the container's `com.docker.compose.project.environment_file`
+   label). Keep it root-owned and mode `0600`; the updater refuses anything else. Never print a value, pass one as an
+   argument, or copy one into a commit, issue or report. Substitute that path below.
+3. Recreate only the server, from the release image it already runs:
+
+   ```sh
+   sha="$(python3 -c 'import json;print(json.load(open("/var/lib/nuri-router-release/current.json"))["sha"])')"
+   printf 'services:\n  server:\n    image: %s\n' "nuri-router-release:$sha" |
+     docker compose -p nuri-router --env-file /opt/nuri-router/.env.prod \
+       -f "/var/lib/nuri-router-release/stack/$sha/deploy/nuri/docker-compose.prod.yml" -f - \
+       up -d --no-build --no-deps --pull never --force-recreate server
+   ```
+
+   The stack file names the local build image `nuri-router-server:local`, absent on a release-managed host, so a
+   plain `up` aborts; the stdin override pins the running release image and changes nothing on disk. Never add
+   `--build` — a hand-built image is an unmanaged image change the next release refuses — and never recreate
+   `postgres`, `pubsub`, `migrate` or the sidecars.
+4. Verify `curl --fail http://127.0.0.1:8080/readyz` and `/v1/version` against `sha`, and that the server container
+   still runs the image `current.json` records. Start the timer again. Revoke the old key at the provider only after
+   the new one served a request.
+
+**Removing a key.** Empty the variable (`OPENROUTER_API_KEY=`) and repeat steps 2–4. The server log then reports that
+provider as registered for BYOK only instead of enabled, and it leaves `env_provider_keys` in `GET /admin/v1/config`,
+which lists exactly the providers whose deployment variable is non-empty in the running server. That is the removal
+check: `/v1/router/models` lists models and their serving providers, not credentials, so in this bundle it does not
+change when a variable is emptied — the credential is gone, the catalog entry is not.
+
+**Dashboard instead of the environment file.** Only for a provider with no deployment variable. `POST
+/admin/v1/provider-keys` answers `409` — "Provider already configured via deployment environment variable. Remove the
+env var before adding a dashboard key." — whenever the server holds a non-empty value for that provider's variable
+(`providers.APIKeyEnvVars`); the sole exception is Anthropic with `auth_type=anthropic_wif`. The dashboard hides
+env-keyed providers from its add form for the same reason. To move a provider to the dashboard, empty its variable,
+recreate the server and confirm it left `env_provider_keys`.
+
 ## Prepare secrets
 
 Install Docker with the Compose plugin and Go 1.26. Create the Git-ignored `.env.production` in the repository root with mode `0600`:
