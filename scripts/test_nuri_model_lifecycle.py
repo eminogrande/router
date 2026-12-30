@@ -2290,6 +2290,116 @@ class RunTests(unittest.TestCase):
             self.assertEqual(["hard", "easy", "tools", "escalation"], [row["case"] for row in replay])
             self.assertIn("### Paired offline replay through the real scorer", body)
 
+    def test_each_measured_model_keeps_its_own_plan_and_a_failed_last_model_leaks_nothing(self):
+        # #384 review: the second loop read report.get("sampling") from the last
+        # attempted model, so two measured models shared one plan and a failed
+        # last model's plan stood in for both. Each model carries its own plan.
+        os.environ["WEAVE_ROUTER_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "WEAVE_ROUTER_KEY", None)
+        # Offers are sorted by model id, so vendor/two is attempted last.
+        os.environ["TEST_FAKE_FAIL"] = "vendor/two"
+        self.addCleanup(os.environ.pop, "TEST_FAKE_FAIL", None)
+        with tempfile.TemporaryDirectory() as work:
+            root = self.build_root(Path(work))
+            (root / actor.EVAL_PATH).write_text(
+                """import json, os, sys
+args = sys.argv[1:]
+model = args[args.index("--model") + 1]
+path = args[args.index("--output") + 1]
+failed = os.environ.get("TEST_FAKE_FAIL") == model
+sampling = {
+    "mode": "coverage",
+    "limit": 12,
+    "selected_ids": ["plan-" + model, "shared"],
+    "planned": {
+        "bands": {b: {"minimum": 2, "selected": 1, "available": 1} for b in ("easy", "mid", "hard")},
+        "domains": {d: {"target": 3, "selected": 1, "available": 1} for d in ("coding", "reasoning", "tools", "general")},
+    },
+    "shortfalls": [],
+    "complete": True,
+    "note": "planned from holdout labels; not graded",
+}
+report = {
+    "models": {
+        model: {
+            "succeeded": 0 if failed else 3,
+            "requests": 3,
+            "mean_quality": 0.0 if failed else 0.8,
+            "overall_win_rate": None if failed else 0.8,
+            "skill_win_rates": {"coding": 0.9, "general": 0.7},
+            "latency_ms": {"p50_ms": 1000.0},
+        }
+    },
+    "results": [
+        {"model": model, "id": "nuri-001", "quality": 1.0, "error": None},
+        {"model": model, "id": "nuri-002", "quality": 0.6, "error": None},
+    ],
+    "sampling": sampling,
+}
+json.dump(report, open(path, "w"))
+""",
+                encoding="utf-8",
+            )
+            findings_path = Path(work) / "findings.json"
+            findings_path.write_text(
+                json.dumps(
+                    findings(
+                        [
+                            listed(
+                                "minimax",
+                                unbound=[
+                                    unbound("Vendor-One", (1.0, 2.0), nearest="vendor/one"),
+                                    unbound("Vendor-Two", (1.0, 2.0), nearest="vendor/two"),
+                                    unbound("Vendor-Three", (1.0, 2.0), nearest="vendor/three"),
+                                ],
+                            )
+                        ]
+                    )
+                ),
+                encoding="utf-8",
+            )
+            report_path = Path(work) / "body.md"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = actor.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--findings",
+                        str(findings_path),
+                        "--confirmation",
+                        str(findings_path),
+                        "--providers",
+                        "minimax",
+                        "--measure",
+                        "--router-url",
+                        "https://router.invalid/v1/chat/completions",
+                        "--gofmt",
+                        "",
+                        "--report",
+                        str(report_path),
+                    ]
+                )
+
+            self.assertEqual(0, code)
+            self.assertEqual(2, json.loads(stdout.getvalue())["offered"])
+            body = report_path.read_text(encoding="utf-8")
+            self.assertIn("Planned sample, not graded", body)
+            plan_lines = {
+                line.split("`")[1]: line for line in body.splitlines() if line.startswith("- `") and "prompt(s)" in line
+            }
+            self.assertEqual({"vendor/one", "vendor/three"}, set(plan_lines))
+            self.assertIn("plan-vendor/one", plan_lines["vendor/one"])
+            self.assertNotIn("plan-vendor/three", plan_lines["vendor/one"])
+            self.assertIn("plan-vendor/three", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/one", plan_lines["vendor/three"])
+            self.assertNotIn("plan-vendor/two", body)
+            self.assertIn("`vendor/two` could not be measured yet", body)
+            pool = actor.Pool((root / actor.POOL_PATH).read_text(encoding="utf-8"))
+            self.assertIn("vendor/one", pool.model_ids())
+            self.assertIn("vendor/three", pool.model_ids())
+            self.assertNotIn("vendor/two", pool.model_ids())
+
     def test_the_default_run_leaves_the_pool_byte_identical(self):
         # The advisory calibration never runs by default: a plain run renders the
         # same generated catalog as before #455 and does not touch the pool.

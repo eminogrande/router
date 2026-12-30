@@ -79,10 +79,14 @@ Measurement sample (#384). ``measure`` passes ``--sample coverage`` to
 ``bench/nuri/eval_model.py``, so the ``--limit`` budget (default 12) is planned
 across the coding/reasoning/tools/general domains and the easy/mid/hard bands
 instead of ``expected_tier``; the tier round-robin missed the mid band entirely
-and left every new centre provisional. The report's ``sampling`` block lists the
-selected ids and the planned band/domain counts with any shortfall, and the pull
-request body repeats them as a plan, never as graded support. The default
-``balanced`` sample and the latency baselines are unchanged.
+and left every new centre provisional. Band coverage outranks the per-domain
+remainder target, each band x domain cell takes evenly spaced positions across
+its difficulty range so an equally graded sample is not easy-biased, and an
+unlabelled row is spent only after every labelled row in every domain. The
+report's ``sampling`` block lists the selected ids and the planned band/domain
+counts with any shortfall, and the pull request body repeats them as a plan,
+never as graded support. The default ``balanced`` sample and the latency
+baselines are unchanged.
 ``--calibrate REPORT`` is the offline, advisory alternative: it scores an
 existing eval report against the pool and writes a comparison marked
 ``candidate``/``adopted: false`` without touching the pool or the generated
@@ -2814,7 +2818,7 @@ def run(args: argparse.Namespace) -> int:
             raise ActorError("measurement needs WEAVE_ROUTER_KEY; the actor never measures without the router key")
         difficulties = holdout_difficulties(root)
         measured_on = str(findings.get("generated_at", ""))[:10] or "on an unrecorded date"
-        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+        graded: List[Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Any]] = []
         for entry in result["offer"]:
             tier = entry.get("tier", "unknown")
             previous = pool.block(entry["model_id"])
@@ -2857,16 +2861,18 @@ def run(args: argparse.Namespace) -> int:
                         " (every graded row scored zero)" if center["withheld"] == "zero-quality" else "",
                     )
                 )
-            graded.append((entry, summary, center))
+            # Carry this model's own sample plan; the second loop below must
+            # not read the last attempted model's report (#384).
+            graded.append((entry, summary, center, report.get("sampling")))
         fastest = min(
             (
                 float(summary["latency_ms"]["p50_ms"])
-                for _entry, summary, _center in graded
+                for _entry, summary, _center, _sampling in graded
                 if isinstance(summary.get("latency_ms"), dict) and summary["latency_ms"].get("p50_ms")
             ),
             default=None,
         )
-        for entry, summary, center in graded:
+        for entry, summary, center, sampling in graded:
             p50 = (summary.get("latency_ms") or {}).get("p50_ms")
             speed = DEFAULT_SPEED_SCORE
             if fastest and p50 and len(graded) > 1:
@@ -2884,7 +2890,7 @@ def run(args: argparse.Namespace) -> int:
                     "center": center["center"],
                     "center_evidence": center,
                     "speed": speed,
-                    "sampling": report.get("sampling"),
+                    "sampling": sampling,
                 }
             )
     elif result["offer"]:
