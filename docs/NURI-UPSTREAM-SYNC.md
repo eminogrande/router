@@ -35,10 +35,14 @@ python3 scripts/nuri_upstream_reuse.py --repo . --upstream origin/main --fork pa
 
 It is offline and read-only: revisions must already exist locally, and the only
 git commands it runs are `rev-parse`, `merge-base`, `diff`, `cat-file` and the
-same in-memory `git merge-tree --write-tree` preview the dry run uses. It never
-merges, fetches, commits or pushes, and it makes no network call. `--print-checklist`
-prints the worker checklist without reading a repository; `--json-out` and
-`--markdown-out` write the report; `--no-index` skips the drift-index checks.
+same `git merge-tree --write-tree` preview the dry run uses. That preview writes
+only unreferenced tree objects into `.git/objects`: it creates no ref, touches no
+index and no worktree, and makes no network call. The report never merges,
+fetches, commits or pushes. `--print-checklist` prints the worker checklist
+without reading a repository; `--json-out` and `--markdown-out` write the report;
+`--no-index` skips the drift-index checks. Both output paths are refused when
+they would overwrite an input file (the seam inventory or the drift index) or
+each other, and a write that fails is an input error.
 
 The report states, separately:
 
@@ -62,6 +66,14 @@ the patch may be avoidable), `seam_removed`, `unindexed` (a differing path is
 missing from the coverage appendix of
 [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md)) and
 `index_count_mismatch` (that appendix no longer sums to the differing paths).
+
+`duplicate_seam` compares the fork's new declarations only against the symbols
+inventoried in `scripts/fixtures/nuri_upstream_reuse/upstream_seams.json`, not
+against every symbol in the repository: a symbol upstream provides but the
+inventory does not list is not reported. `upstream_supersedes` compares the
+symbols both sides newly declare and, like `duplicate_seam`, only reports a name
+declared in the same directory, because a name that collides across packages is
+legitimate.
 
 Known limits: a redeclaration is only reported inside one directory, because a
 name that collides across packages is legitimate; declarations inside a grouped
@@ -111,8 +123,8 @@ scripts/nuri-sync-upstream.sh
 The dry run is report mode: it fetches upstream, inspects the merge with
 `git merge-tree`, and reports incoming changes and conflicts. It does not
 change the checkout, run tests, create commits, or push. On Git older than
-2.38, which has no in-memory merge, it merges inside a throwaway clone
-instead. The normal run
+2.38, which has no `git merge-tree --write-tree` preview, it merges inside a
+throwaway clone instead. The normal run
 merges, tests, and commits; it does not push. Review and push separately
 with `git push fork paymentrequired`.
 

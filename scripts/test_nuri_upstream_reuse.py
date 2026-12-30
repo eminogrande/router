@@ -171,7 +171,13 @@ class ReuseReportTestCase(unittest.TestCase):
         self.git(repo, "checkout", "-q", FORK_REF)
         return repo
 
-    def run_report(self, repo: Path, *extra: str, index: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def run_report(
+        self,
+        repo: Path,
+        *extra: str,
+        index: Path | None = None,
+        seams: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         args = [
             sys.executable,
             str(SCRIPT),
@@ -182,17 +188,26 @@ class ReuseReportTestCase(unittest.TestCase):
             "--fork",
             FORK_REF,
             "--seams",
-            str(SEAMS),
+            str(seams or SEAMS),
         ]
         if index is not None:
             args += ["--index", str(index)]
         args += list(extra)
         return subprocess.run(args, capture_output=True, text=True, env=git_env())
 
-    def report(self, repo: Path, index: Path | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+    def report(
+        self,
+        repo: Path,
+        index: Path | None = None,
+        seams: Path | None = None,
+        no_index: bool = False,
+    ) -> tuple[subprocess.CompletedProcess[str], dict]:
         with tempfile.TemporaryDirectory() as directory:
             json_out = Path(directory) / "report.json"
-            result = self.run_report(repo, "--json-out", str(json_out), index=index)
+            extra = ["--no-index"] if no_index else []
+            result = self.run_report(
+                repo, "--json-out", str(json_out), *extra, index=index, seams=seams
+            )
             payload = json.loads(json_out.read_text(encoding="utf-8")) if json_out.exists() else {}
         return result, payload
 
@@ -395,6 +410,7 @@ class AvoidableDriftTests(ReuseReportTestCase):
             self.assertEqual(payload["findings"], [])
 
     def test_cross_package_name_collision_is_not_flagged(self) -> None:
+        """A name that collides across packages is legitimate, so nothing is flagged."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = self.build_repo(
@@ -404,13 +420,38 @@ class AvoidableDriftTests(ReuseReportTestCase):
                         "package modeldiscovery\n\ntype Service struct{ folds int }\n"
                     )
                 },
-                upstream_changes={},
+                upstream_changes={"internal/billing/service.go": UPSTREAM_BILLING},
             )
             result, payload = self.report(
                 repo, index=FIXTURES / "index_modeldiscovery_service.txt"
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("duplicate_seam", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
+
+    def test_cross_package_symbol_is_not_upstream_supersedes(self) -> None:
+        """Upstream declaring the same name in another package is not avoidable drift."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/modeldiscovery/fold.go": (
+                        "package modeldiscovery\n\nfunc Fold(offers []string) map[string]string { return nil }\n"
+                    )
+                },
+                upstream_changes={
+                    "internal/providers/provider.go": (
+                        "package providers\n\n"
+                        "var ProviderFamilies = map[string]int{}\n\n"
+                        "func FamilyFor(provider string) int { return 0 }\n\n"
+                        "func Fold(offers []string) map[string]string { return nil }\n"
+                    )
+                },
+            )
+            result, payload = self.report(repo, no_index=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("upstream_supersedes", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
 
     def test_test_file_redeclaring_a_seam_is_not_flagged(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -428,6 +469,224 @@ class AvoidableDriftTests(ReuseReportTestCase):
             result, payload = self.report(repo, index=FIXTURES / "index_parse_test.txt")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn("duplicate_seam", self.kinds(payload))
+
+
+class SeamInventoryValidationTests(ReuseReportTestCase):
+    """A broken seam inventory is an input error, never a traceback."""
+
+    def write_inventory(self, root: Path, areas: object) -> Path:
+        path = root / "seams.json"
+        path.write_text(
+            json.dumps({"schema_version": "nuri-upstream-seams-v1", "areas": areas}),
+            encoding="utf-8",
+        )
+        return path
+
+    def assert_inventory_error(self, areas: object) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={"internal/providers/model_list_parse.go": EXTENDS_SEAM},
+                upstream_changes={},
+            )
+            seams = self.write_inventory(root, areas)
+            result = self.run_report(repo, "--no-index", "--seams", str(seams))
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("seam inventory", result.stderr.lower())
+
+    def test_area_entry_that_is_not_an_object_is_an_input_error(self) -> None:
+        self.assert_inventory_error(["discovery"])
+
+    def test_area_without_a_name_is_an_input_error(self) -> None:
+        self.assert_inventory_error([{"label": "discovery"}])
+
+    def test_area_with_an_empty_name_is_an_input_error(self) -> None:
+        self.assert_inventory_error([{"area": "   "}])
+
+    def test_area_with_a_non_string_field_is_an_input_error(self) -> None:
+        self.assert_inventory_error([{"area": "discovery", "concern": 7}])
+
+    def test_area_with_a_broken_path_list_is_an_input_error(self) -> None:
+        self.assert_inventory_error([{"area": "discovery", "upstream_paths": "internal/x.go"}])
+
+    def test_area_with_a_broken_symbol_is_an_input_error(self) -> None:
+        self.assert_inventory_error([{"area": "discovery", "symbols": ["ParseModelIDs"]}])
+
+
+class DeclarationScopeTests(ReuseReportTestCase):
+    """A function-local variable is not a declaration of an upstream seam."""
+
+    def test_function_local_var_is_not_read_as_a_duplicate_seam(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.build_repo(
+                root,
+                fork_changes={
+                    "internal/providers/local.go": (
+                        "package providers\n\n"
+                        "func Local() int {\n"
+                        "\tvar FamilyFor int = 3\n"
+                        "\treturn FamilyFor\n"
+                        "}\n"
+                    )
+                },
+                upstream_changes={},
+            )
+            result, payload = self.report(repo, no_index=True)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("duplicate_seam", self.kinds(payload))
+            self.assertEqual(payload["findings"], [])
+
+
+class OutputWritingTests(ReuseReportTestCase):
+    """Output paths are written safely and never alias an input file."""
+
+    def clean_repo(self, root: Path) -> Path:
+        return self.build_repo(
+            root,
+            fork_changes={
+                "internal/providers/model_list_parse.go": EXTENDS_SEAM,
+                "internal/modeldiscovery/compare.go": FORK_ONLY,
+                "internal/sqlc/model_router.sql.go": GENERATED,
+            },
+            upstream_changes={"internal/billing/service.go": UPSTREAM_BILLING},
+        )
+
+    def test_unwritable_json_out_is_an_input_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            result = self.run_report(
+                repo, "--no-index", "--json-out", str(root / "absent" / "report.json")
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("json", result.stderr.lower())
+
+    def test_unwritable_markdown_out_is_an_input_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            result = self.run_report(
+                repo, "--no-index", "--markdown-out", str(root / "absent" / "report.md")
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertIn("markdown", result.stderr.lower())
+
+    def test_json_out_must_not_alias_the_seam_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            seams = root / "seams.json"
+            seams.write_text(SEAMS.read_text(encoding="utf-8"), encoding="utf-8")
+            before = seams.read_bytes()
+            result = self.run_report(
+                repo, "--no-index", "--seams", str(seams), "--json-out", str(seams)
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("alias", result.stderr.lower())
+            self.assertEqual(seams.read_bytes(), before)
+
+    def test_json_out_must_not_alias_the_drift_index(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            index = root / "index.md"
+            index.write_text(
+                (FIXTURES / "index_complete.txt").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            before = index.read_bytes()
+            result = self.run_report(
+                repo, "--index", str(index), "--json-out", str(index)
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("alias", result.stderr.lower())
+            self.assertEqual(index.read_bytes(), before)
+
+    def test_output_paths_must_not_alias_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            out = root / "report.md"
+            result = self.run_report(
+                repo, "--no-index", "--json-out", str(out), "--markdown-out", str(out)
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("alias", result.stderr.lower())
+            self.assertFalse(out.exists())
+
+    def test_json_out_must_not_alias_a_symlink_to_the_drift_index(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            index = root / "index.md"
+            index.write_text(
+                (FIXTURES / "index_complete.txt").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            link = root / "link.md"
+            link.symlink_to(index)
+            before = index.read_bytes()
+            result = self.run_report(
+                repo, "--index", str(index), "--json-out", str(link)
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("alias", result.stderr.lower())
+            self.assertEqual(index.read_bytes(), before)
+
+    def test_json_out_must_not_alias_a_hardlink_of_the_drift_index(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = self.clean_repo(root)
+            index = root / "index.md"
+            index.write_text(
+                (FIXTURES / "index_complete.txt").read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            hardlink = root / "hard.md"
+            os.link(index, hardlink)
+            before = index.read_bytes()
+            result = self.run_report(
+                repo, "--index", str(index), "--json-out", str(hardlink)
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("alias", result.stderr.lower())
+            self.assertEqual(index.read_bytes(), before)
+
+
+class DocumentationTests(unittest.TestCase):
+    """The report and its procedure describe what the tool really does."""
+
+    def test_merge_preview_wording_is_accurate(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("in-memory", source)
+        self.assertIn(".git/objects", source)
+        self.assertIn("unreferenced", source)
+
+        doc = (REPO / "docs" / "NURI-UPSTREAM-SYNC.md").read_text(encoding="utf-8")
+        self.assertNotIn("in-memory", doc)
+        self.assertIn("unreferenced", doc)
+        self.assertIn(".git/objects", doc)
+
+    def test_duplicate_seam_scope_is_documented(self) -> None:
+        doc = (REPO / "docs" / "NURI-UPSTREAM-SYNC.md").read_text(encoding="utf-8")
+        doc = " ".join(doc.split())
+        self.assertIn(
+            "`duplicate_seam` compares the fork's new declarations only against the symbols "
+            "inventoried in `scripts/fixtures/nuri_upstream_reuse/upstream_seams.json`",
+            doc,
+        )
+        self.assertIn("not against every symbol in the repository", doc)
 
 
 class DriftIndexTests(ReuseReportTestCase):

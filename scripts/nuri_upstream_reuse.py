@@ -23,8 +23,10 @@ pushing anything:
 
 No network call is made: revisions must already exist in the repository, and
 the only git commands used are read-only plumbing (rev-parse, merge-base, diff,
-cat-file and the in-memory ``merge-tree --write-tree`` preview that
-``scripts/nuri-sync-upstream.sh --dry-run`` also uses).
+cat-file and the ``merge-tree --write-tree`` preview that
+``scripts/nuri-sync-upstream.sh --dry-run`` also uses). The preview writes only
+unreferenced tree objects into ``.git/objects``: it creates no ref, touches no
+index and no worktree, and makes no network call.
 
 Exit codes: 0 no findings, 3 at least one finding, 2 input error.
 """
@@ -73,12 +75,20 @@ TEST_PATH_RE = re.compile(
 DECLARATION_RES = (
     re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[\(\[]"),
     re.compile(r"^\s*type\s+([A-Za-z_]\w*)"),
-    re.compile(r"^\s*(?:const|var)\s+([A-Za-z_]\w*)"),
+    # Package-level Go declarations only: a function-local ``var`` or ``const``
+    # is indented and never declares an upstream seam.
+    re.compile(r"^(?:const|var)\s+([A-Za-z_]\w*)"),
     re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)"),
     re.compile(r"^\s*class\s+([A-Za-z_]\w*)"),
     re.compile(
         r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
-        r"(?:function|class|interface|type|const|let|var)\s+([A-Za-z_$][\w$]*)"
+        r"(?:function|class|interface)\s+([A-Za-z_$][\w$]*)"
+    ),
+    # A JavaScript or TypeScript binding names its type or its initializer, so
+    # a Go local such as ``var Name int = 3`` does not match here either.
+    re.compile(
+        r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?"
+        r"(?:type|const|let|var)\s+([A-Za-z_$][\w$]*)\s*[:=]"
     ),
 )
 COMMENT_PREFIXES = ("//", "#", "*", "/*", "--")
@@ -217,7 +227,7 @@ def merge_tree_conflicts(repo: Path, upstream: str, fork: str) -> List[str]:
     code, out, err = git(repo, "merge-tree", "-h")
     if "--write-tree" not in (out + err):
         raise InputError(
-            "this git has no in-memory merge preview (needs git 2.38+); "
+            "this git has no merge preview (needs git 2.38+); "
             "upgrade git or run scripts/nuri-sync-upstream.sh --dry-run instead"
         )
     code, out, err = git(repo, "merge-tree", "--write-tree", "--name-only", upstream, fork)
@@ -310,6 +320,61 @@ def index_covers(path: str, entries: Sequence[str]) -> bool:
 
 # --- inventory -------------------------------------------------------------
 
+AREA_TEXT_FIELDS = ("label", "concern", "why_fork_specific")
+AREA_PATH_LIST_FIELDS = ("upstream_paths", "fork_only_paths")
+
+
+def validate_areas(areas: Sequence[Any], path: Path) -> None:
+    """Reject a malformed area before the report reads it.
+
+    Every area must be an object with a non-empty name, string labels and path
+    lists, and symbols that each name a symbol and the path that provides it.
+    """
+    for number, area in enumerate(areas, start=1):
+        where = "area %d" % number
+        if not isinstance(area, Mapping):
+            raise InputError("seam inventory %s is not an object: %s" % (where, path))
+        name = area.get("area")
+        if not isinstance(name, str) or not name.strip():
+            raise InputError("seam inventory %s has no name: %s" % (where, path))
+        for field in AREA_TEXT_FIELDS:
+            value = area.get(field)
+            if value is not None and not isinstance(value, str):
+                raise InputError(
+                    "seam inventory %s has a non-string %r: %s" % (where, field, path)
+                )
+        for field in AREA_PATH_LIST_FIELDS:
+            value = area.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise InputError(
+                    "seam inventory %s has a non-string list in %r: %s" % (where, field, path)
+                )
+        comparison = area.get("comparison")
+        if comparison is not None and not isinstance(comparison, bool):
+            raise InputError(
+                "seam inventory %s has a non-boolean 'comparison': %s" % (where, path)
+            )
+        symbols = area.get("symbols")
+        if symbols is None:
+            continue
+        if not isinstance(symbols, list):
+            raise InputError("seam inventory %s has a non-list 'symbols': %s" % (where, path))
+        for seam in symbols:
+            if not isinstance(seam, Mapping):
+                raise InputError(
+                    "seam inventory %s has a symbol that is not an object: %s" % (where, path)
+                )
+            for field in ("name", "path"):
+                value = seam.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise InputError(
+                        "seam inventory %s has a symbol without a string %r: %s"
+                        % (where, field, path)
+                    )
+
+
 def load_inventory(path: Path) -> Dict[str, Any]:
     try:
         inventory = json.loads(path.read_text(encoding="utf-8"))
@@ -322,6 +387,13 @@ def load_inventory(path: Path) -> Dict[str, Any]:
     areas = inventory.get("areas")
     if not isinstance(areas, list) or not areas:
         raise InputError("seam inventory has no areas: %s" % path)
+    validate_areas(areas, path)
+    fork_specific = inventory.get("fork_specific")
+    if fork_specific is not None:
+        if not isinstance(fork_specific, list) or not all(
+            isinstance(entry, Mapping) for entry in fork_specific
+        ):
+            raise InputError("seam inventory has a malformed 'fork_specific' list: %s" % path)
     return dict(inventory)
 
 
@@ -428,14 +500,21 @@ def build_report(
             upstream_paths = sorted(p for p, names in upstream_declared.items() if symbol in names)
             if not upstream_paths:
                 continue
+            # Only a redeclaration inside the same directory is provable drift:
+            # a name that collides across packages is legitimate.
+            same_package = [
+                p for p in upstream_paths if PurePosixPath(path).parent == PurePosixPath(p).parent
+            ]
+            if not same_package:
+                continue
             findings.append(
                 {
                     "kind": "upstream_supersedes",
                     "path": path,
                     "symbol": symbol,
-                    "upstream_path": upstream_paths[0],
+                    "upstream_path": same_package[0],
                     "detail": "upstream now declares %s in %s; the fork patch may be avoidable"
-                    % (symbol, upstream_paths[0]),
+                    % (symbol, same_package[0]),
                 }
             )
 
@@ -636,6 +715,44 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def path_identity(path: Path) -> Tuple[str, Optional[Tuple[int, int]]]:
+    """Return the resolved path and, when it exists, its device and inode."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return (str(path.resolve()), None)
+    return (str(path.resolve()), (stat.st_dev, stat.st_ino))
+
+
+def aliases(left: Path, right: Path) -> bool:
+    """True when two paths name one file: the same path, a symlink or a hardlink."""
+    left_path, left_inode = path_identity(left)
+    right_path, right_inode = path_identity(right)
+    if left_path == right_path:
+        return True
+    return left_inode is not None and left_inode == right_inode
+
+
+def reject_output_aliasing(
+    outputs: Sequence[Tuple[str, Path]], protected: Sequence[Tuple[str, Path]]
+) -> None:
+    """Refuse an output path that would overwrite an input file or another output."""
+    for output_name, output_path in outputs:
+        for protected_name, protected_path in protected:
+            if aliases(output_path, protected_path):
+                raise InputError(
+                    "%s aliases %s (%s): the report would overwrite an input file"
+                    % (output_name, protected_name, output_path)
+                )
+    for position, (name, path) in enumerate(outputs):
+        for other_name, other_path in outputs[position + 1 :]:
+            if aliases(path, other_path):
+                raise InputError(
+                    "%s aliases %s (%s): the report would overwrite its own output"
+                    % (name, other_name, path)
+                )
+
+
 def run(args: argparse.Namespace) -> int:
     if args.print_checklist:
         sys.stdout.write(CHECKLIST)
@@ -658,14 +775,35 @@ def run(args: argparse.Namespace) -> int:
         except OSError as error:
             raise InputError("drift index file could not be read: %s (%s)" % (index_path, error))
 
+    outputs: List[Tuple[str, Path]] = []
+    if args.json_out:
+        outputs.append(("--json-out", Path(args.json_out)))
+    if args.markdown_out:
+        outputs.append(("--markdown-out", Path(args.markdown_out)))
+    protected: List[Tuple[str, Path]] = [("--seams", Path(args.seams))]
+    if index_path is not None:
+        protected.append(("--index", index_path))
+    reject_output_aliasing(outputs, protected)
+
     report = build_report(repo, args.upstream, args.fork, inventory, index_path, index_text)
     markdown = render_markdown(report)
     if args.json_out:
-        Path(args.json_out).write_text(
-            json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-        )
+        try:
+            Path(args.json_out).write_text(
+                json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as error:
+            raise InputError(
+                "could not write the JSON report to %s (%s)" % (args.json_out, error)
+            )
     if args.markdown_out:
-        Path(args.markdown_out).write_text(markdown, encoding="utf-8")
+        try:
+            Path(args.markdown_out).write_text(markdown, encoding="utf-8")
+        except OSError as error:
+            raise InputError(
+                "could not write the Markdown report to %s (%s)" % (args.markdown_out, error)
+            )
     else:
         sys.stdout.write(markdown)
     return EXIT_FINDINGS if report["findings"] else EXIT_CLEAN
