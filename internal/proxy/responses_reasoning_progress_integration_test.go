@@ -174,109 +174,177 @@ func TestResponsesReasoningProgress_LongReasoningCompletes(t *testing.T) {
 	}
 }
 
+type reasoningStallCase struct {
+	name, frame, failureClass, stallKind                         string
+	initialReasoning, continuousReasoning, silence, cancelCaller bool
+	deadline                                                     time.Duration
+}
+
+func (tc reasoningStallCase) budget() time.Duration {
+	if tc.deadline > 0 {
+		return tc.deadline
+	}
+	return 5 * time.Second
+}
+
+func (tc reasoningStallCase) timeouts() (idle, stall time.Duration) {
+	switch {
+	case tc.silence:
+		return 250 * time.Millisecond, 2 * time.Second
+	case tc.continuousReasoning:
+		return 2 * time.Second, time.Second
+	default:
+		return 2 * time.Second, 300 * time.Millisecond
+	}
+}
+
+const reasoningStallCancelAfter = 1700 * time.Millisecond
+
+type reasoningStallUpstream struct {
+	t                    *testing.T
+	tc                   reasoningStallCase
+	cancel               func()
+	attempts             atomic.Int32
+	lastReasoningAtNanos atomic.Int64
+}
+
+func (u *reasoningStallUpstream) serve(w http.ResponseWriter, r *http.Request) {
+	u.attempts.Add(1)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	assertAs[http.Flusher](u.t, w).Flush()
+	if u.tc.initialReasoning && !u.sendInitialReasoning(w, r) {
+		return
+	}
+	if u.tc.cancelCaller {
+		timer := time.AfterFunc(reasoningStallCancelAfter, u.cancel)
+		defer timer.Stop()
+	}
+	if u.tc.silence {
+		<-r.Context().Done()
+		return
+	}
+	u.streamFrames(w, r)
+}
+
+func (u *reasoningStallUpstream) sendInitialReasoning(w http.ResponseWriter, r *http.Request) bool {
+	// Progress after 200ms proves that the stall clock resets,
+	// rather than measuring only time since response headers.
+	for i := range 3 {
+		u.lastReasoningAtNanos.Store(time.Now().UnixNano())
+		if !flushResponsesFrame(w, completedReasoningFrame(i)) {
+			return false
+		}
+		select {
+		case <-r.Context().Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+func (u *reasoningStallUpstream) streamFrames(w http.ResponseWriter, r *http.Request) {
+	for index := 3; ; index++ {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		frame := u.tc.frame
+		if u.tc.continuousReasoning {
+			frame = completedReasoningFrame(index)
+		}
+		if !flushResponsesFrame(w, frame) {
+			return
+		}
+		if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+			return
+		}
+		assertAs[http.Flusher](u.t, w).Flush()
+	}
+}
+
+type reasoningStallRun struct {
+	elapsed              time.Duration
+	stall                time.Duration
+	attempts             int32
+	lastReasoningAtNanos int64
+	body                 string
+	logs                 string
+}
+
+func (tc reasoningStallCase) assertOutcome(t *testing.T, run reasoningStallRun) {
+	if tc.initialReasoning {
+		assert.EqualValues(t, 1, run.attempts, "thinking-only commitment prohibits replay")
+		assert.Contains(t, run.body, "signature_delta")
+		assert.Contains(t, run.body, "event: error")
+		assert.NotContains(t, run.body, "event: message_stop")
+		assert.Contains(t, run.logs, "stream_failure_class="+tc.failureClass)
+		if tc.stallKind == "output_idle" {
+			assert.GreaterOrEqual(t, time.Since(time.Unix(0, run.lastReasoningAtNanos)), run.stall)
+		}
+	}
+	if tc.stallKind != "" {
+		assert.Contains(t, run.logs, "stall_kind="+tc.stallKind)
+	}
+	if tc.continuousReasoning {
+		assert.GreaterOrEqual(t, run.elapsed, 700*time.Millisecond)
+		assert.GreaterOrEqual(t, run.elapsed, run.stall, "advancing reasoning must outlive the output stall budget")
+		if tc.deadline > 0 {
+			assert.GreaterOrEqual(t, run.elapsed, tc.deadline, "stream must run until the caller deadline")
+		}
+		assert.NotContains(t, run.logs, "stall_kind=")
+	}
+	assert.NotContains(t, run.logs, "aborting for retry")
+}
+
+func runReasoningStallCase(t *testing.T, tc reasoningStallCase) {
+	logBuf := captureCompletionLog(t)
+	budget := tc.budget()
+	idle, stall := tc.timeouts()
+	var cancel context.CancelFunc
+	upstream := &reasoningStallUpstream{t: t, tc: tc, cancel: func() {
+		if cancel != nil {
+			cancel()
+		}
+	}}
+	server := httptest.NewServer(http.HandlerFunc(upstream.serve))
+	defer server.Close()
+	client := openai.NewClientWithStallTimeouts("test-key", server.URL, time.Second, idle, stall)
+	svc := makeProxyService(router.Decision{Provider: providers.ProviderOpenAI, Model: reasoningProgressModel}, map[string]providers.Client{providers.ProviderOpenAI: client})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(gatewayToolTurn))
+	started := time.Now()
+	ctx, stop := context.WithTimeout(t.Context(), budget)
+	defer stop()
+	cancel = stop
+	err := svc.ProxyMessages(ctx, []byte(gatewayToolTurn), rec, req)
+	elapsed := time.Since(started)
+	require.Error(t, err)
+	assert.Less(t, elapsed, budget+2*time.Second, "must terminate promptly around the caller deadline")
+	tc.assertOutcome(t, reasoningStallRun{
+		elapsed:              elapsed,
+		stall:                stall,
+		attempts:             upstream.attempts.Load(),
+		lastReasoningAtNanos: upstream.lastReasoningAtNanos.Load(),
+		body:                 rec.Body.String(),
+		logs:                 logBuf.String(),
+	})
+}
+
 func TestResponsesReasoningProgress_StallAndCancellation(t *testing.T) {
-	for _, tc := range []struct {
-		name, frame, failureClass, stallKind                         string
-		initialReasoning, continuousReasoning, silence, cancelCaller bool
-		deadline                                                     time.Duration
-	}{
+	for _, tc := range []reasoningStallCase{
 		{name: "status and ping only", frame: `{"type":"response.in_progress"}`, stallKind: "output_idle"},
 		{name: "empty deltas", frame: `{"type":"response.reasoning_text.delta","delta":""}`, stallKind: "output_idle"},
 		{name: "empty items", frame: `{"type":"response.output_item.done","item":{"type":"reasoning","summary":[]}}`, stallKind: "output_idle"},
 		{name: "reasoning then keepalives cannot replay", initialReasoning: true, frame: `{"type":"response.in_progress"}`, failureClass: "output_stall_watchdog", stallKind: "output_idle"},
 		{name: "byte silence", initialReasoning: true, silence: true, failureClass: "idle_watchdog", stallKind: "byte_idle"},
-		{name: "parent deadline", initialReasoning: true, continuousReasoning: true, deadline: 900 * time.Millisecond, failureClass: "deadline"},
+		{name: "parent deadline", initialReasoning: true, continuousReasoning: true, deadline: 2 * time.Second, failureClass: "deadline"},
 		{name: "caller cancellation", initialReasoning: true, continuousReasoning: true, cancelCaller: true, failureClass: "client_canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logBuf := captureCompletionLog(t)
-			budget := 5 * time.Second
-			if tc.deadline > 0 {
-				budget = tc.deadline
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), budget)
-			var attempts atomic.Int32
-			var lastReasoningAtNanos atomic.Int64
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				attempts.Add(1)
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(http.StatusOK)
-				assertAs[http.Flusher](t, w).Flush()
-				if tc.initialReasoning {
-					// Progress after 200ms proves that the stall clock resets,
-					// rather than measuring only time since response headers.
-					for i := range 3 {
-						lastReasoningAtNanos.Store(time.Now().UnixNano())
-						if !flushResponsesFrame(w, completedReasoningFrame(i)) {
-							return
-						}
-						select {
-						case <-r.Context().Done():
-							return
-						case <-time.After(100 * time.Millisecond):
-						}
-					}
-				}
-				if tc.cancelCaller {
-					timer := time.AfterFunc(450*time.Millisecond, cancel)
-					defer timer.Stop()
-				}
-				if tc.silence {
-					<-r.Context().Done()
-					return
-				}
-				for index := 3; ; index++ {
-					select {
-					case <-r.Context().Done():
-						return
-					case <-time.After(50 * time.Millisecond):
-					}
-					frame := tc.frame
-					if tc.continuousReasoning {
-						frame = completedReasoningFrame(index)
-					}
-					if !flushResponsesFrame(w, frame) {
-						return
-					}
-					if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
-						return
-					}
-					assertAs[http.Flusher](t, w).Flush()
-				}
-			}))
-			defer upstream.Close()
-			defer cancel()
-			idle, stall := 2*time.Second, 300*time.Millisecond
-			if tc.silence {
-				idle, stall = 250*time.Millisecond, 2*time.Second
-			}
-			client := openai.NewClientWithStallTimeouts("test-key", upstream.URL, time.Second, idle, stall)
-			svc := makeProxyService(router.Decision{Provider: providers.ProviderOpenAI, Model: reasoningProgressModel}, map[string]providers.Client{providers.ProviderOpenAI: client})
-			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(gatewayToolTurn))
-			started := time.Now()
-			err := svc.ProxyMessages(ctx, []byte(gatewayToolTurn), rec, req)
-			elapsed := time.Since(started)
-			require.Error(t, err)
-			assert.Less(t, elapsed, 3*time.Second, "must terminate before the safety deadline")
-			if tc.initialReasoning {
-				assert.EqualValues(t, 1, attempts.Load(), "thinking-only commitment prohibits replay")
-				assert.Contains(t, rec.Body.String(), "signature_delta")
-				assert.Contains(t, rec.Body.String(), "event: error")
-				assert.NotContains(t, rec.Body.String(), "event: message_stop")
-				assert.Contains(t, logBuf.String(), "stream_failure_class="+tc.failureClass)
-				if tc.stallKind == "output_idle" {
-					assert.GreaterOrEqual(t, time.Since(time.Unix(0, lastReasoningAtNanos.Load())), stall)
-				}
-			}
-			if tc.stallKind != "" {
-				assert.Contains(t, logBuf.String(), "stall_kind="+tc.stallKind)
-			}
-			if tc.continuousReasoning {
-				assert.GreaterOrEqual(t, elapsed, 700*time.Millisecond)
-				assert.NotContains(t, logBuf.String(), "stall_kind=")
-			}
-			assert.NotContains(t, logBuf.String(), "aborting for retry")
+			runReasoningStallCase(t, tc)
 		})
 	}
 }

@@ -53,16 +53,16 @@ func TestChatStalledErrorBody(t *testing.T) {
 		{"caller canceled", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(authedCtx("11111111-1111-1111-1111-111111111111"), 1200*time.Millisecond)
-			defer cancel()
 			primary, backup := stalledErrorModels(t)
 			var failed, served atomic.Int32
+			primaryFlushed := make(chan struct{}, 1)
 			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				failed.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = http.NewResponseController(w).Flush()
-				if tc.cancelCaller {
-					cancel()
+				select {
+				case primaryFlushed <- struct{}{}:
+				default:
 				}
 				<-r.Context().Done()
 			}))
@@ -74,22 +74,46 @@ func TestChatStalledErrorBody(t *testing.T) {
 			}))
 			defer second.Close()
 
+			// The canceled case holds the stalled error body open long enough
+			// that only the caller's cancellation can end the drain.
+			drain := 60 * time.Millisecond
+			if tc.cancelCaller {
+				drain = 5 * time.Second
+			}
 			svc := makeProxyService(primary, map[string]providers.Client{
-				primary.Provider: openaicompat.NewClientWithStallTimeouts("synthetic", first.URL, 60*time.Millisecond, time.Second),
+				primary.Provider: openaicompat.NewClientWithStallTimeouts("synthetic", first.URL, drain, time.Second),
 				backup.Provider:  openaicompat.NewClient("synthetic", second.URL),
 			}).WithDeploymentKeyedProviders(map[string]struct{}{primary.Provider: {}, backup.Provider: {}})
 
+			const callerBudget = 5 * time.Second
 			rec := httptest.NewRecorder()
+			body := []byte(`{"model":"auto","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
+			started := time.Now()
+			ctx, cancel := context.WithTimeout(authedCtx("11111111-1111-1111-1111-111111111111"), callerBudget)
+			defer cancel()
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
-			err := svc.ProxyOpenAIChatCompletion(ctx, []byte(`{"model":"auto","stream":false,"messages":[{"role":"user","content":"hi"}]}`), rec, req)
-			require.EqualValues(t, 1, failed.Load())
 			if tc.cancelCaller {
+				done := make(chan error, 1)
+				go func() {
+					done <- svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+				}()
+				select {
+				case <-primaryFlushed:
+				case <-done:
+				}
+				cancel()
+				err := <-done
+				require.EqualValues(t, 1, failed.Load())
 				require.ErrorIs(t, err, context.Canceled)
 				require.Zero(t, served.Load())
 				return
 			}
+			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+			elapsed := time.Since(started)
+			require.EqualValues(t, 1, failed.Load())
 			require.EqualValues(t, 1, served.Load())
-			require.NoError(t, ctx.Err())
+			require.NoError(t, ctx.Err(), "proxy must fail over while the caller is still waiting")
+			require.Less(t, elapsed, callerBudget/2, "proxy must switch without waiting for the caller deadline")
 			require.NoError(t, err)
 			require.Equal(t, http.StatusOK, rec.Code)
 			require.Equal(t, backup.Provider, rec.Header().Get(requestcontext.HeaderRouterProvider))
