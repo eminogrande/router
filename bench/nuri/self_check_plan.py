@@ -46,8 +46,8 @@ Usage (system interpreter, standard library only):
     python3 bench/nuri/self_check_plan.py demo --json-out /tmp/demo.json
 
 Exit codes: 0 report produced with a settled comparison, 2 report produced but
-the decision fails closed (insufficient evidence or inconclusive), 1 input
-error.
+the decision fails closed (insufficient evidence, inconclusive or
+reject_regression), 1 input error.
 """
 
 from __future__ import annotations
@@ -80,6 +80,7 @@ VARIANTS = ("A", "B")
 SOURCES = ("simulated", "worker")
 RUN_STATUSES = ("completed", "incomplete", "failed", "timeout")
 FAILURE_KINDS = ("provider", "quota", "wrong_answer", "measurement")
+INDEPENDENT_REVIEW = ("confirmed", "refuted")
 
 DEFAULT_SEED = 462
 DEFAULT_MANIFEST = NURI_ROOT / "self_check_tasks.json"
@@ -104,10 +105,33 @@ LIMITS = {
     "global_prompt_change": False,
 }
 
+# Fixture input keys that must never reach a worker brief: they would leak the
+# answer, the difficulty label or the pilot's own bookkeeping.
+BLOCKED_INPUT_KEYS = frozenset(
+    {
+        "oracle",
+        "expected",
+        "expected_answer",
+        "expected_changes",
+        "expected_read_result",
+        "difficulty",
+        "family",
+        "variant",
+        "task_id",
+        "acceptance_checks",
+        "oracle_digest",
+        "oracle_type",
+        "required_behavior",
+        "failure_mode",
+    }
+)
+
 # paired_report works on two task classes; the pilot keeps three difficulty
 # labels and maps them for the reuse only. The per-difficulty table in the
 # report is always computed from the pilot's own labels.
 CLASS_OF_DIFFICULTY = {"easy": "simple", "medium": "difficult", "hard": "difficult"}
+
+METRIC_KEYS = ("extra_tool_calls", "extra_model_calls", "tokens", "elapsed_ms", "cost_usd")
 
 
 class InputError(ValueError):
@@ -141,6 +165,54 @@ def _optional_int(value: Any, label: str) -> int | None:
     return value
 
 
+def _sanitize_input(value: Any) -> Any:
+    """Drop anything that would leak the answer, labels or bookkeeping."""
+    if isinstance(value, dict):
+        return {
+            key: _sanitize_input(item)
+            for key, item in value.items()
+            if isinstance(key, str) and key.lower() not in BLOCKED_INPUT_KEYS
+        }
+    if isinstance(value, list):
+        return [_sanitize_input(item) for item in value]
+    return value
+
+
+def _leaves(value: Any):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _leaves(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(item)
+    else:
+        yield value
+
+
+def _is_alias(model: str) -> bool:
+    """An Auto or router alias is a request name, never a verified serving model."""
+    lowered = model.strip().lower()
+    return (
+        lowered == "auto"
+        or lowered.startswith("auto-")
+        or lowered.startswith("auto/")
+        or lowered.startswith("auto_")
+        or lowered.startswith("router-")
+    )
+
+
+def _verified_serving_model(record: dict) -> str | None:
+    """A served model counts only when the route is verified and is not an alias."""
+    model = record.get("served_model")
+    if not isinstance(model, str) or not model.strip():
+        return None
+    if record.get("serving_route_verified") is not True:
+        return None
+    if _is_alias(model):
+        return None
+    return model.strip()
+
+
 # --------------------------------------------------------------------------
 # manifest and plan
 # --------------------------------------------------------------------------
@@ -166,6 +238,8 @@ def load_manifest(path: Path = DEFAULT_MANIFEST) -> list[dict]:
         fixture = task.get("_fixture_data", {})
         if not isinstance(fixture.get("output_format"), str) or not fixture["output_format"].strip():
             raise InputError(f"fixture without a requested output format: {task['id']}")
+        if not isinstance(fixture.get("input"), dict) or not fixture["input"]:
+            raise InputError(f"fixture without input data: {task['id']}")
         families.setdefault(task["family"], set()).add(task["variant"])
     for family, variants in sorted(families.items()):
         if variants != set(VARIANTS):
@@ -179,8 +253,11 @@ def _acceptance_checks(task: dict) -> list[str]:
     return [check["name"] for check in result.get("checks", [])]
 
 
-def _compose_brief(body: str, output_format: str, arm: str) -> str:
-    brief = f"{body}\n\nRequested output format: {output_format}"
+def _compose_brief(body: str, sanitized_input: dict, output_format: str, arm: str) -> str:
+    input_json = json.dumps(sanitized_input, indent=2, sort_keys=True, ensure_ascii=False)
+    brief = (
+        f"{body}\n\nInput:\n{input_json}\n\nRequested output format: {output_format}"
+    )
     if arm == ARM_TREATMENT:
         brief = f"{brief}\n\n{SELF_CHECK_INSTRUCTION}"
     return brief
@@ -188,7 +265,61 @@ def _compose_brief(body: str, output_format: str, arm: str) -> str:
 
 def _brief(task: dict, arm: str) -> str:
     fixture = task["_fixture_data"]
-    return _compose_brief(fixture["prompt"].strip(), fixture["output_format"].strip(), arm)
+    return _compose_brief(
+        fixture["prompt"].strip(),
+        _sanitize_input(fixture["input"]),
+        fixture["output_format"].strip(),
+        arm,
+    )
+
+
+def brief_completeness(task: dict, brief: str) -> list[str]:
+    """Check that a brief carries every fact the oracle needs (except live tool output)."""
+    oracle = task.get("oracle") or {}
+    kind = oracle.get("type") or task.get("oracle_type")
+    missing: list[str] = []
+    if kind in ("exact_answer", "no_change"):
+        for leaf in _leaves(oracle.get("expected")):
+            text = str(leaf)
+            if text not in brief:
+                missing.append(f"expected value {text!r} missing from brief")
+    elif kind == "clarify_then_edit":
+        for field in oracle.get("expected_changes") or {}:
+            if field not in brief:
+                missing.append(f"clarification field {field!r} missing from brief")
+        for topic in oracle.get("required_topics") or []:
+            if topic not in brief:
+                missing.append(f"clarification topic {topic!r} missing from brief")
+    elif kind == "tool_recovery":
+        for key in ("failed_tool", "listing_tool", "read_path", "listing_path", "failure_class"):
+            value = oracle.get(key)
+            if not isinstance(value, str) or value not in brief:
+                missing.append(f"tool recovery detail {key}={value!r} missing from brief")
+    else:
+        missing.append(f"no completeness rule for oracle {kind!r}")
+    return missing
+
+
+def _plan_digests(plan_tasks: list[dict]) -> dict:
+    difficulty_labels = {task["task_id"]: task["difficulty"] for task in plan_tasks}
+    acceptance_checks = {
+        task["task_id"]: {
+            "oracle_type": task["oracle_type"],
+            "checks": task["acceptance_checks"],
+            "oracle_digest": task["oracle_digest"],
+        }
+        for task in plan_tasks
+    }
+    output_formats = {task["task_id"]: task["requested_output_format"] for task in plan_tasks}
+    prompt_bodies = {task["task_id"]: task["prompt_body"] for task in plan_tasks}
+    inputs = {task["task_id"]: task["input"] for task in plan_tasks}
+    return {
+        "difficulty_labels": {"digest": _digest(difficulty_labels), "labels": difficulty_labels},
+        "acceptance_checks": {"digest": _digest(acceptance_checks), "checks": acceptance_checks},
+        "requested_output_format": {"digest": _digest(output_formats), "formats": output_formats},
+        "prompt_bodies": {"digest": _digest(prompt_bodies), "bodies": prompt_bodies},
+        "brief_inputs": {"digest": _digest(inputs), "inputs": inputs},
+    }
 
 
 def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
@@ -232,42 +363,41 @@ def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
         fixture = task["_fixture_data"]
         prompt_body = fixture["prompt"].strip()
         output_format = fixture["output_format"].strip()
-        control_brief = _compose_brief(prompt_body, output_format, ARM_CONTROL)
-        treatment_brief = _compose_brief(prompt_body, output_format, ARM_TREATMENT)
-        plan_tasks.append(
-            {
-                "task_id": task["id"],
-                "family": task["family"],
-                "variant": task["variant"],
-                "difficulty": task["difficulty"],
-                "category": task["category"],
-                "fixture": task["fixture"],
-                "required_behavior": task["required_behavior"],
-                "failure_mode": task["failure_mode"],
-                "prompt_body": prompt_body,
-                "requested_output_format": output_format,
-                "acceptance_checks": _acceptance_checks(task),
-                "oracle_type": task["oracle"]["type"],
-                "oracle": task["oracle"],
-                "oracle_digest": _digest(task["oracle"]),
-                "brief_diff_is_self_check_only": (
-                    treatment_brief == f"{control_brief}\n\n{SELF_CHECK_INSTRUCTION}"
-                ),
-            }
-        )
-
-    difficulty_labels = {task["task_id"]: task["difficulty"] for task in plan_tasks}
-    acceptance_checks = {
-        task["task_id"]: {
-            "oracle_type": task["oracle_type"],
-            "checks": task["acceptance_checks"],
-            "oracle_digest": task["oracle_digest"],
+        sanitized_input = _sanitize_input(fixture["input"])
+        control_brief = _compose_brief(prompt_body, sanitized_input, output_format, ARM_CONTROL)
+        treatment_brief = _compose_brief(prompt_body, sanitized_input, output_format, ARM_TREATMENT)
+        entry = {
+            "task_id": task["id"],
+            "family": task["family"],
+            "variant": task["variant"],
+            "difficulty": task["difficulty"],
+            "category": task["category"],
+            "fixture": task["fixture"],
+            "required_behavior": task["required_behavior"],
+            "failure_mode": task["failure_mode"],
+            "prompt_body": prompt_body,
+            "input": sanitized_input,
+            "requested_output_format": output_format,
+            "acceptance_checks": _acceptance_checks(task),
+            "oracle_type": task["oracle"]["type"],
+            "oracle": task["oracle"],
+            "oracle_digest": _digest(task["oracle"]),
+            "brief_diff_is_self_check_only": (
+                treatment_brief == f"{control_brief}\n\n{SELF_CHECK_INSTRUCTION}"
+            ),
         }
-        for task in plan_tasks
-    }
-    output_formats = {task["task_id"]: task["requested_output_format"] for task in plan_tasks}
-    prompt_bodies = {task["task_id"]: task["prompt_body"] for task in plan_tasks}
+        gaps = brief_completeness(entry, treatment_brief)
+        if gaps:
+            raise InputError(f"brief for {task['id']} is not solvable: {gaps}")
+        entry["brief_completeness"] = gaps
+        plan_tasks.append(entry)
 
+    freeze = _plan_digests(plan_tasks)
+    freeze["note"] = (
+        "Frozen before assignment: the acceptance checks, the difficulty labels, the requested "
+        "output format, the prompt bodies and the sanitized inputs are digested here. Both arms run "
+        "every task with the same checks, the same brief input and the same requested output format."
+    )
     return {
         "schema": PLAN_SCHEMA,
         "issue": 462,
@@ -276,17 +406,7 @@ def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
         "arms": {"control": ARM_CONTROL, "treatment": ARM_TREATMENT},
         "self_check_instruction": SELF_CHECK_INSTRUCTION,
         "limits": LIMITS,
-        "freeze": {
-            "note": (
-                "Frozen before assignment: the acceptance checks, the difficulty labels, the requested "
-                "output format and the prompt bodies are digested here. Both arms run every task with "
-                "the same checks and the same requested output format."
-            ),
-            "difficulty_labels": {"digest": _digest(difficulty_labels), "labels": difficulty_labels},
-            "acceptance_checks": {"digest": _digest(acceptance_checks), "checks": acceptance_checks},
-            "requested_output_format": {"digest": _digest(output_formats), "formats": output_formats},
-            "prompt_bodies": {"digest": _digest(prompt_bodies), "bodies": prompt_bodies},
-        },
+        "freeze": freeze,
         "balance": {
             "tasks": len(plan_tasks),
             "runs": len(runs),
@@ -297,17 +417,50 @@ def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
             "note": (
                 "Every task runs in both arms, so variant difficulty cancels out and the acceptance "
                 "checks are literally the same executable check in both arms. The arm that runs first "
-                "alternates over the plan, so neither arm owns the early or the late slot."
+                "alternates inside every difficulty, so neither arm owns the early or the late slot."
             ),
         },
         "tasks": plan_tasks,
         "runs": runs,
         "notes": [
             "The treatment arm differs from the control arm by exactly one appended sentence.",
+            "Every brief carries the sanitized fixture input, never the oracle or a label.",
             "The requested output format is byte-identical in both arms and in every variant.",
             "This plan authorizes no live run, no serving change and no score update.",
         ],
     }
+
+
+def verify_plan(plan: dict, manifest_path: Path = DEFAULT_MANIFEST) -> dict:
+    """Reject a plan that does not match the manifest, seed and frozen digests."""
+    if not isinstance(plan, dict) or plan.get("schema") != PLAN_SCHEMA:
+        raise InputError(f"plan schema must be {PLAN_SCHEMA}")
+    seed = plan.get("seed")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise InputError("plan seed must be an integer")
+    plan_tasks = plan.get("tasks")
+    if not isinstance(plan_tasks, list) or not plan_tasks:
+        raise InputError("plan has no tasks")
+    try:
+        recomputed = _plan_digests(plan_tasks)
+    except (KeyError, TypeError) as exc:
+        raise InputError(f"plan tasks are malformed: {exc}") from exc
+    freeze = plan.get("freeze")
+    if not isinstance(freeze, dict):
+        raise InputError("plan freeze block is missing")
+    for key, block in recomputed.items():
+        if freeze.get(key, {}).get("digest") != block["digest"]:
+            raise InputError(f"plan freeze digest mismatch for {key}")
+    expected = build_plan(load_manifest(manifest_path), seed)
+    if expected != plan:
+        differing = sorted(
+            key for key in set(expected) | set(plan) if expected.get(key) != plan.get(key)
+        )
+        raise InputError(
+            "frozen plan does not match the manifest, seed and digests; differing sections: "
+            + ", ".join(differing)
+        )
+    return plan
 
 
 # --------------------------------------------------------------------------
@@ -315,36 +468,7 @@ def build_plan(tasks: list[dict], seed: int = DEFAULT_SEED) -> dict:
 # --------------------------------------------------------------------------
 
 
-def load_records(path: Path) -> list[dict]:
-    """Load run records (one JSON object per line) and validate them."""
-    path = Path(path)
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise InputError(f"cannot read results: {exc.strerror or exc}") from exc
-    records: list[dict] = []
-    for lineno, line in enumerate(raw.splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise InputError(f"line {lineno}: invalid JSON ({exc})") from exc
-        if not isinstance(row, dict):
-            raise InputError(f"line {lineno}: record must be an object")
-        records.append(_validate_record(row, lineno))
-    if not records:
-        raise InputError("no run records found")
-    sources = {record["source"] for record in records}
-    if len(sources) > 1:
-        raise InputError(
-            "records mix simulated and worker results; simulated outcomes never join real worker evidence"
-        )
-    return records
-
-
-def _validate_record(row: dict, lineno: int) -> dict:
-    where = f"line {lineno}"
+def _validate_record(row: dict, where: str) -> dict:
     record = dict(row)
     source = record.get("source")
     if source not in SOURCES:
@@ -369,7 +493,12 @@ def _validate_record(row: dict, lineno: int) -> dict:
         failure_kind = "measurement"
     if status != "failed" and failure_kind is not None:
         raise InputError(f"{where}: failure_kind is only valid on failed runs")
-    for field in ("extra_tool_calls", "extra_model_calls"):
+    for field in ("truncated", "serving_route_verified"):
+        value = record.get(field, False)
+        if not isinstance(value, bool):
+            raise InputError(f"{where}: {field} must be a boolean")
+        record[field] = value
+    for field in ("extra_tool_calls", "extra_model_calls", "tokens"):
         record[field] = _optional_int(record.get(field), f"{where}: {field}")
     for field in ("elapsed_ms", "cost_usd"):
         value = _number(record.get(field))
@@ -379,6 +508,12 @@ def _validate_record(row: dict, lineno: int) -> dict:
     served_model = record.get("served_model")
     if served_model is not None and (not isinstance(served_model, str) or not served_model.strip()):
         raise InputError(f"{where}: served_model must be a nonempty string or null")
+    finding = record.get("self_check_finding")
+    if finding is not None and not isinstance(finding, str):
+        raise InputError(f"{where}: self_check_finding must be a string or null")
+    review = record.get("independent_review")
+    if review is not None and review not in INDEPENDENT_REVIEW:
+        raise InputError(f"{where}: independent_review must be one of {list(INDEPENDENT_REVIEW)} or null")
     response = record.get("response")
     if response is not None and not isinstance(response, dict):
         raise InputError(f"{where}: response must be an object or absent")
@@ -388,13 +523,47 @@ def _validate_record(row: dict, lineno: int) -> dict:
     record["attempt"] = attempt
     record["status"] = status
     record["failure_kind"] = failure_kind
-    record["truncated"] = bool(record.get("truncated"))
     record["run_id"] = record.get("run_id") or f"{task_id}::{arm}::{attempt}"
     return record
 
 
+def load_records(path: Path) -> list[dict]:
+    """Load run records (one JSON object per line) and validate them."""
+    path = Path(path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"cannot read results: {exc.strerror or exc}") from exc
+    records: list[dict] = []
+    for lineno, line in enumerate(raw.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise InputError(f"line {lineno}: invalid JSON ({exc})") from exc
+        if not isinstance(row, dict):
+            raise InputError(f"line {lineno}: record must be an object")
+        records.append(_validate_record(row, f"line {lineno}"))
+    if not records:
+        raise InputError("no run records found")
+    _check_sources(records)
+    return records
+
+
+def _check_sources(records: list[dict]) -> str:
+    sources = {record.get("source") for record in records}
+    if sources - set(SOURCES):
+        raise InputError(f"record source must be one of {list(SOURCES)}")
+    if len(sources) > 1:
+        raise InputError(
+            "records mix simulated and worker results; simulated outcomes never join real worker evidence"
+        )
+    return records[0]["source"]
+
+
 # --------------------------------------------------------------------------
-# grading (reused #385 oracles)
+# grading (reused #385 oracles) and attempt rules
 # --------------------------------------------------------------------------
 
 
@@ -420,11 +589,30 @@ def _grade(task: dict, record: dict) -> bool | None:
     return bool(result["passed"])
 
 
-def _first_pass_outcome(task: dict, record: dict | None) -> bool | None:
-    """First-pass acceptance: a truncated or failed attempt is not accepted."""
+def _attempt_succeeded(record: dict) -> bool:
+    """A truncated or unfinished attempt never succeeded, whatever its status says."""
+    return record["status"] == "completed" and not record["truncated"]
+
+
+def _out_of_budget(record: dict, limits: dict) -> list[str]:
+    reasons: list[str] = []
+    if record["attempt"] > limits["max_attempts_per_task"]:
+        reasons.append("attempt_over_limit")
+    if record["extra_tool_calls"] is not None and record["extra_tool_calls"] > limits["max_tool_calls"]:
+        reasons.append("tool_calls_over_limit")
+    if record["extra_model_calls"] is not None and record["extra_model_calls"] > limits["max_model_calls"]:
+        reasons.append("model_calls_over_limit")
+    wall_ms = limits["max_wall_time_seconds"] * 1000
+    if record["elapsed_ms"] is not None and record["elapsed_ms"] > wall_ms:
+        reasons.append("wall_time_over_limit")
+    return reasons
+
+
+def _first_pass_outcome(task: dict, record: dict | None, out_of_budget: bool) -> bool | None:
+    """First-pass acceptance: truncated, over-budget or unfinished attempts are not accepted."""
     if record is None:
         return None
-    if record["status"] != "completed":
+    if out_of_budget or not _attempt_succeeded(record):
         return False
     return _grade(task, record)
 
@@ -454,6 +642,10 @@ def _final(records: list[dict]) -> dict | None:
 # --------------------------------------------------------------------------
 
 
+def _empty_metric() -> dict:
+    return {"value": None, "known": False, "unknown_tasks": []}
+
+
 def _arm_summary(
     plan: dict,
     grouped: dict[tuple[str, str], list[dict]],
@@ -461,19 +653,22 @@ def _arm_summary(
     task_ids: list[str],
 ) -> dict:
     tasks = {task["task_id"]: task for task in plan["tasks"]}
+    limits = plan["limits"]
     accepted_first_pass = 0
     accepted_after_correction = 0
     failed = 0
     incomplete = 0
     timeouts = 0
+    out_of_budget = 0
     unknown_grading = 0
     retries = 0
-    findings_confirmed = 0
-    findings_unconfirmed = 0
+    restarts = 0
+    self_reported_findings = 0
+    independently_confirmed_findings = 0
     unknown_attribution = 0
     missing_records: list[str] = []
-    metric_values: dict[str, list[float]] = {"extra_tool_calls": [], "extra_model_calls": [], "elapsed_ms": [], "cost_usd": []}
-    metric_unknown: dict[str, list[str]] = {key: [] for key in metric_values}
+    metric_values: dict[str, list[float]] = {key: [] for key in METRIC_KEYS}
+    metric_unknown: dict[str, list[str]] = {key: [] for key in METRIC_KEYS}
     tool_availability: dict[str, int] = {}
     tool_intent: dict[str, int] = {}
 
@@ -487,34 +682,41 @@ def _arm_summary(
         first = _first(records)
         final = _final(records)
         retries += max(0, len(records) - 1)
-        first_pass_grade = _first_pass_outcome(tasks[task_id], first)
+        if len(records) > 1:
+            restarts += 1
+        budget_reasons = [reason for record in records for reason in _out_of_budget(record, limits)]
+        over_budget = bool(budget_reasons)
+        first_pass_grade = _first_pass_outcome(tasks[task_id], first, over_budget)
         final_grade = _grade(tasks[task_id], final)
-        if first_pass_grade is True:
+        if over_budget:
+            out_of_budget += 1
+        elif first_pass_grade is True:
             accepted_first_pass += 1
-        elif final_grade is True and final.get("status") == "completed":
+        elif final_grade is True and _attempt_succeeded(final):
             accepted_after_correction += 1
-        elif final.get("status") == "incomplete" or final.get("truncated"):
-            incomplete += 1
         elif final.get("status") == "timeout":
             timeouts += 1
+        elif not _attempt_succeeded(final):
+            incomplete += 1
         else:
             failed += 1
-        if final_grade is None:
+        if _attempt_succeeded(final) and final_grade is None:
             unknown_grading += 1
-        if final.get("served_model") in (None, ""):
+        if _verified_serving_model(final) is None:
             unknown_attribution += 1
         finding = final.get("self_check_finding")
         if isinstance(finding, str) and finding.strip():
-            if final_grade is True:
-                findings_confirmed += 1
-            else:
-                findings_unconfirmed += 1
-        for key in metric_values:
-            value = final.get(key)
-            if value is None:
-                metric_unknown[key].append(task_id)
-            else:
-                metric_values[key].append(float(value))
+            self_reported_findings += 1
+            if final.get("independent_review") == "confirmed":
+                independently_confirmed_findings += 1
+        for record in records:
+            for key in METRIC_KEYS:
+                value = record.get(key)
+                if value is None:
+                    if task_id not in metric_unknown[key]:
+                        metric_unknown[key].append(task_id)
+                else:
+                    metric_values[key].append(float(value))
         availability = final.get("tool_availability")
         if isinstance(availability, str) and availability:
             tool_availability[availability] = tool_availability.get(availability, 0) + 1
@@ -523,17 +725,39 @@ def _arm_summary(
             tool_intent[intent] = tool_intent.get(intent, 0) + 1
 
     metrics = {}
-    for key, values in metric_values.items():
+    for key in METRIC_KEYS:
         unknown = sorted(set(metric_unknown[key]))
-        total = sum(values) if values and not unknown else None
-        if total is not None and key in ("extra_tool_calls", "extra_model_calls"):
+        total = sum(metric_values[key]) if metric_values[key] and not unknown else None
+        if total is not None and key in ("extra_tool_calls", "extra_model_calls", "tokens"):
             total = int(total)
         metrics[key] = {
             "value": total,
-            "known": not unknown and bool(values),
+            "known": not unknown and bool(metric_values[key]),
             "unknown_tasks": unknown,
         }
+    total_accepted = accepted_first_pass + accepted_after_correction
+    cost_metric = metrics["cost_usd"]
+    if cost_metric["known"] and total_accepted:
+        metrics["cost_per_accepted"] = {
+            "value": cost_metric["value"] / total_accepted,
+            "known": True,
+            "unknown_tasks": [],
+            "note": "total cost of all attempts divided by accepted tasks",
+        }
+    else:
+        reason = (
+            "cost unknown for at least one attempt"
+            if not cost_metric["known"]
+            else "no accepted task"
+        )
+        metrics["cost_per_accepted"] = {
+            "value": None,
+            "known": False,
+            "unknown_tasks": cost_metric["unknown_tasks"],
+            "note": reason,
+        }
 
+    is_treatment = arm == ARM_TREATMENT
     return {
         "arm": arm,
         "tasks_planned": len(task_ids),
@@ -541,16 +765,23 @@ def _arm_summary(
         "tasks_without_records": sorted(missing_records),
         "accepted_first_pass": accepted_first_pass,
         "accepted_after_correction": accepted_after_correction,
+        "total_accepted": total_accepted,
         "failed": failed,
         "incomplete": incomplete,
         "timeouts": timeouts,
+        "out_of_budget": out_of_budget,
         "retries": retries,
+        "restarts": restarts,
         "unknown_grading": unknown_grading,
         "unknown_model_attribution": unknown_attribution,
-        "self_check_findings_confirmed": findings_confirmed if arm == ARM_TREATMENT else None,
-        "self_check_findings_unconfirmed": findings_unconfirmed if arm == ARM_TREATMENT else None,
-        "self_check_findings_note": (
-            None if arm == ARM_TREATMENT else "the control arm has no self-check step to catch defects"
+        "self_reported_findings": self_reported_findings if is_treatment else None,
+        "independently_confirmed_findings": (
+            independently_confirmed_findings if is_treatment else None
+        ),
+        "self_check_note": (
+            None
+            if is_treatment
+            else "the control arm has no self-check step to catch defects"
         ),
         "metrics": metrics,
         "tool_availability": dict(sorted(tool_availability.items())),
@@ -566,10 +797,12 @@ def _paired_rows(
 ) -> tuple[list[dict], list[str]]:
     """Rows in the shape paired_report consumes.
 
-    A task whose first attempt lacks a measurement (cost, elapsed time or a
-    served model) cannot become a row: it stays a missing pair, which is how
-    the reused decision rules fail closed instead of guessing.
+    A task without a first attempt, without complete measurement across every
+    attempt, or without a verified serving model cannot become a row: it stays
+    a missing pair, which is how the reused decision rules fail closed instead
+    of guessing.
     """
+    limits = plan["limits"]
     rows: list[dict] = []
     missing: list[str] = []
     for task in plan["tasks"]:
@@ -579,24 +812,24 @@ def _paired_rows(
         if first is None:
             missing.append(task_id)
             continue
-        if first.get("cost_usd") is None or first.get("elapsed_ms") is None:
+        if any(record.get("cost_usd") is None or record.get("elapsed_ms") is None for record in records):
             missing.append(task_id)
             continue
-        served_model = first.get("served_model")
-        if not isinstance(served_model, str) or not served_model.strip():
+        served_model = _verified_serving_model(_final(records))
+        if served_model is None:
             missing.append(task_id)
             continue
-        grade = _grade(tasks_by_id[task_id], first)
-        status, failure_kind = _paired_status(first, grade)
+        over_budget = any(_out_of_budget(record, limits) for record in records)
+        status, failure_kind = _paired_status(tasks_by_id[task_id], first, over_budget)
         row = {
             "task_id": task_id,
             "policy": arm,
             "trial": 0,
             "status": status,
-            "first_pass": status == "success" and grade is True,
-            "elapsed_ms": first["elapsed_ms"],
+            "first_pass": status == "success",
+            "elapsed_ms": sum(float(record["elapsed_ms"]) for record in records),
             "corrections": max(0, len(records) - 1),
-            "cost_usd": first["cost_usd"],
+            "cost_usd": sum(float(record["cost_usd"]) for record in records),
             "served_model": served_model,
             "issue_id": task["family"],
             "task_class": CLASS_OF_DIFFICULTY[task["difficulty"]],
@@ -608,19 +841,19 @@ def _paired_rows(
     return rows, sorted(missing)
 
 
-def _paired_status(record: dict, grade: bool | None) -> tuple[str, str]:
-    status = record["status"]
-    if status == "completed":
-        if grade is True:
-            return "success", ""
-        if grade is False:
-            return "failed", "wrong_answer"
+def _paired_status(task: dict, record: dict, over_budget: bool) -> tuple[str, str]:
+    if over_budget:
         return "failed", "measurement"
-    if status == "incomplete":
+    if not _attempt_succeeded(record):
+        if record["status"] == "timeout":
+            return "timeout", ""
         return "unfinished", ""
-    if status == "timeout":
-        return "timeout", ""
-    return "failed", record.get("failure_kind") or "measurement"
+    grade = _grade(task, record)
+    if grade is True:
+        return "success", ""
+    if grade is False:
+        return "failed", "wrong_answer"
+    return "failed", "measurement"
 
 
 # --------------------------------------------------------------------------
@@ -628,29 +861,44 @@ def _paired_status(record: dict, grade: bool | None) -> tuple[str, str]:
 # --------------------------------------------------------------------------
 
 
-def build_report(plan: dict, records: list[dict]) -> tuple[dict, int]:
-    if plan.get("schema") != PLAN_SCHEMA:
-        raise InputError(f"plan schema must be {PLAN_SCHEMA}")
-    if not records:
-        raise InputError("no run records found")
-    source = records[0]["source"]
-    sources = {record.get("source") for record in records}
-    if sources - set(SOURCES):
-        raise InputError(f"record source must be one of {list(SOURCES)}")
-    if len(sources) > 1:
-        raise InputError(
-            "records mix simulated and worker results; simulated outcomes never join real worker evidence"
-        )
+def _validate_records(plan: dict, records: list[dict], where: str) -> tuple[list[dict], str]:
     tasks_by_id = {task["task_id"]: task for task in plan["tasks"]}
-    unknown_task = sorted({record["task_id"] for record in records} - set(tasks_by_id))
+    normalized: list[dict] = []
+    for index, row in enumerate(records):
+        if not isinstance(row, dict):
+            raise InputError(f"{where} {index + 1}: record must be an object")
+        normalized.append(_validate_record(row, f"{where} {index + 1}"))
+    if not normalized:
+        raise InputError("no run records found")
+    source = _check_sources(normalized)
+    unknown_task = sorted({record["task_id"] for record in normalized} - set(tasks_by_id))
     if unknown_task:
         raise InputError(f"records reference tasks outside the plan: {unknown_task}")
     seen: set[tuple[str, str, int]] = set()
-    for record in records:
+    grouped: dict[tuple[str, str], list[int]] = {}
+    for record in normalized:
         key = (record["arm"], record["task_id"], record["attempt"])
         if key in seen:
             raise InputError(f"duplicate attempt {key}; a task is never counted twice")
         seen.add(key)
+        grouped.setdefault((record["arm"], record["task_id"]), []).append(record["attempt"])
+    for (arm, task_id), attempts in sorted(grouped.items()):
+        expected = list(range(1, len(attempts) + 1))
+        if sorted(attempts) != expected:
+            raise InputError(
+                f"attempts for {task_id} in {arm} must be contiguous from 1; got {sorted(attempts)}"
+            )
+    return normalized, source
+
+
+def build_report(
+    plan: dict,
+    records: list[dict],
+    manifest_path: Path = DEFAULT_MANIFEST,
+) -> tuple[dict, int]:
+    verify_plan(plan, manifest_path)
+    records, source = _validate_records(plan, records, "record")
+    tasks_by_id = {task["task_id"]: task for task in plan["tasks"]}
     grouped = _pair_index(records)
     task_ids = [task["task_id"] for task in plan["tasks"]]
 
@@ -660,47 +908,92 @@ def build_report(plan: dict, records: list[dict]) -> tuple[dict, int]:
         ids = [task["task_id"] for task in plan["tasks"] if task["difficulty"] == difficulty]
         by_difficulty[difficulty] = {arm: _arm_summary(plan, grouped, arm, ids) for arm in ARMS}
 
-    control_rows, control_missing = _paired_rows(plan, grouped, ARM_CONTROL, tasks_by_id)
-    treatment_rows, treatment_missing = _paired_rows(plan, grouped, ARM_TREATMENT, tasks_by_id)
-    paired_plan = {
-        "arms": {"candidate": ARM_TREATMENT, "incumbent": ARM_CONTROL},
-        "primary_comparison": "candidate_vs_incumbent",
-        "reliability_margin": 0.0,
-        "quality_margin": 0.0,
-        "min_pairs": MIN_PAIRS,
-        "min_pairs_per_class": MIN_PAIRS_PER_CLASS,
-        "bootstrap_replicates": BOOTSTRAP_REPLICATES,
-        "seed": int(plan.get("seed", DEFAULT_SEED)),
-    }
-    candidate = paired_report.summarize_arm(ARM_TREATMENT, treatment_rows)
-    incumbent = paired_report.summarize_arm(ARM_CONTROL, control_rows)
-    baseline = paired_report.summarize_arm("baseline", [])
-    comparison = paired_report.compare(
-        "candidate_vs_incumbent", candidate, incumbent, paired_plan
-    )
-    decision, reasons = paired_report.decide(
-        {"candidate_vs_incumbent": comparison},
-        paired_plan,
-        candidate,
-        incumbent,
-        baseline,
-        treatment_rows,
-        control_rows,
-    )
-
-    first_pass = _descriptive_first_pass(plan, grouped, tasks_by_id)
-    claims = _benefit_claims(arms, first_pass)
+    first_pass = _descriptive_first_pass(plan, grouped, tasks_by_id, simulated=source == "simulated")
 
     if source == "simulated":
-        recommendation = "simulated_demo_no_conclusion"
-        reasons = ["simulated outcomes are not worker evidence; no benefit is claimed"] + reasons
+        paired = {
+            "pairs": None,
+            "missing_control": [],
+            "missing_treatment": [],
+            "verdict": "simulated_not_evaluated",
+            "reasons": ["simulated outcomes are not worker evidence"],
+            "margins": None,
+            "margins_note": "no contrast or promotion is computed for simulated data",
+            "by_class": None,
+        }
+        decision = {
+            "recommendation": "simulated_demo_no_conclusion",
+            "paired_report_decision": "simulated_not_evaluated",
+            "reasons": ["simulated outcomes are not worker evidence; no benefit is claimed"],
+            "note": "The report recommends nothing. Simulated data never supports a claim.",
+        }
+        claims = _benefit_claims(arms, first_pass, simulated=True)
+        exit_code = 0
     else:
+        control_rows, control_missing = _paired_rows(plan, grouped, ARM_CONTROL, tasks_by_id)
+        treatment_rows, treatment_missing = _paired_rows(plan, grouped, ARM_TREATMENT, tasks_by_id)
+        paired_plan = {
+            "arms": {"candidate": ARM_TREATMENT, "incumbent": ARM_CONTROL},
+            "primary_comparison": "candidate_vs_incumbent",
+            "reliability_margin": 0.0,
+            "quality_margin": 0.0,
+            "min_pairs": MIN_PAIRS,
+            "min_pairs_per_class": MIN_PAIRS_PER_CLASS,
+            "bootstrap_replicates": BOOTSTRAP_REPLICATES,
+            "seed": int(plan.get("seed", DEFAULT_SEED)),
+        }
+        candidate = paired_report.summarize_arm(ARM_TREATMENT, treatment_rows)
+        incumbent = paired_report.summarize_arm(ARM_CONTROL, control_rows)
+        baseline = paired_report.summarize_arm("baseline", [])
+        comparison = paired_report.compare(
+            "candidate_vs_incumbent", candidate, incumbent, paired_plan
+        )
+        decision, reasons = paired_report.decide(
+            {"candidate_vs_incumbent": comparison},
+            paired_plan,
+            candidate,
+            incumbent,
+            baseline,
+            treatment_rows,
+            control_rows,
+        )
         recommendation = {
             "promote_candidate": "candidate_ahead_on_paired_evidence",
             "no_change": "no_measurable_gain",
             "insufficient_evidence": "insufficient_evidence",
             "inconclusive": "inconclusive",
+            "reject_regression": "reject_regression",
         }.get(decision, "insufficient_evidence")
+        paired = {
+            "pairs": comparison.pairs,
+            "missing_control": control_missing,
+            "missing_treatment": treatment_missing,
+            "missing_note": (
+                "A task without a first attempt, without complete measurement across every attempt, "
+                "or without a verified serving model cannot be paired. Missing pairs fail the "
+                "decision closed."
+            ),
+            "mean_diff": comparison.mean_diff,
+            "ci95": list(comparison.ci95),
+            "first_pass_diff": comparison.first_pass_diff,
+            "first_pass_ci95": list(comparison.first_pass_ci95),
+            "verdict": comparison.verdict,
+            "reasons": comparison.reasons,
+            "margins": {"reliability": 0.0, "quality": 0.0},
+            "margins_note": "the pilot tolerates no regression; any negative class or arm delta fails closed",
+            "by_class": comparison.by_class,
+        }
+        claims = _benefit_claims(arms, first_pass, simulated=False)
+        decision = {
+            "recommendation": recommendation,
+            "paired_report_decision": decision,
+            "reasons": reasons,
+            "note": (
+                "The report recommends nothing. Adopting a self-check brief needs a separate, bounded "
+                "opt-in and a live benchmark; a pilot signal is not adoption."
+            ),
+        }
+        exit_code = 0 if decision["paired_report_decision"] in ("promote_candidate", "no_change") else 2
 
     report = {
         "schema": REPORT_SCHEMA,
@@ -713,6 +1006,8 @@ def build_report(plan: dict, records: list[dict]) -> tuple[dict, int]:
             else "Real worker results as recorded by the operator harness."
         ),
         "plan": {
+            "verified": True,
+            "manifest": str(manifest_path),
             "seed": plan.get("seed"),
             "tasks": len(plan["tasks"]),
             "runs_planned": len(plan.get("runs", [])),
@@ -720,54 +1015,33 @@ def build_report(plan: dict, records: list[dict]) -> tuple[dict, int]:
             "difficulty_digest": plan.get("freeze", {}).get("difficulty_labels", {}).get("digest"),
             "acceptance_check_digest": plan.get("freeze", {}).get("acceptance_checks", {}).get("digest"),
             "output_format_digest": plan.get("freeze", {}).get("requested_output_format", {}).get("digest"),
+            "brief_input_digest": plan.get("freeze", {}).get("brief_inputs", {}).get("digest"),
         },
         "arms": arms,
         "by_difficulty": by_difficulty,
-        "paired": {
-            "pairs": comparison.pairs,
-            "missing_control": control_missing,
-            "missing_treatment": treatment_missing,
-            "missing_note": (
-                "A task without a first attempt, or without cost, elapsed time and a served model, "
-                "cannot be paired. Missing pairs fail the decision closed."
-            ),
-            "mean_diff": comparison.mean_diff,
-            "ci95": list(comparison.ci95),
-            "first_pass_diff": comparison.first_pass_diff,
-            "first_pass_ci95": list(comparison.first_pass_ci95),
-            "verdict": comparison.verdict,
-            "reasons": comparison.reasons,
-            "margins": {"reliability": 0.0, "quality": 0.0},
-            "margins_note": "the pilot tolerates no regression; any negative class or arm delta fails closed",
-            "by_class": comparison.by_class,
-        },
+        "paired": paired,
         "descriptive_first_pass": first_pass,
         "benefit_claims": claims,
-        "decision": {
-            "recommendation": recommendation,
-            "paired_report_decision": decision,
-            "reasons": reasons,
-            "note": (
-                "The report recommends nothing. Adopting a self-check brief needs a separate, bounded "
-                "opt-in and a live benchmark; a pilot signal is not adoption."
-            ),
-        },
+        "decision": decision,
         "limits": plan.get("limits", LIMITS),
         "notes": [
             "Difficulty, tool availability and tool intent are reported as separate dimensions.",
             "Unknown measurements stay unknown; they are never read as zero and never as a win.",
+            "A truncated attempt never passes any counter, paired row or correction.",
+            "Self-reported findings stay unverified unless an independent review confirms them.",
         ],
     }
-    exit_code = 0 if decision in ("promote_candidate", "no_change") else 2
-    if source == "simulated":
-        exit_code = 0
     return report, exit_code
 
 
 def _descriptive_first_pass(
-    plan: dict, grouped: dict[tuple[str, str], list[dict]], tasks_by_id: dict[str, dict]
+    plan: dict,
+    grouped: dict[tuple[str, str], list[dict]],
+    tasks_by_id: dict[str, dict],
+    simulated: bool,
 ) -> dict:
     """First-pass accounting over every task, independent of the cost fields."""
+    limits = plan["limits"]
     per_arm: dict[str, dict] = {}
     for arm in ARMS:
         accepted = 0
@@ -776,12 +1050,23 @@ def _descriptive_first_pass(
             task_id = task["task_id"]
             records = grouped.get((arm, task_id), [])
             first = _first(records)
-            grade = _first_pass_outcome(tasks_by_id[task_id], first)
+            over_budget = any(_out_of_budget(record, limits) for record in records)
+            grade = _first_pass_outcome(tasks_by_id[task_id], first, over_budget)
             if grade is None:
                 unknown += 1
                 continue
             accepted += 1 if grade is True else 0
         per_arm[arm] = {"accepted_first_pass": accepted, "unknown_first_pass_outcome": unknown}
+
+    if simulated:
+        return {
+            "per_arm": per_arm,
+            "paired_tasks": None,
+            "missing_pairs": [],
+            "mean_first_pass_diff": None,
+            "ci95": None,
+            "note": "Simulated counts only; no contrast is computed for simulated data.",
+        }
 
     diffs: list[float] = []
     clusters: dict[str, list[float]] = {}
@@ -792,7 +1077,8 @@ def _descriptive_first_pass(
         for arm in ARMS:
             records = grouped.get((arm, task_id), [])
             first = _first(records)
-            grades[arm] = _first_pass_outcome(tasks_by_id[task_id], first)
+            over_budget = any(_out_of_budget(record, limits) for record in records)
+            grades[arm] = _first_pass_outcome(tasks_by_id[task_id], first, over_budget)
         if grades[ARM_CONTROL] is None or grades[ARM_TREATMENT] is None:
             missing.append(task_id)
             continue
@@ -809,18 +1095,20 @@ def _descriptive_first_pass(
         "mean_first_pass_diff": (statistics.fmean(diffs) if diffs else None),
         "ci95": [ci[1], ci[2]] if diffs else None,
         "note": (
-            "Descriptive accounting over the frozen plan. A missing pair or an unknown grade keeps the "
-            "comparison inconclusive; no benefit is claimed from it."
+            "Descriptive first-pass accounting, kept separate from corrections. A missing pair or an "
+            "unknown grade keeps the comparison inconclusive; no benefit is claimed from it."
         ),
     }
 
 
-def _benefit_claims(arms: dict, first_pass: dict) -> list[dict]:
-    control = arms[ARM_CONTROL]
+def _benefit_claims(arms: dict, first_pass: dict, simulated: bool) -> list[dict]:
     treatment = arms[ARM_TREATMENT]
     claims: list[dict] = []
 
     def claim(metric: str, control_value, treatment_value, supported: bool, reason: str) -> None:
+        if simulated:
+            supported = False
+            reason = "simulated outcomes are not worker evidence"
         delta = None
         if supported and control_value is not None and treatment_value is not None:
             delta = treatment_value - control_value
@@ -838,7 +1126,7 @@ def _benefit_claims(arms: dict, first_pass: dict) -> list[dict]:
     control_first = first_pass["per_arm"][ARM_CONTROL]["accepted_first_pass"]
     treatment_first = first_pass["per_arm"][ARM_TREATMENT]["accepted_first_pass"]
     missing = first_pass["missing_pairs"]
-    supported = not missing and first_pass["paired_tasks"] > 0
+    supported = not simulated and not missing and bool(first_pass["paired_tasks"])
     claim(
         "accepted_first_pass",
         control_first,
@@ -846,22 +1134,24 @@ def _benefit_claims(arms: dict, first_pass: dict) -> list[dict]:
         supported,
         "paired first-pass outcome known for every planned task"
         if supported
-        else f"unknown: {len(missing)} task(s) without a paired first-pass outcome",
+        else f"unknown: {len(missing) or 'all'} task(s) without a paired first-pass outcome",
     )
-    for metric in ("extra_tool_calls", "extra_model_calls", "elapsed_ms", "cost_usd"):
-        control_metric = control["metrics"][metric]
+    for metric in (*METRIC_KEYS, "cost_per_accepted"):
+        control_metric = arms[ARM_CONTROL]["metrics"][metric]
         treatment_metric = treatment["metrics"][metric]
         known = control_metric["known"] and treatment_metric["known"]
-        unknown_tasks = sorted(set(control_metric["unknown_tasks"]) | set(treatment_metric["unknown_tasks"]))
-        claim(
-            metric,
-            control_metric["value"],
-            treatment_metric["value"],
-            known,
-            "measured in both arms"
-            if known
-            else f"unknown: missing in {len(unknown_tasks)} task(s) ({', '.join(unknown_tasks[:5])})",
+        unknown_tasks = sorted(
+            set(control_metric["unknown_tasks"]) | set(treatment_metric["unknown_tasks"])
         )
+        reason = "measured in both arms"
+        if not known:
+            detail = control_metric.get("note") or treatment_metric.get("note")
+            reason = (
+                f"unknown: missing in {len(unknown_tasks)} task(s) ({', '.join(unknown_tasks[:5])})"
+                if unknown_tasks
+                else f"unknown: {detail or 'not measured'}"
+            )
+        claim(metric, control_metric["value"], treatment_metric["value"], known, reason)
     return claims
 
 
@@ -920,36 +1210,39 @@ def demo_records(plan: dict) -> list[dict]:
         for arm in ARMS:
             treatment = arm == ARM_TREATMENT
             passed = treatment or index % 3 != 0
-            record = {
-                "run_id": f"{task_id}::{arm}::1",
-                "source": "simulated",
-                "arm": arm,
-                "task_id": task_id,
-                "attempt": 1,
-                "status": "completed",
-                "response": demo_response(tasks_by_id[task_id], passed),
-                "extra_tool_calls": 2 if passed else 1,
-                "extra_model_calls": 1,
-                "elapsed_ms": 1000 + 100 * index,
-                "cost_usd": 0.01,
-                "served_model": "demo-model-v1",
-                "tool_availability": "available",
-                "tool_intent": "read-only",
-            }
-            if treatment and index == 1:
-                # A self-check that found a real defect before the answer.
-                record["self_check_finding"] = "missing_required_field"
-            records.append(record)
+            records.append(
+                {
+                    "run_id": f"{task_id}::{arm}::1",
+                    "source": "simulated",
+                    "arm": arm,
+                    "task_id": task_id,
+                    "attempt": 1,
+                    "status": "completed",
+                    "response": demo_response(tasks_by_id[task_id], passed),
+                    "extra_tool_calls": 2 if passed else 1,
+                    "extra_model_calls": 1,
+                    "tokens": 200,
+                    "elapsed_ms": 1000 + 100 * index,
+                    "cost_usd": 0.01,
+                    "served_model": "demo-model-v1",
+                    "serving_route_verified": True,
+                    "tool_availability": "available",
+                    "tool_intent": "read-only",
+                    "self_check_finding": (
+                        "missing_required_field" if treatment and index == 1 else None
+                    ),
+                }
+            )
     # One truncated attempt that had to be retried, in the control arm only:
     # attempt 1 stopped unfinished, attempt 2 produced the answer.
     retry_task = plan["tasks"][0]["task_id"]
-    for record in records:
-        if record["task_id"] == retry_task and record["arm"] == ARM_CONTROL:
-            record["status"] = "incomplete"
-            record["truncated"] = True
-            record["response"] = None
-            record["extra_tool_calls"] = 3
-            record["elapsed_ms"] = 900
+    for row in records:
+        if row["task_id"] == retry_task and row["arm"] == ARM_CONTROL:
+            row["status"] = "incomplete"
+            row["truncated"] = True
+            row["response"] = None
+            row["extra_tool_calls"] = 3
+            row["elapsed_ms"] = 900
     records.append(
         {
             "run_id": f"{retry_task}::{ARM_CONTROL}::2",
@@ -961,17 +1254,19 @@ def demo_records(plan: dict) -> list[dict]:
             "response": demo_response(tasks_by_id[retry_task], True),
             "extra_tool_calls": 2,
             "extra_model_calls": 1,
+            "tokens": 200,
             "elapsed_ms": 1100,
             "cost_usd": 0.01,
             "served_model": "demo-model-v1",
+            "serving_route_verified": True,
         }
     )
     # A run whose cost and extra-call counts were never recorded.
     gap_task = plan["tasks"][2]["task_id"]
-    for record in records:
-        if record["task_id"] == gap_task and record["arm"] == ARM_TREATMENT:
-            record["cost_usd"] = None
-            record["extra_tool_calls"] = None
+    for row in records:
+        if row["task_id"] == gap_task and row["arm"] == ARM_TREATMENT:
+            row["cost_usd"] = None
+            row["extra_tool_calls"] = None
     return records
 
 
@@ -981,7 +1276,13 @@ def demo_records(plan: dict) -> list[dict]:
 
 
 def render_markdown(report: dict) -> str:
-    lines = ["# Self-check pilot report (#462)", "", f"- source: {report['source']}", f"- {report['source_note']}", ""]
+    lines = [
+        "# Self-check pilot report (#462)",
+        "",
+        f"- source: {report['source']}",
+        f"- {report['source_note']}",
+        "",
+    ]
     lines.append("## Arms")
     lines.append("")
     lines.append("| metric | control | self-check |")
@@ -989,25 +1290,29 @@ def render_markdown(report: dict) -> str:
     for key in (
         "accepted_first_pass",
         "accepted_after_correction",
+        "total_accepted",
         "failed",
         "incomplete",
+        "timeouts",
+        "out_of_budget",
         "retries",
+        "restarts",
         "unknown_grading",
         "unknown_model_attribution",
+        "self_reported_findings",
+        "independently_confirmed_findings",
     ):
         lines.append(f"| {key} | {report['arms'][ARM_CONTROL][key]} | {report['arms'][ARM_TREATMENT][key]} |")
-    for metric in ("extra_tool_calls", "extra_model_calls", "elapsed_ms", "cost_usd"):
+    for metric in (*METRIC_KEYS, "cost_per_accepted"):
         control = report["arms"][ARM_CONTROL]["metrics"][metric]
         treatment = report["arms"][ARM_TREATMENT]["metrics"][metric]
-        lines.append(
-            f"| {metric} | {_metric_cell(control)} | {_metric_cell(treatment)} |"
-        )
+        lines.append(f"| {metric} | {_metric_cell(control)} | {_metric_cell(treatment)} |")
     lines.append("")
     lines.append("## Benefit claims")
     lines.append("")
-    for claim in report["benefit_claims"]:
-        value = claim["delta"] if claim["supported"] else "unknown"
-        lines.append(f"- {claim['metric']}: {value} ({claim['reason']})")
+    for entry in report["benefit_claims"]:
+        value = entry["delta"] if entry["supported"] else "unknown"
+        lines.append(f"- {entry['metric']}: {value} ({entry['reason']})")
     lines.append("")
     lines.append("## Decision")
     lines.append("")
@@ -1049,12 +1354,14 @@ def main(argv: list[str] | None = None) -> int:
 
     report_parser = sub.add_parser("report", help="grade worker results against the frozen plan")
     report_parser.add_argument("--plan", default=str(NURI_ROOT / "self_check_plan.json"))
+    report_parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
     report_parser.add_argument("--results", required=True)
     report_parser.add_argument("--json-out")
     report_parser.add_argument("--markdown-out")
 
     demo_parser = sub.add_parser("demo", help="run the offline demo on synthetic records")
     demo_parser.add_argument("--plan", default=str(NURI_ROOT / "self_check_plan.json"))
+    demo_parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
     demo_parser.add_argument("--json-out")
     demo_parser.add_argument("--markdown-out")
 
@@ -1074,8 +1381,8 @@ def main(argv: list[str] | None = None) -> int:
             records = demo_records(plan)
         else:
             records = load_records(Path(args.results))
-        report, exit_code = build_report(plan, records)
-    except (InputError, OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
+        report, exit_code = build_report(plan, records, Path(args.manifest))
+    except (InputError, OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"

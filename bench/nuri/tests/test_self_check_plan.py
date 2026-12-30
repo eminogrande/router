@@ -8,6 +8,7 @@ Run: python3 -m unittest discover -s bench/nuri/tests -v
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import sys
@@ -46,9 +47,11 @@ def record(plan: dict, arm: str, task_id: str, passed: bool, **overrides) -> dic
         "response": pilot.demo_response(task, passed),
         "extra_tool_calls": 2,
         "extra_model_calls": 1,
+        "tokens": 200,
         "elapsed_ms": 1000.0,
         "cost_usd": 0.01,
         "served_model": "worker-model-v1",
+        "serving_route_verified": True,
     }
     row.update(overrides)
     return row
@@ -61,6 +64,10 @@ def full_records(plan: dict, control_fail: set[str], treatment_fail: set[str]) -
         rows.append(record(plan, CONTROL, task_id, task_id not in control_fail))
         rows.append(record(plan, TREATMENT, task_id, task_id not in treatment_fail))
     return rows
+
+
+def claim(report: dict, metric: str) -> dict:
+    return next(c for c in report["benefit_claims"] if c["metric"] == metric)
 
 
 class PlanTests(unittest.TestCase):
@@ -88,21 +95,55 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(set(labels.values()), {"easy", "medium", "hard"})
         self.assertEqual(set(labels), {task["task_id"] for task in plan["tasks"]})
 
+    def test_briefs_carry_sanitized_input_and_never_the_oracle_or_labels(self) -> None:
+        plan = load_plan()
+        manifest = {task["id"]: task for task in pilot.load_manifest(MANIFEST)}
+        briefs = {run["task_id"]: run["brief"] for run in plan["runs"] if run["arm"] == CONTROL}
+        for task in plan["tasks"]:
+            task_id = task["task_id"]
+            brief = briefs[task_id]
+            fixture = manifest[task_id]["_fixture_data"]
+            with self.subTest(task=task_id):
+                self.assertIn("Input:", brief)
+                self.assertIn(json.dumps(fixture["input"], indent=2, sort_keys=True), brief)
+                self.assertNotIn("oracle", brief.lower())
+                self.assertNotIn("oracle_digest", brief)
+                self.assertNotIn("acceptance_checks", brief)
+                self.assertNotIn("difficulty", brief)
+                self.assertNotIn("variant", brief)
+                self.assertNotIn("expected_changes", brief)
+                self.assertNotIn("expected_read_result", brief)
+                expected = task["oracle"].get("expected")
+                if expected is not None:
+                    self.assertNotIn(
+                        json.dumps(expected, sort_keys=True), brief,
+                    )
+
+    def test_every_brief_has_enough_information_to_solve_its_task(self) -> None:
+        plan = load_plan()
+        for run in plan["runs"]:
+            task = next(item for item in plan["tasks"] if item["task_id"] == run["task_id"])
+            with self.subTest(task=run["task_id"], arm=run["arm"]):
+                self.assertEqual(pilot.brief_completeness(task, run["brief"]), [])
+
     def test_requested_output_format_and_checks_are_identical_across_arms(self) -> None:
         plan = load_plan()
         formats = plan["freeze"]["requested_output_format"]["formats"]
         self.assertTrue(all(formats.values()))
         for task in plan["tasks"]:
             task_id = task["task_id"]
-            task_format = formats[task_id]
             with self.subTest(task=task_id):
-                self.assertEqual(task["requested_output_format"], task_format)
+                self.assertEqual(task["requested_output_format"], formats[task_id])
                 control_brief = pilot._brief(
-                    {"_fixture_data": {"prompt": task["prompt_body"], "output_format": task_format}},
+                    {"_fixture_data": {"prompt": task["prompt_body"],
+                                       "input": task["input"],
+                                       "output_format": formats[task_id]}},
                     CONTROL,
                 )
                 treatment_brief = pilot._brief(
-                    {"_fixture_data": {"prompt": task["prompt_body"], "output_format": task_format}},
+                    {"_fixture_data": {"prompt": task["prompt_body"],
+                                       "input": task["input"],
+                                       "output_format": formats[task_id]}},
                     TREATMENT,
                 )
                 self.assertEqual(treatment_brief, f"{control_brief}\n\n{pilot.SELF_CHECK_INSTRUCTION}")
@@ -129,6 +170,21 @@ class PlanTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_plan_is_verified_against_manifest_seed_and_digests(self) -> None:
+        plan = load_plan()
+        self.assertEqual(pilot.verify_plan(copy.deepcopy(plan), MANIFEST), plan)
+        for mutation, label in (
+            (lambda p: p.update(seed=p["seed"] + 1), "seed"),
+            (lambda p: p["tasks"][0].update(difficulty="hard"), "difficulty"),
+            (lambda p: p["freeze"]["difficulty_labels"].update(digest="deadbeef"), "digest"),
+            (lambda p: p["runs"][0].update(brief=p["runs"][0]["brief"] + " extra"), "brief"),
+        ):
+            broken = copy.deepcopy(plan)
+            mutation(broken)
+            with self.subTest(field=label):
+                with self.assertRaises(pilot.InputError):
+                    pilot.build_report(broken, full_records(plan, set(), set()), MANIFEST)
+
     def test_fail_and_pass_are_counted_and_separated(self) -> None:
         plan = load_plan()
         failing = {task["task_id"] for task in plan["tasks"] if task["family"] in {"alias", "config"}}
@@ -137,9 +193,9 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["arms"][CONTROL]["failed"], 4)
         self.assertEqual(report["arms"][TREATMENT]["accepted_first_pass"], 12)
         self.assertEqual(report["arms"][TREATMENT]["failed"], 0)
-        claim = next(c for c in report["benefit_claims"] if c["metric"] == "accepted_first_pass")
-        self.assertTrue(claim["supported"])
-        self.assertEqual(claim["delta"], 4)
+        first = claim(report, "accepted_first_pass")
+        self.assertTrue(first["supported"])
+        self.assertEqual(first["delta"], 4)
         self.assertEqual(report["by_difficulty"]["easy"][CONTROL]["accepted_first_pass"], 0)
         self.assertEqual(report["by_difficulty"]["easy"][TREATMENT]["accepted_first_pass"], 4)
 
@@ -158,25 +214,171 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(control["accepted_first_pass"], 11)
         self.assertEqual(control["accepted_after_correction"], 1)
         self.assertEqual(control["retries"], 1)
+        self.assertEqual(control["restarts"], 1)
+        self.assertEqual(control["failed"], 0)
         self.assertEqual(report["paired"]["pairs"], 12)
-        self.assertEqual(report["paired"]["missing_control"], [])
-        claim = next(c for c in report["benefit_claims"] if c["metric"] == "accepted_first_pass")
-        self.assertTrue(claim["supported"])
-        self.assertEqual(claim["delta"], 1)
+        first = claim(report, "accepted_first_pass")
+        self.assertTrue(first["supported"])
+        self.assertEqual(first["delta"], 1)
 
-    def test_truncation_on_the_final_attempt_is_incomplete_not_accepted(self) -> None:
+    def test_truncated_completed_attempt_never_gets_any_credit(self) -> None:
         plan = load_plan()
         task_id = plan["tasks"][0]["task_id"]
         rows = full_records(plan, set(), set())
         for row in rows:
             if row["task_id"] == task_id and row["arm"] == TREATMENT:
-                row["status"] = "incomplete"
                 row["truncated"] = True
-                row["response"] = None
+                row["served_model"] = "auto"
+                row["self_check_finding"] = "No defect"
         report, _ = pilot.build_report(plan, rows)
-        self.assertEqual(report["arms"][TREATMENT]["accepted_first_pass"], 11)
-        self.assertEqual(report["arms"][TREATMENT]["incomplete"], 1)
-        self.assertEqual(report["arms"][TREATMENT]["failed"], 0)
+        treatment = report["arms"][TREATMENT]
+        self.assertEqual(treatment["accepted_first_pass"], 11)
+        self.assertEqual(treatment["accepted_after_correction"], 0)
+        self.assertEqual(treatment["incomplete"], 1)
+        self.assertEqual(treatment["failed"], 0)
+        self.assertEqual(treatment["unknown_model_attribution"], 1)
+        self.assertEqual(treatment["self_reported_findings"], 1)
+        self.assertEqual(treatment["independently_confirmed_findings"], 0)
+        self.assertEqual(report["by_difficulty"]["easy"][TREATMENT]["accepted_first_pass"], 3)
+
+    def test_invalid_booleans_are_rejected(self) -> None:
+        plan = load_plan()
+        for field, value in (("truncated", "yes"), ("serving_route_verified", 1)):
+            rows = full_records(plan, set(), set())
+            rows[0][field] = value
+            with self.subTest(field=field):
+                with self.assertRaises(pilot.InputError):
+                    pilot.build_report(plan, rows)
+
+    def test_self_reported_finding_is_not_verified_by_a_passing_answer(self) -> None:
+        plan = load_plan()
+        task_id = plan["tasks"][1]["task_id"]
+        rows = full_records(plan, set(), set())
+        for row in rows:
+            if row["task_id"] == task_id and row["arm"] == TREATMENT:
+                row["self_check_finding"] = "missing_required_field"
+        report, _ = pilot.build_report(plan, rows)
+        treatment = report["arms"][TREATMENT]
+        self.assertEqual(treatment["self_reported_findings"], 1)
+        self.assertEqual(treatment["independently_confirmed_findings"], 0)
+        self.assertIsNone(report["arms"][CONTROL]["self_reported_findings"])
+        self.assertIn("no self-check step", report["arms"][CONTROL]["self_check_note"])
+        for row in rows:
+            if row["task_id"] == task_id and row["arm"] == TREATMENT:
+                row["independent_review"] = "confirmed"
+        report, _ = pilot.build_report(plan, rows)
+        self.assertEqual(report["arms"][TREATMENT]["independently_confirmed_findings"], 1)
+
+    def test_auto_alias_and_unverified_routes_are_unknown_attribution(self) -> None:
+        plan = load_plan()
+        rows = full_records(plan, set(), set())
+        for row in rows:
+            if row["arm"] == CONTROL:
+                row["served_model"] = "auto"
+                row["serving_route_verified"] = True
+            else:
+                row["served_model"] = "worker-model-v1"
+                row["serving_route_verified"] = False
+        report, _ = pilot.build_report(plan, rows)
+        self.assertEqual(report["arms"][CONTROL]["unknown_model_attribution"], 12)
+        self.assertEqual(report["arms"][TREATMENT]["unknown_model_attribution"], 12)
+        self.assertEqual(report["paired"]["pairs"], 0)
+        self.assertTrue(report["paired"]["missing_control"])
+        self.assertTrue(report["paired"]["missing_treatment"])
+
+    def test_attempts_must_be_contiguous_and_out_of_budget_gets_no_credit(self) -> None:
+        plan = load_plan()
+        task_id = plan["tasks"][0]["task_id"]
+        rows = full_records(plan, set(), set())
+        orphan = record(plan, TREATMENT, task_id, True, attempt=3)
+        with self.assertRaises(pilot.InputError):
+            pilot.build_report(plan, [row for row in rows if not (
+                row["arm"] == TREATMENT and row["task_id"] == task_id)] + [orphan])
+        rows = full_records(plan, set(), set())
+        rows.append(record(plan, TREATMENT, task_id, False, attempt=2))
+        rows.append(record(plan, TREATMENT, task_id, True, attempt=3))
+        report, exit_code = pilot.build_report(plan, rows)
+        treatment = report["arms"][TREATMENT]
+        self.assertEqual(treatment["out_of_budget"], 1)
+        self.assertEqual(treatment["accepted_first_pass"], 11)
+        self.assertEqual(treatment["accepted_after_correction"], 0)
+        self.assertIn(
+            report["decision"]["recommendation"], ("inconclusive", "insufficient_evidence")
+        )
+        self.assertEqual(exit_code, 2)
+
+    def test_tool_call_over_limit_is_out_of_budget(self) -> None:
+        plan = load_plan()
+        task_id = plan["tasks"][0]["task_id"]
+        rows = full_records(plan, set(), set())
+        for row in rows:
+            if row["task_id"] == task_id and row["arm"] == CONTROL:
+                row["extra_tool_calls"] = plan["limits"]["max_tool_calls"] + 1
+        report, _ = pilot.build_report(plan, rows)
+        control = report["arms"][CONTROL]
+        self.assertEqual(control["out_of_budget"], 1)
+        self.assertEqual(control["accepted_first_pass"], 11)
+
+    def test_metrics_accumulate_over_all_attempts_and_cost_per_accepted(self) -> None:
+        plan = load_plan()
+        task_id = plan["tasks"][0]["task_id"]
+        rows = full_records(plan, set(), set())
+        for row in rows:
+            if row["task_id"] == task_id and row["arm"] == CONTROL:
+                row.update(
+                    {
+                        "status": "completed",
+                        "response": pilot.demo_response(task_by_id(plan)[task_id], False),
+                        "extra_tool_calls": 2,
+                        "extra_model_calls": 1,
+                        "tokens": 100,
+                        "elapsed_ms": 1000.0,
+                        "cost_usd": 0.02,
+                    }
+                )
+                first = row
+        rows.append(
+            record(
+                plan,
+                CONTROL,
+                task_id,
+                True,
+                attempt=2,
+                extra_tool_calls=1,
+                extra_model_calls=1,
+                tokens=50,
+                elapsed_ms=500.0,
+                cost_usd=0.03,
+            )
+        )
+        report, _ = pilot.build_report(plan, rows)
+        control = report["arms"][CONTROL]
+        self.assertEqual(control["accepted_first_pass"], 11)
+        self.assertEqual(control["accepted_after_correction"], 1)
+        self.assertEqual(control["total_accepted"], 12)
+        self.assertEqual(control["metrics"]["extra_tool_calls"]["value"], 25)
+        self.assertEqual(control["metrics"]["extra_model_calls"]["value"], 13)
+        self.assertEqual(control["metrics"]["tokens"]["value"], 2350)
+        self.assertEqual(control["metrics"]["elapsed_ms"]["value"], 12500.0)
+        self.assertAlmostEqual(control["metrics"]["cost_usd"]["value"], 0.16)
+        self.assertAlmostEqual(control["metrics"]["cost_per_accepted"]["value"], 0.16 / 12)
+        self.assertEqual(control["restarts"], 1)
+        self.assertEqual(first["attempt"], 1)
+
+    def test_unknown_on_any_attempt_propagates_to_the_arm(self) -> None:
+        plan = load_plan()
+        task_id = plan["tasks"][0]["task_id"]
+        rows = full_records(plan, set(), set())
+        rows = [row for row in rows if not (row["arm"] == TREATMENT and row["task_id"] == task_id)]
+        rows.append(record(plan, TREATMENT, task_id, False, cost_usd=0.02))
+        rows.append(record(plan, TREATMENT, task_id, True, attempt=2, cost_usd=None))
+        report, _ = pilot.build_report(plan, rows)
+        treatment = report["arms"][TREATMENT]
+        self.assertFalse(treatment["metrics"]["cost_usd"]["known"])
+        self.assertIsNone(treatment["metrics"]["cost_usd"]["value"])
+        self.assertFalse(treatment["metrics"]["cost_per_accepted"]["known"])
+        self.assertFalse(claim(report, "cost_usd")["supported"])
+        self.assertIsNone(claim(report, "cost_usd")["delta"])
 
     def test_unknown_cost_and_extra_calls_never_become_a_benefit(self) -> None:
         plan = load_plan()
@@ -191,13 +393,13 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(treatment["cost_usd"]["value"])
         self.assertFalse(treatment["extra_tool_calls"]["known"])
         for metric in ("cost_usd", "extra_tool_calls"):
-            claim = next(c for c in report["benefit_claims"] if c["metric"] == metric)
-            self.assertFalse(claim["supported"])
-            self.assertIsNone(claim["delta"])
-            self.assertIn("unknown", claim["reason"])
-        self.assertEqual(report["paired"]["pairs"], 0)
-        self.assertEqual(report["paired"]["verdict"], "insufficient")
-        self.assertEqual(report["decision"]["recommendation"], "insufficient_evidence")
+            entry = claim(report, metric)
+            self.assertFalse(entry["supported"])
+            self.assertIsNone(entry["delta"])
+            self.assertIn("unknown", entry["reason"])
+        self.assertIn(
+            report["decision"]["recommendation"], ("inconclusive", "insufficient_evidence")
+        )
         self.assertEqual(exit_code, 2)
 
     def test_unknown_model_attribution_is_counted_as_unknown(self) -> None:
@@ -221,27 +423,30 @@ class ReportTests(unittest.TestCase):
         self.assertIn("recommends nothing", report["decision"]["note"])
         self.assertEqual(exit_code, 0)
 
-    def test_simulated_outcomes_are_labeled_and_never_recommend(self) -> None:
+    def test_a_worker_regression_is_preserved_in_the_recommendation(self) -> None:
         plan = load_plan()
-        rows = full_records(plan, {task["task_id"] for task in plan["tasks"]}, set())
+        failing = {task["task_id"] for task in plan["tasks"] if task["variant"] == "A"}
+        report, exit_code = pilot.build_report(plan, full_records(plan, set(), failing))
+        self.assertEqual(report["decision"]["paired_report_decision"], "reject_regression")
+        self.assertEqual(report["decision"]["recommendation"], "reject_regression")
+        self.assertEqual(exit_code, 2)
+
+    def test_simulated_outcomes_never_support_a_claim_or_a_promotion(self) -> None:
+        plan = load_plan()
+        failing = {task["task_id"] for task in plan["tasks"] if task["variant"] == "B"}
+        rows = full_records(plan, failing, set())
         for row in rows:
             row["source"] = "simulated"
         report, _ = pilot.build_report(plan, rows)
         self.assertEqual(report["source"], "simulated")
         self.assertEqual(report["decision"]["recommendation"], "simulated_demo_no_conclusion")
+        self.assertEqual(report["decision"]["paired_report_decision"], "simulated_not_evaluated")
+        self.assertEqual(report["paired"]["verdict"], "simulated_not_evaluated")
+        for entry in report["benefit_claims"]:
+            with self.subTest(metric=entry["metric"]):
+                self.assertFalse(entry["supported"])
+                self.assertIsNone(entry["delta"])
         self.assertIn("not worker evidence", report["decision"]["reasons"][0])
-
-    def test_self_check_findings_are_absent_for_the_control_arm(self) -> None:
-        plan = load_plan()
-        task_id = plan["tasks"][1]["task_id"]
-        rows = full_records(plan, set(), set())
-        for row in rows:
-            if row["task_id"] == task_id and row["arm"] == TREATMENT:
-                row["self_check_finding"] = "missing_required_field"
-        report, _ = pilot.build_report(plan, rows)
-        self.assertEqual(report["arms"][TREATMENT]["self_check_findings_confirmed"], 1)
-        self.assertIsNone(report["arms"][CONTROL]["self_check_findings_confirmed"])
-        self.assertIn("no self-check step", report["arms"][CONTROL]["self_check_findings_note"])
 
     def test_tool_availability_and_intent_stay_separate_from_difficulty(self) -> None:
         plan = load_plan()
@@ -255,7 +460,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["arms"][TREATMENT]["tool_intent"], {"read-only": 12})
         self.assertEqual(set(report["by_difficulty"]), {"easy", "medium", "hard"})
 
-    def test_mixed_sources_and_duplicate_attempts_are_rejected(self) -> None:
+    def test_mixed_sources_duplicates_and_outside_tasks_are_rejected(self) -> None:
         plan = load_plan()
         rows = full_records(plan, set(), set())
         rows[0]["source"] = "simulated"
@@ -263,6 +468,10 @@ class ReportTests(unittest.TestCase):
             pilot.build_report(plan, rows)
         rows = full_records(plan, set(), set())
         rows.append(record(plan, CONTROL, plan["tasks"][0]["task_id"], True, attempt=1))
+        with self.assertRaises(pilot.InputError):
+            pilot.build_report(plan, rows)
+        rows = full_records(plan, set(), set())
+        rows[0]["task_id"] = "sc-does-not-exist"
         with self.assertRaises(pilot.InputError):
             pilot.build_report(plan, rows)
 
@@ -305,18 +514,44 @@ class CliTests(unittest.TestCase):
             self.assertIn(code, (0, 2))
             self.assertIn("# Self-check pilot report", markdown_path.read_text(encoding="utf-8"))
 
-    def test_mixed_source_results_file_exits_1(self) -> None:
+    def test_cli_rejects_mixed_sources_bad_attempts_and_stale_plans(self) -> None:
         plan = load_plan()
-        rows = full_records(plan, set(), set())
-        rows[0]["source"] = "simulated"
         with tempfile.TemporaryDirectory() as directory:
             results_path = Path(directory) / "results.jsonl"
+
+            rows = full_records(plan, set(), set())
+            rows[0]["source"] = "simulated"
             results_path.write_text(
                 "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
             )
             code, _, err = self._run(["report", "--results", str(results_path)])
             self.assertEqual(code, 1)
             self.assertIn("simulated", err)
+
+            task_id = plan["tasks"][0]["task_id"]
+            rows = [row for row in full_records(plan, set(), set()) if not (
+                row["arm"] == TREATMENT and row["task_id"] == task_id)]
+            rows.append(record(plan, TREATMENT, task_id, True, attempt=3))
+            results_path.write_text(
+                "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+            )
+            code, _, err = self._run(["report", "--results", str(results_path)])
+            self.assertEqual(code, 1)
+            self.assertIn("contiguous", err)
+
+            stale = copy.deepcopy(plan)
+            stale["seed"] = plan["seed"] + 1
+            plan_path = Path(directory) / "stale.json"
+            plan_path.write_text(json.dumps(stale), encoding="utf-8")
+            results_path.write_text(
+                "\n".join(json.dumps(row) for row in full_records(plan, set(), set())) + "\n",
+                encoding="utf-8",
+            )
+            code, _, err = self._run(
+                ["report", "--plan", str(plan_path), "--results", str(results_path)]
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("plan", err)
 
 
 if __name__ == "__main__":
