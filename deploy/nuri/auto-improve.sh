@@ -549,6 +549,82 @@ PY
   return 0
 }
 
+# --- 5. health check and automatic rollback ---------------------------------
+# A function, so the pool mount guard can run it before it aborts (#320): a
+# refused mount must not strand an artifact an earlier run promoted.
+health_check() {
+  LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
+  READY_NOW="$(scorer_ready)"
+  COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
+  python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import date
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state_path, report_path, collapse_now, today = sys.argv[2], sys.argv[3], sys.argv[4] == "True", sys.argv[5]
+state = na.load_state(state_path)
+daily = {}
+if report_path and pathlib.Path(report_path).is_file():
+    try:
+        payload = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
+        daily = {
+            "date": payload.get("date") or "",
+            "status": payload.get("status") or "",
+            "collapse": bool((payload.get("collapse") or {}).get("warning")),
+        }
+    except (OSError, ValueError):
+        daily = {}
+
+days = [day for day in state.get("collapse_days", []) if isinstance(day, str)]
+if collapse_now:
+    if today not in days:
+        days.append(today)
+else:
+    days = []
+days = sorted(set(days))[-14:]
+state["collapse_days"] = days
+
+reasons = []
+promote = state.get("last_promote") or {}
+if promote:
+    if daily.get("date") and daily["date"] >= str(promote.get("at", ""))[:10] and daily.get("status") == "fail":
+        reasons.append("daily health test failed after the promote")
+    if len(days) >= 2 and (date.fromisoformat(days[-1]) - date.fromisoformat(days[-2])).days == 1:
+        reasons.append("collapse_warning true two days in a row")
+na.save_state(state_path, state)
+
+line = "daily %s %s; collapse now %s" % (
+    daily.get("date") or "none",
+    daily.get("status") or "unknown",
+    "true" if collapse_now else "false",
+)
+print(
+    json.dumps(
+        {
+            "line": line,
+            "rollback": bool(reasons),
+            "reason": "; ".join(reasons),
+            "snapshot": promote.get("snapshot") or "",
+        }
+    )
+)
+PY
+  HEALTH_LINE="$(field health.json line)"
+  if [ "$(field health.json rollback)" = "True" ]; then
+    SNAPSHOT_PATH="$HISTORY/$(field health.json snapshot)"
+    if [ -d "$SNAPSHOT_PATH" ]; then
+      rollback_to "$SNAPSHOT_PATH" "$(field health.json reason)"
+    else
+      STATUS="rollback skipped"
+      ROLLBACK_LINE="no snapshot left for $(field health.json reason)"
+    fi
+  fi
+}
+
 # --- guard: the router must be serving before anything is changed -------------
 ROUTER_CODE="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$BASE_URL/readyz" || true)"
 if [ "$ROUTER_CODE" != "200" ] || [ -z "$TOKEN" ]; then
@@ -653,6 +729,33 @@ then
       POOL_LINE="the running scorer does not serve $ROOT/config; recreate the scorer from the active release; nothing changed"
       ;;
   esac
+  # The refusal must not strand an artifact an earlier run promoted (#320): the
+  # post-promote health check runs first and rolls back when it must. #321 keeps
+  # a snapshot taken under another mount off the live pool while the artifact
+  # version still recovers. The loop still aborts before any snapshot, probe,
+  # measurement, training or promotion.
+  if python3 - "$WORK" "$STATE" "$HISTORY" <<'PY'
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+promote = na.load_state(sys.argv[2]).get("last_promote") or {}
+snapshot = promote.get("snapshot")
+raise SystemExit(
+    0 if isinstance(snapshot, str) and snapshot and (pathlib.Path(sys.argv[3]) / snapshot).is_dir() else 1
+)
+PY
+  then
+    health_check
+    # The refusal is still the outcome; only a recovery that did not fully
+    # succeed outranks it.
+    case "$STATUS" in
+      "rollback failed" | "partial rollback") ;;
+      *) STATUS="aborted" ;;
+    esac
+  fi
   report
   exit 0
 fi
@@ -1355,75 +1458,6 @@ else
 fi
 
 # --- 5. health check and automatic rollback ---------------------------------
-LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
-READY_NOW="$(scorer_ready)"
-COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
-python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'
-import json
-import pathlib
-import sys
-from datetime import date
-
-sys.path.insert(0, sys.argv[1])
-import nuri_auto as na  # noqa: E402
-
-state_path, report_path, collapse_now, today = sys.argv[2], sys.argv[3], sys.argv[4] == "True", sys.argv[5]
-state = na.load_state(state_path)
-daily = {}
-if report_path and pathlib.Path(report_path).is_file():
-    try:
-        payload = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
-        daily = {
-            "date": payload.get("date") or "",
-            "status": payload.get("status") or "",
-            "collapse": bool((payload.get("collapse") or {}).get("warning")),
-        }
-    except (OSError, ValueError):
-        daily = {}
-
-days = [day for day in state.get("collapse_days", []) if isinstance(day, str)]
-if collapse_now:
-    if today not in days:
-        days.append(today)
-else:
-    days = []
-days = sorted(set(days))[-14:]
-state["collapse_days"] = days
-
-reasons = []
-promote = state.get("last_promote") or {}
-if promote:
-    if daily.get("date") and daily["date"] >= str(promote.get("at", ""))[:10] and daily.get("status") == "fail":
-        reasons.append("daily health test failed after the promote")
-    if len(days) >= 2 and (date.fromisoformat(days[-1]) - date.fromisoformat(days[-2])).days == 1:
-        reasons.append("collapse_warning true two days in a row")
-na.save_state(state_path, state)
-
-line = "daily %s %s; collapse now %s" % (
-    daily.get("date") or "none",
-    daily.get("status") or "unknown",
-    "true" if collapse_now else "false",
-)
-print(
-    json.dumps(
-        {
-            "line": line,
-            "rollback": bool(reasons),
-            "reason": "; ".join(reasons),
-            "snapshot": promote.get("snapshot") or "",
-        }
-    )
-)
-PY
-HEALTH_LINE="$(field health.json line)"
-if [ "$(field health.json rollback)" = "True" ]; then
-  SNAPSHOT_PATH="$HISTORY/$(field health.json snapshot)"
-  if [ -d "$SNAPSHOT_PATH" ]; then
-    rollback_to "$SNAPSHOT_PATH" "$(field health.json reason)"
-  else
-    STATUS="rollback skipped"
-    ROLLBACK_LINE="no snapshot left for $(field health.json reason)"
-  fi
-fi
+health_check
 
 report

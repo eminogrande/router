@@ -28,6 +28,11 @@ if [ "$1" = inspect ]; then
     cat "$STUB_INSPECT"
     exit $?
 fi
+if [ "$1" = exec ]; then
+    # The scorer's readyz answer; a missing file is a scorer that cannot be asked.
+    if [ -f "$STUB_READYZ" ]; then cat "$STUB_READYZ"; else echo '{}'; fi
+    exit 0
+fi
 while [ $# -gt 0 ]; do
     if [ "$1" = -f ]; then compose=$2; fi
     shift
@@ -68,7 +73,11 @@ MEASURE = chunk(
 
 # The snapshot manifest block and the rollback function, extracted verbatim.
 SNAPSHOT_MANIFEST = chunk('python3 - "$WORK" "$SNAP"', "\n# --- 1. probe")
-ROLLBACK = chunk("rollback_to() {", "\n# --- guard")
+# The rollback function and the post-promote health check, extracted verbatim.
+# The health check is a function so the pool mount guard can run it before it
+# aborts (#320).
+ROLLBACK = chunk("rollback_to() {", "\n# --- 5. health check")
+HEALTH_CHECK = chunk("health_check() {", "\n# --- guard: the router must be serving")
 
 
 def write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -388,6 +397,7 @@ class PromoteTests(unittest.TestCase):
         prelude = (
             "set -uo pipefail\n"
             f"ROOT='{self.root}' WORK='{self.work}' SNAP='{self.snap}' STATE='{self.state}'\n"
+            f"HISTORY='{self.root / 'history'}'\n"
             f"CONFIG='{self.root}/config/nuri-models.yaml' ENV_FILE='{self.env_file}' COMPOSE='{self.compose}'\n"
             f"ARTIFACTS='{self.artifacts}' CANDIDATE_VERSION=v0.3.1 CURRENT_VERSION=v0.3.0\n"
             "SCORER_CONTAINER=nuri-router-nuri-scorer-1\n"
@@ -797,6 +807,122 @@ class PromoteTests(unittest.TestCase):
         self.assertIn("restored v0.3.0 but the scorer did not come back; pool config NOT restored",
                       result.stdout)
         self.assertIn("status:rollback failed", result.stdout)
+
+    # #320: the pool mount guard refuses before the snapshot, but a refusal must
+    # not strand an artifact an earlier run promoted. The post-promote health
+    # check runs first, then the loop still aborts before any snapshot, probe,
+    # measurement or promotion.
+    def record_promotion_under_the_host_pool(self, mount: str) -> None:
+        """A promoted v0.3.1 whose snapshot was taken under the given served pool."""
+        write(self.snap / "nuri-models.yaml", "models:\n  snap: {enabled: true}\n", 0o644)
+        write(self.snap / "scorer.env", "NURI_ARTIFACT_VERSION=v0.3.0\n")
+        self.write_manifest(mount)
+        write(self.state, json.dumps({
+            "last_promote": {"version": "v0.3.1", "previous": "v0.3.0", "snapshot": self.snap.name,
+                             "at": "2026-01-01T04:00:00+00:00"},
+            "candidate_version": None,
+        }))
+        write(self.env_file, "NURI_OPERATOR_TOKEN=synthetic\nNURI_ARTIFACT_VERSION=v0.3.1\n")
+
+    def run_guard_with_health(self, daily_status: str, mount_at_promote: str) -> subprocess.CompletedProcess:
+        reports = self.root / "reports"
+        reports.mkdir(exist_ok=True)
+        (reports / "20260101.json").write_text(json.dumps({"date": "2026-01-01", "status": daily_status}))
+        write(self.work / "readyz", json.dumps({"collapse_warning": False}), 0o644)
+        body = (f"HISTORY='{self.root / 'history'}' REPORTS='{reports}' DATE=2026-01-01\n"
+                # The report stub records the health and rollback lines too, so a
+                # refusal's recovery is observable. The defaults are the script's.
+                + 'STATUS=ok HEALTH_LINE=unknown ROLLBACK_LINE=none\n'
+                + 'report() { echo "report:$STATUS|$POOL_LINE|$HEALTH_LINE|$ROLLBACK_LINE"'
+                + ' >> "$WORK/calls"; }\n'
+                + ROLLBACK + HEALTH_CHECK
+                + "wait_for_version() { [ \"$1\" = v0.3.0 ]; }\n"
+                + self.GUARD + 'echo "continued"\n')
+        return self.run_bash(str(self.artifacts), body, config=mount_at_promote,
+                             extra_env={"STUB_READYZ": str(self.work / "readyz")})
+
+    def test_guard_rolls_back_an_unhealthy_promoted_artifact_before_it_aborts(self) -> None:
+        # At promote time the scorer served the host pool and the guard passed; a
+        # release has since switched the Compose mount, so the guard refuses.
+        # The daily test failed after the promote: the artifact goes back, while
+        # #321 keeps the snapshot's pool bytes off the pool it did not serve.
+        self.record_promotion_under_the_host_pool(str((self.root / "config").resolve()))
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        result = self.run_guard_with_health("fail", RELEASE_CONFIG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("continued", result.stdout)
+        self.assertIn("set NURI_CONFIG_DIR", result.stderr)
+        self.assertIn("NURI_ARTIFACT_VERSION=v0.3.0\n", self.env_file.read_text())
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+        self.assertIn("recreate:v0.3.0", self.calls())
+        self.assertTrue(self.calls()[-1].startswith("report:"))
+        self.assertIn("daily 2026-01-01 fail", self.calls()[-1])
+        self.assertIn("reverted to v0.3.0; pool config NOT restored", self.calls()[-1])
+        self.assertIn("daily health test failed after the promote", self.calls()[-1])
+        self.assertIn("partial rollback", self.calls()[-1])
+        self.assertEqual(json.loads(self.state.read_text())["last_promote"], None)
+        self.assertEqual(json.loads(self.state.read_text())["last_rollback"]["version"], "v0.3.0")
+        self.assertEqual(self.compose.read_bytes(), self.compose_before)
+        self.assertNotIn("synthetic", result.stdout + result.stderr)
+
+    def test_guard_leaves_a_healthy_promoted_artifact_alone_and_still_aborts(self) -> None:
+        self.record_promotion_under_the_host_pool(str((self.root / "config").resolve()))
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        env_before = self.env_file.read_bytes()
+        result = self.run_guard_with_health("pass", RELEASE_CONFIG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("continued", result.stdout)
+        self.assertIn("set NURI_CONFIG_DIR", result.stderr)
+        self.assertEqual(self.env_file.read_bytes(), env_before)
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+        self.assertEqual(self.compose.read_bytes(), self.compose_before)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertTrue(self.calls()[0].startswith("report:aborted|"))
+        self.assertIn("daily 2026-01-01 pass", self.calls()[0])
+        self.assertTrue(self.calls()[0].endswith("|none"))
+        self.assertEqual(json.loads(self.state.read_text())["last_promote"]["version"], "v0.3.1")
+
+    def test_guard_without_a_recorded_promotion_behaves_as_before(self) -> None:
+        # No promote on record: nothing to recover, so the scorer is not asked
+        # and the refusal is the one from before #320.
+        live = "models:\n  now-served: {enabled: true}\n"
+        write(self.root / "config/nuri-models.yaml", live, 0o644)
+        pool_before = (self.root / "config/nuri-models.yaml").read_bytes()
+        env_before = self.env_file.read_bytes()
+        state_before = self.state.read_bytes()
+        (self.work / "docker.log").unlink(missing_ok=True)
+        result = self.run_guard_with_health("fail", RELEASE_CONFIG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), [
+            "report:aborted|the scorer does not mount %s; set NURI_CONFIG_DIR=%s in %s;"
+            " nothing changed|unknown|none"
+            % (self.root / "config", self.root / "config", self.env_file)
+        ])
+        self.assertEqual((self.root / "config/nuri-models.yaml").read_bytes(), pool_before)
+        self.assertEqual(self.env_file.read_bytes(), env_before)
+        self.assertEqual(self.state.read_bytes(), state_before)
+        self.assertNotIn("exec", (self.work / "docker.log").read_text())
+        self.assertTrue(self.calls()[0].endswith("|unknown|none"))
+
+    def test_guard_skips_recovery_when_the_promoted_snapshot_is_gone(self) -> None:
+        # A promotion on record but its snapshot pruned: nothing to restore, so
+        # the scorer is not asked and the refusal is unchanged.
+        self.record_promotion_under_the_host_pool(str((self.root / "config").resolve()))
+        state = json.loads(self.state.read_text())
+        state["last_promote"]["snapshot"] = "20250101T000000Z"
+        write(self.state, json.dumps(state))
+        env_before = self.env_file.read_bytes()
+        (self.work / "docker.log").unlink(missing_ok=True)
+        result = self.run_guard_with_health("fail", RELEASE_CONFIG)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.env_file.read_bytes(), env_before)
+        self.assertNotIn("exec", (self.work / "docker.log").read_text())
+        self.assertTrue(self.calls()[0].endswith("|unknown|none"))
+        self.assertTrue(self.calls()[-1].startswith("report:aborted|"))
 
 
 if __name__ == "__main__":
