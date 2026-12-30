@@ -40,7 +40,10 @@ func emptyCandidateError(resolved ResolvedCandidates) error {
 	if slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Reason == ExclusionImageLimit }) {
 		return ErrImageLimitExceeded
 	}
-	if len(diagnostics) > 0 && !slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Reason != ExclusionGatewayNotServed }) {
+	if slices.ContainsFunc(diagnostics, func(d Diagnostic) bool { return d.Reason == ExclusionGatewayNotServed }) &&
+		!slices.ContainsFunc(diagnostics, func(d Diagnostic) bool {
+			return d.Reason != ExclusionGatewayNotServed && d.Reason != ExclusionContextWindow
+		}) {
 		return ErrGatewayServesNoDeployedModel
 	}
 	remaining := slices.DeleteFunc(slices.Clone(diagnostics), func(d Diagnostic) bool { return d.Reason == ExclusionContextWindow })
