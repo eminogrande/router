@@ -61,9 +61,12 @@ Difficulty centre (#437, #455). ``difficulty_center`` scores a model from the
 graded holdout rows of an eval report as
 ``sum_b w_b * mean(q_i * d_i)_b / sum_b w_b * mean(q_i)_b`` over the easy/mid/
 hard bands (equal reference weights, distinct prompts, the means over a band's
-graded rows). A valid graded zero is data; a refused (explicit non-2xx or
-malformed ``status``), throttled, errored, truncated (``finish_reason ==
-"length"``) or ungraded row is missing. A band with fewer than
+graded rows). A valid graded zero is data; a refused (explicit non-2xx,
+malformed or ``null`` ``status``), rerouted (``selected_model`` naming another
+model), throttled, errored, truncated (``finish_reason == "length"``) or
+ungraded row is missing. A ``dry_run`` report is a mock and is refused before
+the pool is read. Older hand-written replays that omit ``status`` and
+``selected_model`` are read as making no claim. A band with fewer than
 ``MIN_BAND_SAMPLES`` graded prompts, or an all-zero denominator, withholds
 the observed centre and keeps the previous or fallback value as provisional.
 ``bench/nuri/eval_model.py`` records no ``finish_reason``, so a truncated
@@ -609,9 +612,18 @@ def unit_interval(value: Any, name: str) -> float:
 
 
 def result_rows(report: Any) -> List[Dict[str, Any]]:
-    """The ``results`` rows of an eval report; a malformed report is a ValueError, never a crash."""
+    """The ``results`` rows of an eval report; a mock or malformed report is a ValueError, never a crash (#455).
+
+    ``bench/nuri/eval_model.py --dry-run`` writes a truthy ``dry_run`` and gives
+every row ``status: 200`` with a deterministic mock quality. Those rows are not
+    evidence for any model, so the whole report is refused here, before the pool
+    is read or anything is written. An absent or false ``dry_run`` is a real
+    report or an older hand-written replay, which never carried the key.
+    """
     if not isinstance(report, dict):
         raise ValueError("eval report must be a JSON object, got %s" % type(report).__name__)
+    if report.get("dry_run"):
+        raise ValueError("dry-run eval report: mock qualities are not evidence for any model")
     rows = report.get("results")
     if rows is None:
         return []
@@ -623,18 +635,34 @@ def result_rows(report: Any) -> List[Dict[str, Any]]:
 def row_served(row: Dict[str, Any]) -> bool:
     """Whether a result row records a served answer (#455).
 
-    ``status`` is optional. ``bench/nuri/eval_model.py`` writes ``200`` for a
-    served answer and ``null`` (with ``error`` set) when the request never
-    completed; hand-written replays omit it. An absent or null status leaves the
-    row to its error, ``finish_reason`` and quality. An explicit status must be
-    an integer 2xx code: any other code (a refusal, a throttle, a redirect) or
-    a malformed value (bool, float, string, list) marks the row as not served,
+    ``bench/nuri/eval_model.py`` writes ``200`` for a served answer and an
+    explicit ``null`` (with ``error`` set) when the request never completed. An
+    explicit ``null`` is therefore not served, whatever quality the row still
+    carries. Only an absent ``status`` is left to the row's error,
+    ``finish_reason`` and quality: older hand-written replays omit the key, and
+    that is the one compatibility assumption here. An explicit status must be an
+    integer 2xx code: any other code (a refusal, a throttle, a redirect) or a
+    malformed value (bool, float, string, list) marks the row as not served,
     whatever quality or error it also carries.
     """
-    status = row.get("status")
-    if status is None:
+    if "status" not in row:
         return True
+    status = row["status"]
     return isinstance(status, int) and not isinstance(status, bool) and 200 <= status < 300
+
+
+def row_attributable(row: Dict[str, Any]) -> bool:
+    """Whether a result row's grade belongs to the model it was requested for (#455).
+
+    ``bench/nuri/eval_model.py`` records the requested model as ``model`` and the
+    model the router actually served as ``selected_model``. A string that differs
+    from ``model`` (a fallback, a reroute) graded another model and is never
+    verified support for this one, whatever its status or quality. An absent or
+    ``null`` ``selected_model`` makes no claim and is accepted: older hand-written
+    replays omit the key, and that is the one compatibility assumption here.
+    """
+    selected = row.get("selected_model")
+    return selected is None or selected == row.get("model")
 
 
 def parse_generated(text: str) -> Dict[str, Any]:
@@ -2096,13 +2124,16 @@ def difficulty_center(
     result scales with its quality: a model graded 0.01 on hard prompts pulls
     the centre toward easy, which the earlier per-band normalisation cancelled.
     A valid graded zero is data (it counts as support and weighs nothing); a
-    refused (explicit non-2xx or malformed ``status``), throttled, errored,
-    truncated (``finish_reason == "length"``) or ungraded row is missing and
-    never proves a band complete. Duplicate prompt ids count once. A band needs
-    MIN_BAND_SAMPLES graded prompts, else the observed centre is withheld
-    (``incomplete-bands``); so is an all-zero denominator (``zero-quality``).
-    The previous centre is then kept as a provisional value. A report that is
-    not an object with a list of row objects is a ValueError.
+    refused (explicit non-2xx, malformed or ``null`` ``status``), rerouted
+    (``selected_model`` naming another model), throttled, errored, truncated
+    (``finish_reason == "length"``) or ungraded row is missing and never proves
+    a band complete. Only an absent ``status`` or ``selected_model`` is read as
+    making no claim, for older hand-written replays. Duplicate prompt ids count
+    once. A band needs MIN_BAND_SAMPLES graded prompts, else the observed centre
+    is withheld (``incomplete-bands``); so is an all-zero denominator
+    (``zero-quality``). The previous centre is then kept as a provisional value.
+    A mock (``dry_run``) report or one that is not an object with a list of row
+    objects is a ValueError.
     """
     bands: Dict[str, Dict[str, float]] = {band: {"q_d": 0.0, "q": 0.0, "n": 0.0} for band in BAND_ORDER}
     support = {band: 0 for band in BAND_ORDER}
@@ -2119,7 +2150,11 @@ def difficulty_center(
         domain_row = domains.setdefault(domain, {"graded": 0.0, "missing": 0.0})
         quality = row.get("quality")
         ungraded = (
-            not row_served(row) or bool(row.get("error")) or row.get("finish_reason") == "length" or quality is None
+            not row_served(row)
+            or not row_attributable(row)
+            or bool(row.get("error"))
+            or row.get("finish_reason") == "length"
+            or quality is None
         )
         quality = 0.0 if ungraded else unit_interval(quality, "quality of %s" % prompt_id)
         if ungraded:
