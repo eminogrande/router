@@ -1291,6 +1291,78 @@ func (q *Queries) GetTelemetryDashboardIndividualFacts(ctx context.Context, arg 
 	return items, nil
 }
 
+const getTelemetryDashboardPaidWalletPeople = `-- name: GetTelemetryDashboardPaidWalletPeople :many
+SELECT
+    p.payer::text AS person_id,
+    false AS linked,
+    p.payer::text AS display_name,
+    ''::text AS email,
+    MAX(t.timestamp)::timestamptz AS last_request_at
+FROM router.x402_payments p
+JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+WHERE p.state = 'paid'
+  AND p.payer IS NOT NULL
+  AND p.payer <> ''
+  AND t.span_type = 'router.upstream'
+  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+GROUP BY p.payer
+`
+
+type GetTelemetryDashboardPaidWalletPeopleRow struct {
+	PersonID      string
+	Linked        bool
+	DisplayName   string
+	Email         string
+	LastRequestAt pgtype.Timestamptz
+}
+
+// Paid x402 wallets appear in the people list as unlinked people named after
+// the wallet address. The turn itself stays attributed to the internal router
+// key's user in the facts and drill-down queries, so payers are listed here
+// only and their requests are never counted twice. router.x402_payments is
+// created by the payment edge at runtime; its shape for sqlc lives in
+// db/schema_extras/x402_payments.sql.
+//
+//	SELECT
+//	    p.payer::text AS person_id,
+//	    false AS linked,
+//	    p.payer::text AS display_name,
+//	    ''::text AS email,
+//	    MAX(t.timestamp)::timestamptz AS last_request_at
+//	FROM router.x402_payments p
+//	JOIN router.model_router_request_telemetry t ON t.request_id = p.request_id
+//	WHERE p.state = 'paid'
+//	  AND p.payer IS NOT NULL
+//	  AND p.payer <> ''
+//	  AND t.span_type = 'router.upstream'
+//	  AND ($1::uuid IS NULL OR t.installation_id = $1::uuid)
+//	GROUP BY p.payer
+func (q *Queries) GetTelemetryDashboardPaidWalletPeople(ctx context.Context, installationID pgtype.UUID) ([]GetTelemetryDashboardPaidWalletPeopleRow, error) {
+	rows, err := q.db.Query(ctx, getTelemetryDashboardPaidWalletPeople, installationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTelemetryDashboardPaidWalletPeopleRow
+	for rows.Next() {
+		var i GetTelemetryDashboardPaidWalletPeopleRow
+		if err := rows.Scan(
+			&i.PersonID,
+			&i.Linked,
+			&i.DisplayName,
+			&i.Email,
+			&i.LastRequestAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getTelemetryDashboardPeople = `-- name: GetTelemetryDashboardPeople :many
 WITH activity AS MATERIALIZED (
     SELECT
@@ -2750,6 +2822,44 @@ func (q *Queries) GetTelemetryTimeseriesWeeklyAll(ctx context.Context, arg GetTe
 		return nil, err
 	}
 	return items, nil
+}
+
+const hasX402PayerSchema = `-- name: HasX402PayerSchema :one
+SELECT NOT EXISTS (
+    SELECT 1
+    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns c
+        WHERE c.table_schema = 'router'
+          AND c.table_name = 'x402_payments'
+          AND c.column_name = required.column_name
+    )
+)
+`
+
+// The payment edge creates router.x402_payments at runtime and adds the
+// identity columns payer and paid_at to an older table in one upgrade step.
+// A router whose payment edge is disabled can still have that older table,
+// and the people list must not fail on it, so the probe requires every
+// column the payer list reads before the list reads them.
+//
+//	SELECT NOT EXISTS (
+//	    SELECT 1
+//	    FROM (VALUES ('payer'), ('paid_at'), ('request_id'), ('state')) AS required(column_name)
+//	    WHERE NOT EXISTS (
+//	        SELECT 1
+//	        FROM information_schema.columns c
+//	        WHERE c.table_schema = 'router'
+//	          AND c.table_name = 'x402_payments'
+//	          AND c.column_name = required.column_name
+//	    )
+//	)
+func (q *Queries) HasX402PayerSchema(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasX402PayerSchema)
+	var not_exists bool
+	err := row.Scan(&not_exists)
+	return not_exists, err
 }
 
 const insertRequestTelemetry = `-- name: InsertRequestTelemetry :exec

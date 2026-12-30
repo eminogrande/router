@@ -6,12 +6,17 @@
 # requires a live connection. Trade-off: less accurate type inference for
 # DB-time features (functions/triggers), but the router's schema is plain
 # enough that this doesn't matter and the simpler setup wins.
+#
+# Tables the payment edge creates at runtime live in `schema_extras/`: sqlc
+# needs their shape to type queries, but they are never migrations.
 
 version: "2"
 sql:
   - engine: "postgresql"
     queries: "queries"
-    schema: "migrations"
+    schema:
+      - "migrations"
+      - "schema_extras"
     gen:
       go:
         package: "sqlc"
