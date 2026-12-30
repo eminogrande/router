@@ -145,7 +145,7 @@ func stablePromptCacheKey(body []byte) string {
 
 func (e *RequestEnvelope) buildOpenAIFromOpenAI(opts EmitOptions) ([]byte, error) {
 	ov := resolveOpenAIOverrides(e.body, opts)
-	body, err := e.emitChatWithClampedToolCallIDs(ov)
+	body, err := e.emitSanitizedOpenAIChat(ov)
 	if err != nil {
 		return nil, err
 	}
