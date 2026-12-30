@@ -216,6 +216,28 @@ def artifact_version(path):
     return env_value(path, "NURI_ARTIFACT_VERSION")
 
 
+def snapshot_path(history, snapshot):
+    """The recorded snapshot's directory, or None when the name cannot be trusted.
+
+    The name comes from the state file, so it is untrusted input: it must be one
+    non-empty path component whose resolved path stays strictly inside the
+    history directory. Neither `..` nor a symlink may lead a rollback to a
+    snapshot outside it (#320).
+    """
+    if not isinstance(snapshot, str) or not snapshot:
+        return None
+    if snapshot in (".", "..") or "/" in snapshot or "\\" in snapshot or "\x00" in snapshot:
+        return None
+    try:
+        root = pathlib.Path(history).resolve()
+        resolved = (root / snapshot).resolve()
+    except (OSError, ValueError):
+        return None
+    if resolved == root or not resolved.is_relative_to(root):
+        return None
+    return resolved
+
+
 def env_value(path, key):
     pattern = re.compile(r"^\s*(?:export\s+)?%s=(.*)$" % re.escape(key))
     try:
@@ -442,7 +464,7 @@ wait_for_version() {
 }
 
 restore_snapshot() {
-  python3 - "$WORK" "$1" "$CONFIG" "$ENV_FILE" "$COMPOSE" <<'PY'
+  python3 - "$WORK" "$1" "$CONFIG" "$ENV_FILE" "$COMPOSE" "$HISTORY" <<'PY'
 import json
 import pathlib
 import sys
@@ -453,6 +475,17 @@ import nuri_auto as na  # noqa: E402
 work = pathlib.Path(sys.argv[1])
 snap = pathlib.Path(sys.argv[2])
 config, env_file, compose = pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5]
+# Defence in depth behind the caller's name check: the snapshot handed to a
+# rollback must be a directory immediately inside $HISTORY and stay there once
+# symlinks are resolved, so an escaping name restores nothing (#320).
+try:
+    history_root = pathlib.Path(sys.argv[6]).resolve()
+    resolved_snap = snap.resolve()
+except (OSError, ValueError):
+    raise SystemExit("snapshot path cannot be resolved: %s" % snap)
+if resolved_snap == history_root or resolved_snap.parent != history_root:
+    raise SystemExit("snapshot is outside the history directory: %s" % snap)
+snap = resolved_snap
 if not (snap / "nuri-models.yaml").is_file() or not (snap / "scorer.env").is_file():
     raise SystemExit("snapshot is incomplete: %s" % snap)
 version = na.artifact_version(snap / "scorer.env")
@@ -547,6 +580,88 @@ state["last_rollback"] = {
 na.save_state(sys.argv[2], state)
 PY
   return 0
+}
+
+# --- 5. health check and automatic rollback ---------------------------------
+# A function, so the pool mount guard can run it before it aborts (#320): a
+# refused mount must not strand an artifact an earlier run promoted.
+health_check() {
+  LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
+  READY_NOW="$(scorer_ready)"
+  COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
+  python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" "$HISTORY" > "$WORK/health.json" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import date
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+state_path, report_path, collapse_now, today = sys.argv[2], sys.argv[3], sys.argv[4] == "True", sys.argv[5]
+state = na.load_state(state_path)
+daily = {}
+if report_path and pathlib.Path(report_path).is_file():
+    try:
+        payload = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
+        daily = {
+            "date": payload.get("date") or "",
+            "status": payload.get("status") or "",
+            "collapse": bool((payload.get("collapse") or {}).get("warning")),
+        }
+    except (OSError, ValueError):
+        daily = {}
+
+days = [day for day in state.get("collapse_days", []) if isinstance(day, str)]
+if collapse_now:
+    if today not in days:
+        days.append(today)
+else:
+    days = []
+days = sorted(set(days))[-14:]
+state["collapse_days"] = days
+
+reasons = []
+# Untrusted state: a last_promote that is not a mapping records no promotion.
+promote = state.get("last_promote")
+promote = promote if isinstance(promote, dict) else {}
+if promote:
+    if daily.get("date") and daily["date"] >= str(promote.get("at", ""))[:10] and daily.get("status") == "fail":
+        reasons.append("daily health test failed after the promote")
+    if len(days) >= 2 and (date.fromisoformat(days[-1]) - date.fromisoformat(days[-2])).days == 1:
+        reasons.append("collapse_warning true two days in a row")
+na.save_state(state_path, state)
+
+# Only a contained snapshot may be restored; its resolved path is what the
+# rollback is handed, never the recorded name itself (#320).
+snapshot = na.snapshot_path(sys.argv[6], promote.get("snapshot"))
+
+line = "daily %s %s; collapse now %s" % (
+    daily.get("date") or "none",
+    daily.get("status") or "unknown",
+    "true" if collapse_now else "false",
+)
+print(
+    json.dumps(
+        {
+            "line": line,
+            "rollback": bool(reasons),
+            "reason": "; ".join(reasons),
+            "snapshot": str(snapshot) if snapshot is not None else "",
+        }
+    )
+)
+PY
+  HEALTH_LINE="$(field health.json line)"
+  if [ "$(field health.json rollback)" = "True" ]; then
+    SNAPSHOT_PATH="$(field health.json snapshot)"
+    if [ -n "$SNAPSHOT_PATH" ] && [ -d "$SNAPSHOT_PATH" ]; then
+      rollback_to "$SNAPSHOT_PATH" "$(field health.json reason)"
+    else
+      STATUS="rollback skipped"
+      ROLLBACK_LINE="no snapshot left for $(field health.json reason)"
+    fi
+  fi
 }
 
 # --- guard: the router must be serving before anything is changed -------------
@@ -653,6 +768,35 @@ then
       POOL_LINE="the running scorer does not serve $ROOT/config; recreate the scorer from the active release; nothing changed"
       ;;
   esac
+  # The refusal must not strand an artifact an earlier run promoted (#320): the
+  # post-promote health check runs first and rolls back when it must. #321 keeps
+  # a snapshot taken under another mount off the live pool while the artifact
+  # version still recovers. The loop still aborts before any snapshot, probe,
+  # measurement, training or promotion.
+  if python3 - "$WORK" "$STATE" "$HISTORY" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import nuri_auto as na  # noqa: E402
+
+# Untrusted state: a last_promote that is not a mapping records no promotion,
+# and only a snapshot contained in $HISTORY may be recovered (#320).
+state = na.load_state(sys.argv[2])
+state = state if isinstance(state, dict) else {}
+promote = state.get("last_promote")
+promote = promote if isinstance(promote, dict) else {}
+snapshot = na.snapshot_path(sys.argv[3], promote.get("snapshot"))
+raise SystemExit(0 if snapshot is not None and snapshot.is_dir() else 1)
+PY
+  then
+    health_check
+    # The refusal is still the outcome; only a recovery that did not fully
+    # succeed outranks it.
+    case "$STATUS" in
+      "rollback failed" | "partial rollback") ;;
+      *) STATUS="aborted" ;;
+    esac
+  fi
   report
   exit 0
 fi
@@ -1355,75 +1499,6 @@ else
 fi
 
 # --- 5. health check and automatic rollback ---------------------------------
-LATEST_REPORT="$(find "$REPORTS" -maxdepth 1 -name '[0-9]*.json' 2>/dev/null | sort | tail -1)"
-READY_NOW="$(scorer_ready)"
-COLLAPSE_NOW="$(ready_field "$READY_NOW" collapse_warning)"
-python3 - "$WORK" "$STATE" "$LATEST_REPORT" "$COLLAPSE_NOW" "$DATE" > "$WORK/health.json" <<'PY'
-import json
-import pathlib
-import sys
-from datetime import date
-
-sys.path.insert(0, sys.argv[1])
-import nuri_auto as na  # noqa: E402
-
-state_path, report_path, collapse_now, today = sys.argv[2], sys.argv[3], sys.argv[4] == "True", sys.argv[5]
-state = na.load_state(state_path)
-daily = {}
-if report_path and pathlib.Path(report_path).is_file():
-    try:
-        payload = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
-        daily = {
-            "date": payload.get("date") or "",
-            "status": payload.get("status") or "",
-            "collapse": bool((payload.get("collapse") or {}).get("warning")),
-        }
-    except (OSError, ValueError):
-        daily = {}
-
-days = [day for day in state.get("collapse_days", []) if isinstance(day, str)]
-if collapse_now:
-    if today not in days:
-        days.append(today)
-else:
-    days = []
-days = sorted(set(days))[-14:]
-state["collapse_days"] = days
-
-reasons = []
-promote = state.get("last_promote") or {}
-if promote:
-    if daily.get("date") and daily["date"] >= str(promote.get("at", ""))[:10] and daily.get("status") == "fail":
-        reasons.append("daily health test failed after the promote")
-    if len(days) >= 2 and (date.fromisoformat(days[-1]) - date.fromisoformat(days[-2])).days == 1:
-        reasons.append("collapse_warning true two days in a row")
-na.save_state(state_path, state)
-
-line = "daily %s %s; collapse now %s" % (
-    daily.get("date") or "none",
-    daily.get("status") or "unknown",
-    "true" if collapse_now else "false",
-)
-print(
-    json.dumps(
-        {
-            "line": line,
-            "rollback": bool(reasons),
-            "reason": "; ".join(reasons),
-            "snapshot": promote.get("snapshot") or "",
-        }
-    )
-)
-PY
-HEALTH_LINE="$(field health.json line)"
-if [ "$(field health.json rollback)" = "True" ]; then
-  SNAPSHOT_PATH="$HISTORY/$(field health.json snapshot)"
-  if [ -d "$SNAPSHOT_PATH" ]; then
-    rollback_to "$SNAPSHOT_PATH" "$(field health.json reason)"
-  else
-    STATUS="rollback skipped"
-    ROLLBACK_LINE="no snapshot left for $(field health.json reason)"
-  fi
-fi
+health_check
 
 report
