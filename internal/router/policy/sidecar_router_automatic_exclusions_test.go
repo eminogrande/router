@@ -87,7 +87,7 @@ func TestSidecarRouterRetriesWithoutAutomaticExclusionsWhenSidecarRejectsRemaini
 	require.Equal(t, []string{sidecarRejectedModel}, offeredCatalogIDs(decider.queries[0]),
 		"the first offer must reproduce the incident: only the models the sidecar rejects")
 	require.NoError(t, err, "a sidecar rejection of the withdrawn pool must not surface as a strategy outage")
-	assert.NotErrorIs(t, err, router.ErrStrategyUnavailable)
+	require.NotErrorIs(t, err, router.ErrStrategyUnavailable)
 	assert.Equal(t, automaticallyWithdrawnModel, decision.Model)
 	assert.Equal(t, providers.ProviderAnthropic, decision.Provider)
 	require.Len(t, decider.queries, 2, "exactly one retry with the automatic exclusions relaxed")
@@ -168,7 +168,7 @@ func TestSidecarRouterDoesNotRelaxAutomaticExclusionsForPolicyPinFailure(t *test
 	})
 
 	require.ErrorIs(t, err, router.ErrPolicyPinUnavailable)
-	assert.NotErrorIs(t, err, router.ErrStrategyUnavailable)
+	require.NotErrorIs(t, err, router.ErrStrategyUnavailable)
 	require.Len(t, decider.queries, 1, "a policy pin failure is not a candidate-set problem")
 }
 
