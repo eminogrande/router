@@ -24,7 +24,7 @@ type switchSummarizer struct {
 	sawScope string
 }
 
-func (f *switchSummarizer) Summarize(ctx context.Context, _ *translate.RequestEnvelope, _ router.Request) (string, handover.Usage, error) {
+func (f *switchSummarizer) Summarize(ctx context.Context, _ *translate.RequestEnvelope, _ router.Request, _ handover.SummarizerAccess) (string, handover.Usage, error) {
 	f.calls++
 	f.sawScope, _ = ctx.Value(switchScopeKey{}).(string)
 	return f.summary, handover.Usage{OutputTokens: 9}, f.err
