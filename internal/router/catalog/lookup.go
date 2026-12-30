@@ -323,14 +323,6 @@ func AdvisorRankFor(id string) (rank int, ok bool) {
 	return m.AdvisorRank, found && m.AdvisorRank > 0
 }
 
-func ThinkTagReasoningFor(id string) bool {
-	m, ok := ByID(id)
-	if !ok {
-		return false
-	}
-	return m.ThinkTagReasoning
-}
-
 const DefaultContextWindow = 128_000
 
 func ContextWindowFor(id string) int {

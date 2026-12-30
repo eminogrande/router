@@ -57,6 +57,9 @@ type ResponsesToOpenAIChatWriter struct {
 	emittedFinishReason  string
 	upstreamFinishReason string
 	lifecycle            *StreamLifecycle
+	thinkSplitter        thinkTagSplitter
+	thinkOI              int
+	thinkFed             bool
 }
 
 func (t *ResponsesToOpenAIChatWriter) WithLogger(log *slog.Logger) *ResponsesToOpenAIChatWriter {
@@ -313,6 +316,9 @@ func (t *ResponsesToOpenAIChatWriter) handleOutputItemAdded(data []byte) error {
 }
 
 func (t *ResponsesToOpenAIChatWriter) handleOutputItemDone(data []byte) error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
 	oi := int(jsonpath.GetBytes(data, "output_index").Int())
 	item := jsonpath.GetBytes(data, "item")
 	switch responsesItemType(item.Get("type").String()) {
@@ -374,6 +380,9 @@ func (t *ResponsesToOpenAIChatWriter) recordUsage(object jsonpath.Result) {
 }
 
 func (t *ResponsesToOpenAIChatWriter) finishStream() error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
 	t.emittedFinishReason = t.reconciledFinishReason()
 	if err := t.emitFinalChunk(t.emittedFinishReason); err != nil {
 		return err
@@ -510,22 +519,6 @@ func (t *ResponsesToOpenAIChatWriter) errorFromBuffer() (errType, msg string) {
 		return errType, msg
 	}
 	return "api_error", "upstream Responses stream ended without a terminal response event"
-}
-
-func (t *ResponsesToOpenAIChatWriter) emitContentDelta(oi int, text string) error {
-	if text == "" {
-		return nil
-	}
-	if err := t.lifecycle.Output(0); err != nil {
-		return err
-	}
-	t.streamedItems[oi] = struct{}{}
-	t.writeChunkHeader()
-	t.bw.WriteString(`"choices":[{"index":0,"delta":{"content":`)
-	sse.WriteJSONString(t.bw, text)
-	t.bw.WriteString(`},"finish_reason":null}]}`)
-	t.bw.WriteString("\n\n")
-	return t.flushEvent()
 }
 
 func (t *ResponsesToOpenAIChatWriter) emitReasoningDelta(oi int, text string) error {

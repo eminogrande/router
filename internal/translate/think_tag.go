@@ -34,6 +34,7 @@ type thinkTagSplitter struct {
 	state thinkState
 	accum strings.Builder
 	tail  strings.Builder
+	lead  strings.Builder
 }
 
 func (s *thinkTagSplitter) Feed(content string) []thinkSegment {
@@ -48,6 +49,7 @@ func (s *thinkTagSplitter) Feed(content string) []thinkSegment {
 	for i := 0; i < len(content); i++ {
 		if s.state == thScanningOpen {
 			if isSpace(content[i]) && s.accum.Len() == 0 {
+				s.lead.WriteByte(content[i])
 				continue
 			}
 			s.accum.WriteByte(content[i])
@@ -55,6 +57,7 @@ func (s *thinkTagSplitter) Feed(content string) []thinkSegment {
 			if cur == thinkOpenTag {
 				s.state = thInsideThink
 				s.accum.Reset()
+				s.lead.Reset()
 				continue
 			}
 			if strings.HasPrefix(thinkOpenTag, cur) {
@@ -62,7 +65,9 @@ func (s *thinkTagSplitter) Feed(content string) []thinkSegment {
 			}
 			s.state = thPassthrough
 			s.accum.Reset()
-			segments = append(segments, thinkSegment{kind: segText, text: cur + content[i+1:]})
+			text := s.lead.String() + cur + content[i+1:]
+			s.lead.Reset()
+			segments = append(segments, thinkSegment{kind: segText, text: text})
 			return segments
 		}
 
@@ -108,8 +113,8 @@ func (s *thinkTagSplitter) Flush() []thinkSegment {
 	var segments []thinkSegment
 	switch s.state {
 	case thScanningOpen:
-		if s.accum.Len() > 0 {
-			segments = append(segments, thinkSegment{kind: segText, text: s.accum.String()})
+		if text := s.lead.String() + s.accum.String(); text != "" {
+			segments = append(segments, thinkSegment{kind: segText, text: text})
 		}
 	case thInsideThink:
 		if s.tail.Len() > 0 {
@@ -119,6 +124,7 @@ func (s *thinkTagSplitter) Flush() []thinkSegment {
 	}
 	s.accum.Reset()
 	s.tail.Reset()
+	s.lead.Reset()
 	s.state = thPassthrough
 	if len(segments) == 0 {
 		return nil
@@ -128,4 +134,41 @@ func (s *thinkTagSplitter) Flush() []thinkSegment {
 
 func isSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func splitLeadingThink(text string) (thinking, prose string) {
+	var s thinkTagSplitter
+	segs := append(s.Feed(text), s.Flush()...)
+	var think, out strings.Builder
+	for _, seg := range segs {
+		if seg.kind == segThinking {
+			think.WriteString(seg.text)
+		} else {
+			out.WriteString(seg.text)
+		}
+	}
+	return think.String(), out.String()
+}
+
+func feedThink(s *thinkTagSplitter, content string, onThinking, onProse func(string) error) error {
+	return routeThinkSegments(s.Feed(content), onThinking, onProse)
+}
+
+func flushThink(s *thinkTagSplitter, onThinking, onProse func(string) error) error {
+	return routeThinkSegments(s.Flush(), onThinking, onProse)
+}
+
+func routeThinkSegments(segments []thinkSegment, onThinking, onProse func(string) error) error {
+	for _, seg := range segments {
+		if seg.kind == segThinking {
+			if err := onThinking(seg.text); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := onProse(seg.text); err != nil {
+			return err
+		}
+	}
+	return nil
 }

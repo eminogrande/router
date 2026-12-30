@@ -64,7 +64,7 @@ func classifyBufferedChatCompletion(body []byte) *bufferedChatCompletion {
 	}
 	completion := &bufferedChatCompletion{root: jsonpath.ParseBytes(body)}
 	choice := completion.root.Get("choices.0")
-	hasOutput := chatMessageHasUsableOutput(choice.Get("message"))
+	hasOutput := chatMessageHasAnswerOutput(choice.Get("message"))
 	if !responsesHasOutputOrCap(hasOutput, choice.Get("finish_reason").Str) {
 		completion.emptyErr = emptyCompletionOpenAIError()
 	}
@@ -136,11 +136,12 @@ func (c *bufferedChatCompletion) toResponse(responseID, model string, createdAt 
 
 	choice := root.Get("choices.0.message")
 	output := []any{}
-	if reasoning := chatDeltaReasoning(choice); reasoning != "" {
+	thinking, prose := splitLeadingThink(chatContentText(choice.Get("content")))
+	if reasoning := chatDeltaReasoning(choice) + thinking; reasoning != "" {
 		output = append(output, reasoningOutputItem(newResponsesID(routerReasoningItemIDPrefix), reasoning))
 	}
 	text := badge
-	text += chatContentText(choice.Get("content"))
+	text += prose
 	calls, _ := acceptedChatToolCallsWithMappings(choice.Get("tool_calls"), nil, false, mappings)
 	applyResponsesCompletionStatus(out, finishReason, len(calls) > 0)
 	if shouldAppendResponsesChatFooter(footer, text, finishReason, len(calls) > 0) {

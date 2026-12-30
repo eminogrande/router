@@ -54,6 +54,15 @@ OpenAI `stop`, Gemini `STOP`, and never on a turn that streamed a tool call.
 whitespace) into thinking; mid-prose tags pass through. It streams thinking as
 it arrives and holds back at most a close-tag-length tail.
 
+The split is model-agnostic: any model may narrate its reasoning inline in the
+content channel, so every translated response path applies it for every model,
+streaming and non-streaming, on the Anthropic Messages, OpenAI Chat and OpenAI
+Responses client formats. Leading whitespace before an open tag is dropped; when
+no open tag follows it is answer text and survives. A fenced code block that
+quotes the tag does not lead the content, so it stays text. Same-format raw
+passthrough (chat→chat, messages→messages, responses→responses) forwards upstream
+bytes unchanged and is not split.
+
 Some OpenAI-compatible upstreams stream a tool call as Seed-style
 `<seed:tool_call>` text and end with `finish_reason: "stop"`.
 `SeedToolCallChatWriter` holds content only while it could still be that markup

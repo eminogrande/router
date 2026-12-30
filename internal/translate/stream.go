@@ -46,6 +46,8 @@ type SSETranslator struct {
 	upstreamStopReason  string
 	finishReason        string
 	toolCallIssues      []toolcheck.Issue
+	thinkSplitter       thinkTagSplitter
+	thinkFed            bool
 }
 
 func NewSSETranslator(w http.ResponseWriter, model string, sink UsageSink) *SSETranslator {
@@ -101,6 +103,9 @@ func (t *SSETranslator) Flush() {
 func (t *SSETranslator) Finalize() error {
 	if t.streaming {
 		if err := t.processFinalSSETail(); err != nil {
+			return err
+		}
+		if err := t.flushThinkSplitter(); err != nil {
 			return err
 		}
 		if err := t.lifecycle.EOF(); err != nil {
@@ -272,13 +277,9 @@ func (t *SSETranslator) handleContentBlockDelta(data []byte) error {
 		if err := t.lifecycle.Output(0); err != nil {
 			return err
 		}
-		text := jsonpath.GetBytes(data, "delta.text").Str
-		t.writeChunkHeader()
-		t.bw.WriteString(`"choices":[{"index":0,"delta":{"content":`)
-		sse.WriteJSONString(t.bw, text)
-		t.bw.WriteString(`},"finish_reason":null}]}`)
-		t.bw.WriteString("\n\n")
-		return t.flushEvent()
+		t.thinkFed = true
+		return feedThink(&t.thinkSplitter, jsonpath.GetBytes(data, "delta.text").Str,
+			t.appendThinkingDelta, t.appendTextDelta)
 
 	case "thinking_delta":
 		thinking := jsonpath.GetBytes(data, "delta.thinking").Str
@@ -445,8 +446,7 @@ type AnthropicSSETranslator struct {
 
 	estimatedInputTokens int
 
-	thinkTagReasoning bool
-	splitter          thinkTagSplitter
+	splitter thinkTagSplitter
 
 	seedToolNames          map[string]string
 	seedGate               seedToolCallGate
@@ -504,11 +504,6 @@ func (t *AnthropicSSETranslator) WithEstimatedInputTokens(n int) *AnthropicSSETr
 	if n > 0 {
 		t.estimatedInputTokens = n
 	}
-	return t
-}
-
-func (t *AnthropicSSETranslator) WithThinkTagReasoning(on bool) *AnthropicSSETranslator {
-	t.thinkTagReasoning = on
 	return t
 }
 
@@ -712,7 +707,7 @@ func (t *AnthropicSSETranslator) Finalize() error {
 
 	recordOutputLimit(t.usageSink, jsonpath.GetBytes(body, "choices.0.finish_reason").Str == "length")
 
-	translated, issues, err := openAIToAnthropicResponse(body, t.requestModel, t.toolValidator, t.thinkTagReasoning, t.escapeNormalize, t.seedToolNames, t.UsageFacts(), t.clientInputTokenScale())
+	translated, issues, err := openAIToAnthropicResponse(body, t.requestModel, t.toolValidator, t.escapeNormalize, t.seedToolNames, t.UsageFacts(), t.clientInputTokenScale())
 	t.toolCallIssues = append(t.toolCallIssues, issues...)
 	if err != nil {
 		t.inner.Header().Set("Content-Type", "application/json")
@@ -886,20 +881,8 @@ func (t *AnthropicSSETranslator) emitDelta(delta jsonpath.Result) error {
 			return err
 		}
 		t.markOutputProgress()
-		if t.thinkTagReasoning {
-			for _, seg := range t.splitter.Feed(content) {
-				switch seg.kind {
-				case segThinking:
-					if err := t.appendThinking(seg.text); err != nil {
-						return err
-					}
-				default:
-					if err := t.appendContentText(seg.text); err != nil {
-						return err
-					}
-				}
-			}
-		} else if err := t.appendContentText(content); err != nil {
+		err := feedThink(&t.splitter, content, t.appendThinking, t.appendContentText)
+		if err != nil {
 			return err
 		}
 	}
@@ -957,19 +940,8 @@ func (t *AnthropicSSETranslator) finishStream() error {
 		}
 		t.started = true
 	}
-	if t.thinkTagReasoning {
-		for _, seg := range t.splitter.Flush() {
-			switch seg.kind {
-			case segThinking:
-				if err := t.appendThinking(seg.text); err != nil {
-					return err
-				}
-			default:
-				if err := t.appendContentText(seg.text); err != nil {
-					return err
-				}
-			}
-		}
+	if err := flushThink(&t.splitter, t.appendThinking, t.appendContentText); err != nil {
+		return err
 	}
 	if err := t.resolveSeedToolCalls(); err != nil {
 		return err

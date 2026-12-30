@@ -427,6 +427,8 @@ type ResponsesWriter struct {
 	textItem                    *responsesTextItem
 	reasoningItems              []*responsesSummaryItem
 	pendingReasoning            strings.Builder
+	thinkSplitter               thinkTagSplitter
+	thinkFed                    bool
 	toolItems                   map[int]*responsesToolItem
 	finishReason                string
 	lifecycle                   *StreamLifecycle
@@ -573,6 +575,8 @@ func (t *ResponsesWriter) ResetAttempt() {
 	t.finishReason = ""
 	t.toolItems = map[int]*responsesToolItem{}
 	t.pendingReasoning.Reset()
+	t.thinkSplitter = thinkTagSplitter{}
+	t.thinkFed = false
 	t.reasoningItems = nil
 	t.lifecycle.RewindOutput(t.nextOutputIndex())
 	t.providerUsageState = providerUsageState{}
@@ -825,20 +829,8 @@ func (t *ResponsesWriter) Finalize() error {
 		if err := t.processFinalSSETail(); err != nil {
 			return err
 		}
-		if !t.completedEmitted && t.finishReason != "" {
-			if err := t.closeOpenItems(); err != nil {
-				return err
-			}
-			if !responsesHasOutputOrCap(t.hasUpstreamOutput, t.finishReason) {
-				return emptyCompletionOpenAIError()
-			}
-			if err := t.lifecycle.Terminal(); err != nil {
-				return err
-			}
-			t.completedEmitted = true
-			if err := t.emitCompleted(); err != nil {
-				return err
-			}
+		if err := t.completeStreamedTurn(); err != nil {
+			return err
 		}
 		if err := t.lifecycle.EOF(); err != nil {
 			if t.lifecycle.State() == StreamStarted {
@@ -1602,6 +1594,9 @@ func (t *ResponsesWriter) translateChunk(raw []byte) error {
 		return nil
 	}
 	if t.completesAtDone(bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]"))) {
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
 		if err := t.closeOpenItems(); err != nil {
 			return err
 		}
@@ -1634,21 +1629,8 @@ func (t *ResponsesWriter) translateChunk(raw []byte) error {
 	delta := choice.Get("delta")
 	t.pendingReasoning.WriteString(chatDeltaReasoning(delta))
 
-	if content := delta.Get("content"); content.Type == jsonpath.String && content.Str != "" {
-		t.hasUpstreamOutput = true
-		if err := t.appendText(content.Str); err != nil {
-			return err
-		}
-	} else if content := delta.Get("content"); content.IsArray() {
-		for _, part := range content.Array() {
-			if part.Get("text").Type != jsonpath.String || part.Get("text").Str == "" {
-				continue
-			}
-			t.hasUpstreamOutput = true
-			if err := t.appendText(part.Get("text").Str); err != nil {
-				return err
-			}
-		}
+	if err := t.routeChatDeltaContent(delta); err != nil {
+		return err
 	}
 
 	if tcs := delta.Get("tool_calls"); tcs.IsArray() {
@@ -1662,6 +1644,9 @@ func (t *ResponsesWriter) translateChunk(raw []byte) error {
 
 	if fr := choice.Get("finish_reason"); fr.Type == jsonpath.String && fr.Str != "" {
 		t.finishReason = fr.Str
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
 		if !responsesHasOutputOrCap(t.hasUpstreamOutput, t.finishReason) {
 			if len(t.toolMappings) > 0 && len(t.toolItems) > 0 {
 				if err := t.closeOpenItems(); err != nil {

@@ -11,7 +11,6 @@ import (
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
-	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/subscriptions"
 	"weave-os/router/internal/telemetry"
 	"weave-os/router/internal/translate"
@@ -125,7 +124,6 @@ func buildMessagesAttempt(ctx context.Context, deps messagesAttemptDeps, target 
 				chatTranslator := translate.NewAnthropicSSETranslator(attemptSink, d.Model, usage).
 					WithLogger(deps.log).
 					WithEstimatedInputTokens(deps.feats.Tokens).
-					WithThinkTagReasoning(catalog.ThinkTagReasoningFor(d.Model)).
 					WithSeedToolCallMarkup(deps.env.SeedToolCallNames(prep.ResponseToolNames)).
 					WithEscapeNormalize(flags.BoolOr(ctx, flags.KeyEscapeNormalize, deps.svc.ingress.EscapeNormalize)).
 					WithToolValidator(deps.toolValidator)

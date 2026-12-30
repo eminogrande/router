@@ -45,6 +45,18 @@ func upstreamErrorHTTPStatus(err error) (int, bool) {
 	return 0, false
 }
 
+func chatMessageHasAnswerOutput(message jsonpath.Result) bool {
+	if _, prose := splitLeadingThink(chatContentText(message.Get("content"))); prose != "" {
+		return true
+	}
+	for _, toolCall := range message.Get("tool_calls").Array() {
+		if toolCall.Get("function.name").String() != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func chatMessageHasUsableOutput(choice jsonpath.Result) bool {
 	if chatContentHasText(choice.Get("content")) {
 		return true
