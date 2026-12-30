@@ -83,14 +83,26 @@ type HealthEndpoints struct {
 	CustomHosts int            `json:"custom_hosts"`
 }
 
+type HealthOutcomeBreakdown struct {
+	Recorded           int64 `json:"recorded"`
+	Answered           int64 `json:"answered"`
+	Rescued            int64 `json:"rescued"`
+	ConfirmedExhausted int64 `json:"confirmed_exhausted"`
+	Cancelled          int64 `json:"cancelled"`
+	PredispatchFailed  int64 `json:"predispatch_failed"`
+	Incomplete         int64 `json:"incomplete"`
+}
+
 type HealthOutcomes struct {
-	Status             string `json:"status"`
-	From               string `json:"from"`
-	To                 string `json:"to"`
-	RecordedOperations int64  `json:"recorded_operations"`
-	Answered           int64  `json:"answered"`
-	Rescued            int64  `json:"rescued"`
-	Unanswered         int64  `json:"unanswered"`
+	Status              string                 `json:"status"`
+	From                string                 `json:"from"`
+	To                  string                 `json:"to"`
+	RecordedOperations  int64                  `json:"recorded_operations"`
+	Answered            int64                  `json:"answered"`
+	Rescued             int64                  `json:"rescued"`
+	Unanswered          int64                  `json:"unanswered"`
+	UserRequests        HealthOutcomeBreakdown `json:"user_requests"`
+	AncillaryOperations HealthOutcomeBreakdown `json:"ancillary_operations"`
 }
 
 type HealthStep struct {
@@ -227,6 +239,18 @@ func (h HealthOverviewHandler) readiness(c *gin.Context, now time.Time) HealthRe
 	return HealthReadiness{Status: status, CheckedAt: now.UTC().Format(time.RFC3339)}
 }
 
+func healthOutcomeBreakdown(value turnrecord.OutcomeBreakdown) HealthOutcomeBreakdown {
+	return HealthOutcomeBreakdown{
+		Recorded:           value.Recorded,
+		Answered:           value.Answered,
+		Rescued:            value.Rescued,
+		ConfirmedExhausted: value.ConfirmedExhausted,
+		Cancelled:          value.Cancelled,
+		PredispatchFailed:  value.PredispatchFailed,
+		Incomplete:         value.Incomplete,
+	}
+}
+
 func imageInputLabel(value catalog.ImageInput) string {
 	if value == catalog.ImageInputUnsupported {
 		return "unsupported"
@@ -348,5 +372,7 @@ func (h HealthOverviewHandler) outcomes(c *gin.Context, now time.Time) HealthOut
 	}
 	out.Status = "ok"
 	out.RecordedOperations, out.Answered, out.Rescued, out.Unanswered = result.Operations, result.Answered, result.Rescued, result.Unanswered
+	out.UserRequests = healthOutcomeBreakdown(result.UserRequests)
+	out.AncillaryOperations = healthOutcomeBreakdown(result.AncillaryOperations)
 	return out
 }

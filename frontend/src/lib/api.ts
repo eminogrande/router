@@ -401,6 +401,16 @@ export interface ReportSummaryResponse {
   total_tokens: number;
 }
 
+export interface HealthOutcomeBreakdown {
+  recorded: number;
+  answered: number;
+  rescued: number;
+  confirmed_exhausted: number;
+  cancelled: number;
+  predispatch_failed: number;
+  incomplete: number;
+}
+
 export interface HealthOverview {
   generated_at: string;
   release: {
@@ -451,6 +461,8 @@ export interface HealthOverview {
     answered: number;
     rescued: number;
     unanswered: number;
+    user_requests?: HealthOutcomeBreakdown;
+    ancillary_operations?: HealthOutcomeBreakdown;
   };
   checklist_command: string;
   steps: {

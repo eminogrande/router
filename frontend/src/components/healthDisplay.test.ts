@@ -1,13 +1,17 @@
 import type { HealthOverview } from "@/lib/api";
 
 import {
+  ancillaryOperationsSummary,
   endpointsLabel,
   filterHealthModels,
   healthProviders,
   healthSteps,
+  outcomesEvidenceLabel,
   outcomesLabel,
   readinessLabel,
+  recordedOperationsSummary,
   releaseLabel,
+  userRequestSummary,
 } from "./healthDisplay";
 
 function overview(overrides: Partial<HealthOverview> = {}): HealthOverview {
@@ -88,6 +92,24 @@ function overview(overrides: Partial<HealthOverview> = {}): HealthOverview {
       answered: 0,
       rescued: 0,
       unanswered: 0,
+      user_requests: {
+        recorded: 0,
+        answered: 0,
+        rescued: 0,
+        confirmed_exhausted: 0,
+        cancelled: 0,
+        predispatch_failed: 0,
+        incomplete: 0,
+      },
+      ancillary_operations: {
+        recorded: 0,
+        answered: 0,
+        rescued: 0,
+        confirmed_exhausted: 0,
+        cancelled: 0,
+        predispatch_failed: 0,
+        incomplete: 0,
+      },
     },
     checklist_command: "python3 scripts/nuri_refresh_checklist.py",
     steps: [
@@ -108,27 +130,139 @@ test("readiness, outcomes and endpoints stay separate and never read as green wh
     outcomesLabel(overview({ outcomes: { ...overview().outcomes, status: "unavailable" } })),
   ).toBe("Evidence unavailable");
   expect(outcomesLabel(overview({ outcomes: { ...overview().outcomes, status: "ok" } }))).toBe(
-    "No recorded operations",
+    "No recorded user requests",
   );
-  expect(
-    outcomesLabel(
-      overview({
-        outcomes: {
-          ...overview().outcomes,
-          status: "ok",
-          recorded_operations: 4,
-          answered: 3,
-          rescued: 1,
-          unanswered: 1,
-        },
-      }),
-    ),
-  ).toBe("75% answered");
   expect(
     endpointsLabel(
       overview({ endpoints: { ...overview().endpoints, status: "ok", configured: 2 } }),
     ),
   ).toBe("2 configured");
+});
+
+test("user-facing request evidence counts requests, never operations or retries", () => {
+  const data = overview({
+    outcomes: {
+      ...overview().outcomes,
+      status: "ok",
+      recorded_operations: 9,
+      answered: 6,
+      rescued: 2,
+      unanswered: 3,
+      user_requests: {
+        recorded: 4,
+        answered: 3,
+        rescued: 1,
+        confirmed_exhausted: 1,
+        cancelled: 0,
+        predispatch_failed: 0,
+        incomplete: 0,
+      },
+      ancillary_operations: {
+        recorded: 5,
+        answered: 3,
+        rescued: 1,
+        confirmed_exhausted: 1,
+        cancelled: 0,
+        predispatch_failed: 1,
+        incomplete: 0,
+      },
+    },
+  });
+  expect(outcomesLabel(data)).toBe("75% answered");
+  expect(userRequestSummary(data)).toBe("3/4 answered, 1 rescued, 1 confirmed unanswered");
+  expect(ancillaryOperationsSummary(data)).toBe("3/5 answered, 2 without a served attempt");
+});
+
+test("skipped and aborted evidence never reads as confirmed unanswered", () => {
+  const data = overview({
+    outcomes: {
+      ...overview().outcomes,
+      status: "ok",
+      user_requests: {
+        recorded: 3,
+        answered: 1,
+        rescued: 0,
+        confirmed_exhausted: 0,
+        cancelled: 1,
+        predispatch_failed: 1,
+        incomplete: 0,
+      },
+    },
+  });
+  expect(userRequestSummary(data)).toBe("1/3 answered, 1 cancelled, 1 pre-dispatch");
+  expect(userRequestSummary(data)).not.toContain("confirmed unanswered");
+});
+
+test("an older response without request evidence still reads from operation totals", () => {
+  const outcomes = { ...overview().outcomes, status: "ok" as const };
+  delete outcomes.user_requests;
+  delete outcomes.ancillary_operations;
+  const data = overview({
+    outcomes: { ...outcomes, recorded_operations: 4, answered: 3, rescued: 1, unanswered: 1 },
+  });
+  expect(outcomesLabel(data)).toBe("75% answered");
+  expect(userRequestSummary(data)).toBe("");
+  expect(ancillaryOperationsSummary(data)).toBe("");
+});
+
+test("unavailable outcome evidence never reads as zero request or ancillary counts", () => {
+  const unavailable = overview({
+    outcomes: { ...overview().outcomes, status: "unavailable" },
+  });
+  expect(outcomesEvidenceLabel("unavailable")).toBe("Evidence unavailable");
+  expect(outcomesEvidenceLabel("unknown")).toBe("Unknown");
+  expect(outcomesLabel(unavailable)).toBe("Evidence unavailable");
+  expect(recordedOperationsSummary(unavailable)).toBe("Evidence unavailable");
+  expect(userRequestSummary(unavailable)).toBe("Evidence unavailable");
+  expect(ancillaryOperationsSummary(unavailable)).toBe("Evidence unavailable");
+  expect(ancillaryOperationsSummary(unavailable)).not.toContain("0/0");
+  expect(userRequestSummary(unavailable)).not.toContain("0/0");
+  expect(recordedOperationsSummary(overview())).toBe("Unknown");
+  expect(userRequestSummary(overview())).toBe("Unknown");
+  expect(ancillaryOperationsSummary(overview())).toBe("Unknown");
+  expect(ancillaryOperationsSummary(overview())).not.toContain("0/0");
+
+  const empty = overview({ outcomes: { ...overview().outcomes, status: "ok" } });
+  expect(recordedOperationsSummary(empty)).toBe("No recorded operations");
+  expect(userRequestSummary(empty)).toBe("");
+  expect(ancillaryOperationsSummary(empty)).toBe("");
+});
+
+test("recorded operations stay visible beside the separate request and ancillary counts", () => {
+  const data = overview({
+    outcomes: {
+      ...overview().outcomes,
+      status: "ok",
+      recorded_operations: 9,
+      answered: 6,
+      rescued: 2,
+      unanswered: 3,
+      user_requests: {
+        recorded: 4,
+        answered: 3,
+        rescued: 1,
+        confirmed_exhausted: 1,
+        cancelled: 0,
+        predispatch_failed: 0,
+        incomplete: 0,
+      },
+      ancillary_operations: {
+        recorded: 5,
+        answered: 3,
+        rescued: 0,
+        confirmed_exhausted: 1,
+        cancelled: 0,
+        predispatch_failed: 1,
+        incomplete: 0,
+      },
+    },
+  });
+  expect(recordedOperationsSummary(data)).toBe("6/9 answered, 2 rescued, 3 unanswered");
+  expect(userRequestSummary(data)).toBe("3/4 answered, 1 rescued, 1 confirmed unanswered");
+  expect(ancillaryOperationsSummary(data)).toBe("3/5 answered, 2 without a served attempt");
+  expect(
+    ancillaryOperationsSummary(overview({ outcomes: { ...overview().outcomes, status: "ok" } })),
+  ).toBe("");
 });
 
 test("unknown step statuses stay unknown; only observed and failed are trusted", () => {

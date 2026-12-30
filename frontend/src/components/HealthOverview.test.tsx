@@ -67,6 +67,24 @@ function overview(): HealthOverview {
       answered: 3,
       rescued: 1,
       unanswered: 1,
+      user_requests: {
+        recorded: 4,
+        answered: 3,
+        rescued: 1,
+        confirmed_exhausted: 1,
+        cancelled: 0,
+        predispatch_failed: 0,
+        incomplete: 0,
+      },
+      ancillary_operations: {
+        recorded: 2,
+        answered: 1,
+        rescued: 0,
+        confirmed_exhausted: 0,
+        cancelled: 0,
+        predispatch_failed: 1,
+        incomplete: 0,
+      },
     },
     checklist_command: "python3 scripts/nuri_refresh_checklist.py --discover findings.json",
     steps: [
@@ -92,19 +110,109 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("shows readiness, recorded operations, serving policy and endpoints separately", async () => {
+test("shows readiness, user-facing requests, serving policy and endpoints separately", async () => {
   vi.spyOn(api.health, "overview").mockResolvedValue(overview());
   render(<HealthOverviewPanel />);
   expect(await screen.findByText("Ready")).toBeVisible();
   expect(screen.getByText("75% answered")).toBeVisible();
-  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
+  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 confirmed unanswered/)).toBeVisible();
+  expect(screen.getByText("User-facing requests (24 h)")).toBeVisible();
+  expect(screen.getByText("Ancillary operations (24 h)")).toBeVisible();
   expect(screen.getByText("Recorded operations (24 h)")).toBeVisible();
+  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
+  expect(screen.getByText(/1\/2 answered, 1 without a served attempt/)).toBeVisible();
   expect(screen.getByText(/serving policy rel-7/)).toBeVisible();
   expect(screen.queryByText(/pool rel-7/)).not.toBeInTheDocument();
   expect(screen.getByText("2 configured")).toBeVisible();
   expect(screen.getByText("402-v0.3.42")).toBeVisible();
   expect(screen.getByText("2026-12-29 08:55 UTC")).toBeVisible();
   expect(screen.getByText(/last successful policy refresh \(historical\)/)).toBeVisible();
+});
+
+test("an older response without request evidence still renders the operation totals", async () => {
+  const data = overview();
+  delete data.outcomes.user_requests;
+  delete data.outcomes.ancillary_operations;
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  expect(await screen.findByText("Recorded operations (24 h)")).toBeVisible();
+  expect(screen.getByText(/3\/4 answered, 1 rescued, 1 unanswered/)).toBeVisible();
+  expect(screen.queryByText("Ancillary operations (24 h)")).not.toBeInTheDocument();
+});
+
+test("unavailable outcome evidence never renders zero counts in the outcome tiles", async () => {
+  const data = overview();
+  data.outcomes = {
+    ...data.outcomes,
+    status: "unavailable",
+    recorded_operations: 0,
+    answered: 0,
+    rescued: 0,
+    unanswered: 0,
+    user_requests: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+    ancillary_operations: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+  };
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  expect(await screen.findByText("Ready")).toBeVisible();
+  expect(screen.getAllByText("Evidence unavailable")).toHaveLength(3);
+  expect(screen.queryByText(/\d+\/\d+ answered/)).not.toBeInTheDocument();
+  const ancillaryCell = screen.getByText("Ancillary operations (24 h)").closest("div");
+  expect(within(ancillaryCell!).getByText("Evidence unavailable")).toBeVisible();
+  expect(within(ancillaryCell!).queryByText(/0\/0/)).not.toBeInTheDocument();
+});
+
+test("empty outcome traffic reads as no recorded evidence, not zero counts", async () => {
+  const data = overview();
+  data.outcomes = {
+    ...data.outcomes,
+    status: "ok",
+    recorded_operations: 0,
+    answered: 0,
+    rescued: 0,
+    unanswered: 0,
+    user_requests: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+    ancillary_operations: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+  };
+  vi.spyOn(api.health, "overview").mockResolvedValue(data);
+  render(<HealthOverviewPanel />);
+  expect(await screen.findByText("Ready")).toBeVisible();
+  expect(screen.getByText("No recorded operations")).toBeVisible();
+  expect(screen.getByText("No recorded user requests")).toBeVisible();
+  expect(screen.getByText("No recorded ancillary operations")).toBeVisible();
+  expect(screen.queryByText(/0\/0/)).not.toBeInTheDocument();
 });
 
 test("checklist steps stay unknown and offer safe commands and next actions", async () => {
