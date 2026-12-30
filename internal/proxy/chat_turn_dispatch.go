@@ -21,6 +21,7 @@ import (
 	"weave-os/router/internal/telemetry"
 	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/telemetry/spans"
+	"weave-os/router/internal/timing"
 	"weave-os/router/internal/translate"
 	"weave-os/router/internal/translate/toolcheck"
 
@@ -163,7 +164,7 @@ func (t *chatTurnDispatch) bindAndGate(ctx context.Context) (context.Context, er
 }
 
 func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (context.Context, error) {
-	t.firstRouted = claimFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.routeRes.TurnType, t.env.StructuredJSONOutput())
+	t.firstRouted = claimFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.routeRes.TurnType, timing.Measure(ctx, timing.RequestAnalysis, t.env.StructuredJSONOutput))
 	clientSink := t.w
 	_, isResponses := t.w.(*translate.ResponsesWriter)
 	if !isResponses {
@@ -224,7 +225,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		responsesPreludeBuf:  t.responsesPreludeBuf,
 		env:                  t.env,
 		responseWriter:       t.w,
-		responsesBody:        t.responsesBody,
+		responsesBody:        translate.WithReplyGuidance(t.responsesBody, translate.FormatOpenAIResponses, t.opts.ReplyGuidance),
 		log:                  t.log,
 		fastServed:           &t.fastServed,
 		routeRes:             &t.routeRes,
@@ -253,7 +254,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.buildAttempt = t.responseSwitch.wrapBuilder(buildProviderAttempt)
 	var attemptBuildErr error
 	t.attempt, attemptBuildErr = t.buildAttempt(t.decision, t.opts, t.marker, fundingCtx)
-	if attemptBuildErr != nil {
+	if attemptBuildErr != nil && !translate.IsIntrinsicallyIncompatible(attemptBuildErr) {
 		spans.FinishInferenceSpan(t.inferenceSpan, t.decision, t.decision.Provider, -1, attemptBuildErr)
 		return ctx, attemptBuildErr
 	}
@@ -288,6 +289,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		},
 		IsResponses:          t.isResponses,
 		ResponsesPreludeBuf:  t.responsesPreludeBuf,
+		AttemptBuildErr:      attemptBuildErr,
 		CyberRefusalSeen:     &t.cyberRefusalSeen,
 		CyberRetryArmed:      &t.cyberRetryArmed,
 		PreOutputRescueArmed: &t.preOutputRescueArmed,

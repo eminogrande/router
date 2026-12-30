@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"sync/atomic"
 	"testing"
 
@@ -55,22 +56,45 @@ func TestAutoRescueCallsTheCreditBlockedProviderAgain(t *testing.T) {
 	}
 	require.NotEmpty(t, blockedModels)
 	require.NotEmpty(t, siblingModel)
+	sort.Strings(blockedModels)
+	sort.Strings(siblingModel)
+	primaryModel, readmitModel := blockedModels[0], blockedModels[1]
+	var rescueModel string
+	for _, model := range siblingModel {
+		if model == primaryModel || model == readmitModel {
+			continue
+		}
+		if _, alsoBlocked := catalog.BindingFor(model, blocked); alsoBlocked {
+			continue
+		}
+		rescueModel = model
+		break
+	}
+	require.NotEmpty(t, rescueModel, "the sibling provider must offer a third distinct Auto recovery model")
 
 	var refused, siblingCalls, readmitted atomic.Int32
 	blockedUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if gjson.GetBytes(body, "model").String() == blockedModels[0] {
+		switch gjson.GetBytes(body, "model").String() {
+		case primaryModel:
 			refused.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = io.WriteString(w, `{"error":{"message":"insufficient credits","code":402}}`)
-			return
+		case readmitModel:
+			readmitted.Add(1)
+			writeOpenAISuccess(w, readmitModel)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
 		}
-		readmitted.Add(1)
-		writeOpenAISuccess(w, blockedModels[1])
 	}))
 	t.Cleanup(blockedUpstream.Close)
-	siblingUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	siblingUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if gjson.GetBytes(body, "model").String() != rescueModel {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		siblingCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -78,14 +102,14 @@ func TestAutoRescueCallsTheCreditBlockedProviderAgain(t *testing.T) {
 	}))
 	t.Cleanup(siblingUpstream.Close)
 
-	primary := router.Decision{Model: blockedModels[0], Provider: blocked, Reason: "auto", Metadata: &router.RoutingMetadata{
-		CandidateModels:    []string{blockedModels[0], siblingModel[0]},
-		CandidateProviders: map[string]string{blockedModels[0]: blocked, siblingModel[0]: other},
+	primary := router.Decision{Model: primaryModel, Provider: blocked, Reason: "auto", Metadata: &router.RoutingMetadata{
+		CandidateModels:    []string{primaryModel, rescueModel},
+		CandidateProviders: map[string]string{primaryModel: blocked, rescueModel: other},
 	}}
 	scorer := &backupScorerSequence{decisions: []router.Decision{
 		primary,
-		{Model: siblingModel[0], Provider: other, Reason: "auto"},
-		{Model: blockedModels[1], Provider: blocked, Reason: "auto"},
+		{Model: rescueModel, Provider: other, Reason: "auto"},
+		{Model: readmitModel, Provider: blocked, Reason: "auto"},
 	}}
 	const strategy router.Strategy = "test-auto"
 	svc := proxy.WithStrategyPorts(proxy.NewService(
@@ -103,9 +127,9 @@ func TestAutoRescueCallsTheCreditBlockedProviderAgain(t *testing.T) {
 	body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"Name a tree."}]}`)
 	require.NoError(t, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req))
 	require.EqualValues(t, 1, refused.Load())
-	require.NotZero(t, siblingCalls.Load())
-	require.NotZero(t, readmitted.Load(), "a provider blocked for credit is called again with another model")
+	require.EqualValues(t, 2, siblingCalls.Load(), "503 performs its one same-binding retry before readmission")
+	require.EqualValues(t, 1, readmitted.Load(), "a provider blocked for credit is called again with another model")
 	require.Equal(t, blocked, rec.Header().Get(requestcontext.HeaderRouterProvider))
-	require.NotEqual(t, blockedModels[0], rec.Header().Get(requestcontext.HeaderRouterModel))
+	require.Equal(t, readmitModel, rec.Header().Get(requestcontext.HeaderRouterModel))
 	require.Contains(t, rec.Body.String(), `"content":"hi"`)
 }

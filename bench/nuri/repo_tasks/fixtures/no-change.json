@@ -1,0 +1,10 @@
+{
+  "prompt": "Check whether this configuration is valid. Do not change it. Return a JSON object with status \"no_change\" when unchanged or \"ok\" if a change is needed, answer containing boolean valid and boolean changed, and changes as an empty object when no change is made.",
+  "input": {
+    "config": {
+      "request_timeout_seconds": 30,
+      "enabled": true
+    },
+    "request": "validate only; no edits"
+  }
+}

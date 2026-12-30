@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/tidwall/gjson"
 	"math"
 	"net/http"
 	"net/url"
@@ -16,6 +15,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/router"
 )
 
@@ -428,7 +428,7 @@ func billingBlockedBody(body []byte) bool {
 }
 
 func billingBlockedEnvelope(body []byte) bool {
-	root := gjson.ParseBytes(body)
+	root := jsonpath.ParseBytes(body)
 	if !root.IsObject() {
 		return false
 	}
@@ -439,10 +439,10 @@ func billingBlockedEnvelope(body []byte) bool {
 		return true
 	}
 	success := root.Get("success")
-	return success.Exists() && success.Type == gjson.False && root.Get("error").Exists()
+	return success.Exists() && success.Type == jsonpath.False && root.Get("error").Exists()
 }
 
-func billingBlockedCode(root gjson.Result) bool {
+func billingBlockedCode(root jsonpath.Result) bool {
 	for _, path := range []string{"error.code", "error.details.error_code"} {
 		code := strings.ToLower(root.Get(path).Str)
 		if slices.Contains(billingBlockedCodes, code) {
@@ -586,10 +586,10 @@ func UpstreamErrorBodyMessage(err error) string {
 	if len(body) > maxBodyLogBytes {
 		body = body[:maxBodyLogBytes]
 	}
-	if msg := gjson.GetBytes(body, "error.message"); msg.Exists() {
+	if msg := jsonpath.GetBytes(body, "error.message"); msg.Exists() {
 		return msg.String()
 	}
-	if msg := gjson.GetBytes(body, "message"); msg.Exists() {
+	if msg := jsonpath.GetBytes(body, "message"); msg.Exists() {
 		return msg.String()
 	}
 	return strings.TrimSpace(string(body))

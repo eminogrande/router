@@ -165,10 +165,22 @@ as `NURI_ARTIFACTS_DIR=/opt/nuri-router/sidecars/nuri-scorer/artifacts`. Without
 copy of the pool, so the probe disables and measured profiles the loop writes under `/opt/nuri-router/config` never
 reach the scorer, and the loop refuses to change the pool (#297); without the second the release mounts its own copy
 of the artifacts, which never holds a version trained on the host, and the loop refuses to promote. Each refusal
-leaves what it was about to write unchanged and still writes the day's report. The scorer hot-reloads the
+leaves what it was about to write unchanged and still writes the day's report. When Compose itself cannot resolve
+the scorer service the report says the pool mount is unknown, not missing, and names the Compose and environment
+files to check: setting a directory would not repair a resolution failure (#319). The scorer hot-reloads the
 mounted pool when the file changes and keeps the last valid pool after a malformed edit, so no recreate is needed
 for a pool update. The loop's snapshots keep the pool config and the served version, never the environment file,
 so they never include secrets.
+
+Measured profiles require valid graded answers, not just inference successes (#392): the nightly loop
+requires `NURI_MIN_MEASURE_SAMPLES` (default 3) and the model lifecycle actor requires `MIN_SAMPLES`
+(3). Read the report's `graded` count as the evidence: `ungraded` rows and judge failures never count
+and are never treated as zero grades. A legacy report that predates the graded-split counters falls
+back to `succeeded`; a malformed or contradictory count (negative, non-integer or above `succeeded`),
+or a partial report with split counters but no `graded`, is treated as zero. A model below the threshold keeps its previous profile (or stays out of the pool on a first
+measurement), reports insufficient evidence, and is excluded from the speed reference. Re-measure it
+when a later run collects enough graded answers; no partial profile is written in the meantime. The
+pool's `measured.samples` records that graded answer count.
 
 ### One-time operator activation
 
@@ -323,7 +335,7 @@ curl -i https://auto.paymentrequired.com/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. `scripts/nuri-pay-test.mjs` performs this exchange end to end from a throwaway test wallet (`--dry-run` stops before signing). L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash.
+Nuri asks PayAI to verify and settle before inference. A successful response carries base64 `PAYMENT-RESPONSE`; decode it to inspect the Base transaction hash. Failed, underpaid, wrong-asset, wrong-recipient and facilitator-error responses fail closed. `scripts/nuri-pay-test.mjs` performs this exchange end to end from a throwaway test wallet (`--dry-run` stops before signing). It refuses any quote above its operator ceilings (1000 atomic USDC units and 60 s by default; raise explicitly with `NURI_PAY_MAX_AMOUNT_UNITS` / `NURI_PAY_MAX_TIMEOUT_SECONDS`, which must be positive integers or the test refuses to pay), prints the `X-Request-ID` of each leg, and after a failed paid request prints the authorization needed to reconcile a payment that may have settled without a receipt. L402/MPP clients instead send `Authorization: L402 <base64-macaroon>:<hex-preimage>` (or `Payment`); the macaroon identifier must contain the invoice `payment_hash`, its HMAC chain must match `ROUTER_L402_MACAROON_SECRET`, and `sha256(preimage)` must equal that hash.
 
 ## TLS and operations
 
@@ -414,9 +426,14 @@ Expect one row. Monitor `reserved_usd_micros` on that row across restarts and re
 
 For an existing sponsor, **do not provision again**. Pause it during a controlled cutover.
 Preserve the UUID, key, lifetime cap and reservations. In one transaction change only the sponsor's
-model to `auto` and its installation allowlist to the exact set above. Require both policy switches
+model to `auto` and its installation allowlist to the exact set above. The approved sponsor set is
+exactly those four IDs: adding ordinary CodeFast Unlimited bindings elsewhere in the catalog does
+not expand it. A new sponsored model requires an explicit sponsor-roster declaration, operator
+approval and the matching exact allowlist change; ordinary included-plan eligibility is not sponsor
+authorization. Require both policy switches
 shown above and the header flag. Check the bound again before re-enabling. Legacy exact mode only
-works for one included model with a matching singleton allowlist. To roll back, pause first and
+works for one approved included model with a matching singleton allowlist. An unapproved included
+model is not eligible in either Auto or singleton mode. To roll back, pause first and
 preserve reservations; do not restore paid overflow.
 
 Before sending a test request, check sponsor eligibility without making a reservation. On a verified

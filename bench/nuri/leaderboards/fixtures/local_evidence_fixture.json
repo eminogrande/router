@@ -1,0 +1,80 @@
+{
+  "as_of": "2026-12-30",
+  "models": {
+    "deepseek/deepseek-v4.1-flash": {
+      "binding": {
+        "model": "deepseek/deepseek-v4.1-flash",
+        "provider": "fixture"
+      },
+      "domains": {
+        "coding": {
+          "eligible": 120,
+          "fresh_selections": 3,
+          "sticky_repeats": 1,
+          "verified_outcomes": {}
+        }
+      }
+    },
+    "minimax/minimax-m4": {
+      "binding": {
+        "model": "minimax/minimax-m4",
+        "provider": "fixture"
+      },
+      "domains": {
+        "coding": {
+          "eligible": 120,
+          "fresh_selections": 40,
+          "sticky_repeats": 1,
+          "verified_outcomes": {}
+        }
+      }
+    },
+    "moonshotai/kimi-k3.1-pro-abliterated": {
+      "binding": {
+        "model": "moonshotai/kimi-k3.1-pro-abliterated",
+        "provider": "fixture"
+      },
+      "domains": {
+        "coding": {
+          "eligible": 120,
+          "fresh_selections": 40,
+          "sticky_repeats": 1,
+          "verified_outcomes": {}
+        }
+      }
+    },
+    "qwen/qwen4-max": {
+      "binding": {
+        "model": "qwen/qwen4-max",
+        "provider": "fixture"
+      },
+      "domains": {
+        "coding": {
+          "eligible": 120,
+          "fresh_selections": 40,
+          "sticky_repeats": 1,
+          "verified_outcomes": {
+            "graded": 12,
+            "mean_quality": 0.7
+          }
+        }
+      }
+    },
+    "z-ai/glm-5.4": {
+      "binding": {
+        "model": "z-ai/glm-5.4",
+        "provider": "fixture"
+      },
+      "domains": {
+        "coding": {
+          "eligible": 120,
+          "fresh_selections": 40,
+          "sticky_repeats": 1,
+          "verified_outcomes": {}
+        }
+      }
+    }
+  },
+  "provenance": "synthetic fixture; shape mirrors the router replay counters, no live data",
+  "schema_version": "nuri-local-evidence-v1"
+}
