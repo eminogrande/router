@@ -141,6 +141,7 @@ const (
 	KeyPlanUserClusterLists                 Key = "plan_user_cluster_lists"
 	KeyRouteDecisionFormat                  Key = "route_decision_format"
 	KeyRouteDecisionModels                  Key = "route_decision_models"
+	KeyInstallationDefaultModel             Key = "installation_default_model"
 	KeyReplyGuidanceActionFirst             Key = "reply_guidance_action_first"
 	KeyReplyGuidanceTerse                   Key = "reply_guidance_terse"
 	KeyReplyGuidanceMinimalChanges          Key = "reply_guidance_minimal_changes"

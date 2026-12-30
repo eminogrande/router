@@ -876,6 +876,7 @@ func main() {
 		flags.KeyCyberRefusalRepin:                    boolDefault(cyberRefusalRepin),
 		flags.KeyCyberRefusalRetry:                    boolDefault(cyberRefusalRetry),
 		flags.KeyCyberRefusalFallback:                 cyberRefusalFallbackModel,
+		flags.KeyInstallationDefaultModel:             string(router.ModelAutomatic),
 		flags.KeyAnthropicServerFallback:              boolDefault(anthropicServerSideFallback),
 	}, hardPinExplore, ccOrchToolsCrossVendor, escapeNormalize, continuityConfig.Planner))
 

@@ -1,6 +1,6 @@
 package flags
 
-const RegistryVersion = 43
+const RegistryVersion = 44
 
 var Registry = []Definition{
 	{Key: KeyEscalationActiveClassifier, Kind: KindString, Description: "Active escalation classifier: none, xgb, switchyard_llm_v1, or llm_escalation. Absent preserves legacy XGB flags.", OrgOverridable: true},
@@ -309,6 +309,12 @@ var Registry = []Definition{
 		Key:            KeyRouteDecisionModels,
 		Kind:           KindString,
 		Description:    "Comma-separated catalog model IDs a compact POST /v1/route decision may return; routing and pin reuse are limited to them. Setting; default every model the deployment serves, limited by the installation's allowed models.",
+		OrgOverridable: true,
+	},
+	{
+		Key:            KeyInstallationDefaultModel,
+		Kind:           KindString,
+		Description:    "Setting: routing model served when a request omits the model (auto, weave-auto by default, or another routing model such as weave-auto-efficient). An explicit request model always wins; an unset, empty or unknown value keeps the weave-auto default.",
 		OrgOverridable: true,
 	},
 	{
