@@ -131,7 +131,7 @@ func geminiSubscriberTelemetry(ctx context.Context, s *Service, t *geminiFinishe
 			usage: usage, reqPricing: t.reqPricing, actPricing: t.actPricing, routeMs: t.routeMs, upstreamLatencyMs: t.proxyMs,
 			crossFormat: false, statusErr: t.proxyErr, obs: geminiObs, captureMode: geminiObs.CaptureMode, extractor: t.extractor,
 			includeCache1h: false, includeSpeedGeo: false, includeLimitHeaders: false, includeFinishReasons: false, includeToolBlocks: false, includeClassifier: false,
-			failoverUsed: boolPtrTrue(t.finalProvider != t.primaryProvider),
+			failoverUsed: boolPtrTrue(t.proxyErr == nil && t.finalProvider != t.primaryProvider),
 			sessionKey:   t.sessionKey[:], role: t.routeRes.PinRole, turnType: string(t.routeRes.TurnType),
 			toolResultBytes: toolResultBytesPtr(t.inboundLastUser, t.tt), userPrompt: &t.inboundUserPrompt,
 			errorClass: errorClass, failureOwner: turnFailureOwnerFor(ctx, t.proxyErr, errorClass),
