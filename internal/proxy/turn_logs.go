@@ -101,7 +101,7 @@ func sha256Hex(b []byte) string {
 func (s *Service) recordCallLog(ctx context.Context, base []telemetry.Attr, routeMs int64, proxyErr error, reqBody, respBody []byte, respTruncated bool) {
 	mode := s.effectiveCaptureMode(ctx)
 	if mode == capture.Off {
-		s.recordPermanentError(ctx, base, proxyErr, len(reqBody))
+		s.recordPermanentError(ctx, base, proxyErr, len(reqBody), mode)
 		return
 	}
 
@@ -192,7 +192,7 @@ const (
 	upstreamCorrelationHeaderRequest            upstreamCorrelationHeader = "Request-Id"
 )
 
-func (s *Service) recordPermanentError(ctx context.Context, base []telemetry.Attr, proxyErr error, requestBytes int) {
+func (s *Service) recordPermanentError(ctx context.Context, base []telemetry.Attr, proxyErr error, requestBytes int, mode capture.Mode) {
 	if proxyErr == nil {
 		return
 	}
@@ -218,22 +218,25 @@ func (s *Service) recordPermanentError(ctx context.Context, base []telemetry.Att
 			}
 		}
 	}
-	attrs = append(attrs, permanentErrorDiagnosticAttrs(proxyErr, requestBytes, s.redactor, responsesSurface)...)
+	attrs = append(attrs, permanentErrorDiagnosticAttrs(proxyErr, requestBytes, mode, s.redactor, responsesSurface)...)
 	telemetry.RecordLog(ctx, telemetry.LogRecord{
 		Name: permanentErrorEventName, Time: s.clock.Now(),
 		Severity: telemetry.SeverityError, Attrs: attrs,
 	})
 }
 
-func permanentErrorDiagnosticAttrs(proxyErr error, requestBytes int, redact capture.Redactor, responsesSurface ...bool) []telemetry.Attr {
+func permanentErrorDiagnosticAttrs(proxyErr error, requestBytes int, mode capture.Mode, redact capture.Redactor, responsesSurface ...bool) []telemetry.Attr {
 	isResponsesSurface := len(responsesSurface) > 0 && responsesSurface[0]
-	attrs := telemetry.NewAttrBuilder(8).
+	attrs := telemetry.NewAttrBuilder(9).
 		String("upstream.error_class", string(classifyPermanentError(proxyErr, isResponsesSurface))).
 		String("request.size_bucket", string(requestSizeBucketFor(requestBytes)))
 
 	bufferedErr := errorResponseFor(proxyErr)
 	if bufferedErr == nil {
 		return attrs.String("upstream.error_body_format", string(errorBodyFormatEmpty)).Build()
+	}
+	if errorType := upstreamErrorTypeFromBody(bufferedErr.Body); errorType != "" {
+		attrs.String("upstream.error_type", errorType)
 	}
 
 	bodyFormat := errorBodyFormatNonJSON
@@ -245,9 +248,11 @@ func permanentErrorDiagnosticAttrs(proxyErr error, requestBytes int, redact capt
 	attrs.String("upstream.error_body_format", string(bodyFormat)).
 		Int64("upstream.error_body_bytes", bufferedErr.BodyBytes).
 		Bool("upstream.error_body_capped", bufferedErr.Capped)
-	errorResponse, errorResponseTruncated := boundedErrorResponse(bufferedErr.Body, redact)
-	attrs.String("upstream.error_response", errorResponse).
-		Bool("upstream.error_response_truncated", errorResponseTruncated)
+	if mode != capture.Off {
+		errorResponse, errorResponseTruncated := boundedErrorResponse(bufferedErr.Body, redact)
+		attrs.String("upstream.error_response", errorResponse).
+			Bool("upstream.error_response_truncated", errorResponseTruncated)
+	}
 	if upstreamRequestID := safeUpstreamRequestID(bufferedErr.Headers); upstreamRequestID != "" {
 		attrs.String("upstream.request_id", upstreamRequestID)
 	}
