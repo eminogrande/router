@@ -1122,6 +1122,55 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(actor.summarize({"models": {"m": dict(base, ungraded=0)}}, "m"))
         self.assertIsNone(actor.summarize({"models": {"m": dict(base, judge_failures=0)}}, "m"))
 
+    def test_measured_pool_row_states_the_backing_sample_count(self):
+        # #534 review: the actor measures without --update-config, so the pool
+        # row must carry the report's teaching-row count itself; the scorer's
+        # near-tie sample guard reads it from the pool file.
+        entry = {"provider": "openrouter", "input": 1.0, "output": 2.0}
+        center = {
+            "center": 0.5,
+            "provenance": "verified",
+            "complete": True,
+            "support": {"easy": 4, "mid": 2, "hard": 6},
+        }
+        base = {
+            "succeeded": 7,
+            "graded": 7,
+            "ungraded": 0,
+            "mean_quality": 0.8,
+            "overall_win_rate": 0.8,
+            "skill_win_rates": {"coding": 0.9},
+            "measured_samples": 7,
+        }
+        summary = actor.summarize({"models": {"m": base}}, "m")
+        self.assertEqual(base, summary)
+        fields = actor.measured_fields(entry, "balanced", summary, center, 0.9, "2026-12-30")
+        self.assertIn("measured_samples: 7", fields)
+        pool = actor.Pool((REPO / actor.POOL_PATH).read_text(encoding="utf-8"))
+        pool.upsert("vendor/synthetic", fields)
+        reloaded = actor.Pool(pool.render())
+        self.assertEqual("7", reloaded.field("vendor/synthetic", "measured_samples"))
+
+    def test_measured_pool_row_omits_an_unavailable_sample_count(self):
+        # A legacy report without the count, and a present but unusable one,
+        # must not write a guess: the pool loader rejects anything that is not
+        # a plain integer >= 1, and an absent count means "unknown", not thin.
+        entry = {"provider": "openrouter", "input": 1.0, "output": 2.0}
+        center = {
+            "center": 0.5,
+            "provenance": "verified",
+            "complete": True,
+            "support": {"easy": 4, "mid": 2, "hard": 6},
+        }
+        base = {"overall_win_rate": 0.8, "skill_win_rates": {"coding": 0.9}}
+        for value in (None, 0, -1, "7", 2.5, True):
+            with self.subTest(value=value):
+                summary = dict(base, measured_samples=value)
+                fields = actor.measured_fields(entry, "balanced", summary, center, 0.9, "2026-12-30")
+                self.assertFalse([f for f in fields if f.startswith("measured_samples:")])
+        legacy = actor.measured_fields(entry, "balanced", base, center, 0.9, "2026-12-30")
+        self.assertFalse([f for f in legacy if f.startswith("measured_samples:")])
+
     def test_difficulty_centre_weights_the_labelled_difficulty_by_quality(self):
         report = {
             "results": [

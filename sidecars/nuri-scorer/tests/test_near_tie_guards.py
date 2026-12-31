@@ -229,6 +229,46 @@ def test_the_latency_guard_leaves_hard_turns_alone() -> None:
     assert decide(table, SLUGGISH, FAST).model == FAST
 
 
+def test_the_latency_guard_follows_the_speed_bonus_setting() -> None:
+    # With throughput pricing switched off the scorer adds no speed bonus, so
+    # the latency guard must stay out of the way too: the cheaper, slower peer
+    # inside the band claims the tie. The sample guard is about the reliability
+    # of the quality estimate, so it still applies with the bonus disabled.
+    fast = measured(FAST, skill=0.93, speed=0.95, price=5.0)
+    slow = measured(SLUGGISH, skill=0.90, speed=0.40, price=0.5)
+    prefs = replace(DEFAULT_ROUTING_PREFS, speed_bonus_enabled=False)
+
+    def quality(skill: float) -> float:
+        return 0.55 * skill + 0.45  # fit = 1: every profile is centred here
+
+    assert inside_band(quality(0.93), quality(0.90))
+    assert quality(0.93) > quality(0.90)
+    assert 0.40 < 0.95 * NEAR_TIE_SPEED_RATIO
+    table = {FAST: fast, SLUGGISH: slow}
+    open_tie = score_candidates(
+        DIFFICULTY,
+        FEATURES,
+        offered(SLUGGISH, FAST),
+        table=table,
+        task_domain="coding",
+        routing=prefs,
+    )
+    assert open_tie.model == SLUGGISH
+    assert set(open_tie.candidate_scores) == {FAST, SLUGGISH}
+    # A thin sample still cannot steal the tie with throughput pricing off.
+    thin = replace(slow, measured_samples=NEAR_TIE_MIN_SAMPLES - 1)
+    guarded = score_candidates(
+        DIFFICULTY,
+        FEATURES,
+        offered(SLUGGISH, FAST),
+        table={FAST: fast, SLUGGISH: thin},
+        task_domain="coding",
+        routing=prefs,
+    )
+    assert guarded.model == FAST
+    assert set(guarded.candidate_scores) == {FAST, SLUGGISH}
+
+
 def test_an_unmeasured_newcomer_ranks_on_its_default_speed_and_no_samples() -> None:
     # An unmeasured route carries the default speed score and no sample count,
     # neither of which is a measurement. On a low turn (no cold-start prior)

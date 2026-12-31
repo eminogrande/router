@@ -530,20 +530,21 @@ def _price_tie_candidates(
     cold_start: Sequence[bool],
     ranking_quality: Sequence[float],
     hard_turn: bool,
+    speed_bonus_enabled: bool,
 ) -> list[_Utility]:
     """The near-tie candidates that may claim a price-only tie (#534).
 
     A thin-sample candidate, or a measured candidate far slower than the
     fastest measured peer in the band, is set aside so it cannot win the tie
     on price alone. The latency guard follows the speed bonus: it applies
-    only where the scorer prices throughput at all (not on hard turns), it
-    compares against the band's own fastest measured member, and it never
-    demotes the band's top-ranked candidate, which leads on quality instead of
-    stealing a tie. The sample guard is about the reliability of the quality
-    estimate itself, so it applies on every turn. A candidate from outside the
-    band is never pulled in, nobody is dropped from the reported scores, and
-    when the guards would leave nothing to choose from the unguarded band
-    decides as before.
+    only where the scorer prices throughput at all (the speed bonus is
+    enabled and the turn is not hard), it compares against the band's own
+    fastest measured member, and it never demotes the band's top-ranked
+    candidate, which leads on quality instead of stealing a tie. The sample
+    guard is about the reliability of the quality estimate itself, so it
+    applies on every turn. A candidate from outside the band is never pulled
+    in, nobody is dropped from the reported scores, and when the guards would
+    leave nothing to choose from the unguarded band decides as before.
     """
     if len(near_ties) < 2:
         return list(near_ties)
@@ -559,6 +560,7 @@ def _price_tie_candidates(
             return True
         return (
             fastest is not None
+            and speed_bonus_enabled
             and not hard_turn
             and not cold_start[item[3]]
             and ranking_quality[item[3]] < top_rank
@@ -871,9 +873,17 @@ def score_candidates(
         ]
         if forced:
             chosen = forced[0]
-    if chosen is None and stage1.has_images and not cold_start_prior:
+    if chosen is None and stage1.has_images:
+        # Cheapest media-eligible cost decides. Under the cold-start prior an
+        # unmeasured newcomer must not win the media turn on its guessed
+        # price, so the choice stays among the measured candidates; when
+        # nothing measured is selectable the whole pool decides as before.
+        media_pool = selectable
+        if cold_start_prior:
+            measured_media = [item for item in selectable if not cold_start[item[3]]]
+            media_pool = measured_media or selectable
         chosen = min(
-            selectable,
+            media_pool,
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
         )
     if chosen is None:
@@ -893,6 +903,7 @@ def score_candidates(
                 cold_start=cold_start,
                 ranking_quality=ranking_quality,
                 hard_turn=hard_turn,
+                speed_bonus_enabled=routing.speed_bonus_enabled,
             ),
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
         )

@@ -192,6 +192,31 @@ def test_hard_media_turn_does_not_bypass_cold_start_prior() -> None:
     assert decision.model == STRONG
 
 
+def test_medium_media_turn_keeps_cheapest_media_choice_among_measured() -> None:
+    # #534 review: one unmeasured newcomer puts the turn under the cold-start
+    # prior, but that must not switch off cheapest-media selection among the
+    # measured image-capable candidates. The cheap measured model sits far
+    # outside the ranking band, so only the media policy can pick it.
+    cheap = "measured/cheap"
+    table = dict(strong_table())
+    table[cheap] = measured(cheap, skill=0.55, center=0.30, price=0.01, speed=0.5)
+    candidates = [
+        dict(unmeasured(), capabilities={"tier": "frontier", "supports_images": True}),
+        dict(offered(STRONG)[0], capabilities={"supports_images": True}),
+        dict(offered(cheap)[0], capabilities={"supports_images": True}),
+    ]
+    decision = score_candidates(
+        0.50,
+        extract_stage1({"has_images": True, "estimated_input_tokens": 1500}),
+        candidates,
+        table=table,
+        task_domain="reasoning",
+    )
+    assert decision.model == cheap
+    assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
+    assert set(decision.candidate_scores) == {NEWCOMER, STRONG, cheap}
+
+
 def test_newcomer_speed_and_price_cannot_flip_a_hard_turn() -> None:
     # A near-tie plus a free endpoint must not decide a high-difficulty turn,
     # and a newcomer cannot buy the win with the medium-band speed bonus.
@@ -244,15 +269,18 @@ def test_low_turns_stay_open_to_the_newcomer(difficulty: float) -> None:
     assert decision.model == NEWCOMER
 
 
-def test_tool_error_escalation_on_a_medium_turn_keeps_the_prior() -> None:
-    # Escalations were already high-stakes under #513; a medium turn that
-    # escalates must keep capping the newcomer's reported utility.
+@pytest.mark.parametrize("difficulty", [0.20, 0.50])
+def test_tool_error_escalation_keeps_the_prior(difficulty: float) -> None:
+    # Escalations were already high-stakes under #513; an escalating turn must
+    # keep capping the newcomer's reported utility. 0.20 isolates the
+    # `escalate or` arm (a low band is otherwise open); 0.50 is the medium
+    # band, where #534 applies the prior even without the escalation.
     stage1 = extract_stage1(
         {"estimated_input_tokens": 1500, "consecutive_tool_errors": 2}
     )
     assert stage1.consecutive_tool_errors >= 2
     decision = score_candidates(
-        0.50,
+        difficulty,
         stage1,
         [*offered(STRONG), unmeasured()],
         table=strong_table(),

@@ -50,6 +50,9 @@ Schema-only tool definitions produce `tools` before coding text is examined. #44
 Replayed on 2026-12-30 with #534 (conservative cold-start prior extended to the `medium` band,
 plus measured-latency / sample-depth guards on price-only near-ties). The guards change no baseline
 winner on this pool; the medium-band prior does. The pre-#534 replay is recorded in git history.
+Per-turn `selection_reason` values mirror the scorer's capped ranking quality, cold-start prior and
+guarded near-tie set: a prior-capped newcomer is explained as losing ranking, and a candidate the
+sample-depth or measured-latency guard excludes from the price tie as losing to that guard.
 
 | model | domains |
 |---|---|

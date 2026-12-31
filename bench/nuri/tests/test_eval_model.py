@@ -1422,6 +1422,33 @@ class MeasuredSamplesTests(unittest.TestCase):
         self.assertEqual(entry, config["models"]["a"])
         self.assertEqual(4, config["models"]["a"]["measured_samples"])
 
+    def test_the_report_summary_states_the_same_teaching_row_count(self):
+        # The lifecycle actor measures without --update-config and reads the
+        # report summary instead; it must see exactly the count the
+        # --update-config path would write, never the looser graded count.
+        rows = [
+            self.row("coding", 0.6),
+            self.row("coding", 1.0),
+            self.row("general", 0.8),
+            self.row("coding", 0.9, answer_complete=False, finish_reason="length"),
+            self.row("coding", 0.9, judge_results=[{"failure": "empty"}]),
+            self.row("coding", None, error="timeout"),
+        ]
+        summaries = eval_model.summarize_results(rows, ["a"])
+        self.assertEqual(3, summaries["a"]["measured_samples"])
+        self.assertEqual(5, summaries["a"]["graded"])
+        config = {"models": {"a": EvalModelTests.entry(0.8, 1.0)}}
+        eval_model.update_config_skills(config, rows)
+        self.assertEqual(
+            config["models"]["a"]["measured_samples"], summaries["a"]["measured_samples"]
+        )
+
+    def test_a_summary_without_teaching_rows_counts_zero(self):
+        rows = [self.row("coding", 0.9, answer_complete=False, finish_reason="length")]
+        self.assertEqual(0, eval_model.summarize_results(rows, ["a"])["a"]["measured_samples"])
+        auto = [dict(self.row("coding", 0.9), model="auto")]
+        self.assertEqual(0, eval_model.summarize_results(auto, ["auto"])["auto"]["measured_samples"])
+
 
 if __name__ == "__main__":
     unittest.main()
