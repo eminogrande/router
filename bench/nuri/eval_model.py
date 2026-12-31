@@ -2,8 +2,11 @@
 """Evaluate open models, calibrate domain skills, and prove router promotion.
 
 The live path sends candidate answers through three open-model judges and uses
-its median score. ``--dry-run`` is deterministic and performs no network I/O.
-Router credentials come only from WEAVE_ROUTER_KEY and are never reported.
+the median of the valid scores. Judge failures are collected independently: an
+answer that arrived stays a success, and fewer valid scores than the configured
+minimum leave it ungraded instead of scoring it zero. ``--dry-run`` is
+deterministic and performs no network I/O. Router credentials come only from
+WEAVE_ROUTER_KEY and are never reported.
 """
 
 from __future__ import annotations
@@ -59,6 +62,12 @@ DEFAULT_JUDGE_MODELS = (
 # judge output. Anything else - a length limit, a content filter, a missing
 # reason - is incomplete evidence and never promotes.
 ACCEPTED_STOP_REASONS = ("stop", "end_turn")
+
+
+class JudgeIdentityError(RequestError):
+    """A judge answered from a model other than the one requested."""
+
+
 DOMAINS = ("coding", "reasoning", "tools", "general")
 CATEGORY_DOMAINS = {
     "quick_edit": "coding",
@@ -508,6 +517,20 @@ def judge_quorum(judge_models: Sequence[str]) -> int:
     return len(judge_models) // 2 + 1
 
 
+def min_valid_judges(args: Any) -> int:
+    """The minimum number of valid judge scores a row needs to be graded.
+
+    #206: ``--min-valid-judges`` or the pool's ``judge_min_valid`` sets it to 2
+    or 3. Without either, the default is the panel majority that #421 merged
+    (two of three), so the knob keeps or tightens the merged rule and never
+    silently changes it.
+    """
+    minimum = getattr(args, "min_valid_judges", None)
+    if isinstance(minimum, int) and not isinstance(minimum, bool):
+        return minimum
+    return judge_quorum(args.judge_models)
+
+
 def termination_state(row: Mapping[str, Any]) -> str:
     """The termination evidence a result row carries (#421).
 
@@ -665,8 +688,11 @@ async def evaluate_one(
         "domain": domain,
         "selected_model": None,
         "status": None,
-        "quality": 0.0,
+        "inference_succeeded": False,
+        "graded": False,
+        "quality": None,
         "judge_scores": [],
+        "judge_failures": [],
         "judge_results": [],
         "finish_reason": None,
         "answer_complete": None,
@@ -696,6 +722,8 @@ async def evaluate_one(
             {
                 "selected_model": selected,
                 "status": 200,
+                "inference_succeeded": True,
+                "graded": True,
                 "quality": quality,
                 "judge_scores": judge_scores,
                 # A dry run makes no judge call, so the mock verdicts are
@@ -782,6 +810,11 @@ async def evaluate_one(
         if content_error is not None:
             raise content_error
 
+        # #206: the answer arrived from the requested model. From here on a
+        # judge problem is a grading problem, never an inference failure; the
+        # row keeps its usage, cost and latency either way.
+        base["inference_succeeded"] = True
+
         async def judge(model: str) -> dict[str, Any]:
             # #421: one exhausted or empty judge is a visible per-judge
             # failure, not a row error; only scores, usage and non-sensitive
@@ -859,19 +892,36 @@ async def evaluate_one(
                 "cost_usd": base["answer_cost_usd"] + judge_cost,
             }
         )
+        # #206: the row names every judge that did not deliver a valid score by
+        # model and fixed category only; provider or transport exception text
+        # is never copied into a report.
+        base["judge_failures"] = [
+            {"model": verdict["model"], "error": verdict["failure"]}
+            for verdict in verdicts
+            if verdict["failure"] is not None
+        ]
         identity_failure = next(
             (verdict["model"] for verdict in verdicts if verdict.get("failure") == "identity"),
             None,
         )
         if identity_failure is not None:
-            raise RequestError("unverified served identity for judge %s" % identity_failure, status)
+            # A substituted judge invalidates the panel even at a reduced
+            # minimum (#206). The completed inference stays recorded above:
+            # succeeded, ungraded, and counted in errors, not inference_errors.
+            raise JudgeIdentityError(
+                "unverified served identity for judge %s" % identity_failure
+            )
         scores = [float(verdict["score"]) for verdict in verdicts if verdict["score"] is not None]
         base["judge_scores"] = scores
-        if len(scores) >= judge_quorum(args.judge_models):
+        # #206: an answer is judged only when the configured minimum number of
+        # judges scored it. Below the minimum the row abstains: a judge outage
+        # is neither the model's fault nor evidence of poor quality, so the
+        # answer stays succeeded, ungraded and out of the mean instead of
+        # borrowing a fabricated zero grade.
+        if len(scores) >= min_valid_judges(args):
+            base["graded"] = True
             base["quality"] = float(statistics.median(scores))
         else:
-            # Missing quorum: abstain. The row stays ungraded and visible in
-            # the denominator instead of borrowing a fabricated zero grade.
             base["quality"] = None
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
@@ -895,13 +945,14 @@ async def run_evaluation(
         results.extend(model_results)
         if not args.dry_run:
             summary = summarize_results(model_results, [model])[model]
+            quality = summary["mean_quality"]
             print(
-                "[eval] %s: ok=%d/%d qual=%.2f cost=$%.4f"
+                "[eval] %s: ok=%d/%d qual=%s cost=$%.4f"
                 % (
                     model,
                     summary["succeeded"],
                     summary["requests"],
-                    summary["mean_quality"],
+                    "%.2f" % quality if quality is not None else "n/a",
                     summary["total_cost_usd"],
                 ),
                 file=sys.stderr,
@@ -910,9 +961,13 @@ async def run_evaluation(
     return results
 
 
-def quality_cost_score(mean_quality: float, total_cost_usd: float, requests: int) -> float:
+def quality_cost_score(
+    mean_quality: Optional[float], total_cost_usd: float, requests: int
+) -> Optional[float]:
     if requests <= 0:
         return 0.0
+    if mean_quality is None:
+        return None
     return mean_quality / (1 + 1000 * total_cost_usd / requests)
 
 
@@ -964,19 +1019,29 @@ def summarize_results(
     summaries = {}
     for model in models:
         rows = [row for row in results if row["model"] == model]
-        successful = [row for row in rows if not row.get("error")]
+        # A panel identity error blocks the report even when inference succeeded.
+        successful = [
+            row for row in rows if row.get("inference_succeeded", not row.get("error"))
+        ]
         total_cost = sum(float(row.get("cost_usd") or 0.0) for row in rows)
         graded = [row for row in successful if _has_grade(row)]
+        ungraded = [row for row in successful if not _has_grade(row)]
         total_quality = math.fsum(float(row["quality"]) for row in graded)
-        mean_quality = total_quality / len(rows) if rows else 0.0
+        # Answer failures lower the mean; judge outages (ungraded answers) are
+        # excluded from both numerator and denominator so they neither look
+        # weak nor earn credit.
+        judged = len(graded) + len(rows) - len(successful)
+        mean_quality = total_quality / judged if judged else None
         domain_scores = {}
         for domain in DOMAINS:
             values = [float(row["quality"]) for row in graded if row["domain"] == domain]
             if values:
                 domain_scores[domain] = statistics.fmean(values)
         # #421: incomplete answers and exhausted judge budgets are reported
-        # separately from request errors; truncated and ungraded rows stay in
-        # the mean_quality denominator (len(rows)) instead of disappearing.
+        # separately from request errors and stay in `ungraded` instead of
+        # disappearing. #206: only inference failures and graded answers enter
+        # the mean_quality denominator; an ungraded answer (judge outage,
+        # panel identity error) neither lowers the mean nor earns credit.
         incomplete = 0
         missing_termination = 0
         unclaimed = 0
@@ -1014,9 +1079,10 @@ def summarize_results(
         summaries[model] = {
             "requests": len(rows),
             "succeeded": len(successful),
-            "errors": len(rows) - len(successful),
+            "inference_errors": len(rows) - len(successful),
+            "errors": sum(bool(row.get("error")) for row in rows),
             "graded": len(graded),
-            "ungraded": len(successful) - len(graded),
+            "ungraded": len(ungraded),
             # #534: how many rows would actually teach the config, the exact
             # count `--update-config` writes as `measured_samples`.
             "measured_samples": sum(1 for row in rows if _teaches_config(row)),
@@ -1096,6 +1162,14 @@ def anti_collapse_check(
     }
 
 
+def _finite_score(summary: Mapping[str, Any]) -> Optional[float]:
+    value = summary.get("quality_cost_score")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
 def _exact_counter(value: Any) -> bool:
     """Whether an evidence counter is an exact int (#421 final review).
 
@@ -1115,9 +1189,19 @@ def promotion_proof(
     complete = bool(singles) and set(all_enabled).issubset(singles)
     routing = summaries.get(AUTO_MODEL)
     error_free = all(not summary.get("errors") for summary in summaries.values())
-    beats_evaluated = error_free and bool(routing) and bool(singles) and all(
-        float(routing["quality_cost_score"]) > float(summaries[model]["quality_cost_score"])
-        for model in singles
+    evidence_complete = error_free and all(
+        not summary.get("ungraded") for summary in summaries.values()
+    )
+    routing_score = _finite_score(routing) if routing else None
+    beats_evaluated = (
+        evidence_complete
+        and routing_score is not None
+        and bool(singles)
+        and all(
+            (score := _finite_score(summaries[model])) is not None
+            and routing_score > score
+            for model in singles
+        )
     )
     beats_every = complete and beats_evaluated
     # #421: a win measured on errored requests, truncated answers, missing
@@ -1150,12 +1234,13 @@ def promotion_proof(
         "formula": QUALITY_COST_FORMULA,
         "all_enabled_evaluated": complete,
         "error_free": error_free,
+        "evidence_complete": evidence_complete,
         "complete_evidence": complete_evidence,
         "incomplete_evidence": incomplete_evidence,
         "compared_models": singles,
-        "routing_quality_cost_score": routing["quality_cost_score"] if routing else None,
+        "routing_quality_cost_score": routing_score,
         "single_model_quality_cost_scores": {
-            model: summaries[model]["quality_cost_score"] for model in singles
+            model: _finite_score(summaries[model]) for model in singles
         },
         "beats_every_evaluated_model": beats_evaluated,
         "beats_every_single_model": beats_every,
@@ -1245,6 +1330,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MODEL",
         help="three judges; defaults to CodeFast Kimi, MiniMax M4, CodeFast DeepSeek",
     )
+    parser.add_argument(
+        "--min-valid-judges",
+        type=int,
+        default=None,
+        metavar="N",
+        help="valid scores required: 2 or 3 (default: panel majority, "
+        "config: judge_min_valid)",
+    )
     return parser
 
 
@@ -1262,6 +1355,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
+        configured_minimum = config.get("judge_min_valid", judge_quorum(args.judge_models))
+        minimum = (
+            args.min_valid_judges if args.min_valid_judges is not None else configured_minimum
+        )
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or not (
+            2 <= minimum <= len(args.judge_models)
+        ):
+            raise ValueError(
+                "min valid judges must be an integer between 2 and %d" % len(args.judge_models)
+            )
+        args.min_valid_judges = minimum
         population = load_prompts(args.prompts)
         # Reports and paired_quality key results by the string form of each ID.
         ids = [str(p["id"]) for p in population if p.get("id") is not None]
@@ -1305,6 +1409,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "dry_run": args.dry_run,
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
+            "min_valid_judges": min_valid_judges(args),
             "judge_quorum": judge_quorum(args.judge_models),
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
             "sampling": sampling,
