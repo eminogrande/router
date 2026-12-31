@@ -9,6 +9,9 @@ func (t *ResponsesWriter) failureErrorObject(code, message string) map[string]an
 	if t.failureDetail != nil {
 		err["context_overflow"] = t.failureDetail
 	}
+	if t.failureRetryAfter > 0 {
+		err["retry_after"] = t.failureRetryAfter
+	}
 	return err
 }
 

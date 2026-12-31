@@ -26,14 +26,18 @@ func TestProxyFinalErrorIsGenericPerOutcomeAfterEveryRouteRefuses(t *testing.T) 
 	for _, surface := range []string{"messages", "chat"} {
 		t.Run(surface, func(t *testing.T) {
 			bodies := map[dispatch.ExhaustionOutcome]string{}
-			for _, status := range []int{
-				http.StatusBadRequest,
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusTooManyRequests,
-				http.StatusBadGateway,
-				http.StatusServiceUnavailable,
+			for _, tc := range []struct {
+				status int
+				want   dispatch.ExhaustionOutcome
+			}{
+				{http.StatusBadRequest, dispatch.ExhaustionPermanent},
+				{http.StatusUnauthorized, dispatch.ExhaustionPermanent},
+				{http.StatusForbidden, dispatch.ExhaustionPermanent},
+				{http.StatusTooManyRequests, dispatch.ExhaustionTransient},
+				{http.StatusBadGateway, dispatch.ExhaustionTransient},
+				{http.StatusServiceUnavailable, dispatch.ExhaustionTransient},
 			} {
+				status := tc.status
 				t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
 					primary := refusingUpstream(http.StatusBadRequest, "private-primary-detail")
 					defer primary.Close()
@@ -63,7 +67,7 @@ func TestProxyFinalErrorIsGenericPerOutcomeAfterEveryRouteRefuses(t *testing.T) 
 					assert.Empty(t, rec.Header().Get("X-Upstream-Private"))
 					assert.Contains(t, rec.Body.String(), "All models are busy right now")
 					outcome := dispatch.ExhaustionOutcomeOf(err)
-					assert.Contains(t, []dispatch.ExhaustionOutcome{dispatch.ExhaustionPermanent, dispatch.ExhaustionTransient}, outcome)
+					assert.Equal(t, tc.want, outcome, "status %d must classify as %v", status, tc.want)
 					if seen, ok := bodies[outcome]; ok {
 						assert.Equal(t, seen, rec.Body.String())
 					} else {

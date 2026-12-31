@@ -37,6 +37,8 @@ type ResponsesToOpenAIChatWriter struct {
 	closed          bool
 	terminalFailure error
 
+	classifiedTerminalFailure *terminalStreamFailure
+
 	onOutputProgress    func()
 	onReasoningProgress func()
 
@@ -182,7 +184,7 @@ func (t *ResponsesToOpenAIChatWriter) Finalize() error {
 	}
 	if err := t.lifecycle.EOF(); err != nil {
 		if t.lifecycle.State() == StreamStarted {
-			if emitErr := t.emitStreamError("api_error", "upstream stream ended before a terminal event"); emitErr != nil {
+			if emitErr := t.emitIncompleteStreamError(); emitErr != nil {
 				return emitErr
 			}
 		}
@@ -577,33 +579,6 @@ func (t *ResponsesToOpenAIChatWriter) emitDone() error {
 	t.bw.WriteString("data: [DONE]\n\n")
 	t.closed = true
 	return t.flushEvent()
-}
-
-func (t *ResponsesToOpenAIChatWriter) emitStreamError(errType, msg string) error {
-	t.terminalFailure = &providers.UpstreamErrorResponse{
-		Status: responsesFailureStatus(errType),
-		Body:   openAIErrorBody(errType, msg),
-	}
-	if t.lifecycle.State() == StreamStarted {
-		if err := t.lifecycle.Fail(); err != nil {
-			return err
-		}
-	}
-	if !t.lifecycle.OutputStarted() {
-		t.closed = true
-		return &providers.UpstreamErrorResponse{
-			Status: responsesFailureStatus(errType),
-			Body:   openAIErrorBody(errType, msg),
-		}
-	}
-	t.bw.WriteString("data: ")
-	t.bw.Write(openAIErrorBody(errType, msg))
-	t.bw.WriteString("\n\n")
-	if err := t.flushEvent(); err != nil {
-		return err
-	}
-	t.closed = true
-	return nil
 }
 
 func (t *ResponsesToOpenAIChatWriter) emitEmptyCompletion() error {

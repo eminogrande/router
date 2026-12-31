@@ -211,7 +211,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 
 	lastIdx := 0
 	lastProvider := in.InitialDecision.Provider
-	ambiguousUpstreamSeen := false
+	evidence := turnFailureEvidence{}
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)
 	transport := Transport{
 		OperationID: string(in.Purpose),
@@ -256,9 +256,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
 		observePlannedAttemptError(attemptCtx, in, accounts.Bound(), attempt, err)
-		if UpstreamOutcomeUnknown(err) {
-			ambiguousUpstreamSeen = true
-		}
+		evidence.note(err)
 		return err
 	}
 
@@ -285,7 +283,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	}
 	if !in.DeferFlushOnExhaustion && !in.DeferExhaustion && !preludeCommitted(in.Prelude) && !credentialFailure(ctx, runErr) && shouldHideExhausted(result, runErr) {
 		clearExhaustedHeaders(in.Writer)
-		runErr = exhaustedForTurnOutcome(ctx, runErr, ambiguousUpstreamSeen,
+		runErr = exhaustedForTurnOutcome(ctx, runErr, evidence,
 			"model", in.InitialDecision.Model,
 			"provider", lastProvider,
 			"attempts", result.Outcome.AttemptCount,
@@ -295,13 +293,6 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		in.FlushErr(in.Writer, runErr)
 	}
 	return lastIdx, runErr
-}
-
-func exhaustedForTurnOutcome(ctx context.Context, cause error, ambiguous bool, attrs ...any) error {
-	if ambiguous {
-		return ExhaustedAmbiguous(ctx, cause, attrs...)
-	}
-	return Exhausted(ctx, cause, attrs...)
 }
 
 func shouldHideExhausted(result Result, err error) bool {

@@ -41,6 +41,8 @@ type SSETranslator struct {
 	usageSink UsageSink
 	lifecycle *StreamLifecycle
 
+	terminalFailure *terminalStreamFailure
+
 	pendingStopReason   string
 	pendingFinishReason string
 	upstreamStopReason  string
@@ -395,14 +397,6 @@ func (t *SSETranslator) emitDone() error {
 	return t.flushEvent()
 }
 
-func (t *SSETranslator) emitStreamFailure() error {
-	if err := t.lifecycle.Fail(); err != nil {
-		return err
-	}
-	t.bw.WriteString("data: {\"error\":{\"message\":\"upstream stream ended before a terminal event\",\"type\":\"api_error\"}}\n\n")
-	return t.flushEvent()
-}
-
 func (t *SSETranslator) flushEvent() error {
 	return sse.FlushWriter(t.bw, t.flusher)
 }
@@ -465,6 +459,8 @@ type AnthropicSSETranslator struct {
 	toolIDNonce string
 	lifecycle   *StreamLifecycle
 	toolLedger  *ToolCallLedger
+
+	terminalFailure *terminalStreamFailure
 
 	logger *slog.Logger
 }
@@ -981,15 +977,6 @@ func (t *AnthropicSSETranslator) finishStream() error {
 	}
 	t.closed = true
 	return nil
-}
-
-func (t *AnthropicSSETranslator) emitIncompleteErrorEvent() error {
-	if err := t.lifecycle.Fail(); err != nil {
-		return err
-	}
-	t.bw.WriteString("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream ended before a terminal event\"}}\n\n")
-	t.closed = true
-	return t.flushEvent()
 }
 
 func (t *AnthropicSSETranslator) emitErrorEvent() error {

@@ -17,9 +17,10 @@ import (
 var ErrAllCandidatesFailed = errors.New("all inference candidates failed")
 
 type exhaustedError struct {
-	cause     error
-	committed bool
-	ambiguous bool
+	cause            error
+	committed        bool
+	ambiguous        bool
+	transientRefusal bool
 }
 
 type credentialFailureError struct{ err error }
@@ -42,14 +43,14 @@ func ExhaustedCause(err error) error {
 }
 
 func ExhaustedCommitted(ctx context.Context, cause error, attrs ...any) error {
-	return exhaustedWith(ctx, cause, true, false, attrs...)
+	return exhaustedWith(ctx, cause, true, turnFailureEvidence{}, attrs...)
 }
 
 func Exhausted(ctx context.Context, cause error, attrs ...any) error {
-	return exhaustedWith(ctx, cause, false, false, attrs...)
+	return exhaustedWith(ctx, cause, false, turnFailureEvidence{}, attrs...)
 }
 
-func exhaustedWith(ctx context.Context, cause error, committed, ambiguous bool, attrs ...any) error {
+func exhaustedWith(ctx context.Context, cause error, committed bool, evidence turnFailureEvidence, attrs ...any) error {
 	if cause == nil {
 		return nil
 	}
@@ -68,7 +69,12 @@ func exhaustedWith(ctx context.Context, cause error, committed, ambiguous bool, 
 		logMessage = "Upstream failure hidden after response commitment"
 	}
 	observability.FromContext(ctx).Error(logMessage, fields...)
-	return exhaustedError{cause: cause, committed: committed, ambiguous: ambiguous}
+	return exhaustedError{
+		cause:            cause,
+		committed:        committed,
+		ambiguous:        evidence.ambiguous,
+		transientRefusal: evidence.transient,
+	}
 }
 
 func clearExhaustedHeaders(w http.ResponseWriter) {

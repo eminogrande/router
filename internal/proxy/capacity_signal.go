@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 
 	"weave-os/router/internal/dispatch"
@@ -37,17 +39,25 @@ func openAIExhaustedCode(err error) string {
 	return "service_unavailable"
 }
 
+func committedOutcomeClass() ingress.DispatchErrorClass {
+	return capacityOutcomeUnknownClass()
+}
+
+func capacityOutcomeUnknownClass() ingress.DispatchErrorClass {
+	return ingress.DispatchErrorClass{
+		Kind:          ingress.DispatchErrorCapacityOutcomeUnknown,
+		Status:        http.StatusServiceUnavailable,
+		Message:       capacityOutcomeUnknownMessage,
+		NoClientRetry: true,
+		LogLevel:      "error",
+		LogMessage:    "All inference candidates failed",
+	}
+}
+
 func capacityOrBusyClass(err error) ingress.DispatchErrorClass {
 	switch dispatch.ExhaustionOutcomeOf(err) {
 	case dispatch.ExhaustionCommitted, dispatch.ExhaustionAmbiguous:
-		return ingress.DispatchErrorClass{
-			Kind:          ingress.DispatchErrorCapacityOutcomeUnknown,
-			Status:        http.StatusServiceUnavailable,
-			Message:       capacityOutcomeUnknownMessage,
-			NoClientRetry: true,
-			LogLevel:      "error",
-			LogMessage:    "All inference candidates failed",
-		}
+		return capacityOutcomeUnknownClass()
 	case dispatch.ExhaustionTransient:
 		return ingress.DispatchErrorClass{
 			Kind:       ingress.DispatchErrorCapacityExhausted,
@@ -69,24 +79,34 @@ func capacityOrBusyClass(err error) ingress.DispatchErrorClass {
 	}
 }
 
-func capacityTerminal(err error) (string, string, bool) {
+func capacityTerminal(err error) (ingress.DispatchErrorClass, bool) {
 	if !errors.Is(err, dispatch.ErrAllCandidatesFailed) {
-		return "", "", false
+		return ingress.DispatchErrorClass{}, false
 	}
 	cls := capacityOrBusyClass(err)
-	code := ingress.OpenAIErrorCode(cls.Kind)
-	if code == "" {
-		return "", "", false
+	if ingress.OpenAIErrorCode(cls.Kind) == "" {
+		return ingress.DispatchErrorClass{}, false
 	}
-	return code, cls.Message, true
+	return cls, true
 }
 
 func carryResponsesUpstreamFailure(wrapper *translate.ResponsesWriter, proxyErr error) {
-	if code, message, ok := capacityTerminal(proxyErr); ok {
-		wrapper.SetUpstreamFailure(code, message)
+	if cls, ok := capacityTerminal(proxyErr); ok {
+		wrapper.SetUpstreamFailure(ingress.OpenAIErrorCode(cls.Kind), cls.Message, capacityFrameRetryAfter(cls))
 		return
 	}
 	if msg := TerminalErrorMessage(proxyErr); msg != upstreamCallFailedMessage {
 		wrapper.SetUpstreamFailureMessage(msg)
 	}
+}
+
+func markCommittedTranslatorFailure(translator any, committed bool, err error) {
+	if !committed || callerGone(err) {
+		return
+	}
+	translate.SetTerminalStreamFailure(translator, ingress.CapacityOutcomeUnknownCode, capacityOutcomeUnknownMessage)
+}
+
+func callerGone(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, io.ErrShortWrite)
 }

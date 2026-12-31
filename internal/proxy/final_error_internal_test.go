@@ -31,23 +31,26 @@ func TestFinalErrorIsGenericPerOutcomeForEveryLastUpstreamStatus(t *testing.T) {
 	for name, flush := range writers {
 		t.Run(name, func(t *testing.T) {
 			bodies := map[dispatch.ExhaustionOutcome]string{}
-			for _, status := range []int{
-				http.StatusBadRequest,
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusTooManyRequests,
-				http.StatusBadGateway,
-				http.StatusServiceUnavailable,
+			for _, tc := range []struct {
+				status int
+				want   dispatch.ExhaustionOutcome
+			}{
+				{http.StatusBadRequest, dispatch.ExhaustionPermanent},
+				{http.StatusUnauthorized, dispatch.ExhaustionPermanent},
+				{http.StatusForbidden, dispatch.ExhaustionPermanent},
+				{http.StatusTooManyRequests, dispatch.ExhaustionTransient},
+				{http.StatusBadGateway, dispatch.ExhaustionTransient},
+				{http.StatusServiceUnavailable, dispatch.ExhaustionTransient},
 			} {
-				t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+				t.Run(fmt.Sprintf("status_%d", tc.status), func(t *testing.T) {
 					rec := httptest.NewRecorder()
-					_, err := dispatchFinalRefusal(t, rec, flush, status)
+					_, err := dispatchFinalRefusal(t, rec, flush, tc.status)
 					require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 					assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 					assert.NotContains(t, rec.Body.String(), "private-upstream-detail")
 					assert.Contains(t, rec.Body.String(), "All models are busy right now")
 					outcome := dispatch.ExhaustionOutcomeOf(err)
-					assert.Contains(t, []dispatch.ExhaustionOutcome{dispatch.ExhaustionPermanent, dispatch.ExhaustionTransient}, outcome)
+					assert.Equal(t, tc.want, outcome, "status %d must classify as %v", tc.status, tc.want)
 					if seen, ok := bodies[outcome]; ok {
 						assert.Equal(t, seen, rec.Body.String())
 					} else {

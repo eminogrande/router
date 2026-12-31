@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -24,6 +26,36 @@ const (
 	ExhaustionAmbiguous
 )
 
+type turnFailureEvidence struct {
+	ambiguous bool
+	transient bool
+}
+
+func (e *turnFailureEvidence) note(err error) {
+	if UpstreamOutcomeUnknown(err) {
+		e.ambiguous = true
+	}
+	if TransientCapacityRefusal(err) {
+		e.transient = true
+	}
+}
+
+type upstreamEvidenceError struct {
+	err       error
+	ambiguous bool
+	transient bool
+}
+
+func (e upstreamEvidenceError) Error() string { return e.err.Error() }
+func (e upstreamEvidenceError) Unwrap() error { return e.err }
+
+func MarkUpstreamEvidence(err error, ambiguous, transient bool) error {
+	if err == nil || !ambiguous && !transient {
+		return err
+	}
+	return upstreamEvidenceError{err: err, ambiguous: ambiguous, transient: transient}
+}
+
 var planLimitErrorTypes = map[string]struct{}{
 	"rate_limit_error":          {},
 	"rate_limit_exceeded":       {},
@@ -32,11 +64,31 @@ var planLimitErrorTypes = map[string]struct{}{
 	"insufficient_quota":        {},
 }
 
+func callerGone(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, io.ErrShortWrite)
+}
+
+func provenPreTransmission(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
 func UpstreamOutcomeUnknown(err error) bool {
-	if err == nil {
+	if err == nil || callerGone(err) {
 		return false
 	}
+	var marked upstreamEvidenceError
+	if errors.As(err, &marked) && marked.ambiguous {
+		return true
+	}
 	if upstreamStatus(err) != 0 {
+		return false
+	}
+	if provenPreTransmission(err) {
 		return false
 	}
 	if errors.Is(err, providers.ErrUpstreamEmptyCompletion) {
@@ -72,8 +124,26 @@ func PlanBoundRefusal(err error) bool {
 	return false
 }
 
+func TransientCapacityRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	var marked upstreamEvidenceError
+	if errors.As(err, &marked) && marked.transient {
+		return true
+	}
+	if PlanBoundRefusal(err) {
+		return false
+	}
+	return transientAutoFailure(err)
+}
+
 func ExhaustedAmbiguous(ctx context.Context, cause error, attrs ...any) error {
-	return exhaustedWith(ctx, cause, false, true, attrs...)
+	return exhaustedWith(ctx, cause, false, turnFailureEvidence{ambiguous: true}, attrs...)
+}
+
+func exhaustedForTurnOutcome(ctx context.Context, cause error, evidence turnFailureEvidence, attrs ...any) error {
+	return exhaustedWith(ctx, cause, false, evidence, attrs...)
 }
 
 func ExhaustionOutcomeOf(err error) ExhaustionOutcome {
@@ -87,10 +157,7 @@ func ExhaustionOutcomeOf(err error) ExhaustionOutcome {
 	if exhausted.ambiguous || UpstreamOutcomeUnknown(exhausted.cause) {
 		return ExhaustionAmbiguous
 	}
-	if PlanBoundRefusal(exhausted.cause) {
-		return ExhaustionPermanent
-	}
-	if transientAutoFailure(exhausted.cause) {
+	if exhausted.transientRefusal || TransientCapacityRefusal(exhausted.cause) {
 		return ExhaustionTransient
 	}
 	return ExhaustionPermanent

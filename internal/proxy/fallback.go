@@ -168,17 +168,41 @@ func emitOpenAISSEErrorEvent(sink http.ResponseWriter, err error) error {
 	return emitSSEErrorEvent(sink, err, openAISSEErrorFrame)
 }
 
+func emitAnthropicCommittedSSEErrorEvent(sink http.ResponseWriter, err error) error {
+	return emitSSEErrorEventForCommittedOutcome(sink, err, anthropicSSEErrorFrame)
+}
+
+func emitOpenAICommittedSSEErrorEvent(sink http.ResponseWriter, err error) error {
+	return emitSSEErrorEventForCommittedOutcome(sink, err, openAISSEErrorFrame)
+}
+
 func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame) error {
+	return emitSSEErrorEventWithOutcome(sink, err, frame, nil)
+}
+
+func emitSSEErrorEventForCommittedOutcome(sink http.ResponseWriter, err error, frame sseErrorFrame) error {
+	if callerGone(err) {
+		return emitSSEErrorEvent(sink, err, frame)
+	}
+	cls := committedOutcomeClass()
+	return emitSSEErrorEventWithOutcome(sink, err, frame, &cls)
+}
+
+func emitSSEErrorEventWithOutcome(sink http.ResponseWriter, err error, frame sseErrorFrame, outcome *ingress.DispatchErrorClass) error {
 	var resp *providers.UpstreamErrorResponse
 	status := http.StatusBadGateway
 	body, _ := jsonpath.SetBytes([]byte(frame.fallbackBody), "error.message", attributedStreamFailure(err))
-	switch cls, classified := ClassifyDispatchError(err); {
+	cls, classified := ClassifyDispatchError(err)
+	keepBody := false
+	switch {
 	case errors.Is(err, dispatch.ErrAllCandidatesFailed):
 		status = http.StatusServiceUnavailable
 		body = frame.classifiedBody(capacityOrBusyClass(err))
+		keepBody = true
 	case classified && (cls.Kind == ingress.DispatchErrorContextWindowExceeded || cls.Kind == ingress.DispatchErrorCompactionUnservable):
 		status = cls.Status
 		body = frame.classifiedBody(cls)
+		keepBody = true
 	case errors.As(err, &resp):
 		status = resp.Status
 		candidate := attributedErrorBody(frame.translateUpstream(resp.Body), err)
@@ -189,6 +213,9 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 	case classified:
 		status = cls.Status
 		body = frame.classifiedBody(cls)
+	}
+	if outcome != nil && !keepBody {
+		body = frame.classifiedBody(*outcome)
 	}
 	_, _ = sink.Write([]byte(frame.prefix))
 	_, _ = sse.WriteJSONChunk(sink, body)

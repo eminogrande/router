@@ -114,7 +114,8 @@
             "event": "error",
             "data": {
               "error": {
-                "message": "Fireworks cut the stream.",
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
                 "type": "api_error"
               },
               "type": "error"
@@ -124,7 +125,8 @@
             "event": "error",
             "data": {
               "error": {
-                "message": "upstream stream ended before a terminal event",
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
                 "type": "api_error"
               },
               "type": "error"

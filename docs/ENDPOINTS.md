@@ -57,25 +57,50 @@ the final Anthropic `message_delta` usage event.
 
 ## Capacity signal
 
-When every authorized route has refused and the router's own bounded retry
-window is spent, `/v1/messages`, `/v1/chat/completions` and `/v1/responses`
-answer `503`. The error object carries a `code` that tells an agent whether
-waiting can help (#572):
+When every authorized route has refused, `/v1/messages`, `/v1/chat/completions`
+and `/v1/responses` answer `503`. The error object carries a `code` that tells
+an agent whether waiting can help (#572).
+
+The router waits inside its own bounded retry window only for an eligible
+**Auto** turn (automatic model, not hard-pinned, not caller-passthrough, not
+subscription-only). An explicit-model turn is never held in that window, so it
+can return `capacity_exhausted` immediately after the walk refuses — the code
+says capacity is the reason, not that the router already waited.
 
 | `error.code`              | When | Client hint |
 | ------------------------- | ---- | ----------- |
-| `capacity_exhausted`      | Every route answered with a definitive refusal (5xx, or a 429 that is not a plan or usage limit) and nothing reached the caller. Nothing was charged; a retry repeats no upstream work. | `Retry-After: 10`, the rescue walk's backoff ceiling. Wait and retry; never poll faster. |
-| `upstream_outcome_unknown`| Some attempt died in a way that does not prove refusal: a response-header timeout, EOF, connection reset, idle/output/slow-throughput watchdog, or an empty or cut stream after the request was sent, or the upstream failed after answer bytes were committed. The upstream may have accepted the work. | No `Retry-After` and no retry-inviting prose; `x-should-retry: false` where headers can still be set. Reconcile before retrying. |
-| _(no capacity code)_      | Every route refused permanently (400, 401, 403, 404), every refusal was a plan or usage limit (`rate_limit_error`, `rate_limit_exceeded`, `usage_limit_reached`, `insufficient_quota`) with its own reset window, or an unrelated class. | Unchanged, and no `Retry-After` from the router: do not wait on capacity. Auth, policy, entitlement and request failures keep their own refusal codes and statuses. |
+| `capacity_exhausted`      | Every route refused in a way that proves nothing was accepted: a status the upstream answered with (5xx, or a 429 that is not a plan or usage limit), or a connection that was never established (dial refused, DNS failure). Nothing was charged; a retry repeats no upstream work. | `Retry-After: 10`, the rescue walk's backoff ceiling. Wait and retry; never poll faster. |
+| `upstream_outcome_unknown`| Some attempt died in a way that does not prove refusal: a response-header timeout, EOF, connection reset, idle/output-stall/slow-throughput watchdog, an empty or cut stream, an empty completion, or a failure after answer bytes were committed — including an attempt on a managed account that rotated away before a later route refused definitively. The upstream may have accepted the work. | No `Retry-After` and no retry-inviting prose; `x-should-retry: false` where headers can still be set. Reconcile before retrying. |
+| _(no capacity code)_      | Every route refused permanently (400, 401, 403, 404), or every refusal was a plan or usage limit (`rate_limit_error`, `rate_limit_exceeded`, `usage_limit_reached`, `model_usage_limit_reached`, `insufficient_quota`) with its own reset window. | Unchanged, and the router adds no `Retry-After` to permanent exhaustion: do not wait on capacity. |
 
-Ambiguity is accumulated across the whole turn: one ambiguous attempt makes the
-turn `upstream_outcome_unknown` even when a later route refused definitively.
+A client that disconnects mid-stream is not an ambiguous upstream outcome: a
+caller cancellation keeps its existing frame and never produces this code.
 
-The HTTP status stays `503` in every case. Where the stream was already primed
-(HTTP `200` and headers are sent) the hint cannot travel in a header: the
-`event: error` frame and the Responses `response.failed` event carry the `code`
-in-band, with `retry_after: 10` next to `capacity_exhausted`. On a primed stream
-there is no header to carry `x-should-retry`, so read the `code`.
+Evidence is aggregated across the whole turn and is order-independent: one
+ambiguous attempt makes the turn `upstream_outcome_unknown` even when a later
+route refused definitively, and one definitive capacity refusal makes the turn
+`capacity_exhausted` even when a later route returned a plan limit.
+
+The HTTP status stays `503` in every case. Unrelated errors are outside this
+contract and may set their own `Retry-After` — for example a routing-assignment
+failure answers `503` with `Retry-After: 1` and no capacity code, and
+classifier or policy unavailability classes keep theirs. Auth, policy,
+entitlement and request failures keep their own refusal codes and statuses.
+
+### Where the code travels
+
+| Surface | Shape | Notes |
+| ------- | ----- | ----- |
+| `/v1/chat/completions` | data-only frame: `data: {"error":{"code":…,"message":…,"type":…}}` | No `event:` name. A client that listens only for `event: error` will miss it; inspect the `data` payload. |
+| `/v1/messages` | named frame: `event: error` then `data: {"type":"error","error":{"code":…,"message":…}}` | |
+| `/v1/responses` | terminal event: `event: response.failed` with `response.error.code` | |
+
+On a primed stream the HTTP status and headers are already sent, so the hint
+cannot travel in a header: the first error frame carries the classified `code`
+and message, and `retry_after: 10` sits beside `capacity_exhausted` in the
+frame and in the Responses terminal error. `upstream_outcome_unknown` carries
+neither a hint nor a retry invitation. On a primed stream there is no header to
+carry `x-should-retry`, so read the `code`.
 
 Classification: `dispatch.ExhaustionOutcomeOf`, `dispatch.UpstreamOutcomeUnknown`,
 `dispatch.PlanBoundRefusal`; rendering: `ingress.OpenAIErrorCode`,
@@ -83,9 +108,10 @@ Classification: `dispatch.ExhaustionOutcomeOf`, `dispatch.UpstreamOutcomeUnknown
 
 **Client behaviour is not implied by the code.** Anthropic-compatible SDKs,
 including the one Pi uses, ignore `error.code` and retry `503` on their own
-schedule. The signal is information for a caller that reads it; bounded
-waiting, cancellation and reconciliation belong to the client (#572 slice 2),
-not to the SDK's default retry.
+schedule; the OpenAI/JS SDK throws on the first error event, which is why the
+first frame carries the outcome. The signal is information for a caller that
+reads it; bounded waiting, cancellation and reconciliation belong to the client
+(#572 slice 2), not to the SDK's default retry.
 
 ## Model switches
 
