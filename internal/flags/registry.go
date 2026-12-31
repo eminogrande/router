@@ -174,7 +174,7 @@ var Registry = []Definition{
 		Key:            KeyEarlyStopRedo,
 		EnvVar:         "ROUTER_EARLY_STOP_REDO",
 		Kind:           KindString,
-		Description:    "When a Claude Code tool-result turn served below the top tier of its candidates ends without a tool call: off, shadow (log only), or on (re-serve it on the highest-tier candidate before the client sees it).",
+		Description:    "When a streaming turn ends without a tool call — either the client explicitly required one, or a Claude Code tool-result turn served below the top tier of its candidates stopped early: off, shadow (log only), or on (re-serve it on the highest-tier candidate before the client sees it).",
 		OrgOverridable: true,
 	},
 	{

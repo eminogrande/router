@@ -29,6 +29,7 @@ type RescueTurn struct {
 	SessionEverSwitched         bool
 	EscalateEffort              bool
 	TranslationEnabledProviders map[string]struct{}
+	ToolCallRequired            bool
 }
 
 func (r RescueTurn) DispatchPurpose(surface inference.Purpose) inference.Purpose {

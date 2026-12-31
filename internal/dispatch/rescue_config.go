@@ -51,10 +51,15 @@ func (c RescueConfig) AnthropicServerSideFallbackEnabled(ctx context.Context) bo
 func (c RescueConfig) EarlyStopRedoModeFor(ctx context.Context, routeRes RescueTurn, decision router.Decision, streaming, agentShadow bool) flags.EarlyStopRedoMode {
 	mode := c.EarlyStopRedoMode(ctx)
 	if mode == flags.EarlyStopRedoOff || !streaming || agentShadow ||
-		requestcontext.ClientIdentityFrom(ctx).ClientApp != requestcontext.ClientAppClaudeCode ||
-		routeRes.TurnType != turntype.ToolResult ||
 		routeRes.HardPinned || routeRes.CallerModelPassthrough || routeRes.UsageBypass ||
 		strings.HasPrefix(decision.Reason, translate.ReasonUserForceModel) {
+		return flags.EarlyStopRedoOff
+	}
+	if routeRes.ToolCallRequired {
+		return mode
+	}
+	if requestcontext.ClientIdentityFrom(ctx).ClientApp != requestcontext.ClientAppClaudeCode ||
+		routeRes.TurnType != turntype.ToolResult {
 		return flags.EarlyStopRedoOff
 	}
 	return mode

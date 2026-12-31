@@ -33,6 +33,19 @@ Invariants:
 - Telemetry (`crossFormat`, response summary, request stats) reflects the binding that actually served; `baseline_failover` is true only when the baseline actually served.
 - Paid recovery is suppressed when credits are depleted. When the plan credential is the only reason the walk is open, the sibling walk waits for the plan's own 5xx; a 429 or timeout on the plan does not buy a paid sibling, and the walk then writes the held error itself.
 
+### Pre-output early-stop redo
+
+On a streaming `/v1/messages` turn the early-stop gate (`dispatch.EarlyStopGate`) can hold a terminal reply before any byte reaches the client and re-serve it on a higher-tier sibling (`ReasonEarlyStopRedo`). It arms when the reply would end the client's tool loop without a tool call:
+
+- the client explicitly required a tool call (`tool_choice` `any` or a named `tool`, with tools in the request) — for any client and turn type. The requirement is read from the original request, so a served model whose `CapAutoToolChoiceOnly` downgrades the wire choice to `auto` does not erase it, and the sibling is emitted with the original requirement;
+- or a Claude Code tool-result turn served below the top tier of its candidates.
+
+`ROUTER_EARLY_STOP_REDO` gates it (`off` / `shadow` / `on`, org-overridable, default `off`). It never arms on a non-streaming, shadow, hard-pinned, caller-passthrough, usage-bypass or user-forced turn. A reply that already calls a tool, and an optional or absent tool choice, are served as-is.
+
+The hold is bounded: the gate releases (commits) on a tool call, a non-`end_turn` stop reason, a 1 MiB hold cap or a 60 s hold timeout. Once output is committed there is no replay — a tool-less reply that already reached the client is delivered as-is, and a cancelled client's turn is not re-served. The re-served turn settles exactly once against the sibling that served it.
+
+Chat and Responses have no equivalent pre-output hold: their terminal observer releases output as soon as any exists, so a required-tool reply there is already committed before a rescue could run. Extending the guarantee to those surfaces is remaining scope.
+
 ### Sibling rescue candidates
 
 - Roster-backed routes use only their ordered eligible groups; other routes append the candidate pool and paired model and prefer other providers. The walk no longer rejects a route on context fit: an oversized request may reach a smaller-window model, whose own overflow refusal moves the loop on.

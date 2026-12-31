@@ -13,6 +13,55 @@ const (
 	toolChoiceUnrecognized
 )
 
+type ToolCallRequirement int
+
+const (
+	ToolCallUnspecified ToolCallRequirement = iota
+	ToolCallOptional
+	ToolCallRequired
+	ToolCallNamed
+	ToolCallForbidden
+)
+
+func (e *RequestEnvelope) ToolCallRequirement() ToolCallRequirement {
+	if e == nil {
+		return ToolCallUnspecified
+	}
+	kind, _ := e.toolChoice()
+	switch kind {
+	case toolChoiceRequired:
+		return ToolCallRequired
+	case toolChoiceNamed:
+		return ToolCallNamed
+	case toolChoiceAuto:
+		return ToolCallOptional
+	case toolChoiceNone:
+		return ToolCallForbidden
+	default:
+		return ToolCallUnspecified
+	}
+}
+
+func (e *RequestEnvelope) RequiresToolCall() bool {
+	switch e.ToolCallRequirement() {
+	case ToolCallRequired, ToolCallNamed:
+		return e.HasTools()
+	default:
+		return false
+	}
+}
+
+func (e *RequestEnvelope) toolChoice() (toolChoiceKind, string) {
+	switch e.format {
+	case FormatOpenAI:
+		return openAIToolChoice(e.body)
+	case FormatOpenAIResponses:
+		return responsesToolChoice(e.body)
+	default:
+		return anthropicToolChoice(e.body)
+	}
+}
+
 func anthropicToolChoice(body []byte) (toolChoiceKind, string) {
 	r := jsonpath.GetBytes(body, "tool_choice")
 	if !r.Exists() {
@@ -58,6 +107,33 @@ func openAIToolChoice(body []byte) (toolChoiceKind, string) {
 	}
 	if r.IsObject() && r.Get("type").String() == "function" {
 		name := r.Get("function.name")
+		if name.Type != jsonpath.String || name.String() == "" {
+			return toolChoiceUnrecognized, ""
+		}
+		return toolChoiceNamed, name.String()
+	}
+	return toolChoiceUnrecognized, ""
+}
+
+func responsesToolChoice(body []byte) (toolChoiceKind, string) {
+	r := jsonpath.GetBytes(body, "tool_choice")
+	if !r.Exists() {
+		return toolChoiceAbsent, ""
+	}
+	if r.Type == jsonpath.String {
+		switch r.String() {
+		case "auto":
+			return toolChoiceAuto, ""
+		case "required":
+			return toolChoiceRequired, ""
+		case "none":
+			return toolChoiceNone, ""
+		default:
+			return toolChoiceUnrecognized, ""
+		}
+	}
+	if r.IsObject() && r.Get("type").String() == "function" {
+		name := r.Get("name")
 		if name.Type != jsonpath.String || name.String() == "" {
 			return toolChoiceUnrecognized, ""
 		}
