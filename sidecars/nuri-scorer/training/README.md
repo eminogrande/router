@@ -269,6 +269,21 @@ joins the operator's turns to a content-capture directory (`--capture-dir`);
 without one it reads only the Pi files under `--pi-root`. A weekly sample is
 scored by three open-model judges and the median is stored on the row.
 
+The weekly judge skips an unavailable judge for the rest of the run, using the
+same classification as `collect_labels.py` (issue #87): a missing or refused
+credential (HTTP 401/402/403), a provider/gateway that is down (HTTP
+502/503/504) or a network failure. A malformed score is not unavailability —
+that judge stays in the panel and can recover on the next session. Skipping
+never fabricates a score: `--judge-models` must name three distinct concrete
+models (routing aliases are rejected), and a session is labelled only when at
+least `--min-valid-judges` judges returned a valid score (default 3; 2 is the
+explicit operator choice to tolerate one unavailable judge). Below the quorum
+the session keeps its conservative outcome-proxy difficulty and no
+`judge_quality` is written. The judges skipped as unavailable are recorded as
+sorted model IDs in `unavailable_judges` in `state/session-labels.json` and in
+the run's JSON summary — never a credential, prompt or provider error body.
+The skip is per run only; the next weekly run re-probes every judge.
+
 The loop's training inputs live under `/opt/nuri-router/training`:
 `corpus.jsonl` (base corpus, empty until the original LLMRouterBench extract is
 restored), `holdout.jsonl` (the frozen 300-prompt holdout with serving-shape
