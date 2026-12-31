@@ -11,6 +11,8 @@ import {
   readinessLabel,
   recordedOperationsSummary,
   releaseLabel,
+  servedByProvider,
+  servedProviderShareLabel,
   userRequestSummary,
 } from "./healthDisplay";
 
@@ -342,4 +344,91 @@ test("null provider and model lists do not crash the helpers", () => {
   expect(filterHealthModels(data, "", "", false)).toEqual([]);
   expect(filterHealthModels(data, "x", "beta", true)).toEqual([]);
   expect(healthSteps(data)).toEqual([]);
+});
+
+function servedOverview(
+  served: HealthOverview["outcomes"]["served_by_provider"],
+  answered = 3,
+): HealthOverview {
+  const base = overview();
+  return {
+    ...base,
+    catalog: { ...base.catalog, configured_providers: ["alpha", "beta"] },
+    outcomes: {
+      ...base.outcomes,
+      status: "ok",
+      user_requests: { ...base.outcomes.user_requests!, answered },
+      served_by_provider: served,
+    },
+  };
+}
+
+test("served-by-provider attributes to the serving provider only and keeps configured apart", () => {
+  const view = servedByProvider(
+    servedOverview({
+      sample_size: 3,
+      providers: [
+        { provider: "alpha", requests: 1 },
+        { provider: "beta", requests: 2 },
+      ],
+    }),
+  );
+  expect(view.status).toBe("ok");
+  expect(view.sampleSize).toBe(3);
+  expect(view.unattributed).toBe(0);
+  expect(view.windowLabel).toBe("2026-12-28 09:00 UTC to 2026-12-29 09:00 UTC");
+  expect(view.providers.map(row => [row.provider, row.requests])).toEqual([
+    ["beta", 2],
+    ["alpha", 1],
+  ]);
+  expect(view.providers.map(servedProviderShareLabel)).toEqual(["67%", "33%"]);
+  expect(view.configuredWithoutServed).toEqual([]);
+});
+
+test("served-by-provider names configured providers that served nothing, without claiming a fault", () => {
+  const view = servedByProvider(
+    servedOverview(
+      {
+        sample_size: 1,
+        providers: [{ provider: "alpha", requests: 1 }],
+      },
+      1,
+    ),
+  );
+  expect(view.configuredWithoutServed).toEqual(["beta"]);
+});
+
+test("served-by-provider reports unattributed answered requests instead of hiding them", () => {
+  const view = servedByProvider(
+    servedOverview(
+      {
+        sample_size: 2,
+        providers: [{ provider: "alpha", requests: 2 }],
+      },
+      3,
+    ),
+  );
+  expect(view.status).toBe("ok");
+  expect(view.sampleSize).toBe(2);
+  expect(view.unattributed).toBe(1);
+});
+
+test("served-by-provider is unknown without attribution and empty only on zero served", () => {
+  const base = overview();
+  expect(servedByProvider({ ...base, outcomes: { ...base.outcomes, status: "ok" } }).status).toBe(
+    "unknown",
+  );
+  expect(servedByProvider(servedOverview(null, 0)).status).toBe("unknown");
+  expect(servedByProvider(servedOverview({ sample_size: 0, providers: [] }, 0)).status).toBe(
+    "empty",
+  );
+});
+
+test("served-by-provider treats a sample whose rows do not add up as unknown", () => {
+  const view = servedByProvider(
+    servedOverview({ sample_size: 4, providers: [{ provider: "alpha", requests: 1 }] }),
+  );
+  expect(view.status).toBe("unknown");
+  expect(view.sampleSize).toBeNull();
+  expect(view.providers).toEqual([]);
 });

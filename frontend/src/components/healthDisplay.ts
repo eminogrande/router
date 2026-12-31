@@ -146,3 +146,87 @@ export function healthProviders(overview: HealthOverview): string[] {
 export function formatUtc(iso: string): string {
   return `${iso.slice(0, 16).replace("T", " ")} UTC`;
 }
+
+export interface ServedProviderRow {
+  provider: string;
+  requests: number;
+  /** Share of attributed served requests, never of configured providers. */
+  share: number | null;
+}
+
+export interface ServedByProviderView {
+  /** `unknown` when no attribution was read; `empty` when none was served. */
+  status: "ok" | "empty" | "unknown";
+  sampleSize: number | null;
+  /** Answered user requests the read did not attribute to a provider. */
+  unattributed: number | null;
+  providers: ServedProviderRow[];
+  windowLabel: string;
+  /** Configured providers with no served request recorded in this window. */
+  configuredWithoutServed: string[];
+}
+
+/**
+ * The provider served summary keeps the serving provider (the attempt that
+ * actually served) apart from the configured provider set. Missing
+ * attribution is `unknown`, never a zero; zero served requests is `empty`.
+ */
+export function servedByProvider(overview: HealthOverview): ServedByProviderView {
+  const outcomes = overview.outcomes;
+  const from = outcomes?.from ? formatUtc(outcomes.from) : "unknown";
+  const to = outcomes?.to ? formatUtc(outcomes.to) : "unknown";
+  const windowLabel = `${from} to ${to}`;
+  const configured = list(overview.catalog?.configured_providers);
+  const unknown: ServedByProviderView = {
+    status: "unknown",
+    sampleSize: null,
+    unattributed: null,
+    providers: [],
+    windowLabel,
+    configuredWithoutServed: [],
+  };
+  if (outcomes?.status !== "ok") return unknown;
+  const served = outcomes.served_by_provider;
+  if (!served || typeof served.sample_size !== "number") return unknown;
+  if (!Number.isFinite(served.sample_size) || served.sample_size < 0) return unknown;
+  const entries = list(served.providers).filter(entry => entry.requests > 0);
+  const sampleSize = served.sample_size;
+  const entryTotal = entries.reduce((sum, entry) => sum + entry.requests, 0);
+  const servedNames = new Set(entries.map(entry => entry.provider));
+  const configuredWithoutServed = configured.filter(provider => !servedNames.has(provider)).sort();
+  if (sampleSize === 0) {
+    return {
+      status: "empty",
+      sampleSize: 0,
+      unattributed: 0,
+      providers: [],
+      windowLabel,
+      configuredWithoutServed: configured.slice().sort(),
+    };
+  }
+  // A non-zero sample whose rows do not add up is not a partial success: the
+  // attribution is unknown rather than a share that silently omits requests.
+  if (entries.length === 0 || entryTotal !== sampleSize) return unknown;
+  const answered = outcomes.user_requests?.answered;
+  const unattributed = typeof answered === "number" ? Math.max(0, answered - sampleSize) : null;
+  const providers = entries
+    .map(entry => ({
+      provider: entry.provider,
+      requests: entry.requests,
+      share: entry.requests / sampleSize,
+    }))
+    .sort((a, b) => b.requests - a.requests || a.provider.localeCompare(b.provider));
+  return {
+    status: "ok",
+    sampleSize,
+    unattributed,
+    providers,
+    windowLabel,
+    configuredWithoutServed: configuredWithoutServed.filter(provider => provider.length > 0),
+  };
+}
+
+export function servedProviderShareLabel(row: ServedProviderRow): string {
+  if (row.share == null) return "Unknown";
+  return `${Math.round(row.share * 100)}%`;
+}

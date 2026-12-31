@@ -15,6 +15,11 @@ type OutcomeBreakdown struct {
 	Incomplete         int64
 }
 
+type ServedProvider struct {
+	Provider string
+	Requests int64
+}
+
 type ServingOutcomes struct {
 	Operations          int64
 	Answered            int64
@@ -22,6 +27,7 @@ type ServingOutcomes struct {
 	Unanswered          int64
 	UserRequests        OutcomeBreakdown
 	AncillaryOperations OutcomeBreakdown
+	ServedProviders     []ServedProvider
 }
 
 type ServingOutcomeReader interface {

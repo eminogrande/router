@@ -207,3 +207,34 @@ func TestServingOutcomesEmptyRowsReportZero(t *testing.T) {
 	assert.Zero(t, counts.UserRequests.Recorded)
 	assert.Zero(t, counts.AncillaryOperations.Recorded)
 }
+
+func TestServedProvidersFromRowsOrdersMostServedFirstAndMergesDuplicates(t *testing.T) {
+	served := servedProvidersFromRows([]sqlc.GetInferenceAttemptServedProvidersRow{
+		{Provider: "provider-b", RequestCount: 2},
+		{Provider: "provider-a", RequestCount: 3},
+		{Provider: "provider-c", RequestCount: 0},
+		{Provider: "provider-a", RequestCount: 1},
+	})
+	assert.Equal(t, []turnrecord.ServedProvider{
+		{Provider: "provider-a", Requests: 4},
+		{Provider: "provider-b", Requests: 2},
+	}, served)
+}
+
+func TestServedProvidersFromRowsReturnsAnEmptyAttributionForNoServedRequests(t *testing.T) {
+	served := servedProvidersFromRows(nil)
+	assert.NotNil(t, served)
+	assert.Empty(t, served)
+	served = servedProvidersFromRows([]sqlc.GetInferenceAttemptServedProvidersRow{{Provider: "provider-a", RequestCount: 0}})
+	assert.Empty(t, served)
+}
+
+func TestServedProviderParamsUsesTheSameDefinitionsAsTheOutcomeSignatures(t *testing.T) {
+	outcomes := outcomeSignatureParams(uuid.New(), true, time.Now(), time.Now())
+	served := servedProviderParams(uuid.New(), true, time.Now(), time.Now())
+	assert.Equal(t, outcomes.MainPurposes, served.MainPurposes)
+	assert.Equal(t, []string{string(inference.AttemptOutcomeServed)}, served.ServedOutcomes)
+	assert.True(t, served.AllInstallations)
+	assert.True(t, served.FromTime.Valid)
+	assert.True(t, served.ToTime.Valid)
+}

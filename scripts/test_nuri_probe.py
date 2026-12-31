@@ -51,6 +51,10 @@ def na_last_route_classes(config: dict, model: str) -> list:
     return HELPERS_NS.last_route_classes(config, model)
 
 
+def helper_confirmed_classes(entry: dict) -> set:
+    return HELPERS_NS.confirmed_classes(entry)
+
+
 # Synthetic curl: reads the probe request, lets the fixture's bindings answer in
 # order, records every requested/served identity and returns the HTTP status the
 # script reads. A status of 0 is a connection error.
@@ -165,8 +169,9 @@ def routed(*bindings: dict) -> dict:
     return {"bindings": list(bindings)}
 
 
-# A pool entry with text skills only: no measured tool skill, so the tools
-# class comes from an explicit `capabilities` declaration and nothing else.
+# A pool entry with text skills only: its skills carry no `tools` domain, so
+# nothing in the entry hints at tool use; the tools class can only come from
+# an explicit `capabilities` declaration.
 TEXT_ONLY_SKILLS = {
     "coding": 0.7,
     "reasoning": 0.7,
@@ -198,31 +203,53 @@ class CapabilityClassTests(unittest.TestCase):
             {"text", "image", "tools"},
         )
 
-    def test_measured_tool_skill_is_positive_tool_evidence(self) -> None:
-        self.assertIn("tools", self.classes({"skills": {"tools": 0.4}}))
+    def test_explicit_tools_token_confirms_tools_coverage(self) -> None:
+        # Only a `tools` token on a well-formed list declares the tools class.
         self.assertEqual(
-            self.classes({"capabilities": ["text"], "skills": {"tools": 0.4}}),
-            {"text", "tools"},
+            self.classes({"capabilities": ["text", "tools"]}), {"text", "tools"}
         )
         self.assertEqual(
-            self.classes({"capabilities": ["text"], "skills": TEXT_ONLY_SKILLS}),
+            self.classes({"input_capabilities": ["TEXT", "function_calling"]}),
+            {"text", "tools"},
+        )
+
+    def test_numeric_tool_skill_never_confirms_tools_coverage(self) -> None:
+        # #583: `skills.tools` is a quality score the scorer reads for
+        # escalation. It is not a declaration, so no value of it (high, zero,
+        # false, null, negative) adds the tools class to a text-only list, and
+        # on its own it leaves the entry unknown, serving every class.
+        for skills in (
+            {"tools": 0.4},
+            {"tools": 0.95},
+            {"tools": 0.0},
+            {"tools": False},
+            {"tools": None},
+            {"tools": -1},
+            TEXT_ONLY_SKILLS,
+        ):
+            with self.subTest(skills=skills):
+                self.assertEqual(self.classes({"capabilities": ["text"], "skills": skills}), {"text"})
+                self.assertEqual(self.classes({"skills": skills}), {"text", "tools", "image"})
+        self.assertEqual(
+            helper_confirmed_classes({"capabilities": ["text"], "skills": {"tools": 0.95}}),
             {"text"},
         )
 
-    def test_measured_tool_skill_requires_a_positive_number(self) -> None:
-        # Key presence is not evidence: a zero, false, null or negative tool
-        # skill must never add the tools class.
-        for skills in ({"tools": 0.0}, {"tools": False}, {"tools": None}, {"tools": -1}):
-            self.assertNotIn("tools", self.classes({"capabilities": ["text"], "skills": skills}), skills)
-
     def test_unknown_or_malformed_declarations_fail_closed_to_every_class(self) -> None:
+        # Independent of the default pool fixture: an entry with no usable list
+        # is unknown whatever its skills say, with or without a tool score.
         every = {"text", "tools", "image"}
-        self.assertEqual(self.classes({}), every)
+        for skills in (TEXT_ONLY_SKILLS, {"tools": 0.95}, {}):
+            with self.subTest(skills=skills):
+                self.assertEqual(self.classes({"skills": skills}), every)
+                self.assertEqual(
+                    self.classes(pool_entry("alpha_gateway", skills=skills)), every
+                )
+                self.assertEqual(self.classes({"capabilities": ["text", "quantum"], "skills": skills}), every)
+                self.assertEqual(self.classes({"capabilities": "text", "skills": skills}), every)
+                self.assertEqual(self.classes({"capabilities": [], "skills": skills}), every)
+                self.assertEqual(self.classes({"capabilities": ["text", ""], "skills": skills}), every)
         self.assertEqual(self.classes(pool_entry("alpha_gateway")), every)
-        self.assertEqual(self.classes({"capabilities": ["text", "quantum"]}), every)
-        self.assertEqual(self.classes({"capabilities": "text"}), every)
-        self.assertEqual(self.classes({"capabilities": []}), every)
-        self.assertEqual(self.classes({"capabilities": ["text", ""]}), every)
 
     def test_last_route_classes_lists_classes_with_no_other_enabled_route(self) -> None:
         config = {
@@ -253,9 +280,9 @@ class CapabilityClassTests(unittest.TestCase):
             "vision-model": pool_entry(
                 "alpha_gateway", capabilities=["text", "image"], skills=TEXT_ONLY_SKILLS
             ),
-            "u1": pool_entry("beta_forge"),
-            "u2": pool_entry("gamma_gateway"),
-            "u3": pool_entry("delta_forge"),
+            "u1": pool_entry("beta_forge", skills=TEXT_ONLY_SKILLS),
+            "u2": pool_entry("gamma_gateway", skills=TEXT_ONLY_SKILLS),
+            "u3": pool_entry("delta_forge", skills=TEXT_ONLY_SKILLS),
         }}
         self.assertEqual(
             self.na["last_route_classes"](config, "vision-model"), ["image", "text"]
@@ -268,9 +295,11 @@ class CapabilityClassTests(unittest.TestCase):
             "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.0}),
         }}
         self.assertEqual(self.na["last_route_classes"](config, "tool-model"), ["tools"])
-        # A malformed peer declaration covers nothing either, even with a
-        # measured tool skill.
-        config["models"]["peer"] = pool_entry("beta_forge", capabilities="text, tools")
+        # A malformed peer declaration covers nothing either, whatever its
+        # `skills.tools` score.
+        config["models"]["peer"] = pool_entry(
+            "beta_forge", capabilities="text, tools", skills={"tools": 0.95}
+        )
         self.assertEqual(
             self.na["last_route_classes"](config, "tool-model"), ["text", "tools"]
         )
@@ -279,16 +308,26 @@ class CapabilityClassTests(unittest.TestCase):
         # Today's pool: every entry undeclared. Each one serves every class and
         # no peer confirms any, so nothing is ever the redundant route.
         config = {"models": {
-            "a": pool_entry("alpha_gateway"),
-            "b": pool_entry("beta_forge"),
+            "a": pool_entry("alpha_gateway", skills=TEXT_ONLY_SKILLS),
+            "b": pool_entry("beta_forge", skills=TEXT_ONLY_SKILLS),
         }}
         self.assertEqual(self.na["last_route_classes"](config, "a"), ["image", "text", "tools"])
 
-    def test_positive_measured_tool_skill_confirms_tool_coverage(self) -> None:
+    def test_numeric_tool_skill_peer_cannot_stand_in_for_tools_coverage(self) -> None:
+        # #583: a text-only peer with a high numeric `skills.tools` does not
+        # cover tools, so the last declared tools route stays last; only an
+        # explicit tools token on the peer's list frees it.
         config = {"models": {
             "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
-            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.4}),
+            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.95}),
         }}
+        self.assertEqual(self.na["last_route_classes"](config, "tool-model"), ["tools"])
+        # The pool's default tool score on the peer changes nothing.
+        config["models"]["peer"] = pool_entry("beta_forge", capabilities=["text"])
+        self.assertEqual(self.na["last_route_classes"](config, "tool-model"), ["tools"])
+        config["models"]["peer"] = pool_entry(
+            "beta_forge", capabilities=["text", "tools"], skills=TEXT_ONLY_SKILLS
+        )
         self.assertEqual(self.na["last_route_classes"](config, "tool-model"), [])
 
 
@@ -916,6 +955,10 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertNotIn("vision-model", table.disabled)
 
     def test_last_image_route_survives_undeclared_peers(self) -> None:
+        # The undeclared peers carry the fixture's default `skills.tools`: the
+        # score is not a declaration, so they stay unknown and confirm nothing.
+        # The target declares text and image (its own tool score adds no class,
+        # #583), so it is last for exactly those two classes and stays enabled.
         self.set_pool({
             "vision-model": pool_entry("alpha_gateway", capabilities=["text", "image"]),
             "u1": pool_entry("beta_forge"),
@@ -923,6 +966,7 @@ class ProbeCycleTests(unittest.TestCase):
             "u3": pool_entry("delta_forge"),
         })
         self.set_state()
+        self.assertEqual(na_last_route_classes(self.pool(), "vision-model"), ["image", "text"])
         before_config = self.config_path.read_text(encoding="utf-8")
         scenario = {"models": {
             "vision-model": routed(binding("alpha_gateway/vision-1", 503)),
@@ -935,9 +979,9 @@ class ProbeCycleTests(unittest.TestCase):
             if round_number == 3:
                 self.assertEqual(
                     trace["state"]["models"]["vision-model"]["kept_last_route"],
-                    ["image", "text", "tools"],
+                    ["image", "text"],
                 )
-                self.assertIn("kept last route", trace["probe_line"])
+                self.assertIn("kept last route for image/text: vision-model", trace["probe_line"])
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
 
     def test_non_last_image_peer_disables_while_the_last_image_route_stays(self) -> None:
@@ -999,10 +1043,13 @@ class ProbeCycleTests(unittest.TestCase):
             self.assertTrue(trace["config"]["models"]["last-vision"]["enabled"])
             self.assertFalse(vision.get("auto_disabled"))
             if round_number >= 3:
-                # Unknown covers every class, so the streak cannot even free text.
-                self.assertEqual(vision["kept_last_route"], ["image", "text", "tools"])
+                # Unknown covers every class and confirms nothing, so the streak
+                # cannot free text either. The route is last for the two classes
+                # it declares; its own default `skills.tools` adds no tools
+                # class (#583).
+                self.assertEqual(vision["kept_last_route"], ["image", "text"])
                 self.assertIn(
-                    "kept last route for image/text/tools: last-vision", trace["probe_line"]
+                    "kept last route for image/text: last-vision", trace["probe_line"]
                 )
             self.assertNotIn("disabled:", trace["pool_line"])
             self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
@@ -1032,58 +1079,70 @@ class ProbeCycleTests(unittest.TestCase):
                     helper.last_route_classes(shipped, name), ["image", "text", "tools"]
                 )
 
-    def test_declared_list_plus_tool_score_confirms_tools_but_undeclared_score_does_not(self) -> None:
-        # #511 exception, documented for #577: a positive `skills.tools` confirms
-        # `tools` only on an entry that already carries a valid list, so it
-        # extends a declaration and never replaces one. Both halves are pinned
-        # with the guard's own helpers, then the consequence is run end to end:
-        # such a peer frees the last route declared for tools, while the same
-        # score on an undeclared peer leaves it protected.
-        helper = HELPERS_NS
-        scored = {"skills": {"tools": 0.4}}
-        self.assertEqual(
-            helper.confirmed_classes({"capabilities": ["text"], **scored}), {"text", "tools"}
-        )
-        self.assertEqual(helper.confirmed_classes(scored), set())
-        self.assertEqual(
-            helper.confirmed_classes({"capabilities": "text, tools", **scored}), set()
-        )
-        self.assertEqual(
-            helper.confirmed_classes({"capabilities": ["text"], "skills": {"tools": 0.0}}),
-            {"text"},
-        )
+    def test_text_only_peer_with_tool_score_cannot_free_the_last_tools_route(self) -> None:
+        # #583 regression. The #581 fixture: the last route declared for tools
+        # fails, and its only peer carries `capabilities: [text]` plus a high
+        # numeric `skills.tools` (the pool's default, and higher). The score is
+        # quality, not a declaration, so the peer does not cover tools and the
+        # last tools route is kept through and past the streak; nothing is
+        # written to the pool file.
+        for peer_skills in ({"tools": 0.7}, {"tools": 0.95}, TEXT_ONLY_SKILLS):
+            with self.subTest(peer_skills=peer_skills):
+                self.set_pool({
+                    "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
+                    "peer": pool_entry("beta_forge", capabilities=["text"], skills=peer_skills),
+                })
+                self.set_state()
+                self.assertEqual(
+                    na_last_route_classes(self.pool(), "tool-model"), ["tools"]
+                )
+                before_config = self.config_path.read_text(encoding="utf-8")
+                scenario = {"models": {
+                    "tool-model": routed(binding("alpha_gateway/tools-1", 503)),
+                    "peer": routed(binding("beta_forge/text-1", 200)),
+                }}
+                for round_number in (1, 2, 3, 4):
+                    trace = self.run_round(scenario)
+                    tool_state = trace["state"]["models"]["tool-model"]
+                    self.assertEqual(tool_state["fail_streak"], round_number)
+                    self.assertTrue(trace["config"]["models"]["tool-model"]["enabled"])
+                    self.assertFalse(tool_state.get("auto_disabled"))
+                    self.assertTrue(trace["config"]["models"]["peer"]["enabled"])
+                    self.assertNotIn("disabled:", trace["pool_line"])
+                    self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+                    if round_number < 3:
+                        self.assertNotIn("kept_last_route", tool_state)
+                    else:
+                        self.assertEqual(tool_state["kept_last_route"], ["tools"])
+                        self.assertIn("kept last route for tools: tool-model", trace["probe_line"])
+                # The scorer's field is untouched on both entries.
+                pool = yaml.safe_load(self.config_path.read_text(encoding="utf-8"))
+                self.assertEqual(pool["models"]["peer"]["skills"], peer_skills)
+                self.assertEqual(pool["models"]["tool-model"]["skills"], POOL_FIELDS["skills"])
 
-        tool_model = pool_entry("alpha_gateway", capabilities=["text", "tools"])
-        scored_peer = pool_entry("beta_forge", capabilities=["text"], **scored)
-        self.assertEqual(
-            na_last_route_classes({"models": {"tool-model": tool_model, "peer": scored_peer}}, "tool-model"),
-            [],
-        )
-        # Same score, no list: the peer is unknown and confirms nothing, so the
-        # model is last for both of its declared classes, text and tools.
-        del scored_peer["capabilities"]
-        self.assertEqual(
-            na_last_route_classes({"models": {"tool-model": tool_model, "peer": scored_peer}}, "tool-model"),
-            ["text", "tools"],
-        )
-
-        # End to end: with the declared scored peer the last declared tools
-        # route is no longer last and disables on round 3, with no tool probe
-        # transcript anywhere in the fixture.
+    def test_explicit_tools_peer_frees_the_last_tools_route(self) -> None:
+        # The same setup, but the peer declares `tools` explicitly: the failing
+        # route is no longer last for any class and disables on the streak,
+        # with no `kept_last_route` marker.
         self.set_pool({
             "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
-            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.4}),
+            "peer": pool_entry(
+                "beta_forge", capabilities=["text", "tools"], skills=TEXT_ONLY_SKILLS
+            ),
         })
         self.set_state()
+        self.assertEqual(na_last_route_classes(self.pool(), "tool-model"), [])
         scenario = {"models": {
             "tool-model": routed(binding("alpha_gateway/tools-1", 503)),
-            "peer": routed(binding("beta_forge/text-1", 200)),
+            "peer": routed(binding("beta_forge/tools-1", 200)),
         }}
         for round_number in (1, 2, 3):
             trace = self.run_round(scenario)
             self.assertEqual(trace["config"]["models"]["tool-model"]["enabled"], round_number < 3)
             self.assertNotIn("kept_last_route", trace["state"]["models"]["tool-model"])
         self.assertIn("disabled: tool-model", trace["pool_line"])
+        self.assertTrue(trace["state"]["models"]["tool-model"]["auto_disabled"])
+        self.assertTrue(trace["config"]["models"]["peer"]["enabled"])
 
     def test_last_tool_capable_route_is_not_disabled_by_a_text_probe(self) -> None:
         self.set_pool({
