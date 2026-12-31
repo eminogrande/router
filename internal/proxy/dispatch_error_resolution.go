@@ -14,7 +14,7 @@ func classifyPreUpstreamError(err error) ingress.DispatchErrorClass {
 		return ingress.DispatchErrorClass{
 			Kind:       ingress.DispatchErrorUpstreamStatus,
 			Status:     http.StatusServiceUnavailable,
-			Message:    allModelsBusyMessage,
+			Message:    allModelsBusyMessageFor(err),
 			RetryAfter: true,
 			LogLevel:   "error",
 			LogMessage: "All inference candidates failed",
