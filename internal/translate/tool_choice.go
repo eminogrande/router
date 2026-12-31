@@ -89,33 +89,14 @@ func anthropicToolChoice(body []byte) (toolChoiceKind, string) {
 }
 
 func openAIToolChoice(body []byte) (toolChoiceKind, string) {
-	r := jsonpath.GetBytes(body, "tool_choice")
-	if !r.Exists() {
-		return toolChoiceAbsent, ""
-	}
-	if r.Type == jsonpath.String {
-		switch r.String() {
-		case "auto":
-			return toolChoiceAuto, ""
-		case "required":
-			return toolChoiceRequired, ""
-		case "none":
-			return toolChoiceNone, ""
-		default:
-			return toolChoiceUnrecognized, ""
-		}
-	}
-	if r.IsObject() && r.Get("type").String() == "function" {
-		name := r.Get("function.name")
-		if name.Type != jsonpath.String || name.String() == "" {
-			return toolChoiceUnrecognized, ""
-		}
-		return toolChoiceNamed, name.String()
-	}
-	return toolChoiceUnrecognized, ""
+	return stringOrFunctionToolChoice(body, "function.name")
 }
 
 func responsesToolChoice(body []byte) (toolChoiceKind, string) {
+	return stringOrFunctionToolChoice(body, "name")
+}
+
+func stringOrFunctionToolChoice(body []byte, functionNamePath string) (toolChoiceKind, string) {
 	r := jsonpath.GetBytes(body, "tool_choice")
 	if !r.Exists() {
 		return toolChoiceAbsent, ""
@@ -133,7 +114,7 @@ func responsesToolChoice(body []byte) (toolChoiceKind, string) {
 		}
 	}
 	if r.IsObject() && r.Get("type").String() == "function" {
-		name := r.Get("name")
+		name := r.Get(functionNamePath)
 		if name.Type != jsonpath.String || name.String() == "" {
 			return toolChoiceUnrecognized, ""
 		}
