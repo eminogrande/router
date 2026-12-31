@@ -490,11 +490,11 @@ func TestSubscriptionStateModelsProtectPaidSummaries(t *testing.T) {
 	fake := &fakeHandoverProvider{respBody: canonicalAnthropicResponse, respStatus: http.StatusOK}
 	summarizer := newTestSummarizer(t, fake, "", time.Second)
 	ctx := conditionalModelsContext([]string{policy.HandoverSummaryDefaultModel}, []string{statePaidModel})
-	_, _, err = summarizer.Summarize(ctx, env, router.Request{})
+	_, _, err = summarizer.Summarize(ctx, env, router.Request{}, nil)
 	require.Error(t, err)
 	require.Zero(t, fake.calls)
 	ctx = context.WithValue(ctx, requestcontext.InstallationSubscriptionModelsWhenInactiveContextKey{}, []string{policy.HandoverSummaryDefaultModel})
-	text, _, err := summarizer.Summarize(ctx, env, router.Request{})
+	text, _, err := summarizer.Summarize(ctx, env, router.Request{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "Refactor in progress: step 1 done, step 2 pending.", text)
 	require.Equal(t, 1, fake.calls)

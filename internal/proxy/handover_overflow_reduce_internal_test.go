@@ -87,7 +87,7 @@ func TestHandoverSummarizerRejectsTotalOverflowBeforeReduction(t *testing.T) {
 	fake := &fakeHandoverProvider{respBody: canonicalAnthropicResponse, respStatus: 200}
 	s := newReducingSummarizer(t, fake, []string{policy.HandoverSummaryDefaultModel}, time.Second)
 
-	_, _, err := s.Summarize(context.Background(), env, router.Request{})
+	_, _, err := s.Summarize(context.Background(), env, router.Request{}, nil)
 	require.ErrorIs(t, err, policy.ErrContextWindowExceeded)
 	assert.Equal(t, 0, fake.calls, "an oversized request must not reach a provider")
 }
@@ -154,7 +154,7 @@ func TestSummarizerWalksEveryAuthorizedRouteAfterARefusal(t *testing.T) {
 	require.NoError(t, execErr)
 	summarizer := NewProviderSummarizer(plans, executor, newHandoverTestService(refusing, serving), handoverTestStrategy, time.Second)
 
-	_, usage, err := summarizer.Summarize(context.Background(), env, router.Request{})
+	_, usage, err := summarizer.Summarize(context.Background(), env, router.Request{}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{refusing, serving}, fake.wireModels, "a refused route must move to the next authorized route")
@@ -181,7 +181,7 @@ func TestSummarizerWalksPastTheTwoAttemptBudget(t *testing.T) {
 	require.NoError(t, execErr)
 	summarizer := NewProviderSummarizer(plans, executor, newHandoverTestService(first, second, third), handoverTestStrategy, time.Second)
 
-	_, usage, err := summarizer.Summarize(context.Background(), env, router.Request{})
+	_, usage, err := summarizer.Summarize(context.Background(), env, router.Request{}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{first, second, third}, fake.wireModels, "every refused route must move on to the next authorized route")
@@ -208,7 +208,7 @@ func TestSummarizerTriesEveryCallableRouteBeforeItGivesUp(t *testing.T) {
 	require.NoError(t, execErr)
 	summarizer := NewProviderSummarizer(plans, executor, newHandoverTestService(first, second), handoverTestStrategy, time.Second)
 
-	_, _, err = summarizer.Summarize(context.Background(), env, router.Request{})
+	_, _, err = summarizer.Summarize(context.Background(), env, router.Request{}, nil)
 
 	require.Error(t, err)
 	assert.Equal(t, []string{first, second}, fake.wireModels, "every callable route must be tried before recovery ends")

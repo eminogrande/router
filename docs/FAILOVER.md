@@ -24,6 +24,8 @@ Order on `/v1/messages` (`messagesRescue`): baseline rescue (re-dispatch the req
 
 Order on Chat and Responses (`chatRescue`): Codex and Claude subscription retries, the cyber-refusal retry, then the sibling rescue.
 
+A candidate without a provider client is refused before dispatch only for turns that cannot be rescued: an explicit or forced model, a hard pin, an authoritative per-turn pin, a usage-bypass or caller-passthrough turn (`checkProviderOrAutoRescue`). An Auto turn that can be rescued enters the walk with that route skipped and is served by the next funded sibling, or ends with `provider not configured` when every route is down. The Responses ingress adds no outer recovery of its own: it finalizes the writer — `response.failed` only once a stream has started — and returns the classified error, which the handler renders as HTTP 502 `Provider not configured.` when nothing was written. The Responses writer is deliberately narrower than Chat: `armAutoRecovery` keeps the automatic extension and the ranked sibling gate (`SiblingReady`) off for it, so it reaches only the fixed score-ordered candidate list and never the automatic walk beyond it. That exclusion dates from the automatic ranked walk itself and carries no recorded reason in this repository's code, tests or docs; the writer announces the served model on a mid-turn switch (`SetRoutedModel`), which the fixed list needs and has.
+
 Invariants:
 
 - The deferred upstream error reaches the client exactly once. Whichever rescue owns the deferred flush writes it when it declines to run; a failed retry keeps the same dark model and holds the error so the sibling rescue can still serve.

@@ -36,12 +36,12 @@ const BASE = "/admin/v1";
 
 const inFlightReads = new Map<string, Promise<unknown>>();
 
-async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
+async function fetchJSON<T>(path: string, init?: RequestInit, base = BASE): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...((init?.headers as Record<string, string>) ?? {}),
   };
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${base}${path}`, {
     ...init,
     credentials: "include",
     headers,
@@ -76,17 +76,17 @@ async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
  * different filters and ranges never share; settled reads are evicted so
  * refreshes stay fresh.
  */
-function request<T>(path: string, init?: RequestInit): Promise<T> {
+function request<T>(path: string, init?: RequestInit, base = BASE): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   if (method !== "GET" || !path.startsWith("/metrics/")) {
     // A write can change the session or the data a read returns; reads still
     // in flight must not answer requests issued after it.
     if (method !== "GET") inFlightReads.clear();
-    return fetchJSON<T>(path, init);
+    return fetchJSON<T>(path, init, base);
   }
   const existing = inFlightReads.get(path);
   if (existing) return existing as Promise<T>;
-  const shared = fetchJSON<T>(path, init).finally(() => {
+  const shared = fetchJSON<T>(path, init, base).finally(() => {
     if (inFlightReads.get(path) === shared) inFlightReads.delete(path);
   });
   inFlightReads.set(path, shared);
@@ -150,6 +150,19 @@ export const api = {
   },
   health: {
     overview: () => request<HealthOverview>("/health", { cache: "no-store" }),
+  },
+  routing: {
+    /**
+     * The Auto projection over the quality dial, from the same Go scorer that
+     * serves. Read-only: the route takes a grid size and nothing else, and it
+     * is mounted at the app root, not under the admin prefix.
+     */
+    distribution: (grid: number = DEFAULT_DISTRIBUTION_GRID) =>
+      request<RoutingDistributionResponse>(
+        `/v1/router/routing-distribution?${new URLSearchParams({ grid: String(grid) })}`,
+        { cache: "no-store" },
+        "",
+      ),
   },
   subscriptionPool: () => request<SubscriptionPoolResponse>("/subscription-pool"),
   providerAccounts: () => request<ProviderAccountsResponse>("/provider-accounts"),
@@ -399,6 +412,20 @@ export interface ReportSummaryResponse {
   savings_usd: number;
   total_cost_usd: number;
   total_tokens: number;
+}
+
+/** Grid positions of the quality dial the projection is sampled at. */
+export const DEFAULT_DISTRIBUTION_GRID = 21;
+
+/** One dial position: the projected Auto model mix at a quality bias. */
+export interface RoutingDistributionPoint {
+  quality_bias: number;
+  models: { model: string; share: number }[];
+  projected_cost_per_1k_input_usd: number;
+}
+
+export interface RoutingDistributionResponse {
+  points: RoutingDistributionPoint[];
 }
 
 export interface HealthOutcomeBreakdown {

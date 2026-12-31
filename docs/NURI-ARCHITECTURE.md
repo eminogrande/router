@@ -399,6 +399,10 @@ these safeguards:
    candidate here. Pool discipline is Go's, see design boundary 2.
 3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
 4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
+4a. On `high`-difficulty turns and tool-error escalations, an unmeasured newcomer beside measured candidates gets
+   the conservative cold-start prior: it ranks below the best measured candidate, outside the near-tie band, without
+   the speed bonus, and its reported utility is capped the same way, so cost or throughput cannot hand it a hard
+   turn until it has a measured row. It stays eligible and is never dropped (issue #513).
 5. On repeated tool errors, favor measured coding/tool recovery skill when
    `routing.tool_error_escalation` is enabled.
 6. Find the best quality estimate, treat everything within `routing.near_tie_band.width` as a near tie, and choose the

@@ -24,7 +24,7 @@ type windowSummarizer struct {
 	refuseAll bool
 }
 
-func (f *windowSummarizer) Summarize(_ context.Context, env *translate.RequestEnvelope, _ router.Request) (string, handover.Usage, error) {
+func (f *windowSummarizer) Summarize(_ context.Context, env *translate.RequestEnvelope, _ router.Request, _ handover.SummarizerAccess) (string, handover.Usage, error) {
 	f.calls++
 	if f.refuseAll {
 		f.refusals++

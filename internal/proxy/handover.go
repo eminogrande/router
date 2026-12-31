@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
+	"weave-os/router/internal/auth"
 	"weave-os/router/internal/conversation"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
@@ -80,39 +82,84 @@ func (s *Service) WithSummarizer(summarizer handover.Summarizer) *Service {
 
 var ErrEmptySummary = errors.New("handover: upstream returned no summary text")
 
-func (s *ProviderSummarizer) Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request) (string, handover.Usage, error) {
+var errSummaryAccessDenied = errors.New("handover: no authorized key for the selected summarizer provider")
+
+func (s *ProviderSummarizer) Summarize(ctx context.Context, env *translate.RequestEnvelope, scope router.Request, access handover.SummarizerAccess) (string, handover.Usage, error) {
 	request := policy.ResolutionRequest{
 		Purpose:       policy.PurposeHandoverSummary,
 		RouterRequest: summarizerRequest(scope, env),
 	}
+	deadline := s.now().Add(s.timeout)
+	summaryCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	var summaryErr error
 	tried := make(map[string]struct{})
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := summaryCtx.Err(); err != nil {
 			return "", handover.Usage{}, err
 		}
-		plan, err := s.resolve(ctx, request)
+		if !s.now().Before(deadline) {
+			return "", handover.Usage{}, summaryFailure(summaryErr, context.DeadlineExceeded)
+		}
+		plan, err := s.resolve(summaryCtx, request)
 		if err != nil {
-			if summaryErr != nil {
-				return "", handover.Usage{}, summaryErr
-			}
-			return "", handover.Usage{}, err
+			return "", handover.Usage{}, summaryFailure(summaryErr, err)
 		}
+		deadline = s.attemptDeadline(deadline, plan)
 		target := plan.SelectedTarget().CatalogID
 		if _, seen := tried[target]; seen {
-			if summaryErr != nil {
-				return "", handover.Usage{}, summaryErr
-			}
-			return "", handover.Usage{}, errors.New("handover: summarizer made no route progress")
+			return "", handover.Usage{}, summaryFailure(summaryErr, errors.New("handover: summarizer made no route progress"))
 		}
 		tried[target] = struct{}{}
-		text, usage, err := s.run(ctx, env, plan, handoverInstruction, s.maxTokens, s.timeout)
+		text, usage, err := s.attempt(summaryCtx, env, access, plan, deadline)
 		if err == nil {
 			return text, usage, nil
 		}
 		summaryErr = err
 		request.RouterRequest = excludingModel(request.RouterRequest, target)
 	}
+}
+
+func summaryFailure(summaryErr, err error) error {
+	if summaryErr != nil {
+		return summaryErr
+	}
+	return err
+}
+
+func (s *ProviderSummarizer) attemptDeadline(deadline time.Time, plan policy.ResolvedPlan) time.Time {
+	budget := plan.Budget().TimeoutMillis
+	if budget <= 0 {
+		return deadline
+	}
+	planDeadline := s.now().Add(time.Duration(budget) * time.Millisecond)
+	if planDeadline.Before(deadline) {
+		return planDeadline
+	}
+	return deadline
+}
+
+func (s *ProviderSummarizer) attempt(ctx context.Context, env *translate.RequestEnvelope, access handover.SummarizerAccess, plan policy.ResolvedPlan, deadline time.Time) (string, handover.Usage, error) {
+	attemptCtx, allowed := s.targetAccess(ctx, access, plan.SelectedTarget().Provider)
+	if !allowed {
+		return "", handover.Usage{}, errSummaryAccessDenied
+	}
+	return s.run(attemptCtx, env, plan, handoverInstruction, s.maxTokens, deadline)
+}
+
+func (s *ProviderSummarizer) targetAccess(ctx context.Context, access handover.SummarizerAccess, provider string) (context.Context, bool) {
+	if access == nil {
+		return ctx, true
+	}
+	return access.SummaryContext(ctx, provider)
+}
+
+func (s *ProviderSummarizer) now() time.Time {
+	var clock auth.Clock
+	if s.service != nil {
+		clock = s.service.clock
+	}
+	return clock.Now()
 }
 
 func singleAttemptPerCandidate(dispatch.Attempt, error) bool { return true }
@@ -133,13 +180,16 @@ func summarizerRequest(scope router.Request, env *translate.RequestEnvelope) rou
 		Candidates: router.Candidates{
 			ExcludedModels: scope.Candidates.ExcludedModels,
 		},
-		GatewayProviders:     scope.GatewayProviders,
-		CustomBindings:       scope.CustomBindings,
-		PreferredProvider:    scope.PreferredProvider,
-		PlanProviders:        scope.PlanProviders,
-		ConversationMessages: scope.ConversationMessages,
-		PromptText:           scope.PromptText,
-		RoutingKnobs:         scope.RoutingKnobs,
+		HasImages:               scope.HasImages,
+		ImageCount:              scope.ImageCount,
+		TranslationRequirements: scope.TranslationRequirements,
+		GatewayProviders:        scope.GatewayProviders,
+		CustomBindings:          scope.CustomBindings,
+		PreferredProvider:       scope.PreferredProvider,
+		PlanProviders:           scope.PlanProviders,
+		ConversationMessages:    scope.ConversationMessages,
+		PromptText:              scope.PromptText,
+		RoutingKnobs:            scope.RoutingKnobs,
 	}
 	if env != nil {
 		request.EstimatedInputTokens = env.ContextOverflowTokenEstimate()
@@ -196,18 +246,15 @@ func applySubscriptionExclusions(ctx context.Context, request router.Request) ro
 	return request
 }
 
-func (s *ProviderSummarizer) run(ctx context.Context, env *translate.RequestEnvelope, plan policy.ResolvedPlan, instruction string, maxTokens int, timeout time.Duration) (string, handover.Usage, error) {
+func (s *ProviderSummarizer) run(ctx context.Context, env *translate.RequestEnvelope, plan policy.ResolvedPlan, instruction string, maxTokens int, deadline time.Time) (string, handover.Usage, error) {
 	log := observability.FromContext(ctx)
 	if env == nil {
 		return "", handover.Usage{}, errors.New("handover: nil envelope")
 	}
-	if budget := plan.Budget().TimeoutMillis; budget > 0 && time.Duration(budget)*time.Millisecond < timeout {
-		timeout = time.Duration(budget) * time.Millisecond
-	}
 	if budget := plan.Budget().MaxOutputTokens; budget > 0 && budget < maxTokens {
 		maxTokens = budget
 	}
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	callCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
 	var (
@@ -234,13 +281,11 @@ func (s *ProviderSummarizer) run(ctx context.Context, env *translate.RequestEnve
 }
 
 func prepareSummaryCall(ctx context.Context, env *translate.RequestEnvelope, target inference.Target, instruction string, maxTokens int) (providers.PreparedRequest, *http.Request, error) {
-	body, err := buildSummaryRequestBody(env, target.CatalogID, instruction, maxTokens)
+	prep, path, err := buildSummaryRequestBody(env, target, instruction, maxTokens)
 	if err != nil {
 		return providers.PreparedRequest{}, nil, fmt.Errorf("build summary request: %w", err)
 	}
-	prep := providers.PreparedRequest{Body: body, Headers: make(http.Header)}
-	prep.Headers.Set("anthropic-version", "2023-06-01")
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(prep.Body))
 	req.Header.Set("content-type", "application/json")
 	return prep, req, nil
 }
@@ -254,18 +299,49 @@ func summaryFromResponse(resp *http.Response, target inference.Target) (string, 
 	if err != nil {
 		return "", handover.Usage{}, fmt.Errorf("read summary response: %w", err)
 	}
-	text := extractAnthropicAssistantText(respBody)
+	text, stopReason := extractSummaryText(respBody, target)
 	if text == "" {
 		return "", handover.Usage{}, ErrEmptySummary
 	}
-	switch reason := jsonpath.GetBytes(respBody, "stop_reason").Str; reason {
-	case "max_tokens", "model_context_window_exceeded":
-		return "", handover.Usage{}, fmt.Errorf("handover: summary truncated by %s", reason)
+	switch stopReason {
+	case "max_tokens", "model_context_window_exceeded", "length":
+		return "", handover.Usage{}, fmt.Errorf("handover: summary truncated by %s", stopReason)
 	}
-	usage := extractAnthropicUsage(respBody)
+	usage := extractSummaryUsage(respBody, target)
 	usage.Model = target.CatalogID
 	usage.Provider = target.Provider
 	return text, usage, nil
+}
+
+func summaryChatProtocol(provider string) bool {
+	return providers.FamilyFor(provider) == providers.FamilyOpenAICompat
+}
+
+func extractSummaryText(body []byte, target inference.Target) (string, string) {
+	if !summaryChatProtocol(target.Provider) {
+		return extractAnthropicAssistantText(body), jsonpath.GetBytes(body, "stop_reason").Str
+	}
+	if !jsonpath.ValidBytes(body) {
+		return "", ""
+	}
+	choice := jsonpath.GetBytes(body, "choices.0")
+	return strings.TrimSpace(choice.Get("message.content").String()), choice.Get("finish_reason").Str
+}
+
+func extractSummaryUsage(body []byte, target inference.Target) handover.Usage {
+	if !summaryChatProtocol(target.Provider) {
+		return extractAnthropicUsage(body)
+	}
+	if !jsonpath.ValidBytes(body) {
+		return handover.Usage{}
+	}
+	facts := usage.ParseOpenAI(jsonpath.GetBytes(body, "usage"))
+	return handover.Usage{
+		InputTokens:   facts.Input.Value,
+		OutputTokens:  facts.Output.Value,
+		CacheCreation: facts.CacheWrite.Value,
+		CacheRead:     facts.CacheRead.Value,
+	}
 }
 
 func extractAnthropicUsage(body []byte) handover.Usage {
@@ -283,36 +359,52 @@ func extractAnthropicUsage(body []byte) handover.Usage {
 	}
 }
 
-func buildSummaryRequestBody(env *translate.RequestEnvelope, model, instruction string, maxTokens int) ([]byte, error) {
-	prep, err := env.PrepareAnthropic(nil, translate.EmitOptions{TargetModel: model})
+func buildSummaryRequestBody(env *translate.RequestEnvelope, target inference.Target, instruction string, maxTokens int) (providers.PreparedRequest, string, error) {
+	opts := translate.EmitOptions{TargetModel: target.CatalogID, TargetProvider: target.Provider}
+	var prep providers.PreparedRequest
+	var err error
+	path := "/v1/messages"
+	if summaryChatProtocol(target.Provider) {
+		path = "/v1/chat/completions"
+		prep, err = env.PrepareOpenAI(nil, opts)
+	} else {
+		prep, err = env.PrepareAnthropic(nil, opts)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("prepare anthropic body: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("prepare summary body: %w", err)
+	}
+	if prep.Headers == nil {
+		prep.Headers = make(http.Header)
+	}
+	if !summaryChatProtocol(target.Provider) {
+		prep.Headers.Set("anthropic-version", "2023-06-01")
 	}
 	body := prep.Body
 
-	body, err = jsonpath.SetBytes(body, "model", model)
+	body, err = jsonpath.SetBytes(body, "model", target.CatalogID)
 	if err != nil {
-		return nil, fmt.Errorf("set model: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("set model: %w", err)
 	}
 	body, err = jsonpath.SetBytes(body, "stream", false)
 	if err != nil {
-		return nil, fmt.Errorf("set stream: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("set stream: %w", err)
 	}
 	body, err = jsonpath.SetBytes(body, "max_tokens", maxTokens)
 	if err != nil {
-		return nil, fmt.Errorf("set max_tokens: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("set max_tokens: %w", err)
 	}
 
 	body, err = appendUserInstruction(body, instruction)
 	if err != nil {
-		return nil, fmt.Errorf("append instruction: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("append instruction: %w", err)
 	}
 
 	for _, key := range []string{"tools", "tool_choice", "thinking", "context_management", "effort", "output_config", "metadata"} {
 		body, _ = jsonpath.DeleteBytes(body, key)
 	}
 
-	return body, nil
+	prep.Body = body
+	return prep, path, nil
 }
 
 func appendUserInstruction(body []byte, text string) ([]byte, error) {

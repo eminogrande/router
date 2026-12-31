@@ -213,7 +213,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		s.setFeedbackLinkHeader(ctx, w, facts.InstallationID, facts.ExternalID, facts.RequestID, auth.UserIDFrom(ctx))
 	}
 
-	if _, err := s.provider(decision.Provider); err != nil {
+	if err := checkProviderOrAutoRescue(ctx, s, req, routeRes, decision, agentShadowMode); err != nil {
 		return err
 	}
 
