@@ -100,7 +100,10 @@ python3 bench/nuri/eval_model.py --url "${CHAT_URL:?}" --model "${PINNED_MODEL:?
   following from 0 to 1. The grade is the median of the valid scores once a majority of the panel
   scored (two of three by default). `--min-valid-judges 2` or `judge_min_valid: 2` sets that minimum
   explicitly, up to all three; the CLI overrides the pool setting. Check `judge_failures` and the
-  `graded` count. Below the minimum, an answered request stays in `succeeded` with `quality: null`.
+  `graded` count. A 2-of-3 graded report is preserved evaluation evidence, but it does not
+  auto-pass a refresh review: `scripts/nuri_refresh_checklist.py` still requires a valid
+  `judge_scores` entry from all three judges on every measured row and otherwise fails closed
+  with an input error. Below the minimum, an answered request stays in `succeeded` with `quality: null`.
   It contributes no grade to the mean or skills. Only inference failures reduce the mean as failed
   attempts. A substituted or unidentified judge invalidates the panel even if two other judges
   answered. This counts in report `errors`, separately from `inference_errors`. Any error or ungraded

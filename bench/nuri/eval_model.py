@@ -522,7 +522,7 @@ def min_valid_judges(args: Any) -> int:
 
     #206: ``--min-valid-judges`` or the pool's ``judge_min_valid`` sets it to 2
     or 3. Without either, the default is the panel majority that #421 merged
-    (two of three), so the knob widens or tightens the merged rule and never
+    (two of three), so the knob keeps or tightens the merged rule and never
     silently changes it.
     """
     minimum = getattr(args, "min_valid_judges", None)
