@@ -401,7 +401,9 @@ these safeguards:
    its roster identity and competes on a tier-derived default capability. Only an explicit `enabled: false` in the pool
    file, a zero win rate, a text-only route on a media turn or a refusal-only route without a refusal signal drops a
    candidate here. Pool discipline is Go's, see design boundary 2.
-3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
+3. Prefer the configured provider binding where it is available, preserving subscription-first operation. The
+   configured binding only breaks same-model price ties: it never moves selection off an arm Go marks
+   `endpoint_plan: "included_subscription"` onto a metered or unclassified peer at equal cost.
 4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
 4a. On `high`-difficulty turns and tool-error escalations, an unmeasured newcomer beside measured candidates gets
    the conservative cold-start prior: it ranks below the best measured candidate, outside the near-tie band, without

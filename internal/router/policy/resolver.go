@@ -56,6 +56,7 @@ type Candidate struct {
 	CatalogID                    string                `json:"catalog_id"`
 	Provider                     string                `json:"provider"`
 	UpstreamID                   string                `json:"upstream_id"`
+	EndpointPlan                 string                `json:"endpoint_plan,omitempty"`
 	BindingIndex                 int                   `json:"binding_index"`
 	Endpoint                     string                `json:"endpoint"`
 	ModelRevision                string                `json:"model_revision"`
@@ -394,6 +395,7 @@ func (r *Resolver) appendCandidates(base []eligibleCandidate, ctx candidateConte
 			CatalogID:                    ctx.catalogID,
 			Provider:                     binding.Provider,
 			UpstreamID:                   upstreamID,
+			EndpointPlan:                 string(catalog.EndpointPlanForBinding(binding.ProviderBinding)),
 			BindingIndex:                 binding.Index,
 			Endpoint:                     ctx.armContext.Endpoint,
 			ModelRevision:                modelRevision,
