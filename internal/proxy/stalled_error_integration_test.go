@@ -99,14 +99,18 @@ func TestChatStalledErrorBody(t *testing.T) {
 				}()
 				select {
 				case <-primaryFlushed:
-				case <-done:
+					cancel()
+					err := <-done
+					require.EqualValues(t, 1, failed.Load())
+					require.ErrorIs(t, err, context.Canceled)
+					require.Zero(t, served.Load())
+					return
+				case err := <-done:
+					// The proxy must still be draining the stalled error body when
+					// the primary flushes. An early return is a failure; report it
+					// here instead of blocking on a second receive from done.
+					t.Fatalf("proxy completed before the primary flushed its stalled error body: %v", err)
 				}
-				cancel()
-				err := <-done
-				require.EqualValues(t, 1, failed.Load())
-				require.ErrorIs(t, err, context.Canceled)
-				require.Zero(t, served.Load())
-				return
 			}
 			err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
 			elapsed := time.Since(started)

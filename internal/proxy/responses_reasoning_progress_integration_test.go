@@ -275,6 +275,7 @@ type reasoningStallRun struct {
 }
 
 func (tc reasoningStallCase) assertOutcome(t *testing.T, run reasoningStallRun) {
+	t.Helper()
 	if tc.initialReasoning {
 		assert.EqualValues(t, 1, run.attempts, "thinking-only commitment prohibits replay")
 		assert.Contains(t, run.body, "signature_delta")
@@ -300,6 +301,7 @@ func (tc reasoningStallCase) assertOutcome(t *testing.T, run reasoningStallRun) 
 }
 
 func runReasoningStallCase(t *testing.T, tc reasoningStallCase) {
+	t.Helper()
 	logBuf := captureCompletionLog(t)
 	budget := tc.budget()
 	idle, stall := tc.timeouts()
