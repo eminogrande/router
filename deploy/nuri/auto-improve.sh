@@ -1045,8 +1045,36 @@ if not rows:
 if all(row["http"] == 0 for row in rows):
     print(json.dumps({"line": "router unreachable during probes; nothing changed", "disabled": [], "reenabled": []}))
     raise SystemExit(0)
+def classify(rows):
+    # Shared by the every-probe-failed guard and the normal summary so an
+    # all-refused round still reports which refusals were router-side
+    # rejections and which were the plan/funding rate limit (#410).
+    failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"]]
+    rejected = [row for row in rows if row["http"] in (400, 404)]
+    rate_limited = [row for row in rows if row["http"] == 429]
+    detail = ""
+    if failed:
+        detail += " (failing: %s)" % ", ".join(failed)
+    if rejected:
+        detail += "; rejected (router-side, not counted): %s" % ", ".join(
+            "%s(%d)" % (row["model"], row["http"]) for row in rejected
+        )
+    if rate_limited:
+        detail += "; rate-limited (funding signal, not counted): %s" % ", ".join(
+            "%s(%d)" % (row["model"], row["http"]) for row in rate_limited
+        )
+    return failed, rejected, rate_limited, detail
+
+
+failed, rejected, rate_limited, detail = classify(rows)
 if not any(row["ok"] for row in rows):
-    print(json.dumps({"line": "every probe failed; treated as infrastructure, nothing changed", "disabled": [], "reenabled": []}))
+    print(json.dumps({
+        "line": "every probe failed; treated as infrastructure, nothing changed" + detail,
+        "disabled": [],
+        "reenabled": [],
+        "rejected": [row["model"] for row in rejected],
+        "rate_limited": [row["model"] for row in rate_limited],
+    }))
     raise SystemExit(0)
 
 disabled, reenabled, kept = [], [], []
@@ -1102,20 +1130,7 @@ for row in rows:
 if disabled or reenabled:
     na.write_config(config_path, config)
 na.save_state(state_path, state)
-failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"]]
-rejected = [row for row in rows if row["http"] in (400, 404)]
-rate_limited = [row for row in rows if row["http"] == 429]
-line = "%d/%d ok" % (len(rows) - len(failed), len(rows))
-if failed:
-    line += " (failing: %s)" % ", ".join(failed)
-if rejected:
-    line += "; rejected (router-side, not counted): %s" % ", ".join(
-        "%s(%d)" % (row["model"], row["http"]) for row in rejected
-    )
-if rate_limited:
-    line += "; rate-limited (funding signal, not counted): %s" % ", ".join(
-        "%s(%d)" % (row["model"], row["http"]) for row in rate_limited
-    )
+line = "%d/%d ok" % (len(rows) - len(failed), len(rows)) + detail
 for item in kept:
     line += "; kept last route for %s: %s" % ("/".join(item["classes"]), item["model"])
 print(json.dumps({

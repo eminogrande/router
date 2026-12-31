@@ -585,6 +585,67 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
         self.assertEqual(trace["state"]["models"], {})
 
+    def test_all_rate_limited_cycle_reports_classifications_without_writing(self) -> None:
+        # Every probe 429: the every-probe-failed guard fires and writes nothing,
+        # but the infrastructure report still classifies the refusals (#410).
+        self.set_pool({
+            "plan-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "peer-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        before_state = self.state_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            "plan-model": routed(binding("alpha_gateway/plan", 429, funding="included_plan")),
+            "peer-model": routed(binding("beta_forge/peer", 429, funding="included_plan")),
+        }}
+        trace = self.run_round(scenario)
+        self.assertIn(
+            "every probe failed; treated as infrastructure, nothing changed",
+            trace["probe_line"],
+        )
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
+        self.assertEqual(trace["state"]["models"], {})
+        self.assertEqual(trace["probe"]["disabled"], [])
+        self.assertEqual(trace["probe"]["reenabled"], [])
+        self.assertEqual(trace["probe"]["rejected"], [])
+        self.assertEqual(sorted(trace["probe"]["rate_limited"]), ["peer-model", "plan-model"])
+        self.assertIn("rate-limited (funding signal, not counted)", trace["probe_line"])
+        self.assertIn("plan-model(429)", trace["probe_line"])
+        self.assertIn("peer-model(429)", trace["probe_line"])
+        self.assertNotIn("disabled:", trace["pool_line"])
+
+    def test_mixed_rejected_and_rate_limited_cycle_reports_classifications_without_writing(self) -> None:
+        # A stale-discovery 404 plus a plan 429 and nothing else: the guard fires,
+        # writes nothing, and still reports both classifications (#410).
+        self.set_pool({
+            "stale-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "plan-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        before_state = self.state_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            # stale-model is absent from the router catalog: 404 before dispatch.
+            "plan-model": routed(binding("beta_forge/plan", 429, funding="included_plan")),
+        }}
+        trace = self.run_round(scenario)
+        self.assertIn(
+            "every probe failed; treated as infrastructure, nothing changed",
+            trace["probe_line"],
+        )
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
+        self.assertEqual(trace["state"]["models"], {})
+        self.assertEqual(trace["probe"]["disabled"], [])
+        self.assertEqual(trace["probe"]["reenabled"], [])
+        self.assertEqual(trace["probe"]["rejected"], ["stale-model"])
+        self.assertEqual(trace["probe"]["rate_limited"], ["plan-model"])
+        self.assertIn("rejected (router-side, not counted): stale-model(404)", trace["probe_line"])
+        self.assertIn("rate-limited (funding signal, not counted): plan-model(429)", trace["probe_line"])
+        self.assertNotIn("disabled:", trace["pool_line"])
+
     def test_stale_discovery_404_is_not_a_provider_failure(self) -> None:
         # A model the router catalog no longer knows is rejected before any
         # binding is dispatched: a router-side rejection (stale discovery), not

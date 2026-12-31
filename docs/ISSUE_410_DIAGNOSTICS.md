@@ -83,7 +83,7 @@ here duplicates them.
 | Two bindings of one model; 503 then connection error; a second model serves | both, none serves | failing model `enabled: false`; survivor stays enabled and is served every round | three passes |
 | One binding on an included plan answers 429; a second model serves | the one binding, none serves | 429 is a plan/funding signal: not counted, `fail_streak` 0, model stays `enabled` | n/a (never disabled) |
 | One binding, connection error; a second model serves | the one binding, none serves | model disabled on round 3 | three passes |
-| Every probe connection error, or every probe 429/503 | all bindings, none serves | nothing written; both guards fire | n/a |
+| Every probe connection error, or every probe 429/503 | all bindings, none serves | nothing written; both guards fire; the every-probe-failed report still lists `rejected`/`rate_limited` details | n/a |
 | Router rejects a request (400) | no binding serves | not counted, `fail_streak` 0, model stays `enabled`; reported as `rejected` | n/a (never disabled) |
 | Model absent from the router catalog (stale discovery, 404) | no binding is dispatched | not counted, `fail_streak` 0, model stays `enabled`; reported as `rejected` | n/a (never disabled); a discovery refresh answers on the next probe |
 | Provider returns 5xx or an empty/unusable 200 | the one binding, none serves | provider/transport failure counts; model disabled on round 3 | three passes |
@@ -137,9 +137,14 @@ remains open.
   timeout, connection error) before incrementing `fail_streak`; keep 429 as the
   plan and funding signal it is, owned by the credit path (#379).
   **Implemented** in the probe stage: only `http 0`, `5xx`, or a `200` without
-  a usable answer increments `fail_streak`; `429` (and any other refusal that
-  is neither a provider nor transport failure) leaves both streaks untouched,
-  never disables a route, and is listed as `rate_limited`.
+  a usable answer increments `fail_streak`. `429` leaves both streaks
+  untouched, never disables a route, and is listed as `rate_limited`; any other
+  refusal that is neither a provider/transport failure nor a `400`/`404`
+  rejection (for example `401`, `403`, `408`, `409`, `422`) also leaves both
+  streaks untouched but enters neither the `rejected` nor the `rate_limited`
+  list. When every probe fails, the infrastructure report still carries the
+  `rejected`/`rate_limited` lists and classification details while writing no
+  state or pool change.
 - Before disabling a model, check whether it is the last enabled route for a
   capability class; if so, report instead of disabling. **Implemented** in the
   probe stage, as two fail-closed rules:
