@@ -1,5 +1,5 @@
 Created: 2026-12-30
-Last edited: 2026-12-30
+Last edited: 2026-12-31
 
 # Strict worker funding guard (#433)
 
@@ -89,6 +89,12 @@ for that request (tightening), but it cannot turn a stored opt-in off: the
 stored `true` wins (`flags.OnceOnStaysOn`, `flags.OverlayRequest`,
 `flags.GuardOn`). Other keys in the same header overlay normally. With the flag
 off and absent the request path is unchanged.
+
+For a capacity benchmark on a dedicated installation, see the dated field note
+[Subscription-only capacity benchmark](field-notes/2026-12-31-subscription-only-capacity-benchmark.md):
+the guard is the no-paid-rescue lever, and `weave_credit_inference_enabled=false`
+is not — credits off removes the deployment's own keys from the funded set and
+refuses the included endpoints too.
 
 ## Rollback
 
