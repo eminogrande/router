@@ -1,6 +1,10 @@
 package providers_test
 
 import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"weave-os/router/internal/providers"
@@ -86,4 +90,78 @@ func TestParseModelIDs_StaysConsistentWithEntryIDs(t *testing.T) {
 	for index, entry := range entries {
 		assert.Equal(t, ids[index], entry.ID)
 	}
+}
+
+// countedReader proves the failed-listing read stops at the cap.
+type countingReader struct {
+	data  []byte
+	reads int
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, io.EOF
+	}
+	r.reads++
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestNewModelListStatusErrorFromReader_KeepsOnlyAllowlistedMachineCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"gateway envelope code":              {403, `{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"customer text must not leak","details":{"payg_excluded":true}}}`, "no_active_package"},
+		"anthropic style type and code":      {401, `{"type":"error","error":{"type":"authentication_error","code":"INVALID_API_KEY","message":"sk-secret-value"}}`, "invalid_api_key"},
+		"nested details code":                {403, `{"error":{"message":"x","details":{"error_code":"INSUFFICIENT_WALLET_BALANCE"}}}`, "insufficient_wallet_balance"},
+		"unknown code falls through to type": {403, `{"error":{"code":"acct-48151623","type":"permission_error"}}`, "permission_error"},
+		"primary code wins over details":     {403, `{"error":{"code":"FORBIDDEN","details":{"error_code":"INSUFFICIENT_WALLET_BALANCE"}}}`, "forbidden"},
+		"lowercase upstream code":            {403, `{"error":{"code":"model_not_included"}}`, "model_not_included"},
+		"unknown code is dropped":            {403, `{"error":{"code":"acct-48151623-ORG-7f3a","message":"private"}}`, ""},
+		"message only is dropped":            {403, `{"error":{"message":"NO_ACTIVE_PACKAGE in prose"}}`, ""},
+		"plain text body is dropped":         {403, `Forbidden: key sk-live-abcdef for a customer`, ""},
+		"empty body":                         {403, ``, ""},
+		"not json":                           {500, `<html>502 Bad Gateway</html>`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := providers.NewModelListStatusErrorFromReader(tc.status, strings.NewReader(tc.body))
+			require.EqualError(t, err, fmt.Sprintf("model listing failed with status %d (upstream_status)", tc.status))
+			assert.NotContains(t, err.Error(), "customer")
+			assert.NotContains(t, err.Error(), "sk-")
+			var statusErr *providers.ModelListHTTPStatusError
+			require.ErrorAs(t, err, &statusErr)
+			assert.Equal(t, tc.status, statusErr.Status)
+			assert.Equal(t, providers.ModelListFailureUpstreamStatus, statusErr.Category)
+			assert.Equal(t, tc.want, statusErr.UpstreamCode)
+		})
+	}
+}
+
+func TestNewModelListStatusErrorFromReader_CapsTheReadAndDiscardsTheBody(t *testing.T) {
+	padding := strings.Repeat("x", providers.MaxModelListErrorBytes)
+	beyond := `{"error":{"code":"NO_ACTIVE_PACKAGE"}}`
+	reader := &countingReader{data: []byte(padding + beyond)}
+
+	err := providers.NewModelListStatusErrorFromReader(http.StatusForbidden, reader)
+
+	var statusErr *providers.ModelListHTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Empty(t, statusErr.UpstreamCode, "a code past the cap is not read")
+	assert.LessOrEqual(t, reader.reads, providers.MaxModelListErrorBytes/512+1, "the failed body is read in bounded chunks, never whole")
+	assert.NotContains(t, err.Error(), "xxxx")
+
+	inPrefix := strings.Repeat(" ", providers.MaxModelListErrorBytes-64) + `{"error":{"code":"API_KEY_REQUIRED"}}`
+	err = providers.NewModelListStatusErrorFromReader(http.StatusUnauthorized, strings.NewReader(inPrefix))
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, "api_key_required", statusErr.UpstreamCode)
+}
+
+func TestModelListUpstreamCode_IsLowercaseAndBounded(t *testing.T) {
+	for _, raw := range []string{"FORBIDDEN", "Turnstile_Required", "api_key_not_found"} {
+		assert.Equal(t, strings.ToLower(raw), providers.ModelListUpstreamCode(strings.NewReader(`{"error":{"code":"`+raw+`"}}`)))
+	}
+	assert.Empty(t, providers.ModelListUpstreamCode(strings.NewReader(`{"error":{"code":"`+strings.Repeat("A", 200)+`"}}`)))
 }

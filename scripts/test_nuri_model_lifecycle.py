@@ -398,6 +398,27 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([], result["bind"])
         self.assertEqual("listing failed", result["skipped"][0]["reason"])
 
+    def test_a_failed_listing_keeps_its_upstream_code_for_the_report_and_is_skipped(self):
+        # Issue #571: the allowlisted upstream code travels with a failed listing
+        # so a person can tell an entitlement refusal from an unserved listing
+        # method; it never binds, offers or retires anything.
+        document = actor.normalize_findings_document(
+            {
+                "providers": [
+                    {"provider": "minimax", "status": "failed", "error_class": "upstream_status", "status_code": 403, "upstream_code": "no_active_package"}
+                ]
+            }
+        )[0]
+
+        self.assertEqual("failed", document["providers"][0]["status"])
+        self.assertEqual(403, document["providers"][0]["status_code"])
+        self.assertEqual("no_active_package", document["providers"][0]["upstream_code"])
+        result = self.plan(document["providers"])
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["offer"])
+        self.assertEqual([], result["retire"])
+        self.assertEqual("listing failed", result["skipped"][0]["reason"])
+
     def test_more_than_twenty_five_new_models_are_all_bound_in_one_run(self):
         many = [unbound("Vendor-%d" % index, (1.0, 2.0)) for index in range(27)]
 

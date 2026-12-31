@@ -15,13 +15,14 @@ type findingsDocument struct {
 }
 
 type findingsProvider struct {
-	Provider   string            `json:"provider"`
-	Status     string            `json:"status"`
-	ErrorClass string            `json:"error_class,omitempty"`
-	StatusCode int               `json:"status_code,omitempty"`
-	Known      []findingsBinding `json:"known,omitempty"`
-	Unbound    []findingsUnbound `json:"unbound,omitempty"`
-	Dropped    []findingsBinding `json:"dropped,omitempty"`
+	Provider     string            `json:"provider"`
+	Status       string            `json:"status"`
+	ErrorClass   string            `json:"error_class,omitempty"`
+	StatusCode   int               `json:"status_code,omitempty"`
+	UpstreamCode string            `json:"upstream_code,omitempty"`
+	Known        []findingsBinding `json:"known,omitempty"`
+	Unbound      []findingsUnbound `json:"unbound,omitempty"`
+	Dropped      []findingsBinding `json:"dropped,omitempty"`
 }
 
 type findingsBinding struct {
@@ -51,13 +52,15 @@ func writeFindings(path string, now time.Time, results []providerResult) error {
 	}
 	for _, result := range results {
 		provider := findingsProvider{
-			Provider:   result.name,
-			Status:     result.outcome.String(),
-			ErrorClass: result.errorClass,
-			StatusCode: result.statusCode,
+			Provider:     result.name,
+			Status:       result.outcome.String(),
+			ErrorClass:   result.errorClass,
+			StatusCode:   result.statusCode,
+			UpstreamCode: result.upstreamCode,
 		}
 		if result.outcome == outcomeListed {
 			provider.ErrorClass = ""
+			provider.UpstreamCode = ""
 			provider.Known = bindingFindings(result.findings.Known)
 			provider.Dropped = bindingFindings(result.findings.Dropped)
 			for _, unbound := range result.findings.Unbound {

@@ -23,11 +23,12 @@ const (
 )
 
 type ModelDiscoveryProvider struct {
-	Provider   string                     `json:"provider"`
-	Status     string                     `json:"status"`
-	ErrorClass string                     `json:"error_class,omitempty"`
-	StatusCode int                        `json:"status_code,omitempty"`
-	Models     []providers.ModelListEntry `json:"models,omitempty"`
+	Provider     string                     `json:"provider"`
+	Status       string                     `json:"status"`
+	ErrorClass   string                     `json:"error_class,omitempty"`
+	StatusCode   int                        `json:"status_code,omitempty"`
+	UpstreamCode string                     `json:"upstream_code,omitempty"`
+	Models       []providers.ModelListEntry `json:"models,omitempty"`
 }
 
 type ModelDiscoveryResponse struct {
@@ -54,7 +55,8 @@ func discoverProvider(ctx context.Context, lister dispatch.UpstreamModelEntryLis
 		result := classifyModelDiscoveryError(err)
 		result.Provider = name
 		observability.FromContext(ctx).Warn("Upstream model discovery failed",
-			"provider", name, "status", result.Status, "error_class", result.ErrorClass, "err", err)
+			"provider", name, "status", result.Status, "error_class", result.ErrorClass,
+			"status_code", result.StatusCode, "upstream_code", result.UpstreamCode, "err", err)
 		return result
 	}
 	return ModelDiscoveryProvider{Provider: name, Status: ModelDiscoveryStatusListed, Models: entries}
@@ -68,7 +70,7 @@ func classifyModelDiscoveryError(err error) ModelDiscoveryProvider {
 		if statusErr.Status == http.StatusNotFound || statusErr.Status == http.StatusNotImplemented {
 			status = ModelDiscoveryStatusUnsupported
 		}
-		return ModelDiscoveryProvider{Status: status, ErrorClass: "upstream_status", StatusCode: statusErr.Status}
+		return ModelDiscoveryProvider{Status: status, ErrorClass: "upstream_status", StatusCode: statusErr.Status, UpstreamCode: statusErr.UpstreamCode}
 	case errors.Is(err, dispatch.ErrModelListingUnsupported), errors.Is(err, dispatch.ErrProviderNotConfigured):
 		return ModelDiscoveryProvider{Status: ModelDiscoveryStatusUnsupported, ErrorClass: "unsupported"}
 	case errors.Is(err, providers.ErrModelDiscoveryDestination):

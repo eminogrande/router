@@ -4,6 +4,42 @@ Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIE
 
 ## 2026-12-31
 
+- Correction to the #527 Part 2 entry below. Its unauthenticated probe was recorded as "`/open-source-api/v1/models`
+  and `/claude-vertex-api/v1/models` answer `401`, i.e. routed". That overstated the evidence: the same auth gate
+  answers `401 API_KEY_REQUIRED` for every path under those prefixes, including unknown ones
+  (`/open-source-api/v1/does-not-exist-xyz`, `/claude-vertex-api/v9/models`, probed 2026-12-31). A `401` proves the
+  prefix is fronted by auth, not that a `/models` route exists. Neither the Open Source nor the Claude API publishes a
+  `/models` endpoint (only the Gemini package page does). Before this release the two PAYG listings resolved to the
+  public aggregate catalog `GET https://api.codefast.app/v1/models` (200, 91 entries across every API family), so
+  the earlier `listed` result was never a PAYG entitlement answer for those surfaces. After the release, discovery on
+  the published bases answers `403` for the deployment key while both Unlimited accounts stay healthy; live PAYG
+  serving on the new bases is UNVERIFIED (no authenticated PAYG request was made). The published bases stay; this is
+  not a revert and not an eligibility change. `docs/CODEFAST-PI.md` carries the same correction.
+
+- Model discovery reports the upstream machine code of a failed listing (issue #571). `ModelListHTTPStatusError`
+  gains `UpstreamCode`, read from at most 8 KiB of the failed body (`error.code`, `error.type`,
+  `error.details.error_code`) and kept only when it is on a closed allowlist of gateway, authentication, package and
+  balance codes (`api_key_required`, `invalid_api_key`, `api_key_not_found`, `turnstile_required`, `forbidden`,
+  `permission_error`, `authentication_error`, `not_found_error`, `no_active_package`, `package_not_active`,
+  `insufficient_wallet_balance`, `insufficient_credits`, `insufficient_quota`, `model_not_included`,
+  `model_access_denied`), lowercased. Any other value, the message and the body are dropped: `Error()` is unchanged,
+  nothing else of the body leaves the provider client, and the OpenAI-compatible and Anthropic listers now read a
+  failed body capped instead of up to 1 MiB. `GET /internal/v1/model-discovery` adds `upstream_code` (omitted when
+  empty) to each provider row and to its warn log; `cmd/model-discovery` carries it into the findings JSON and prints
+  `upstream code <code>` in the report and in the failure exit line; `scripts/nuri_model_lifecycle.py` preserves it
+  through normalization. Boundaries unchanged: a `403` is still `failed`/`upstream_status`, never `unsupported`; a
+  listing failure never enters the entitlement cooldown (`RecordOutcome` is reached only from a dispatch attempt) and
+  the lifecycle actor still records the provider under `skipped: listing failed`, binding, offering and retiring
+  nothing. The `404` fallbacks (`{base}/models` on both families) keep the code of the last attempt.
+  Verified: `go test ./internal/providers/... ./internal/api/admin/ ./internal/dispatch/ ./cmd/model-discovery/`
+  with the new `TestNewModelListStatusErrorFromReader_*`, `TestModelListUpstreamCode_*`,
+  `TestListModels_ForbiddenKeepsAllowlistedCodeAndNeverTheBody`, `TestListModels_*FallbackKeepsCodeOfLastAttempt`,
+  `TestInternalModelDiscoveryHandler_PublishesAllowlistedUpstreamCodeOnly`,
+  `TestEntitlementCooldown_IgnoresModelListingFailures`, `TestFailedListingCarriesAllowlistedUpstreamCodeIntoFindingsAndReport`
+  and the lifecycle `test_a_failed_listing_keeps_its_upstream_code_for_the_report_and_is_skipped`, all red before the
+  change. UNVERIFIED: the production `403` code itself, which needs the next scheduled discovery run; no production
+  mutation and no authenticated request were performed.
+
 - CodeFast PAYG routes use the published per-API bases (issue #527 Part 2): `codefast_payg_openai` now points at
   `https://api.codefast.app/open-source-api/v1` and `codefast_payg_anthropic` at `https://api.codefast.app/claude-vertex-api`,
   replacing the retired aggregate-catalog `https://api.codefast.app/v1` and bare-host `https://api.codefast.app`.

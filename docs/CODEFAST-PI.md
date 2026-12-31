@@ -185,9 +185,19 @@ Public, unauthenticated probes on 2026-12-30 (`curl -sS -o /dev/null -w '%{http_
 | `https://api.codefast.app/codex-api/v1/models` | `401 API_KEY_REQUIRED` | the published Codex base is routed |
 | `https://api.codefast.app/core/packages/unlimited/v1/models` | `401 INVALID_API_KEY` | the router's Unlimited Plan path still routes; the path itself is not published |
 | `https://api.codefast.app/models` | `401 TURNSTILE_REQUIRED` | the bare host is a web front door, not a catalog API |
+| `https://api.codefast.app/open-source-api/v1/does-not-exist-xyz` (2026-12-31) | `401 API_KEY_REQUIRED` | the per-API prefix is fronted by one auth gate that answers `401` for any path, including an unknown one |
+| `https://api.codefast.app/claude-vertex-api/v9/models` (2026-12-31) | `401 API_KEY_REQUIRED` | same for the Claude prefix |
 
-A `401` proves routing, not entitlement, and not that a chat or messages path on that URL is documented. An
-authenticated check needs the operator's key, an authorized budget and an explicit request.
+A `401` proves only that an auth gate fronts the path prefix, not that a `/models` route exists behind it, not
+entitlement, and not that a chat or messages path on that URL is documented. Neither the Open Source nor the Claude
+API publishes a `/models` endpoint; only the Gemini package page does. A listing on those two surfaces is an
+inferred discovery method, and a `403` from it is answered after key validation: read its machine code
+(`upstream_code` in `GET /internal/v1/model-discovery` and in the discovery findings) before drawing a conclusion.
+`NO_ACTIVE_PACKAGE`, `INSUFFICIENT_WALLET_BALANCE` and the like point at the account's package or balance for that
+API; `FORBIDDEN` or `MODEL_NOT_INCLUDED` on `/models` points at the listing method, and the aggregate catalog
+filtered by `codefast_api_slug` is the discovery source to use instead. Neither case changes serving: a failed
+listing never enters the entitlement cooldown and never retires a binding. An authenticated check needs the
+operator's key, an authorized budget and an explicit request.
 
 The local Pi checks of 2026-12-15 (Pi `1.10.0`, capture-only plus bounded live probes) established the request shapes
 and the clamping behavior quoted above, and direct low/max probes returned HTTP 200 for the models that account could

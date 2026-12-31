@@ -159,3 +159,50 @@ func TestListModels_NilModelListClientKeepsTheCheckedDefault(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, providers.ErrModelDiscoveryDestination)
 }
+
+// A failed listing on a pinned per-API base (issue #571): the deployment shape
+// is GET {base}/v1/models with x-api-key and anthropic-version; the error keeps
+// the status and an allowlisted machine code, never the upstream message, and a
+// 403 does not trigger the 404 gateway fallback.
+func TestListModels_ForbiddenKeepsAllowlistedCodeAndNeverTheBody(t *testing.T) {
+	var gotPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		assert.Equal(t, "deploy-key", r.Header.Get("x-api-key"))
+		assert.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
+		assert.Equal(t, "1000", r.URL.Query().Get("limit"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"code":"INSUFFICIENT_WALLET_BALANCE","message":"balance for acct-48151623 is 0; key sk-live-abcdef"}}`))
+	}))
+	defer srv.Close()
+
+	c := anthropic.NewClient("deploy-key", srv.URL+"/claude-vertex-api", anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey), anthropic.WithModelListHTTPClient(anthropicDiscoveryClient(t, srv.URL)))
+	_, err := c.ListModels(context.Background())
+	require.Error(t, err)
+	var statusErr *providers.ModelListHTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusForbidden, statusErr.Status)
+	assert.Equal(t, "insufficient_wallet_balance", statusErr.UpstreamCode)
+	assert.Equal(t, "model listing failed with status 403 (upstream_status)", err.Error())
+	assert.Equal(t, []string{"/claude-vertex-api/v1/models"}, gotPaths, "a 403 is final; only a 404 falls back to {base}/models")
+}
+
+func TestListModels_GatewayFallbackKeepsCodeOfLastAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"FORBIDDEN","message":"nope"}}`))
+	}))
+	defer srv.Close()
+
+	c := anthropic.NewClient("deploy-key", srv.URL, anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey), anthropic.WithModelListHTTPClient(anthropicDiscoveryClient(t, srv.URL)))
+	_, err := c.ListModels(context.Background())
+	var statusErr *providers.ModelListHTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusForbidden, statusErr.Status)
+	assert.Equal(t, "forbidden", statusErr.UpstreamCode)
+}

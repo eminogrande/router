@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"weave-os/router/internal/providers"
@@ -189,4 +190,67 @@ func TestListModels_MatchesEntryIDs(t *testing.T) {
 	for index, entry := range entries {
 		assert.Equal(t, ids[index], entry.ID)
 	}
+}
+
+// A failed listing on a pinned per-API base (issue #571): the error keeps the
+// status and an allowlisted machine code, never the upstream message, and a
+// 403 does not trigger the 404 path fallback.
+func TestListModels_ForbiddenKeepsAllowlistedCodeAndNeverTheBody(t *testing.T) {
+	var gotPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		assert.Equal(t, "Bearer deploy-token", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"private note for a customer with key sk-live-abcdef","details":{"payg_excluded":true}}}`))
+	}))
+	defer srv.Close()
+
+	c := openaicompat.NewClient("deploy-token", srv.URL+"/open-source-api/v1", openaicompat.WithModelListHTTPClient(openAICompatibleDiscoveryClient(t, srv.URL)))
+	_, err := c.ListModels(context.Background())
+	require.Error(t, err)
+	var statusErr *providers.ModelListHTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusForbidden, statusErr.Status)
+	assert.Equal(t, "no_active_package", statusErr.UpstreamCode)
+	assert.Equal(t, "model listing failed with status 403 (upstream_status)", err.Error())
+	assert.Equal(t, []string{"/open-source-api/v1/models"}, gotPaths, "a 403 is final; only a 404 falls back")
+}
+
+// Issue #571: before 402-v0.3.50 the PAYG OpenAI route named the aggregate
+// catalog base, whose /models answers every caller without a key. That "listed"
+// result was the public catalog, not an entitlement answer for the route, which
+// is why the move to the published per-API base turned it into a 403.
+func TestListModels_AggregateCatalogBaseListsWithoutAnyCredential(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"vendor/one"},{"id":"vendor/two"}]}`))
+	}))
+	defer srv.Close()
+
+	c := openaicompat.NewClient("", srv.URL+"/v1", openaicompat.WithModelListHTTPClient(openAICompatibleDiscoveryClient(t, srv.URL)))
+	ids, err := c.ListModels(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"vendor/one", "vendor/two"}, ids)
+	assert.Empty(t, gotAuth, "the retired aggregate-catalog base never needed the deployment key")
+}
+
+func TestListModels_NotFoundFallbackKeepsCodeOfLastAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/v1/models") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"code":"API_KEY_REQUIRED","message":"X-API-Key or Bearer API key is required"}}`))
+	}))
+	defer srv.Close()
+
+	c := openaicompat.NewClient("deploy-token", srv.URL+"/open-source-api/v1", openaicompat.WithModelListHTTPClient(openAICompatibleDiscoveryClient(t, srv.URL)))
+	_, err := c.ListModels(context.Background())
+	var statusErr *providers.ModelListHTTPStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusUnauthorized, statusErr.Status)
+	assert.Equal(t, "api_key_required", statusErr.UpstreamCode)
 }

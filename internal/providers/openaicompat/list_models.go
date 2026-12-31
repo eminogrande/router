@@ -111,10 +111,10 @@ func (c *Client) getModelList(ctx context.Context, listURL string, withEntity bo
 		return nil, 0, providers.ErrModelDiscoveryTransport
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
 	if resp.StatusCode >= 400 {
-		return nil, resp.StatusCode, providers.NewModelListStatusError(resp.StatusCode)
+		return nil, resp.StatusCode, providers.NewModelListStatusErrorFromReader(resp.StatusCode, resp.Body)
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
 	if err != nil {
 		return nil, resp.StatusCode, providers.ErrModelDiscoveryTransport
 	}
