@@ -94,12 +94,13 @@ func flushUpstreamErrorRendered(w http.ResponseWriter, err error, render func([]
 		return
 	}
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
-		message := allModelsBusyMessageFor(err)
-		body := fmt.Sprintf(`{"error":{"code":%d,"message":%q,"status":"UNAVAILABLE"}}`, http.StatusServiceUnavailable, message)
+		cls := capacityOrBusyClass(err)
+		body := fmt.Sprintf(`{"error":{"code":%d,"message":%q,"status":"UNAVAILABLE"}}`, http.StatusServiceUnavailable, cls.Message)
 		if render != nil {
-			body = fmt.Sprintf(`{"error":{"code":%q,"message":%q,"type":"api_error"}}`, openAIExhaustedCode(err), message)
+			body = fmt.Sprintf(`{"error":{"code":%q,"message":%q,"type":"api_error"}}`, openAIExhaustedCode(err), cls.Message)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		setCapacityRetryHeaders(w, cls)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(body))
 		return
@@ -211,12 +212,15 @@ func openAIErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
 	if code == "" {
 		code = "upstream_error"
 	}
-	return []byte(fmt.Sprintf(`{"error":%s}`, classifiedErrorFields(cls,
-		"message", cls.Message, "type", errorFrameType(cls), "code", code)))
+	fields := []string{"message", cls.Message, "type", errorFrameType(cls), "code", code}
+	return []byte(fmt.Sprintf(`{"error":%s}`, classifiedErrorFields(cls, fields...)))
 }
 
 func classifiedErrorFields(cls ingress.DispatchErrorClass, kv ...string) string {
 	body := make(map[string]any, len(kv)/2+1)
+	if retryAfter := capacityFrameRetryAfter(cls); retryAfter != 0 {
+		body["retry_after"] = retryAfter
+	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		body[kv[i]] = kv[i+1]
 	}
@@ -243,9 +247,11 @@ func flushUpstreamErrorAsAnthropic(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		cls := capacityOrBusyClass(err)
 		w.Header().Set("Content-Type", "application/json")
+		setCapacityRetryHeaders(w, cls)
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprintf(w, `%s`, anthropicErrorFrameBody(capacityOrBusyClass(err)))
+		_, _ = fmt.Fprintf(w, `%s`, anthropicErrorFrameBody(cls))
 		return
 	}
 	var resp *providers.UpstreamErrorResponse

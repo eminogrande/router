@@ -88,9 +88,7 @@ func (s *Service) ProxyOpenAIResponses(ctx context.Context, body []byte, w http.
 	deferredLog.requestBody = body
 	proxyErr := s.ProxyOpenAIChatCompletion(ctx, chatBody, wrapper, r)
 	if proxyErr != nil {
-		if msg := TerminalErrorMessage(proxyErr); msg != upstreamCallFailedMessage {
-			wrapper.SetUpstreamFailureMessage(msg)
-		}
+		carryResponsesUpstreamFailure(wrapper, proxyErr)
 		finalize := func() error { return wrapper.FinalizeError(proxyErr) }
 		if shouldFailContextOverflow(proxyErr) {
 			wrapper.SetContextOverflowDetail(contextOverflowDetailFrom(proxyErr))

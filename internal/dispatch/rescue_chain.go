@@ -97,6 +97,8 @@ type RescueChain struct {
 	FinalProvider     string
 	FailoverUsed      bool
 	FailoverAttempted bool
+
+	ambiguousUpstreamSeen bool
 }
 
 func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) context.Context {
@@ -145,6 +147,9 @@ func (c *RescueChain) autoRetry() *autoRetryWait {
 }
 
 func (c *RescueChain) noteAttemptError(err error) {
+	if UpstreamOutcomeUnknown(err) {
+		c.ambiguousUpstreamSeen = true
+	}
 	c.autoRetry().noteFailure(err)
 }
 
@@ -399,6 +404,10 @@ func (c *RescueChain) hideExhausted(ctx context.Context) {
 		return
 	}
 	clearExhaustedHeaders(c.ContentSink)
+	if c.ambiguousUpstreamSeen {
+		c.ProxyErr = ExhaustedAmbiguous(ctx, c.ProxyErr, attrs...)
+		return
+	}
 	c.ProxyErr = Exhausted(ctx, c.ProxyErr, attrs...)
 }
 

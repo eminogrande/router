@@ -118,7 +118,7 @@
             "data": {
               "error": {
                 "code": "upstream_outcome_unknown",
-                "message": "All models are busy right now — please retry in a moment.",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
                 "type": "api_error"
               }
             }

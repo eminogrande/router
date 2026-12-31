@@ -125,10 +125,11 @@ func TestCapacitySignal_CommittedExhaustionIsAmbiguousNotRetryable(t *testing.T)
 			rec := postCapacityTurn(t, s, exhaustedCommittedBy(http.StatusServiceUnavailable))
 
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-			assert.Equal(t, "10", rec.Header().Get("Retry-After"))
+			assert.Empty(t, rec.Header().Get("Retry-After"), "an ambiguous turn must not invite a retry")
 			assert.Equal(t, "false", rec.Header().Get("x-should-retry"))
 			assert.Equal(t, "upstream_outcome_unknown", gjson.Get(rec.Body.String(), s.codePath).String(), "body: %s", rec.Body.String())
-			assert.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "All models are busy right now")
+			assert.NotContains(t, gjson.Get(rec.Body.String(), "error.message").String(), "please retry")
+			assert.Contains(t, gjson.Get(rec.Body.String(), "error.message").String(), "outcome is unknown")
 		})
 	}
 }

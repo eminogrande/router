@@ -35,9 +35,10 @@ func TestExhaustionOutcomeOf(t *testing.T) {
 		{"upstream 503", Exhausted(context.Background(), outage), ExhaustionTransient},
 		{"upstream 429", Exhausted(context.Background(), &providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests}), ExhaustionTransient},
 		{"upstream 502", Exhausted(context.Background(), &providers.UpstreamStatusError{Status: http.StatusBadGateway}), ExhaustionTransient},
-		// Pool throttles become a transient walk failure with the retry-window
-		// change (#564); until then the signal must not promise a wait for them.
-		{"subscription pool throttled (pre-#564)", Exhausted(context.Background(), credentials.ErrSubscriptionPoolThrottled), ExhaustionPermanent},
+		// A pool throttle is a router-side refusal before any upstream call:
+		// nothing was sent, so it is never ambiguous. Whether it reads as
+		// transient follows the retry window's own definition (#564).
+		{"subscription pool throttled", Exhausted(context.Background(), credentials.ErrSubscriptionPoolThrottled), NotExhausted},
 		{"upstream 400", Exhausted(context.Background(), &providers.UpstreamErrorResponse{Status: http.StatusBadRequest}), ExhaustionPermanent},
 		{"upstream 401", Exhausted(context.Background(), &providers.UpstreamErrorResponse{Status: http.StatusUnauthorized}), ExhaustionPermanent},
 		{"upstream 403", Exhausted(context.Background(), &providers.UpstreamErrorResponse{Status: http.StatusForbidden}), ExhaustionPermanent},
@@ -46,7 +47,14 @@ func TestExhaustionOutcomeOf(t *testing.T) {
 		{"wrapped committed", errors.Join(ExhaustedCommitted(context.Background(), outage)), ExhaustionCommitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ExhaustionOutcomeOf(tc.err); got != tc.want {
+			got := ExhaustionOutcomeOf(tc.err)
+			if tc.want == NotExhausted {
+				if got == ExhaustionAmbiguous || got == ExhaustionCommitted {
+					t.Fatalf("ExhaustionOutcomeOf(%v) = %v, must never be ambiguous", tc.err, got)
+				}
+				return
+			}
+			if got != tc.want {
 				t.Fatalf("ExhaustionOutcomeOf(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})

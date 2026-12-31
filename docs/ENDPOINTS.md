@@ -59,21 +59,33 @@ the final Anthropic `message_delta` usage event.
 
 When every authorized route has refused and the router's own bounded retry
 window is spent, `/v1/messages`, `/v1/chat/completions` and `/v1/responses`
-answer `503` with the usual "All models are busy right now" message. The
-error object carries a `code` that tells an agent whether waiting can help
-(#572):
+answer `503`. The error object carries a `code` that tells an agent whether
+waiting can help (#572):
 
-| `error.code`              | Meaning                                                                  | Client hint                                      |
-| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
-| `capacity_exhausted`      | Every route refused transiently (429, 5xx, network) and nothing reached the caller. Nothing was charged; a retry repeats no work. | `Retry-After: 10`, the rescue walk's backoff ceiling. Wait and retry; never poll faster. |
-| `upstream_outcome_unknown`| An upstream failed after answer bytes had already been committed to the client. The upstream may have accepted the work; a blind retry may duplicate it. | `x-should-retry: false`. Reconcile before retrying. |
-| _(no capacity code)_      | Every route refused permanently (400, 401, 403, 404), or an unrelated class. | Unchanged: do not wait on capacity; auth, policy, entitlement and request failures keep their own refusal codes and statuses. |
+| `error.code`              | When | Client hint |
+| ------------------------- | ---- | ----------- |
+| `capacity_exhausted`      | Every route answered with a definitive refusal (5xx, or a 429 that is not a plan or usage limit) and nothing reached the caller. Nothing was charged; a retry repeats no upstream work. | `Retry-After: 10`, the rescue walk's backoff ceiling. Wait and retry; never poll faster. |
+| `upstream_outcome_unknown`| Some attempt died in a way that does not prove refusal: a response-header timeout, EOF, connection reset, idle/output/slow-throughput watchdog, or an empty or cut stream after the request was sent, or the upstream failed after answer bytes were committed. The upstream may have accepted the work. | No `Retry-After` and no retry-inviting prose; `x-should-retry: false` where headers can still be set. Reconcile before retrying. |
+| _(no capacity code)_      | Every route refused permanently (400, 401, 403, 404), every refusal was a plan or usage limit (`rate_limit_error`, `rate_limit_exceeded`, `usage_limit_reached`, `insufficient_quota`) with its own reset window, or an unrelated class. | Unchanged, and no `Retry-After` from the router: do not wait on capacity. Auth, policy, entitlement and request failures keep their own refusal codes and statuses. |
 
-The HTTP status and message are the same in all three cases, so existing
-clients are unaffected; only the `code` and the two headers are new. The same
-`code` appears in the `event: error` frame when the stream had already
-started. Classification: `dispatch.ExhaustionOutcomeOf`; rendering:
-`ingress.OpenAIErrorCode`, `ingress.RetryAfterHeader`.
+Ambiguity is accumulated across the whole turn: one ambiguous attempt makes the
+turn `upstream_outcome_unknown` even when a later route refused definitively.
+
+The HTTP status stays `503` in every case. Where the stream was already primed
+(HTTP `200` and headers are sent) the hint cannot travel in a header: the
+`event: error` frame and the Responses `response.failed` event carry the `code`
+in-band, with `retry_after: 10` next to `capacity_exhausted`. On a primed stream
+there is no header to carry `x-should-retry`, so read the `code`.
+
+Classification: `dispatch.ExhaustionOutcomeOf`, `dispatch.UpstreamOutcomeUnknown`,
+`dispatch.PlanBoundRefusal`; rendering: `ingress.OpenAIErrorCode`,
+`ingress.RetryAfterHeader`.
+
+**Client behaviour is not implied by the code.** Anthropic-compatible SDKs,
+including the one Pi uses, ignore `error.code` and retry `503` on their own
+schedule. The signal is information for a caller that reads it; bounded
+waiting, cancellation and reconciliation belong to the client (#572 slice 2),
+not to the SDK's default retry.
 
 ## Model switches
 
