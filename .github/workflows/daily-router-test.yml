@@ -8,12 +8,19 @@ name: Daily router test
 # model "auto". The script picks the first working key from the available
 # operator-token secrets and probes each model once; an unavailable
 # provider/model (401/402/403/404/502/503/504 or a network/timeout failure) is
-# reported as skipped_unavailable and the run continues (#87). A run passes
-# when at least one model is reachable and the Auto checks hold, even with
-# unreachable models in the pool; the server cron reads the scorer's own
-# collapse_warning, and from outside the same ">80% of routes" rule is applied
-# when at least two models are reachable. A failed run opens (or comments on)
-# one open issue.
+# reported as skipped_unavailable and the run continues (#87). An enabled
+# refusal_only (abliterated) model is reported as skipped_refusal_only and is
+# never forced: the scorer serves it only on an explicit refusal signal, so a
+# forced probe is refused by the router by design (#79). A run passes when at
+# least one model is reachable and the Auto checks hold, even with unreachable
+# models in the pool; the server cron reads the scorer's own collapse_warning,
+# and from outside the same ">80% of routes" rule is applied when at least two
+# models are reachable. A failed run opens (or comments on) one open issue.
+#
+# NURI_ROUTE_P95_LIMIT_MS bounds a public-endpoint round trip, not local
+# serving: every sample is one request from a runner through the public load
+# balancer and back. Healthy runs measure 377-712 ms p95, so a 300 ms ceiling
+# failed on healthy routers; 2000 ms still catches a collapse (#79).
 on:
   schedule:
     - cron: '0 6 * * *'
@@ -43,7 +50,7 @@ jobs:
           NURI_OPERATOR_TOKEN: ${{ secrets.NURI_OPERATOR_TOKEN }}
           NURI_OPERATOR_TOKENS: ${{ secrets.NURI_OPERATOR_TOKENS }}
           NURI_CONFIG: config/nuri-models.yaml
-          NURI_ROUTE_P95_LIMIT_MS: '300'
+          NURI_ROUTE_P95_LIMIT_MS: '2000'
         run: python3 scripts/nuri_daily_test.py
 
       - name: Upload report

@@ -17,7 +17,9 @@ Runs once per invocation against the public endpoint:
      unavailable provider/model (401/402/403/404/502/503/504, or a
      connection/timeout failure) is ``skipped_unavailable`` and the run
      continues. A reachable HTTP 200 with an empty answer is a real failure,
-     never a skip.
+     never a skip. An enabled ``refusal_only`` row is ``skipped_refusal_only``
+     and never probed: the scorer serves it only on an explicit refusal signal,
+     so forcing it by name asks the router to refuse (#79).
   4. 20 ``POST /v1/route`` decisions and 10 ``POST /v1/chat/completions`` with
      model "auto", the same battery the workflow ran inline before.
   5. Write ``report.json`` and ``summary.md`` naming every model reached and
@@ -33,6 +35,11 @@ with one deliberate addition: 404 (unknown model) also means unavailable for
 this run, because the daily test forces each model by name. 400/429/500 stay
 per-response failures. The collapse gate only applies when at least two models
 are reachable, so a 1-working-provider live pool does not false-fail (#87).
+
+The p95 gate bounds a public-endpoint round trip, not local serving: each
+sample is one request from a GitHub runner through the public load balancer to
+the router and back. Healthy runs have measured 377-712 ms p95, so the gate
+defaults to 2000 ms, which still catches a collapse (#79).
 
 Standard library only; PyYAML is used when present, with the same regex
 fallback the workflow used before. No token material is ever printed or
@@ -135,25 +142,52 @@ class SetupError(Exception):
     """The run cannot start: no working operator key."""
 
 
-def enabled_models(text):
-    """Enabled model names from the pool config, in file order."""
+def _pool_rows(text):
+    """(name, config) for every pool row, in file order.
+
+    PyYAML when present, else the same two-level regex fallback the workflow
+    used before. The fallback cannot see flags, so callers that need one get
+    an empty result rather than a wrong one.
+    """
     if yaml is not None:
         table = yaml.safe_load(text) or {}
         models = table.get("models") if isinstance(table, dict) else None
-        return [
-            name
-            for name, config in (models or {}).items()
-            if isinstance(config, dict) and config.get("enabled") is True
-        ]
-    models, current = [], None
+        return [(name, config) for name, config in (models or {}).items() if isinstance(config, dict)]
+    rows, current, flags = [], None, {}
     for line in text.splitlines():
         header = re.match(r"^  (\S[^:]*):\s*$", line)
         if header:
-            current = header.group(1).strip()
+            if current is not None:
+                rows.append((current, flags))
+            current, flags = header.group(1).strip(), {}
             continue
-        if current and re.match(r"^    enabled:\s*true\s*$", line):
-            models.append(current)
-    return models
+        field = re.match(r"^    (\w+):\s*(\S+)\s*$", line) if current else None
+        if field:
+            value = field.group(2)
+            flags[field.group(1)] = {"true": True, "false": False}.get(value, value)
+    if current is not None:
+        rows.append((current, flags))
+    return rows
+
+
+def enabled_models(text):
+    """Enabled model names from the pool config, in file order."""
+    return [name for name, config in _pool_rows(text) if config.get("enabled") is True]
+
+
+def refusal_only_models(text):
+    """Enabled pool rows the scorer serves only on an explicit refusal signal.
+
+    These models are reachable, but not by an ordinary request: the scorer
+    drops them from every turn that carries no refusal signal, so a forced
+    probe of one is refused by the router itself. The daily battery forces each
+    model by name, so it must leave them out of the probe set (#79).
+    """
+    return [
+        name
+        for name, config in _pool_rows(text)
+        if config.get("enabled") is True and config.get("refusal_only") is True
+    ]
 
 
 def candidate_tokens(env):
@@ -245,14 +279,23 @@ def live_model_ids(payload):
     return ids
 
 
-def select_models(config_models, live_ids):
-    """(probe candidates, not-offered models), both in config order."""
-    if live_ids is None:
-        return list(config_models), []
-    offered = set(live_ids)
-    candidates = [model for model in config_models if model in offered]
-    not_offered = [model for model in config_models if model not in offered]
-    return candidates, not_offered
+def select_probe_targets(config_models, refusal_only, live_ids):
+    """(forced-probe targets, not-offered, refusal-only), all in config order.
+
+    Refusal-only rows never enter the forced probe: the router refuses an
+    ordinary turn that names one, and that refusal is the gate working, not
+    evidence the pool is down (#79). They stay in the report.
+    """
+    offered = None if live_ids is None else set(live_ids)
+    targets, not_offered, skipped_refusal = [], [], []
+    for model in config_models:
+        if model in refusal_only:
+            skipped_refusal.append(model)
+        elif offered is not None and model not in offered:
+            not_offered.append(model)
+        else:
+            targets.append(model)
+    return targets, not_offered, skipped_refusal
 
 
 def select_token(base_url, candidates):
@@ -337,8 +380,9 @@ def build_report(
     reached = [row for row in model_rows if row["http"] == 200]
     skipped = [row for row in model_rows if row["status"] == "skipped_unavailable"]
     not_offered = [row for row in model_rows if row["status"] == "skipped_not_offered"]
+    refusal_only = [row for row in model_rows if row["status"] == "skipped_refusal_only"]
     failed_probes = [row for row in model_rows if row["status"] == "failed"]
-    probed = [row for row in model_rows if row["status"] != "skipped_not_offered"]
+    probed = [row for row in model_rows if row["status"] not in ("skipped_not_offered", "skipped_refusal_only")]
 
     route_ok = [row for row in route_rows if row["http"] == 200 and row["model"]]
     route_ms = [row["route_ms"] for row in route_ok]
@@ -404,6 +448,7 @@ def build_report(
 
     model_summary = ", ".join(f"{row['model']} {row['http']}/{row['ms']}ms" for row in probed) or "none"
     skipped_summary = ", ".join(f"{row['model']} ({row['reason']})" for row in skipped) or "none"
+    refusal_summary = ", ".join(f"{row['model']} ({row['reason']})" for row in refusal_only) or "none"
     failed_summary = ", ".join(f"{row['model']} ({row['reason']})" for row in failed_probes) or "none"
     mix_summary = ", ".join(f"{name} {count}" for name, count in sorted(mix.items(), key=lambda item: -item[1])) or "none"
     effort_summary = ", ".join(f"{name} {count}" for name, count in sorted(effort_mix.items(), key=lambda item: -item[1])) or "none"
@@ -418,6 +463,7 @@ def build_report(
         f"# Nuri daily test {date} — {'PASS' if passed else 'FAIL'}",
         f"Models reachable: {len(reached)}/{len(probed)} probed ({model_summary})",
         f"Skipped unavailable: {skipped_summary}",
+        f"Skipped refusal-only: {refusal_summary}",
         f"Failed probes: {failed_summary}",
     ]
     if live_listing:
@@ -471,7 +517,7 @@ def main(argv=None):
     parser.add_argument("--work-dir", default=os.environ.get("NURI_WORK_DIR") or default_work_dir())
     parser.add_argument("--route-calls", type=int, default=ROUTE_CALLS)
     parser.add_argument("--chat-calls", type=int, default=CHAT_CALLS)
-    parser.add_argument("--p95-limit-ms", default=os.environ.get("NURI_ROUTE_P95_LIMIT_MS", "300"))
+    parser.add_argument("--p95-limit-ms", default=os.environ.get("NURI_ROUTE_P95_LIMIT_MS", "2000"))
     parser.add_argument("--date", default=datetime.now(timezone.utc).date().isoformat())
     args = parser.parse_args(argv)
 
@@ -492,6 +538,7 @@ def main(argv=None):
         return setup_fail(work, args.date, base_url, f"cannot read config {args.config}")
     try:
         config_models = enabled_models(config_text)
+        refusal_only = set(refusal_only_models(config_text))
     except Exception as exc:  # noqa: BLE001 - any parse failure fails closed, coarsely
         return setup_fail(work, args.date, base_url, f"cannot parse config {args.config} ({exc.__class__.__name__})")
     if not config_models:
@@ -514,7 +561,7 @@ def main(argv=None):
     except SetupError as exc:
         return setup_fail(work, args.date, base_url, str(exc))
 
-    probe_targets, not_offered = select_models(config_models, live_ids)
+    probe_targets, not_offered, skipped_refusal = select_probe_targets(config_models, refusal_only, live_ids)
     model_rows = [probe_model(base_url, token, model) for model in probe_targets]
     model_rows.extend(
         {
@@ -527,6 +574,18 @@ def main(argv=None):
             "answer_chars": 0,
         }
         for model in not_offered
+    )
+    model_rows.extend(
+        {
+            "model": model,
+            "status": "skipped_refusal_only",
+            "reason": "refusal_only",
+            "http": 0,
+            "ms": 0,
+            "served": "",
+            "answer_chars": 0,
+        }
+        for model in skipped_refusal
     )
 
     route_rows = []
