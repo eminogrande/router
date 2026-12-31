@@ -59,6 +59,9 @@ type RescueChain struct {
 	EffortServed EffortResolution
 	WinnerIdx    int
 
+	AutoRetry AutoRetryWindow
+	retry     *autoRetryWait
+
 	PrimaryProvider                      string
 	PrimaryModel                         string
 	PrimaryDecision                      router.Decision
@@ -124,6 +127,28 @@ func (c *RescueChain) armAutoTargets(ctx context.Context, targets []router.Decis
 	c.armSiblingTargets(ctx, targets)
 }
 
+func (c *RescueChain) autoRetry() *autoRetryWait {
+	if c.retry == nil {
+		c.retry = newAutoRetryWait(c.AutoRetry)
+	} else {
+		if c.AutoRetry.Now != nil {
+			c.retry.now = c.AutoRetry.Now
+		}
+		if c.AutoRetry.Sleep != nil {
+			c.retry.sleep = c.AutoRetry.Sleep
+		}
+	}
+	return c.retry
+}
+
+func (c *RescueChain) noteAttemptError(err error) {
+	c.autoRetry().noteFailure(err)
+}
+
+func (c *RescueChain) RescueDeferred() bool {
+	return c.RescueArmed || c.AutoRetry.Enabled
+}
+
 func (c *RescueChain) HoldPrimary() {
 	c.PrimaryProvider = c.Decision.Provider
 	c.PrimaryModel = c.Decision.Model
@@ -184,6 +209,7 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		},
 		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(c.Decision, c.SiblingDecisions),
+		onAttemptError:         c.noteAttemptError,
 		Bindings:               c.Bindings,
 		Attempt:                c.Attempt,
 		FlushErr:               c.FlushErr,
@@ -192,12 +218,14 @@ func (c *RescueChain) DispatchPrimaryAttempt(ctx context.Context, deferFlush boo
 		Purpose:                routeRes.DispatchPurpose(c.Surface),
 		Origin:                 routeRes.DispatchOrigin(c.Decision),
 	})
+	c.noteAttemptError(c.ProxyErr)
 	c.SubscriptionPoolFailure = c.Credentials.IsSubscriptionPoolError(c.ProxyErr)
 }
 
 func (c *RescueChain) NotePrimaryFailure(ctx context.Context) {
 	c.PrimaryFailureErr = c.ProxyErr
 	c.PrimarySubscriptionArmFailure = c.ProxyErr
+	c.noteAttemptError(c.PrimaryFailureErr)
 	if !c.SiblingViable && c.canExtendAuto() {
 		c.prepareAutoRescue(ctx)
 	}
@@ -252,7 +280,11 @@ func (c *RescueChain) SiblingRescue(ctx context.Context) {
 		(c.Funding.SiblingFundingAllowedAfterPrimary(ctx) || c.customerKeyOnly) &&
 		(!c.ExplicitRequestedModel || !c.Credentials.IsSubscriptionPoolError(c.ProxyErr)) &&
 		(!c.SubscriptionOnlySibling || c.Credentials.SubscriptionPoolUnavailable(ctx, c.Decision.Provider, c.Decision.Model))
-	if c.SiblingRescueOwed && c.ProxyErr != nil && !preludeBuf.Committed() &&
+	autoRetryOwed := c.canRetryAuto(ctx, c.autoRetry()) && !overflowRescued && !c.BaselineAttempted && !c.DeferredErrFlushed &&
+		(c.Funding.SiblingFundingAllowedAfterPrimary(ctx) || c.customerKeyOnly) &&
+		(!c.ExplicitRequestedModel || !c.Credentials.IsSubscriptionPoolError(c.ProxyErr)) &&
+		(!c.SubscriptionOnlySibling || c.Credentials.SubscriptionPoolUnavailable(ctx, c.Decision.Provider, c.Decision.Model))
+	if (c.SiblingRescueOwed || autoRetryOwed) && c.ProxyErr != nil && !preludeBuf.Committed() &&
 		(c.canExtendAuto() ||
 			c.Credentials.IsSubscriptionPoolError(c.ProxyErr) ||
 			c.CrossBindingRejected ||
@@ -278,7 +310,10 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		}
 		siblingBindings = siblingBindings[:1]
 	}
-	siblingMarker := c.Markers.WithFailureDetail(ctx, c.Markers.Sibling(ctx, c.Decision.Model, siblingDecision.Model))
+	siblingMarker := c.PickedMarker
+	if c.Decision.Model != siblingDecision.Model || siblingDecision.Model != c.PrimaryModel {
+		siblingMarker = c.Markers.WithFailureDetail(ctx, c.Markers.Sibling(ctx, c.Decision.Model, siblingDecision.Model))
+	}
 	siblingAttempt, siblingBuildErr := c.BuildAttempt(siblingDecision, siblingOpts, siblingMarker, siblingCtx)
 	if siblingBuildErr != nil {
 		log.Error("Sibling failover: preparing the candidate request failed; trying the next candidate",
@@ -319,6 +354,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		InitialDecision:        siblingDecision,
 		auto:                   c.Auto,
 		siblingReady:           c.siblingCheck(siblingDecision, remaining),
+		onAttemptError:         c.noteAttemptError,
 		Bindings:               siblingBindings,
 		Attempt:                siblingAttempt,
 		FlushErr:               c.FlushErr,
@@ -327,6 +363,7 @@ func (c *RescueChain) dispatchSibling(ctx context.Context, siblingDecision route
 		Purpose:                routeRes.DispatchPurpose(c.Surface),
 		Origin:                 routeRes.RescueOrigin(),
 	})
+	c.noteAttemptError(c.ProxyErr)
 	c.SubscriptionPoolFailure = c.Credentials.IsSubscriptionPoolError(c.ProxyErr)
 	c.Decision = siblingDecision
 	c.Bindings = siblingBindings

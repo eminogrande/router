@@ -295,6 +295,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		PreOutputRescueArmed: &t.preOutputRescueArmed,
 	}
 	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.isResponsesWriter || t.routeRes.UserForced)
+	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.routeRes.UserForced)
 	t.rescue.FlushErr = t.rescue.FlushErrAsOpenAI
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)

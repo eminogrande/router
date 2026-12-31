@@ -1,0 +1,605 @@
+package proxy_test
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"weave-os/router/internal/billing"
+	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/providers"
+	"weave-os/router/internal/proxy"
+	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/hmm"
+	"weave-os/router/internal/router/policy"
+)
+
+type scriptedAutoProvider struct {
+	mu    sync.Mutex
+	calls int
+	steps []func(w http.ResponseWriter) error
+	last  func(w http.ResponseWriter) error
+}
+
+func (p *scriptedAutoProvider) SupportsSubscriptions() bool { return true }
+
+func (p *scriptedAutoProvider) Proxy(_ context.Context, _ router.Decision, _ providers.PreparedRequest, w http.ResponseWriter, _ *http.Request) error {
+	p.mu.Lock()
+	idx := p.calls
+	p.calls++
+	var fn func(http.ResponseWriter) error
+	if idx < len(p.steps) {
+		fn = p.steps[idx]
+	} else {
+		fn = p.last
+	}
+	p.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(w)
+}
+
+func (p *scriptedAutoProvider) Passthrough(context.Context, providers.PreparedRequest, http.ResponseWriter, *http.Request) error {
+	return providers.ErrNotImplemented
+}
+
+func (p *scriptedAutoProvider) callCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func failStep(err error) func(http.ResponseWriter) error {
+	return func(http.ResponseWriter) error { return err }
+}
+
+func succeedChatSSE(model string) func(http.ResponseWriter) error {
+	return func(w http.ResponseWriter) error {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, err := io.WriteString(w, openAIChatSSE(model))
+		return err
+	}
+}
+
+func succeedChatJSON(model string) func(http.ResponseWriter) error {
+	return func(w http.ResponseWriter) error {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, err := io.WriteString(w, `{"id":"c1","object":"chat.completion","created":1,"model":"`+model+`","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}`)
+		return err
+	}
+}
+
+type autoTransientHarness struct {
+	choices []router.Decision
+	svc     *proxy.Service
+	repo    *capturingBillingRepo
+	ctx     context.Context
+}
+
+func newAutoTransientHarness(t *testing.T, r router.Router, clients map[string]providers.Client, keyed map[string]struct{}, formats ingress.Formats) *autoTransientHarness {
+	t.Helper()
+	const strategy router.Strategy = "test-auto-retry"
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(
+		proxy.WithStrategyPorts(
+			proxy.NewService(r, dispatch.NewClients(clients), nil, nil, false, providers.ProviderAnthropic, "claude-haiku-4-5", nil),
+			hmm.ServingPorts(),
+		),
+		proxy.Deps{
+			DeploymentKeyedProviders: keyed,
+			Ingress:                  &formats,
+			Telemetry:                proxy.TelemetryDeps{Billing: billing.NewService(repo)},
+		},
+	).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: r})
+	ctx := router.WithStrategy(authedCtx(uuid.NewString()), strategy)
+	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, uuid.NewString())
+	return &autoTransientHarness{svc: svc, repo: repo, ctx: ctx}
+}
+
+func callAutoSurface(ctx context.Context, svc *proxy.Service, surface, model string, stream bool, headers ...http.Header) (*httptest.ResponseRecorder, error) {
+	rec := httptest.NewRecorder()
+	setHeaders := func(req *http.Request) {
+		for _, h := range headers {
+			for k, vs := range h {
+				for _, v := range vs {
+					req.Header.Add(k, v)
+				}
+			}
+		}
+	}
+	switch surface {
+	case "chat":
+		body := []byte(`{"model":"` + model + `","stream":` + boolWord(stream) + `,"messages":[{"role":"user","content":"Explain a tree."}]}`)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+		setHeaders(req)
+		return rec, svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+	case "messages":
+		body := []byte(`{"model":"` + model + `","max_tokens":64,"stream":` + boolWord(stream) + `,"messages":[{"role":"user","content":"Explain a tree."}]}`)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", nil)
+		setHeaders(req)
+		return rec, svc.ProxyMessages(ctx, body, rec, req)
+	case "responses":
+		body := []byte(`{"model":"` + model + `","stream":` + boolWord(stream) + `,"input":"Explain a tree."}`)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+		setHeaders(req)
+		return rec, svc.ProxyOpenAIResponses(ctx, body, rec, req)
+	default:
+		panic("unknown surface: " + surface)
+	}
+}
+
+func boolWord(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func assertAutoSurfaceServed(t *testing.T, surface string, stream bool, rec *httptest.ResponseRecorder, wantModel string) {
+	t.Helper()
+	assert.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	switch surface {
+	case "chat":
+		assert.Equal(t, 1, strings.Count(body, `"content":"hi"`))
+		assert.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+		assert.NotContains(t, body, `"error"`)
+	case "messages":
+		assert.Equal(t, 1, strings.Count(body, "event: message_start"))
+		assert.Equal(t, 1, strings.Count(body, "event: message_stop"))
+		assert.Contains(t, body, `"text":"hi"`)
+		assert.NotContains(t, body, "event: error")
+	case "responses":
+		if stream {
+			assert.Contains(t, body, "event: response.completed")
+			assert.NotContains(t, body, "event: response.failed")
+			assert.Contains(t, body, wantModel)
+		} else {
+			assert.Equal(t, "completed", gjson.Get(body, "status").String())
+			assert.Equal(t, wantModel, gjson.Get(body, "model").String())
+		}
+	}
+}
+
+type fixedRosterScorer struct {
+	choices []router.Decision
+	roster  bool
+}
+
+func (f fixedRosterScorer) Route(context.Context, router.Request) (router.Decision, error) {
+	d := f.choices[0]
+	md := &router.RoutingMetadata{
+		CandidateModels:    make([]string, len(f.choices)),
+		CandidateProviders: make(map[string]string, len(f.choices)),
+		RosterFailover:     f.roster,
+	}
+	for i, c := range f.choices {
+		md.CandidateModels[i] = c.Model
+		md.CandidateProviders[c.Model] = c.Provider
+	}
+	if f.roster {
+		md.RescueModels = slices.Clone(md.CandidateModels)
+	}
+	d.Metadata = md
+	return d, nil
+}
+
+type autoTransientRecoveryCase struct {
+	name    string
+	surface string
+	stream  bool
+	roster  bool
+	sole    bool
+	errKind string
+}
+
+func scriptedAutoRecoveryProviders(choices []router.Decision, err error, tc autoTransientRecoveryCase) (map[string]providers.Client, map[string]struct{}) {
+	clients := make(map[string]providers.Client, len(choices))
+	keyed := make(map[string]struct{}, len(choices))
+	round1Calls := 1
+	if tc.sole || tc.roster || tc.surface == "responses" {
+		round1Calls = 1 + dispatch.MaxSameBindingRetries
+	}
+	for i, d := range choices {
+		keyed[d.Provider] = struct{}{}
+		success := succeedChatJSON(d.Model)
+		if tc.stream {
+			success = succeedChatSSE(d.Model)
+		}
+		if i > 0 {
+			clients[d.Provider] = &scriptedAutoProvider{last: failStep(err)}
+			continue
+		}
+		steps := make([]func(http.ResponseWriter) error, round1Calls)
+		for k := range steps {
+			steps[k] = failStep(err)
+		}
+		clients[d.Provider] = &scriptedAutoProvider{steps: steps, last: success}
+	}
+	return clients, keyed
+}
+
+func runAutoTransientRecoveryCase(t *testing.T, pool []router.Decision, err error, tc autoTransientRecoveryCase) {
+	choices := pool
+	if tc.sole {
+		choices = pool[:1]
+	}
+	clients, keyed := scriptedAutoRecoveryProviders(choices, err, tc)
+	var r router.Router = fixedRosterScorer{choices: choices, roster: tc.roster}
+	if !tc.roster && !tc.sole {
+		r = &backupScorer{choices: choices}
+	}
+	h := newAutoTransientHarness(t, r, clients, keyed, responsesBroadFormats(true))
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		rec, callErr := callAutoSurface(h.ctx, h.svc, tc.surface, router.ModelAutomaticAlias, tc.stream)
+		require.NoError(t, callErr)
+		assertAutoSurfaceServed(t, tc.surface, tc.stream, rec, choices[0].Model)
+		require.GreaterOrEqual(t, time.Since(start), time.Second, "must sleep backoff before Round 2 recovers")
+		debits := h.repo.recordedDebits()
+		require.Len(t, debits, 1)
+		assert.Equal(t, choices[0].Model, debits[0].RouterModel)
+	})
+}
+
+func TestProxyAutoTransientExhaustionRecoversOnLaterRound(t *testing.T) {
+	pool := newBackupScorer(t).choices[:3]
+	transientErrs := map[string]error{
+		"503":     &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable},
+		"429":     &providers.UpstreamErrorResponse{Status: http.StatusTooManyRequests},
+		"network": &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
+	}
+
+	for _, tc := range []autoTransientRecoveryCase{
+		{name: "chat_stream_503", surface: "chat", stream: true, errKind: "503"},
+		{name: "messages_stream_429", surface: "messages", stream: true, errKind: "429"},
+		{name: "responses_stream_network", surface: "responses", stream: true, errKind: "network"},
+		{name: "responses_nonstream_503", surface: "responses", stream: false, errKind: "503"},
+		{name: "chat_roster_failover_503", surface: "chat", stream: true, roster: true, errKind: "503"},
+		{name: "responses_sole_route_503", surface: "responses", stream: false, sole: true, errKind: "503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runAutoTransientRecoveryCase(t, pool, transientErrs[tc.errKind], tc)
+		})
+	}
+}
+
+func TestProxyAutoWalkWideTransientWithFinalPermanentRecovers(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	first, last := pool[0], pool[1]
+	a := &scriptedAutoProvider{
+		steps: []func(http.ResponseWriter) error{
+			failStep(&providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}),
+		},
+		last: succeedChatSSE(first.Model),
+	}
+	b := &scriptedAutoProvider{
+		last: failStep(&providers.UpstreamErrorResponse{Status: http.StatusBadRequest, Body: []byte(`{"error":{"message":"permanent 400"}}`)}),
+	}
+	clients := map[string]providers.Client{first.Provider: a, last.Provider: b}
+	keyed := map[string]struct{}{first.Provider: {}, last.Provider: {}}
+	h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		rec, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+		require.NoError(t, err)
+		assertAutoSurfaceServed(t, "chat", true, rec, first.Model)
+		assert.GreaterOrEqual(t, time.Since(start), time.Second)
+		assert.Equal(t, 2, a.callCount())
+		assert.Equal(t, 1, b.callCount())
+		require.Len(t, h.repo.recordedDebits(), 1)
+	})
+}
+
+func TestProxyAutoPermanentOnlyReturnsImmediately(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	for _, tc := range []struct {
+		name    string
+		surface string
+		model   string
+		forced  bool
+		status  int
+	}{
+		{name: "chat_400", surface: "chat", model: router.ModelAutomaticAlias, status: http.StatusBadRequest},
+		{name: "messages_403", surface: "messages", model: router.ModelAutomaticAlias, status: http.StatusForbidden},
+		{name: "responses_404", surface: "responses", model: router.ModelAutomaticAlias, status: http.StatusNotFound},
+		{name: "explicit_model_503", surface: "chat", model: pool[0].Model, status: http.StatusServiceUnavailable},
+		{name: "user_forced_503", surface: "chat", model: router.ModelAutomaticAlias, forced: true, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			permErr := &providers.UpstreamErrorResponse{
+				Status: tc.status,
+				Body:   []byte(`{"error":{"message":"private-permanent-detail"}}`),
+			}
+			a := &scriptedAutoProvider{last: failStep(permErr)}
+			b := &scriptedAutoProvider{last: failStep(permErr)}
+			clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+			keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+			h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, responsesBroadFormats(true))
+
+			var headers http.Header
+			if tc.forced {
+				headers = http.Header{requestcontext.ForceModelHeader: {pool[0].Model}}
+			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				rec, err := callAutoSurface(h.ctx, h.svc, tc.surface, tc.model, false, headers)
+				elapsed := time.Since(start)
+				require.Error(t, err)
+				assert.Less(t, elapsed, 2*time.Second, "permanent-only and non-Auto turns must not enter the 60s retry window")
+				if tc.status < 500 {
+					assert.Zero(t, elapsed, "permanent-only exhaustion must return with zero retry sleep")
+				}
+				assert.Empty(t, h.repo.recordedDebits())
+				assert.NotContains(t, rec.Body.String(), "private-permanent-detail")
+			})
+		})
+	}
+}
+
+func TestProxyAutoTransientExhaustionStopsAfter60SecondsWithUnchangedError(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	for _, surface := range []string{"chat", "messages", "responses"} {
+		t.Run(surface, func(t *testing.T) {
+			outageErr := &providers.UpstreamErrorResponse{
+				Status: http.StatusServiceUnavailable,
+				Body:   []byte(`{"error":{"message":"private-upstream-503"}}`),
+			}
+			a := &scriptedAutoProvider{last: failStep(outageErr)}
+			b := &scriptedAutoProvider{last: failStep(outageErr)}
+			clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+			keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+			h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, responsesBroadFormats(true))
+
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				rec, err := callAutoSurface(h.ctx, h.svc, surface, router.ModelAutomaticAlias, false)
+				elapsed := time.Since(start)
+
+				require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+				assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget)
+				assert.LessOrEqual(t, elapsed, dispatch.AutoRetryBudget+10*time.Second)
+				assert.Greater(t, a.callCount(), 2, "must run multiple rounds across the 60s retry window")
+				assert.Contains(t, proxy.TerminalErrorMessage(err), "All models are busy right now")
+				if surface == "responses" {
+					cls, ok := proxy.ClassifyDispatchError(err)
+					require.True(t, ok)
+					assert.Equal(t, http.StatusServiceUnavailable, cls.Status)
+					assert.Contains(t, cls.Message, "All models are busy right now")
+					assert.Empty(t, rec.Body.String())
+				} else {
+					assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+					assert.Contains(t, rec.Body.String(), "All models are busy right now")
+				}
+				assert.NotContains(t, rec.Body.String(), "private-upstream-503")
+				assert.Empty(t, h.repo.recordedDebits())
+			})
+		})
+	}
+}
+
+func TestProxyAutoRetryAfterRespectedAndClampedTo60Seconds(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	t.Run("honours_5s_retry_after", func(t *testing.T) {
+		rateErr := &providers.UpstreamErrorResponse{
+			Status:  http.StatusTooManyRequests,
+			Headers: http.Header{"Retry-After": []string{"5"}},
+		}
+		a := &scriptedAutoProvider{steps: []func(http.ResponseWriter) error{failStep(rateErr)}, last: succeedChatSSE(pool[0].Model)}
+		b := &scriptedAutoProvider{last: failStep(&providers.UpstreamErrorResponse{Status: http.StatusBadRequest})}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+			require.NoError(t, err)
+			assertAutoSurfaceServed(t, "chat", true, rec, pool[0].Model)
+			assert.GreaterOrEqual(t, time.Since(start), 5*time.Second)
+			assert.Less(t, time.Since(start), 10*time.Second)
+		})
+	})
+
+	t.Run("clamps_oversized_retry_after", func(t *testing.T) {
+		rateErr := &providers.UpstreamErrorResponse{
+			Status:  http.StatusTooManyRequests,
+			Headers: http.Header{"Retry-After": []string{"120"}},
+		}
+		a := &scriptedAutoProvider{last: failStep(rateErr)}
+		b := &scriptedAutoProvider{last: failStep(rateErr)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, false)
+			elapsed := time.Since(start)
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+			assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget)
+			assert.Less(t, elapsed, 90*time.Second, "Retry-After 120s must be clamped to the 60s budget")
+			assert.Equal(t, 1, a.callCount())
+		})
+	})
+}
+
+func TestProxyAutoRetryStopsOnDisconnectAndAnswerBytes(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	t.Run("client_disconnect_stops_sleep", func(t *testing.T) {
+		err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+		a := &scriptedAutoProvider{last: failStep(err503)}
+		b := &scriptedAutoProvider{last: failStep(err503)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(h.ctx)
+			time.AfterFunc(200*time.Millisecond, cancel)
+			start := time.Now()
+			_, err := callAutoSurface(ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+			require.Error(t, err)
+			assert.Less(t, time.Since(start), time.Second)
+			assert.Equal(t, 1, a.callCount(), "must not start round 2 after client disconnect")
+			assert.Empty(t, h.repo.recordedDebits())
+		})
+	})
+
+	t.Run("answer_bytes_committed_stops_retries", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: func(w http.ResponseWriter) error {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"`+pool[0].Model+`","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]}`+"\n\n")
+			return io.ErrUnexpectedEOF
+		}}
+		b := &scriptedAutoProvider{last: succeedChatSSE(pool[1].Model)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+			require.Error(t, err)
+			assert.Zero(t, time.Since(start))
+			assert.Equal(t, 1, a.callCount())
+			assert.Zero(t, b.callCount())
+			assert.Contains(t, rec.Body.String(), "partial")
+			assert.Empty(t, h.repo.recordedDebits())
+		})
+	})
+}
+
+func TestProxyAutoStreamingKeepalivesDuringRetryWait(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	formats := ingress.New(500 * time.Millisecond)
+	formats.PrimeDelay = 200 * time.Millisecond
+
+	for _, tc := range []struct {
+		name      string
+		surface   string
+		pingFrame string
+		answerKey string
+	}{
+		{name: "chat", surface: "chat", pingFrame: ": keepalive", answerKey: `"content":"hi"`},
+		{name: "messages", surface: "messages", pingFrame: "event: ping", answerKey: "event: message_start"},
+	} {
+		t.Run(tc.name+"/recovers_after_keepalives", func(t *testing.T) {
+			err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+			a := &scriptedAutoProvider{
+				steps: []func(http.ResponseWriter) error{failStep(err503), failStep(err503)},
+				last:  succeedChatSSE(pool[0].Model),
+			}
+			b := &scriptedAutoProvider{last: failStep(err503)}
+			clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+			keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+			h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, formats)
+
+			synctest.Test(t, func(t *testing.T) {
+				rec, err := callAutoSurface(h.ctx, h.svc, tc.surface, router.ModelAutomaticAlias, true)
+				require.NoError(t, err)
+				assertAutoSurfaceServed(t, tc.surface, true, rec, pool[0].Model)
+				got := rec.Body.String()
+				assert.Contains(t, got, tc.pingFrame)
+				assert.Less(t, strings.Index(got, tc.pingFrame), strings.Index(got, tc.answerKey),
+					"keepalives emitted during AutoRetry sleep must precede answer bytes")
+				require.Len(t, h.repo.recordedDebits(), 1)
+			})
+		})
+
+		t.Run(tc.name+"/exhausts_cleanly_after_primed_keepalives", func(t *testing.T) {
+			err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+			a := &scriptedAutoProvider{last: failStep(err503)}
+			b := &scriptedAutoProvider{last: failStep(err503)}
+			clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+			keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+			h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, formats)
+
+			synctest.Test(t, func(t *testing.T) {
+				rec, err := callAutoSurface(h.ctx, h.svc, tc.surface, router.ModelAutomaticAlias, true)
+				require.Error(t, err)
+				got := rec.Body.String()
+				assert.Equal(t, http.StatusOK, rec.Code)
+				assert.Contains(t, got, tc.pingFrame)
+				assert.Contains(t, got, "All models are busy right now")
+				assert.Empty(t, h.repo.recordedDebits())
+			})
+		})
+	}
+}
+
+func TestProxyMakeProxyServiceNoRetrySleepDoesNotSpin(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+
+	t.Run("default_makeProxyService", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(err503)}
+		b := &scriptedAutoProvider{last: failStep(err503)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		svc := makeProxyService(router.Decision{}, clients).
+			WithDeploymentKeyedProviders(map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}).
+			WithPolicyStrategy(policy.StrategySpec{Strategy: "test-auto", Router: fixedRosterScorer{choices: pool}})
+		ctx := router.WithStrategy(authedCtx(uuid.NewString()), "test-auto")
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := callAutoSurface(ctx, svc, "chat", router.ModelAutomaticAlias, false)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+		case <-time.After(2 * time.Second):
+			t.Fatal("makeProxyService with noRetrySleep spun instead of aborting non-advancing sleep")
+		}
+		assert.Equal(t, 1, a.callCount())
+		assert.LessOrEqual(t, b.callCount(), 1+dispatch.MaxSameBindingRetries)
+	})
+
+	t.Run("frozen_clock_and_noRetrySleep", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(err503)}
+		b := &scriptedAutoProvider{last: failStep(err503)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		frozen := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}, ingress.New(0))
+		proxy.WithDeps(h.svc, proxy.Deps{
+			DeploymentKeyedProviders: map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}},
+			Telemetry:                proxy.TelemetryDeps{Clock: func() time.Time { return frozen }, Billing: billing.NewService(h.repo)},
+		}).WithRetrySleep(func(context.Context, time.Duration) error { return nil })
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, false)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+		case <-time.After(2 * time.Second):
+			t.Fatal("frozen clock with no-op sleep spun")
+		}
+		assert.Equal(t, 1, a.callCount())
+		assert.LessOrEqual(t, b.callCount(), 1+dispatch.MaxSameBindingRetries)
+	})
+}

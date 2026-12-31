@@ -296,11 +296,13 @@ func TestIssue379ListingFailureDoesNotHideHealthyInference(t *testing.T) {
 			}
 			calls, listings := upstream.snapshot()
 			require.Equal(t, 1, listings, "listing is outside the inference path")
-			wantCalls := 2
-			if !tc.wantServe {
-				wantCalls = 2 * (1 + dispatch.MaxSameBindingRetries)
+			if tc.wantServe {
+				require.Len(t, calls, 2)
+			} else {
+				perRound := 1 + dispatch.MaxSameBindingRetries
+				require.Greater(t, len(calls), 2*perRound)
+				require.Zero(t, len(calls)%perRound)
 			}
-			require.Len(t, calls, wantCalls)
 			_, ok := catalog.BindingFor(choice.Model, choice.Provider)
 			require.True(t, ok, "a failed listing must not delete the last usable catalog entry")
 		})
