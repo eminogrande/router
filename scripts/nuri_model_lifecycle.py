@@ -1274,9 +1274,30 @@ def identity_target(
             if source not in candidates[target]:
                 candidates[target].append(source)
 
+    def evidence(model_id: str) -> List[str]:
+        return publisher_evidence(
+            model_publisher(model_id, capabilities), knowledge.get(model_id, {}).get("metadata", {})
+        )
+
+    def reject_publisher(model_id: str) -> None:
+        rejection = {
+            "model": record["raw"],
+            "provider": provider,
+            "reason": "publisher %s conflicts with catalog model %s; kept separate for review"
+            % (record["publisher"] or "unknown", model_id),
+            "constraints": record["constraints"],
+        }
+        if rejection not in rejected:
+            rejected.append(rejection)
+
     nearest = str(entry.get("nearest_model_id") or "")
     if nearest:
-        add(nearest, "findings-nearest-model:%s" % nearest)
+        # A findings hint carries no proof of its own: the publisher veto applies
+        # to it like any catalog candidate, so a conflicting nearest never binds.
+        if publisher_evidence_compatible(record["publisher_evidence"], evidence(nearest)):
+            add(nearest, "findings-nearest-model:%s" % nearest)
+        else:
+            reject_publisher(nearest)
     known = provider_known.get(record["key"])
     if known:
         add(known[0], "findings-known-binding:%s:%s" % (provider, known[1]))
@@ -1374,19 +1395,8 @@ def identity_target(
             if endpoint_identity(upstream, capabilities) in endpoints:
                 # An exact upstream spelling is not identity across publishers. Apply
                 # the same veto, and the same review reason, as the normalized-key path.
-                model_evidence = publisher_evidence(
-                    model_publisher(model_id, capabilities), knowledge.get(model_id, {}).get("metadata", {})
-                )
-                if not publisher_evidence_compatible(record["publisher_evidence"], model_evidence):
-                    rejection = {
-                        "model": record["raw"],
-                        "provider": provider,
-                        "reason": "publisher %s conflicts with catalog model %s; kept separate for review"
-                        % (record["publisher"] or "unknown", model_id),
-                        "constraints": record["constraints"],
-                    }
-                    if rejection not in rejected:
-                        rejected.append(rejection)
+                if not publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
+                    reject_publisher(model_id)
                     continue
                 source = "catalog-binding-exact:%s:%s" % (provider_name, upstream)
                 if bound_up and endpoint_identity(bound_up, capabilities) == endpoint_identity(upstream, capabilities):
@@ -1404,18 +1414,8 @@ def identity_target(
             reasons.append("normalized-key-suffix")
         if not reasons:
             continue
-        model_id_publisher = model_publisher(model_id, capabilities)
-        model_evidence = publisher_evidence(model_id_publisher, knowledge.get(model_id, {}).get("metadata", {}))
-        if not publisher_evidence_compatible(record["publisher_evidence"], model_evidence):
-            rejected.append(
-                {
-                    "model": record["raw"],
-                    "provider": provider,
-                    "reason": "publisher %s conflicts with catalog model %s; kept separate for review"
-                    % (record["publisher"] or "unknown", model_id),
-                    "constraints": record["constraints"],
-                }
-            )
+        if not publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
+            reject_publisher(model_id)
             continue
         declared = target_constraints_cache.setdefault(
             model_id, target_constraints(knowledge, model_id, provider)
