@@ -65,8 +65,9 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-CHANGELOG.md](NURI-CHANGELOG.md) | Round-by-round Nuri history, measured results, unfinished-work status, and the rule for recording future rounds. |
 | [CHANGELOG-DECISIONS.md](CHANGELOG-DECISIONS.md) | Append-only decision log: what was built, what was refused, what was reversed and what is still open, each row linked to its issue, evidence and release. |
 | [ONBOARDING.md](ONBOARDING.md) | Ten-minute orientation: four pillars, fork vs upstream layout, local and server addresses, model pool, tokens, daily loop, upstream sync, upstream PRs, training data, standing rules, first 30 minutes. |
-| [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, catalog and configured-binding coverage, the eight checklist steps. |
+| [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, status cards, the Auto distribution and single-model collapse gauge, catalog folding counts, reliability anomalies, and the eight checklist steps (commands not rendered). |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
+| [MAINTENANCE-PREFLIGHT.md](MAINTENANCE-PREFLIGHT.md) | Offline read-only preflight for maintenance credentials and report freshness, split vs legacy jobs, and operator recovery. |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-BINDING-COLLECT.md](NURI-BINDING-COLLECT.md) | Opt-in, bounded collector for per-binding probe evidence: offline preview, enforceable limits, exact provider and model attribution. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
@@ -80,8 +81,11 @@ Index of Markdown documentation in the `router/` repo.
 | [NURI-UPSTREAM-RUNNER.md](NURI-UPSTREAM-RUNNER.md) | Bounded, resumable upstream-only comparison runner: pinned endpoint and model, reservation ledger, abort guards, funding evidence and limits (#432, #387). |
 | [NURI-COMPARISON-PLAN.md](NURI-COMPARISON-PLAN.md) | Offline comparison plan for Auto vs a pinned included open model: 90/10 live allocation, matched Weave replay, frozen panel and fail-closed evidence validation (#387). |
 | [NURI-PRE-MERGE-REVIEW.md](NURI-PRE-MERGE-REVIEW.md) | Offline independent pre-merge review and judge calibration verification: manual structured imports, rejection of self-review, stale, duplicate and Auto-fallback evidence, blinded calibration adjudication and finding attachment (#435). |
+| [NURI-PLAN-MIX.md](NURI-PLAN-MIX.md) | Offline, read-only spend analysis: joins a router analytics export to a pinned copy of the pricing calculator's plan data and ranks plan combinations by monthly cost for the real traffic, with the comparison unit, coverage and limits stated (#337). |
+| [bench/nuri/TOOL_COVERAGE.md](../bench/nuri/TOOL_COVERAGE.md) | Offline read-only tool-skill coverage check: sample tool prompts, credited answers versus verified grades, pool evidence, pilot execution proof and a non-authorizing calibration budget (#397). |
 | [decisions.md](decisions.md) | Decisions about provider failover, model selection and spending limits. |
 | [CODEFAST-PI.md](CODEFAST-PI.md) | Verified Pi setup: per-API base URLs, package vs metered billing, live model discovery, and the proposed Auto routing. |
+| [NEW_MODEL_AUTO_EVIDENCE.md](NEW_MODEL_AUTO_EVIDENCE.md) | Cross-layer offline proof that a newly discovered model can win Auto and reach its own binding: identity, rescue and billing assertions, their limits, and the discovery-report handoff (#375). |
 | [agent-blueprint/README.md](agent-blueprint/README.md) | How this project is worked on: the answer style, the skills, the dispatch and review rules, and how to install the same setup on a new machine. |
 
 ## Field notes

@@ -60,6 +60,18 @@ COLLAPSE_SOFT_SHARE = 0.65
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
 
+# Conservative cold-start prior (#513). A candidate without a row in the pool
+# table has no measured skills, so its tier-derived default capability is only a
+# guess. On a high-difficulty turn that guess must not beat a measured model:
+# the newcomer keeps a conservative prior and ranks below the best measured
+# candidate, outside the near-tie band and without the speed bonus, so neither
+# price nor throughput can hand it a hard turn before it is measured. The prior
+# is a floor, not an exclusion: the newcomer still beats measured models weaker
+# than it, still wins easier turns, and with no measured candidate on offer
+# nothing changes at all (#197/#286). A measured row ends the adjustment.
+COLD_START_HIGH_STAKES_PRIOR = 0.50
+COLD_START_HIGH_STAKES_GAP = 0.05
+
 # Output length used to price a turn whose expected length Go cannot supply.
 # The scorer must not price an unknown reply as free, so it keeps a fixed
 # guess. Go sends the real length in `routing_knobs.expected_output_tokens`.
@@ -404,6 +416,94 @@ def _candidate_capability(
     )
 
 
+def _turn_quality(
+    difficulty: float,
+    domain: str,
+    capability: ModelCapability,
+    *,
+    hard_turn: bool,
+    routing: RoutingPrefs,
+    refusal_detected: bool,
+) -> float:
+    """Difficulty-fit quality of one candidate, before price and throughput."""
+    fit = max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
+    skill = capability.skills.get(domain)
+    learned_quality = skill if skill is not None else capability.capability
+    if hard_turn:
+        # On hard turns, a high center marks frontier suitability; closeness
+        # would incorrectly favor mid-tier models at the high-band boundary.
+        quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
+    elif difficulty < 0.45 and routing.speed_bonus_enabled:
+        # Straightforward turns value throughput over frontier headroom.
+        quality = (
+            (1.0 - routing.speed_bonus_easy_quality) * learned_quality
+            + routing.speed_bonus_easy_quality * capability.speed_score
+        )
+    else:
+        quality = 0.55 * learned_quality + 0.45 * fit
+    if refusal_detected and capability.refusal_only:
+        quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
+    return quality
+
+
+def _cold_start_qualities(
+    qualities: Sequence[float],
+    cold_start: Sequence[bool],
+    *,
+    high_stakes: bool,
+    routing: RoutingPrefs,
+) -> tuple[list[float], bool]:
+    """Apply the #513 conservative prior to unmeasured candidates.
+
+    Returns the qualities to rank with and whether the prior is in force. A
+    measured candidate is never adjusted; an unmeasured one ranks at most just
+    below the best measured candidate, far enough that the near-tie band cannot
+    reach it, and never below the conservative prior itself.
+    """
+    if not high_stakes or not any(cold_start):
+        return list(qualities), False
+    measured = [quality for quality, cold in zip(qualities, cold_start) if not cold]
+    if not measured:
+        # Nothing measured on offer: every route cold-starts and stays eligible.
+        return list(qualities), False
+    band = routing.near_tie_width if routing.near_tie_enabled else 0.0
+    cap = max(
+        COLD_START_HIGH_STAKES_PRIOR,
+        max(measured) - band - COLD_START_HIGH_STAKES_GAP,
+    )
+    return [
+        min(quality, cap) if cold else quality
+        for quality, cold in zip(qualities, cold_start)
+    ], True
+
+
+_Utility = tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
+
+
+def _cold_start_utilities(
+    utilities: Sequence[_Utility], cold_start: Sequence[bool], *, quality_weight: float
+) -> list[_Utility]:
+    """Keep the #513 conservative ranking in the reported scores as well.
+
+    Go orders fallbacks and early-stop redo targets by these scores, so a free
+    unmeasured candidate must not outscore the measured candidates it just lost
+    a high-difficulty turn to. The floor is the utility of a free candidate at
+    the conservative prior, so newcomers can still be tried against measured
+    models weaker than that prior.
+    """
+    measured = [item[0] for item, cold in zip(utilities, cold_start) if not cold]
+    if not measured:
+        return list(utilities)
+    cap = max(
+        quality_weight * COLD_START_HIGH_STAKES_PRIOR,
+        max(measured) - COLD_START_HIGH_STAKES_GAP,
+    )
+    return [
+        (min(item[0], cap), *item[1:]) if cold else item
+        for item, cold in zip(utilities, cold_start)
+    ]
+
+
 def _reads_media(candidate: Mapping[str, Any]) -> bool:
     """A candidate Go flags text-only cannot read images, audio or documents."""
     capabilities = candidate.get("capabilities")
@@ -509,9 +609,15 @@ def score_candidates(
     discipline and already filters candidates before calling the sidecar, and
     a model that is on offer but not yet in the table is an untrained newcomer:
     it keeps its roster identity, gets a tier-derived default capability and
-    can win its place by being tried. The only ids dropped here are the ones
-    the pool file explicitly disables, zero-winners, text-only routes on a
-    media turn and refusal-only routes without a refusal signal.
+    can win its place by being tried. On a high-difficulty turn that default is
+    only a guess, so a newcomer beside measured candidates gets the #513
+    conservative cold-start prior: it ranks below the best measured candidate,
+    outside the near-tie band and without the speed bonus, and it cannot win on
+    price or throughput until it has a measured row. It is never dropped, still
+    serves when it is the only route or the easiest suitable turn, and still
+    beats measured candidates weaker than the prior. The only ids dropped here
+    are the ones the pool file explicitly disables, zero-winners, text-only
+    routes on a media turn and refusal-only routes without a refusal signal.
     """
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
@@ -578,34 +684,40 @@ def score_candidates(
     over_cap: list[bool] = []
     pool_wide = len(normalized) >= COLLAPSE_CAP_MIN_POOL
     fair_share = 1.0 / len(normalized) if pool_wide else 0.0
-    utilities: list[
-        tuple[float, float, float, int, Mapping[str, Any], ModelCapability, str]
-    ] = []
+    utilities: list[_Utility] = []
     escalate = (
         routing.escalation_enabled
         and stage1.consecutive_tool_errors >= routing.escalation_threshold
     )
     hard_turn = difficulty >= 0.70 or escalate
-    for index, candidate in enumerate(normalized):
-        capability, canonical = _candidate_capability(candidate, table)
-        identity = capability.model
-        fit = max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
-        skill = capability.skills.get(domain)
-        learned_quality = skill if skill is not None else capability.capability
-        if hard_turn:
-            # On hard turns, a high center marks frontier suitability; closeness
-            # would incorrectly favor mid-tier models at the high-band boundary.
-            quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
-        elif difficulty < 0.45 and routing.speed_bonus_enabled:
-            # Straightforward turns value throughput over frontier headroom.
-            quality = (
-                (1.0 - routing.speed_bonus_easy_quality) * learned_quality
-                + routing.speed_bonus_easy_quality * capability.speed_score
+    profiles = [
+        (*_candidate_capability(candidate, table), candidate)
+        for candidate in normalized
+    ]
+    cold_start = [
+        canonical not in table
+        for _capability, canonical, _candidate in profiles
+    ]
+    qualities, cold_start_prior = _cold_start_qualities(
+        [
+            _turn_quality(
+                difficulty,
+                domain,
+                capability,
+                hard_turn=hard_turn,
+                routing=routing,
+                refusal_detected=refusal_detected,
             )
-        else:
-            quality = 0.55 * learned_quality + 0.45 * fit
-        if refusal_detected and capability.refusal_only:
-            quality += REFUSAL_ONLY_QUALITY_EDGE * learned_quality
+            for capability, _canonical, _candidate in profiles
+        ],
+        cold_start,
+        # High-stakes means the `high` difficulty band or a tool-error escalation.
+        high_stakes=escalate or policy_label(difficulty) == "high",
+        routing=routing,
+    )
+    for index, (capability, canonical, candidate) in enumerate(profiles):
+        identity = capability.model
+        quality = qualities[index]
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
             + output_tokens * capability.output_usd
@@ -613,7 +725,9 @@ def score_candidates(
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
         speed_bonus = (
             (1.0 - difficulty) * routing.speed_bonus_weight * capability.speed_score
-            if routing.speed_bonus_enabled and not hard_turn
+            if routing.speed_bonus_enabled
+            and not hard_turn
+            and not (cold_start_prior and cold_start[index])
             else 0.0
         )
         try:
@@ -652,6 +766,15 @@ def score_candidates(
             (utility, quality, estimated_cost, index, candidate, capability, canonical)
         )
 
+    if cold_start_prior:
+        utilities = _cold_start_utilities(
+            utilities, cold_start, quality_weight=quality_weight
+        )
+        scores = {}
+        for item in utilities:
+            identity = item[5].model
+            scores[identity] = max(scores.get(identity, 0.0), item[0])
+
     # An over-cap model stays scored for observability but must yield selection.
     selectable = utilities
     if any(over_cap):
@@ -681,7 +804,7 @@ def score_candidates(
         ]
         if forced:
             chosen = forced[0]
-    if chosen is None and stage1.has_images:
+    if chosen is None and stage1.has_images and not cold_start_prior:
         chosen = min(
             selectable,
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),

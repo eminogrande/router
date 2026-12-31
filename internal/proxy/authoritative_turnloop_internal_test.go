@@ -40,6 +40,7 @@ func (s *authoritativeHandoverSummarizer) Summarize(
 	_ context.Context,
 	_ *translate.RequestEnvelope,
 	_ router.Request,
+	_ handover.SummarizerAccess,
 ) (string, handover.Usage, error) {
 	s.calls++
 	return "must not run", handover.Usage{}, nil

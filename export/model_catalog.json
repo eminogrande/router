@@ -1,5 +1,5 @@
 {
-  "pricing_version": "catalog-sha256:4a93751375917bd4",
+  "pricing_version": "catalog-sha256:92ea9c1e9317eecd",
   "models": [
     {
       "id": "amazon/ergo-1.0",
@@ -3001,6 +3001,21 @@
       }
     },
     {
+      "id": "synthetic/gpt-oss-120b",
+      "routable": true,
+      "tier": "low",
+      "provider": "synthetic",
+      "vendor": "synthetic",
+      "roster_id": "synthetic/gpt-oss-120b",
+      "price": {
+        "input_pico_usd_per_token": 100000,
+        "output_pico_usd_per_token": 100000,
+        "cache_read_pico_usd_per_token": 20000,
+        "cache_write_pico_usd_per_token": 125000,
+        "cache_write_1h_pico_usd_per_token": 125000
+      }
+    },
+    {
       "id": "synthetic/inkling-2-mini",
       "routable": true,
       "tier": "mid",
@@ -3344,13 +3359,13 @@
       "id": "z-ai/glm-5.3-flash",
       "routable": true,
       "tier": "low",
-      "provider": "deepinfra",
+      "provider": "synthetic",
       "vendor": "z-ai",
       "roster_id": "z-ai/glm-5.3-flash",
       "price": {
         "input_pico_usd_per_token": 150000,
         "output_pico_usd_per_token": 500000,
-        "cache_read_pico_usd_per_token": 30000,
+        "cache_read_pico_usd_per_token": 40000,
         "cache_write_pico_usd_per_token": 187500,
         "cache_write_1h_pico_usd_per_token": 187500
       }

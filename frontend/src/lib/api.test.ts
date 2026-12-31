@@ -116,3 +116,22 @@ test("does not serve a settled response to a later caller", async () => {
   expect(second.values[0]?.value).toBe(2);
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+test("reads the routing distribution projection from the existing read route", async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(json({ points: [] })));
+  await api.routing.distribution(5);
+  const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  const parsed = new URL(url, "http://router.test");
+  expect(parsed.pathname).toBe("/v1/router/routing-distribution");
+  expect(parsed.searchParams.get("grid")).toBe("5");
+  expect((init.method ?? "GET").toUpperCase()).toBe("GET");
+  expect(init.credentials).toBe("include");
+});
+
+test("the distribution read defaults to a grid and never writes", async () => {
+  fetchMock.mockImplementation(() => Promise.resolve(json({ points: [] })));
+  await api.routing.distribution();
+  const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+  expect(new URL(url, "http://router.test").searchParams.get("grid")).toBe("21");
+  expect(init.body).toBeUndefined();
+});

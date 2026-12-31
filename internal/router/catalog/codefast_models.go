@@ -32,6 +32,27 @@ func codeFastIncludedModels(models []Model) []string {
 	return ids
 }
 
+var codeFastUnlimitedSiblingProviders = map[string]string{
+	providers.ProviderCodeFastUnlimitedOpenAI:    providers.ProviderCodeFastUnlimitedOpenAI2,
+	providers.ProviderCodeFastUnlimitedAnthropic: providers.ProviderCodeFastUnlimitedAnthropic2,
+}
+
+func withCodeFastUnlimitedSiblingBindings(models []Model) []Model {
+	for i := range models {
+		var siblings []ProviderBinding
+		for _, binding := range models[i].Providers {
+			sibling, ok := codeFastUnlimitedSiblingProviders[binding.Provider]
+			if !ok {
+				continue
+			}
+			binding.Provider = sibling
+			siblings = append(siblings, binding)
+		}
+		models[i].Providers = append(models[i].Providers, siblings...)
+	}
+	return models
+}
+
 func codeFastUnlimitedBindings(upstream string) []ProviderBinding {
 	price := Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}
 	return []ProviderBinding{

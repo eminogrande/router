@@ -127,8 +127,10 @@ The middleware deliberately uses a fixed order:
 
 1. **Nuri token.** If any supported credential slot contains `nuri_sk_*`, the edge authenticates it against PostgreSQL.
    A valid token skips 402 and is exchanged for the configured internal router credential before reaching Weave.
-   Multiple conflicting Nuri tokens, an unknown token and a revoked token are rejected with 401. A token-store outage
-   returns 503 rather than falling through to payment.
+   Multiple conflicting Nuri tokens, an unknown token and a revoked token are rejected with 401. The edge remembers a
+   verified key for a short bounded window, so a momentary token-store outage serves that key instead of stopping the
+   turn; a key the store never verified is never admitted, and a key the reachable store rejects is forgotten at once.
+   With no remembered key the edge returns a generic 503 `service_unavailable`, never the internal store reason.
 2. **Existing router key.** A syntactically valid `rk_*` bearer, `X-Weave-Router-Key` or `x-api-key` continues to
    Weave's normal authentication. The payment edge does not mark arbitrary bearer strings as router keys.
 3. **x402.** `PAYMENT-SIGNATURE` contains the base64 x402 v2 payment payload. Nuri validates its shape and requirements,
@@ -225,7 +227,9 @@ and `revoke`.
 - A token is generated from 24 random bytes and has the `nuri_sk_` prefix.
 - PostgreSQL stores its SHA-256 hash and a safe display prefix, not plaintext.
 - `add` prints plaintext once. `list` exposes metadata and request counts, never the hash or plaintext.
-- Authentication and request-count increment happen in one PostgreSQL update.
+- Authentication and request-count increment happen in one PostgreSQL update. The increment stays exactly-once per
+  served request: a request served from the remembered-key fallback during a store outage records no increment for
+  that request rather than inventing one, and a re-verified request is never counted twice.
 - Revocation is immediate for subsequent requests.
 - The internal administration bearer and internal `rk_*` router key are server secrets, not client Nuri tokens.
 
@@ -399,6 +403,10 @@ these safeguards:
    candidate here. Pool discipline is Go's, see design boundary 2.
 3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
 4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
+4a. On `high`-difficulty turns and tool-error escalations, an unmeasured newcomer beside measured candidates gets
+   the conservative cold-start prior: it ranks below the best measured candidate, outside the near-tie band, without
+   the speed bonus, and its reported utility is capped the same way, so cost or throughput cannot hand it a hard
+   turn until it has a measured row. It stays eligible and is never dropped (issue #513).
 5. On repeated tool errors, favor measured coding/tool recovery skill when
    `routing.tool_error_escalation` is enabled.
 6. Find the best quality estimate, treat everything within `routing.near_tie_band.width` as a near tie, and choose the

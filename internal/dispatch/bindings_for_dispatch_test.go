@@ -264,3 +264,55 @@ func TestOtherProvidersCannotFailOverIntoCodeFastPAYG(t *testing.T) {
 	})
 	assert.NotContains(t, providersOf(bindings), providers.ProviderCodeFastPAYGOpenAI)
 }
+
+// TestCodeFastSecondUnlimitedKeyJoinsTheIncludedWalkOnlyWhenKeyed pins #527: with
+// CODEFAST_API_KEY_2 unset nothing changes, and with it set the second account is
+// walked after both primaries, still inside the included pool. No metered or PAYG
+// route joins the walk.
+func TestCodeFastSecondUnlimitedKeyJoinsTheIncludedWalkOnlyWhenKeyed(t *testing.T) {
+	const model = "moonshotai/kimi-k3.1"
+	decision := router.Decision{Model: model, Provider: providers.ProviderCodeFastUnlimitedOpenAI, Reason: "auto"}
+
+	without := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 decision,
+		DeploymentKeyedProviders: keyed(providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic),
+	})
+	assert.Equal(t, []string{
+		providers.ProviderCodeFastUnlimitedOpenAI,
+		providers.ProviderCodeFastUnlimitedAnthropic,
+	}, providersOf(without), "an unset second key leaves the existing walk unchanged")
+
+	withSecond := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision: decision,
+		DeploymentKeyedProviders: keyed(
+			providers.ProviderCodeFastUnlimitedOpenAI,
+			providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderCodeFastUnlimitedOpenAI2,
+			providers.ProviderCodeFastUnlimitedAnthropic2,
+			providers.ProviderCodeFastPAYGOpenAI,
+			providers.ProviderFireworks,
+			providers.ProviderOpenRouter,
+		),
+	})
+	assert.Equal(t, []string{
+		providers.ProviderCodeFastUnlimitedOpenAI,
+		providers.ProviderCodeFastUnlimitedAnthropic,
+		providers.ProviderCodeFastUnlimitedOpenAI2,
+		providers.ProviderCodeFastUnlimitedAnthropic2,
+	}, providersOf(withSecond))
+	for _, binding := range withSecond {
+		assert.True(t, binding.CodeFastIncluded, "%s must stay an included endpoint", binding.Provider)
+		assert.Equal(t, "kimi-k3.1-pro", binding.UpstreamID)
+	}
+
+	secondDecision := decision
+	secondDecision.Provider = providers.ProviderCodeFastUnlimitedOpenAI2
+	fromSecond := dispatch.OrderedBindings(dispatch.BindingRequest{
+		Decision:                 secondDecision,
+		DeploymentKeyedProviders: keyed(providers.ProviderCodeFastUnlimitedOpenAI2, providers.ProviderCodeFastUnlimitedAnthropic2),
+	})
+	assert.Equal(t, []string{
+		providers.ProviderCodeFastUnlimitedOpenAI2,
+		providers.ProviderCodeFastUnlimitedAnthropic2,
+	}, providersOf(fromSecond), "a decision on the second account stays inside its own included pool")
+}

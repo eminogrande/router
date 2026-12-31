@@ -96,6 +96,7 @@ Claude Code keep using the user's logged-in plan.
 | `WAFER_API_KEY`   | *(none)*                                                  | Enables Wafer Serverless (both its OpenAI-compatible `wafer` and Anthropic-compatible `wafer_anthropic` surfaces; one key covers both). |
 | `WAFER_BASE_URL`  | `https://pass.wafer.ai/v1`                                | Override for the Wafer OpenAI-compatible endpoint (`wafer_anthropic` uses the fixed `/v1/messages` endpoint). |
 | `CODEFAST_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the OpenAI-compatible protocol. |
+| `CODEFAST_API_KEY_2` | *(none)* | Optional second CodeFast Unlimited account, on the same pinned Unlimited endpoints (`codefast_unlimited_openai_2` / `codefast_unlimited_anthropic_2`). Both routes stay inert while unset; when set, a 403 package refusal or a 429 on the primary Unlimited routes fails over to them, still inside the included pool. |
 | `CODEFAST_CODEX_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the Codex protocol. |
 | `CODEFAST_NOVA_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the Anthropic protocol. |
 | `CONCENTRATE_API_KEY` | *(none)* | Enables Concentrate (both its OpenAI-compatible `concentrate` and Anthropic-compatible `concentrate_anthropic` surfaces; one key covers both). A stored Concentrate BYOK key without a custom base URL also covers both surfaces. |

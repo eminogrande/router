@@ -1,0 +1,194 @@
+{
+  "_comment": "The one place for numbers shared by every script. Change here, not in code.",
+  "request_profile": {
+    "_comment": "One 'request' = one coding-agent turn, used to compare plans and API pricing.",
+    "input_tokens": 60000,
+    "output_tokens": 1000,
+    "cache_hit_rate": 0.85,
+    "worst_case_cache_hit_rate": 0.5
+  },
+  "synthetic_token_mix": {
+    "_comment": "Synthetic converts a plan's dollar allowance into the published token count with this fixed mix of token types at its subscription-discounted rates (tokens = plan value / blended rate). Checked 2026-12-20: 0.09 x input + 0.90 x cached input + 0.01 x output reproduces tokensbyPlan for all nine models, and the same mix at usage-based rates reproduces usageDollarsByPlan.",
+    "fresh_input": 0.09,
+    "cached_input": 0.9,
+    "output": 0.01
+  },
+  "working_month": {
+    "days_per_month": 22,
+    "hours_per_day": 8,
+    "days_per_week": 5
+  },
+  "benchmark_model": {
+    "_comment": "Direct-API reference used to convert published credits into requests.",
+    "name": "GPT-6.1 Terra",
+    "prompt_price_per_token": 2e-06,
+    "cached_prompt_price_per_token": 2e-07,
+    "completion_price_per_token": 1.2e-05
+  },
+  "zai_credit_multipliers": {
+    "_comment": "GLM-5.3 credit multipliers at peak pricing; off-peak is half.",
+    "input": 6.9,
+    "cached_input": 1.7,
+    "output": 24
+  },
+  "coding_tiers": {
+    "_comment": "A model reaches a tier when any listed score meets its threshold. null = not used.",
+    "frontier": {
+      "coding_index": 74,
+      "swe_verified": 95,
+      "terminal_bench": 60
+    },
+    "strong": {
+      "coding_index": 63,
+      "swe_verified": 85,
+      "terminal_bench": null
+    },
+    "capable": {
+      "coding_index": 50,
+      "swe_verified": 75,
+      "terminal_bench": null
+    }
+  },
+  "flash_model": {
+    "_comment": "Two different classes. 'Cheap fast small' is a price/perf class: output <= max_output_price_per_million, e.g. Claude Haiku, GPT-6 Luna, gpt-oss-120b - useful models, but most score capable tier or below. A 'strong flash' model is one that performs very well while still cheap and fast: it must (a) be flash-named, the literal marker providers use for the cheap/fast class, and (b) reach the strong tier. Haiku-class models fail (b), not (a).",
+    "name_contains": "flash",
+    "min_tier": "strong"
+  },
+  "benchmark_categories": {
+    "_comment": "The benchmark selector in the picker wizard (/wizard). Each benchmark is standardised against the models this repo tracks (mean 0, sd 1, so an easy benchmark and a hard one count equally); a model's category score is the mean of its standardised scores on that category's benchmarks, discounted when only a few benchmarks back it, mapped to 0-100 as scale.mean + scale.step * z. A benchmark the model was not run on is skipped, never counted as zero. Standardising and the discount stop a model scored on one easy benchmark from outranking a model scored across the category. 'coding' keeps the coding index and the three-measure rule from coding_tiers. With no category selected the wizard uses the generic score: the mean of the model's standardised category scores (the coding index standardised the same way), discounted by how many categories back it. The shared floors sit near the 15th / 30th / 55th percentile of the tracked models. Scores come from the Epoch AI benchmarking hub, CC BY 4.0, retrieved 2026-12-19; external benchmarks in the hub keep their own licence, so credit the leaderboard too (see docs/research/benchmark-categories.md).",
+    "source": "Epoch AI, 'Capabilities & benchmarking'. Published online at epoch.ai. Retrieved from https://epoch.ai/benchmarks (CC BY 4.0)",
+    "retrieved": "2026-12-19",
+    "generic": {
+      "id": "overall",
+      "label": "Generic",
+      "description": "mean of the model's standardised category scores"
+    },
+    "categories": [
+      {
+        "id": "coding",
+        "label": "Coding",
+        "description": "Writing, editing and repairing real code (coding index; also SWE-bench Verified or Terminal-Bench)",
+        "rule": "coding_tiers"
+      },
+      {
+        "id": "reasoning",
+        "label": "Reasoning",
+        "description": "Problem solving that cannot be answered from memory: decision theory, conceptual arguments, chess and mystery puzzles, trick questions, ARC-AGI-2"
+      },
+      {
+        "id": "math",
+        "label": "Math",
+        "description": "Competition and research mathematics: mock AIME, FrontierMath tiers 1-4, Lean proof writing"
+      },
+      {
+        "id": "knowledge",
+        "label": "Knowledge",
+        "description": "Graduate-level science questions (GPQA Diamond) and short-form factual accuracy (SimpleQA Verified)"
+      },
+      {
+        "id": "agentic",
+        "label": "Agentic & tool use",
+        "description": "Multi-step tasks in a simulated environment: professional workflows, floor plans from photos, a 3D maze game"
+      }
+    ],
+    "benchmarks": {
+      "dtbench": {
+        "label": "DTBench",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/dtbench"
+      },
+      "lmca": {
+        "label": "LMCA",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/lmca"
+      },
+      "chess_puzzles": {
+        "label": "Chess Puzzles",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/chess-puzzles"
+      },
+      "mystery_game_puzzles": {
+        "label": "Mystery Game Puzzles",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/mystery-game-puzzles"
+      },
+      "simplebench": {
+        "label": "SimpleBench",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/simplebench"
+      },
+      "arc_agi_2": {
+        "label": "ARC-AGI-2",
+        "category": "reasoning",
+        "url": "https://epoch.ai/benchmarks/arc-agi-2"
+      },
+      "otis_mock_aime": {
+        "label": "OTIS Mock AIME 2024-2025",
+        "category": "math",
+        "url": "https://epoch.ai/benchmarks/otis-mock-aime-2024-2025"
+      },
+      "frontiermath_tiers_1_3": {
+        "label": "FrontierMath Tiers 1-3 (v2)",
+        "category": "math",
+        "url": "https://epoch.ai/benchmarks/frontiermath-tiers-1-3-v2"
+      },
+      "frontiermath_tier_4": {
+        "label": "FrontierMath Tier 4 (v2)",
+        "category": "math",
+        "url": "https://epoch.ai/benchmarks/frontiermath-tier-4-v2"
+      },
+      "proofbench": {
+        "label": "ProofBench",
+        "category": "math",
+        "url": "https://epoch.ai/benchmarks/proofbench"
+      },
+      "gpqa_diamond": {
+        "label": "GPQA Diamond",
+        "category": "knowledge",
+        "url": "https://epoch.ai/benchmarks/gpqa-diamond"
+      },
+      "simpleqa_verified": {
+        "label": "SimpleQA Verified",
+        "category": "knowledge",
+        "url": "https://epoch.ai/benchmarks/simpleqa-verified"
+      },
+      "apex_agents": {
+        "label": "APEX-Agents",
+        "category": "agentic",
+        "url": "https://epoch.ai/benchmarks/apex-agents"
+      },
+      "blueprint_bench_2": {
+        "label": "Blueprint-Bench 2",
+        "category": "agentic",
+        "url": "https://epoch.ai/benchmarks/blueprint-bench-2"
+      },
+      "mazebench": {
+        "label": "MazeBench v1.1",
+        "category": "agentic",
+        "url": "https://epoch.ai/benchmarks/mazebench"
+      }
+    },
+    "scale": {
+      "mean": 50,
+      "step": 15,
+      "evidence": 1,
+      "_comment": "score = mean + step * z * sqrt(n / (n + evidence)), clamped to 0-100, where z is the mean standard score over the model's n benchmarks in the category; the sqrt term discounts a score built on one benchmark"
+    },
+    "floors": {
+      "frontier": 62,
+      "strong": 53,
+      "capable": 46
+    }
+  },
+  "budget_cap_usd": 50.0,
+  "value_tie_waste_usd": 0.5,
+  "budget_tiers_usd": [
+    0,
+    10,
+    20,
+    50,
+    100,
+    200
+  ],
+  "provider_stale_after_days": 30
+}

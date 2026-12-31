@@ -39,7 +39,10 @@ variables or a secret manager, never through prompt text, arguments or saved rep
 Provider keys are deployment configuration: the release Compose file declares them for `server`, the updater serves
 that file, and the router reads them at boot. The timer applies an environment-file edit only when a new release
 arrives, and a container still on the old value makes that release refuse ("running settings differ from the
-release"), so every edit ends with one recreate of `server` alone.
+release"), so every edit ends with one recreate of `server` alone. The one exception is a setting the release
+retires: a name the router never read, listed in `RETIRED_SETTINGS` in `release.py`, that the release's Compose
+file no longer declares. The updater drops it, prints "Dropped retired settings:" with the name and never the value,
+and restores it only on a rollback.
 
 1. Pause the timer (`systemctl stop nuri-router-release.timer`) and wait for any release it already started to
    finish (`systemctl is-active nuri-router-release.service` prints `inactive`; stopping the timer does not stop a

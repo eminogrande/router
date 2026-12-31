@@ -1,0 +1,61 @@
+{
+  "tasks": [
+    {
+      "name": "easy_general_unmeasured_can_win",
+      "prompt": "Summarize this short note.",
+      "domain": "general",
+      "unmeasured": {
+        "selected": "vendor/new-model-1017",
+        "served": "vendor/new-model-1017",
+        "selected_provider": "custom_oai_00000000000000000001",
+        "served_provider": "custom_oai_00000000000000000001",
+        "attempts": ["custom_oai_00000000000000000001"]
+      },
+      "measured": {
+        "selected": "vendor/new-model-1017",
+        "served": "vendor/new-model-1017",
+        "selected_provider": "custom_oai_00000000000000000001",
+        "served_provider": "custom_oai_00000000000000000001",
+        "attempts": ["custom_oai_00000000000000000001"]
+      }
+    },
+    {
+      "name": "coding_measurement_changes_the_winner",
+      "prompt": "Refactor this Python function and fix the failing test.",
+      "domain": "coding",
+      "unmeasured": {
+        "selected": "minimax/minimax-m4",
+        "served": "minimax/minimax-m4",
+        "selected_provider": "minimax",
+        "served_provider": "minimax",
+        "attempts": ["minimax"]
+      },
+      "measured": {
+        "selected": "vendor/new-model-1017",
+        "served": "vendor/new-model-1017",
+        "selected_provider": "custom_oai_00000000000000000001",
+        "served_provider": "custom_oai_00000000000000000001",
+        "attempts": ["custom_oai_00000000000000000001"]
+      }
+    },
+    {
+      "name": "hard_reasoning_control_stays_on_the_incumbent",
+      "prompt": "Analyze distributed systems trade-offs and prove the security audit design.",
+      "domain": "reasoning",
+      "unmeasured": {
+        "selected": "minimax/minimax-m4",
+        "served": "minimax/minimax-m4",
+        "selected_provider": "minimax",
+        "served_provider": "minimax",
+        "attempts": ["minimax"]
+      },
+      "measured": {
+        "selected": "minimax/minimax-m4",
+        "served": "minimax/minimax-m4",
+        "selected_provider": "minimax",
+        "served_provider": "minimax",
+        "attempts": ["minimax"]
+      }
+    }
+  ]
+}

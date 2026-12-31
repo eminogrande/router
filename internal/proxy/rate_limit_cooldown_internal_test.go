@@ -544,3 +544,94 @@ func TestTurnLoopIgnoresCooldownsWhenFlagOff(t *testing.T) {
 	assert.Empty(t, res.SessionDemotedModels)
 	assert.Nil(t, res.SessionCooldownModels)
 }
+
+// The cooldown a deployment configures changes one thing only: how long a
+// rescued 429 keeps the arm out of a session's automatic selection. At any
+// length it is a deprioritisation, never a strike-out: the cooling arm stays
+// offered to the in-turn rescue, it is readmitted through a recovery probe the
+// instant the window ends, and with transient_rate_limit off the value is inert.
+// The deploy value under test is the former deploy-side default; the binary
+// default is what production runs today because the deploy name was never read.
+func TestRateLimitCooldown_DeployValueChangesOnlyTheWindow(t *testing.T) {
+	const (
+		binaryDefaultSeconds = 45  // dispatch.DefaultRateLimitCooldownSeconds
+		deployDefaultSeconds = 120 // the former deploy-side default
+	)
+	assert.Equal(t, int64(binaryDefaultSeconds), int64(DefaultRateLimitCooldownSeconds))
+
+	coolingArmStore := func(until time.Time) *rolePinStore {
+		return &rolePinStore{byRole: map[string]sessionpin.Pin{
+			sessionpin.DefaultRole: coolingPin(map[string]time.Time{demotedPinModel: until}),
+		}}
+	}
+
+	// Flag off: the arm is served and nothing is excluded, whichever value the
+	// deployment carries. The cooldown does not reach selection at all.
+	for _, cooldown := range []int{binaryDefaultSeconds, deployDefaultSeconds} {
+		until := rateLimitTestNow.Add(time.Duration(cooldown) * time.Second)
+		svc, scorer := cooldownTurnLoopService(coolingArmStore(until), false)
+		svc.WithTransientRateLimit(false, cooldown)
+
+		res := runDemotionTurnLoop(t, svc, context.Background())
+
+		assert.Equal(t, demotedPinModel, res.Decision.Model, "cooldown %d: a cooling arm is served with the flag off", cooldown)
+		for _, req := range scorer.requests {
+			assert.NotContains(t, req.Candidates.AutomaticExcludedModels, demotedPinModel, "cooldown %d", cooldown)
+		}
+		assert.Nil(t, res.SessionCooldownModels, "cooldown %d", cooldown)
+	}
+
+	// Flag on: one second before the window ends the arm is out of the automatic
+	// pool but still offered to the in-turn rescue as a cooling arm, never as a
+	// strike-out; the instant the window ends it is served through a recovery
+	// probe. Both hold for both values.
+	const (
+		striking   = "struck out for the session"
+		coolingArm = "cooling, readmittable"
+		probing    = "probed for readmission"
+	)
+	type observed struct {
+		served string
+		state  string
+	}
+	observe := func(cooldown int, elapsed time.Duration) observed {
+		now := rateLimitTestNow
+		until := rateLimitTestNow.Add(time.Duration(cooldown) * time.Second)
+		svc, scorer := cooldownTurnLoopService(coolingArmStore(until), true)
+		svc.WithTransientRateLimit(true, cooldown)
+		svc.clock = func() time.Time { return now }
+		now = rateLimitTestNow.Add(elapsed)
+		res := runDemotionTurnLoop(t, svc, context.Background())
+		o := observed{served: res.Decision.Model}
+		for _, req := range scorer.requests {
+			if _, excluded := req.Candidates.AutomaticExcludedModels[demotedPinModel]; excluded {
+				o.state = striking
+			}
+		}
+		if until, isCooling := res.SessionCooldownModels[demotedPinModel]; isCooling {
+			assert.Equal(t, rateLimitTestNow.Add(time.Duration(cooldown)*time.Second), until, "cooldown %d: the readmission time is the window's end", cooldown)
+			o.state = coolingArm
+		}
+		if _, probed := res.CooldownProbes[demotedPinModel]; probed {
+			o.state = probing
+		}
+		return o
+	}
+	for _, cooldown := range []int{binaryDefaultSeconds, deployDefaultSeconds} {
+		window := time.Duration(cooldown) * time.Second
+		assert.Equal(t, observed{served: freshTurnModel, state: coolingArm}, observe(cooldown, window-time.Second),
+			"cooldown %d: still out one second before the window ends", cooldown)
+		assert.Equal(t, observed{served: demotedPinModel, state: probing}, observe(cooldown, window),
+			"cooldown %d: probed for readmission the instant the window ends", cooldown)
+	}
+
+	// The two values differ only inside the binary default's shorter window:
+	// one minute after the rescued 429 the binary default has readmitted the
+	// arm while the deploy value keeps it out of automatic selection for
+	// another minute. Neither turns the transient failure into a strike-out.
+	const oneMinuteAfter = time.Minute
+	assert.Equal(t, observed{served: demotedPinModel, state: probing}, observe(binaryDefaultSeconds, oneMinuteAfter),
+		"the binary default has readmitted the arm")
+	assert.Equal(t, observed{served: freshTurnModel, state: coolingArm}, observe(deployDefaultSeconds, oneMinuteAfter),
+		"the deploy value still deprioritises the arm, as a cooling arm rather than a strike-out")
+}

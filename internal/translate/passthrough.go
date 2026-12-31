@@ -142,5 +142,9 @@ func (e *RequestEnvelope) PrepareOpenAIVerbatim(opts EmitOptions) (providers.Pre
 	if e.Stream() && opts.IncludeStreamUsage && !jsonpath.GetBytes(e.body, "stream_options.include_usage").Bool() {
 		return providers.PreparedRequest{}, false
 	}
-	return providers.PreparedRequest{Body: e.body, Headers: make(http.Header)}, true
+	body, err := sanitizeOpenAIChatHistory(e.body)
+	if err != nil {
+		return providers.PreparedRequest{}, false
+	}
+	return providers.PreparedRequest{Body: body, Headers: make(http.Header)}, true
 }

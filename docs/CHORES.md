@@ -395,6 +395,8 @@ Do what steps 1 ("probe every enabled model") and 2 ("re-measure the pool") of
 
 Done: every enabled model was probed and has a fresh `measured` block stamped today or is listed with the reason it
 kept the old one, every model that failed three runs in a row is disabled, and the scorer still serves.
+Begin the Markdown report with exactly `Result: ok` for a completed measurement with accepted samples
+and a verified scorer, or `Result: failed` if blocked, unsuccessful or incomplete.
 Output: `/opt/nuri-router/reports/chores/pool-measure-<date>.md`; raw `/opt/nuri-router/reports/measure-<date>.json`.
 <!-- /prompt:pool-measure -->
 
@@ -438,6 +440,9 @@ probe, measure, label or embed; the only rollback is the health rule below.
 
 Done: the served version is either unchanged with a stated reason, a new version that passed every gate and is
 confirmed by the scorer's readiness output, or the previous version restored because the health rule fired.
+Begin the Markdown report with exactly `Result: ok` for a completed evaluation (including a candidate
+rejected by a valid gate), `Result: no_new_data` if there was nothing to train or re-evaluate, or
+`Result: failed` for blocked, unsuccessful or incomplete work.
 Output: `/opt/nuri-router/reports/chores/retrain-<date>.md`.
 <!-- /prompt:retrain -->
 

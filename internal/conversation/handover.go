@@ -1,12 +1,10 @@
 package conversation
 
 import (
-	"context"
+	"weave-os/router/internal/router/handover"
 )
 
-type SummarizerAccess interface {
-	SummaryContext(ctx context.Context, provider string) (summaryCtx context.Context, allowed bool)
-}
+type SummarizerAccess = handover.SummarizerAccess
 
 func EstimateSummaryTokens(s string) int {
 	return len(s) / 4
