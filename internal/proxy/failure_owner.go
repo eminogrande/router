@@ -111,7 +111,8 @@ func dispatchErrorKindOwner(kind ingress.DispatchErrorKind) turnrecord.FailureOw
 		ingress.DispatchErrorPolicyPinUnavailable, ingress.DispatchErrorPlanTargetMismatch, ingress.DispatchErrorPlanUnresolvable,
 		ingress.DispatchErrorSpendLimitUnavailable, ingress.DispatchErrorSubscriptionPoolUnavailable,
 		ingress.DispatchErrorTranslationIntrinsicallyIncompatible, ingress.DispatchErrorTranslationProviderUnavailable,
-		ingress.DispatchErrorRoutedModelIncompatible, ingress.DispatchErrorNoEligibleArm:
+		ingress.DispatchErrorRoutedModelIncompatible, ingress.DispatchErrorNoEligibleArm,
+		ingress.DispatchErrorCapacityExhausted, ingress.DispatchErrorCapacityOutcomeUnknown:
 		return turnrecord.FailureOwnerRouter
 	case ingress.DispatchErrorCompactionUnservable, ingress.DispatchErrorSubscriptionPoolThrottled:
 		return turnrecord.FailureOwnerProvider

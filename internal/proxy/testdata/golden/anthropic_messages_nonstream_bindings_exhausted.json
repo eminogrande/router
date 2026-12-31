@@ -104,6 +104,7 @@
         "status": 503,
         "headers": {
           "Content-Type": "application/json",
+          "Retry-After": "10",
           "X-Router-Context-Estimate-Kind": "approximate",
           "X-Router-Context-Estimate-Tokens": "35",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
@@ -112,7 +113,9 @@
         },
         "body": {
           "error": {
+            "code": "capacity_exhausted",
             "message": "All models are busy right now — please retry in a moment.",
+            "retry_after": 10,
             "type": "api_error"
           },
           "type": "error"
@@ -120,7 +123,7 @@
       },
       "dispatch_error": {
         "outcome": "error: all inference candidates failed",
-        "kind": 1,
+        "kind": 51,
         "status": 503,
         "message": "All models are busy right now — please retry in a moment.",
         "retry_after": true

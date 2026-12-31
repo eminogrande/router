@@ -52,6 +52,8 @@ type accountLoop struct {
 	lastSubscriptionErr error
 
 	quotaUnverifiedRetries int
+	ambiguousUpstreamSeen  bool
+	transientRefusalSeen   bool
 }
 
 type leasedAccount struct {
@@ -81,7 +83,7 @@ func (a *subscriptionAccounts) Serve(ctx, attemptCtx context.Context, attempt di
 	for account := 0; ; account++ {
 		next, done, err := l.serveAccount(ctx, attemptCtx, account)
 		if done {
-			return err
+			return dispatch.MarkUpstreamEvidence(err, l.ambiguousUpstreamSeen, l.transientRefusalSeen)
 		}
 		attemptCtx = next
 	}
@@ -104,6 +106,14 @@ func (l *accountLoop) serveAccount(ctx, attemptCtx context.Context, account int)
 	}
 	attemptStarted, attemptErr := invokeLeasedProviderAttempt(l.s, credentialCtx, l.plan, leasedProviderAttempt{inputs: l.in, decision: l.decision, target: l.attempt.Target, lease: leased.lease, client: l.guarded, managed: leased.managed})
 
+	if attemptErr != nil {
+		if dispatch.UpstreamOutcomeUnknown(attemptErr) {
+			l.ambiguousUpstreamSeen = true
+		}
+		if dispatch.TransientCapacityRefusal(attemptErr) {
+			l.transientRefusalSeen = true
+		}
+	}
 	bookkeepingCtx := context.WithoutCancel(credentialCtx)
 	l.recordAccountAttempt(bookkeepingCtx, credentialCtx, leased, attemptStarted, attemptErr)
 	leased.lease.Release()

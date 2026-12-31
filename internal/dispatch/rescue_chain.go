@@ -97,6 +97,8 @@ type RescueChain struct {
 	FinalProvider     string
 	FailoverUsed      bool
 	FailoverAttempted bool
+
+	failureEvidence turnFailureEvidence
 }
 
 func (c *RescueChain) ArmSiblings(ctx context.Context, rescueBlocked bool) context.Context {
@@ -145,6 +147,7 @@ func (c *RescueChain) autoRetry() *autoRetryWait {
 }
 
 func (c *RescueChain) noteAttemptError(err error) {
+	c.failureEvidence.note(err)
 	c.autoRetry().noteFailure(err)
 }
 
@@ -399,7 +402,7 @@ func (c *RescueChain) hideExhausted(ctx context.Context) {
 		return
 	}
 	clearExhaustedHeaders(c.ContentSink)
-	c.ProxyErr = Exhausted(ctx, c.ProxyErr, attrs...)
+	c.ProxyErr = exhaustedForTurnOutcome(ctx, c.ProxyErr, c.failureEvidence, attrs...)
 }
 
 func (c *RescueChain) ServedProvider(fallback string) string {

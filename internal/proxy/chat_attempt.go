@@ -105,7 +105,17 @@ func finalizeTranslatorAttempt(err error, toolNames *translate.ToolNameWriter, t
 	if preCommitSyntheticStatus(err, buffers...) {
 		return err
 	}
+	markCommittedTranslatorFailure(translator, anyBufferCommitted(buffers...), err)
 	return finalizeAfterProxy(finalizeAfterProxy(err, toolNames.Finalize), translator.Finalize)
+}
+
+func anyBufferCommitted(buffers ...*preludeBuffer) bool {
+	for _, buffer := range buffers {
+		if committed(buffer) {
+			return true
+		}
+	}
+	return false
 }
 
 func finalizeResponsesAttempt(err error, writer *translate.ResponsesWriter, buffers ...*preludeBuffer) error {
@@ -255,7 +265,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			}
 			err = finalizeChatStream(err, chatTerminal, seedToolCalls, deps.log, d)
 			if err != nil && surface != surfaceResponsesNative && deps.env.Stream() && deps.preludeBuf.Committed() {
-				_ = emitOpenAISSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
+				_ = emitOpenAICommittedSSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
 			}
 			if translator != nil {
 				err = finalizeTranslatorAttempt(err, toolNames, translator, deps.preludeBuf, deps.responsesPreludeBuf)
@@ -370,10 +380,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			}
 			rawErr := p.Proxy(actx, d, pr, translator, deps.request)
 			finalize := func(err error) error {
-				if err != nil && deps.env.Stream() && deps.preludeBuf.Committed() {
-					_ = emitOpenAISSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
-				}
-				return finalizeAfterProxy(err, translator.Finalize)
+				return deps.finalizeCommittedStreamAttempt(err, actx, d.Provider, translator, translator.Finalize)
 			}
 			return finalize, rawErr
 		}
@@ -413,13 +420,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			toolNames := translate.NewAnthropicToolNameWriter(translator, attemptPrep.ResponseToolNames)
 			rawErr := deps.proxyAnthropicAttempt(actx, d, p, attemptPrep, toolNames)
 			finalize := func(err error) error {
-				if err != nil && deps.env.Stream() && deps.preludeBuf.Committed() {
-					_ = emitOpenAISSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
-				}
-				err = finalizeAfterProxy(finalizeAfterProxy(err, toolNames.Finalize), translator.Finalize)
-				*deps.respSummary = translator.Summary()
-				*deps.nativeRespSummary = false
-				return err
+				return deps.finalizeCommittedToolStreamAttempt(err, actx, d.Provider, toolNames, translator, translator.Finalize, translator.Summary)
 			}
 			return finalize, rawErr
 		}

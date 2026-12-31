@@ -866,7 +866,7 @@ func (s *Service) anthropicNativeAttempt(
 		}
 		if err != nil && env.Stream() && preludeBuf.Committed() {
 			streamCut.NoteCut(err)
-			return emitAnthropicSSEErrorEvent(sink, attributeStreamError(actx, d.Provider, err))
+			return emitAnthropicCommittedSSEErrorEvent(sink, attributeStreamError(actx, d.Provider, err))
 		}
 		return err
 	}

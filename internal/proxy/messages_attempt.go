@@ -142,13 +142,7 @@ func buildMessagesAttempt(ctx context.Context, deps messagesAttemptDeps, target 
 			toolNames := translate.NewOpenAIToolNameWriter(translator, prep.ResponseToolNames)
 			rawErr := p.Proxy(actx, d, prep, deps.streamCut.Attach(toolNames), deps.request)
 			finalize := func(err error) error {
-				if err != nil && deps.env.Stream() && deps.preludeBuf.Committed() {
-					deps.streamCut.NoteCut(err)
-					err = emitAnthropicSSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
-				}
-				finErr := finalizeAfterProxy(finalizeAfterProxy(err, toolNames.Finalize), translator.Finalize)
-				*deps.respSummary = translator.Summary()
-				return finErr
+				return deps.finalizeCommittedToolStreamAttempt(err, actx, d.Provider, toolNames, translator, translator.Finalize, translator.Summary)
 			}
 			return finalize, rawErr
 		}
@@ -225,14 +219,11 @@ func buildMessagesAttempt(ctx context.Context, deps messagesAttemptDeps, target 
 			anthropicTr.SetUsageSource(geminiTr.UsageFacts)
 			rawErr := p.Proxy(actx, d, pr, deps.streamCut.Attach(geminiTr), deps.request)
 			finalize := func(err error) error {
-				if err != nil && deps.env.Stream() && deps.preludeBuf.Committed() {
-					deps.streamCut.NoteCut(err)
-					err = emitAnthropicSSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
+				chain := []markedTranslatorStage{
+					{translator: geminiTr, finalize: geminiTr.Finalize},
+					{translator: anthropicTr, finalize: anthropicTr.Finalize},
 				}
-				err = finalizeAfterProxy(err, geminiTr.Finalize)
-				finErr := finalizeAfterProxy(err, anthropicTr.Finalize)
-				*deps.respSummary = anthropicTr.Summary()
-				return finErr
+				return deps.finalizeCommittedTranslatorChain(err, actx, d.Provider, chain, anthropicTr.Summary)
 			}
 			return finalize, rawErr
 		}

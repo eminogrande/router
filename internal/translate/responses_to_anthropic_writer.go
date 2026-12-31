@@ -37,6 +37,8 @@ type ResponsesToAnthropicWriter struct {
 	started        bool
 	closed         bool
 
+	classifiedTerminalFailure *terminalStreamFailure
+
 	onOutputProgress    func()
 	onReasoningProgress func()
 
@@ -186,7 +188,7 @@ func (t *ResponsesToAnthropicWriter) Finalize() error {
 		}
 		if err := t.lifecycle.EOF(); err != nil {
 			if t.lifecycle.State() == StreamStarted {
-				if emitErr := t.emitStreamErrorEvent("api_error", "upstream stream ended before a terminal event"); emitErr != nil {
+				if emitErr := t.emitIncompleteStreamErrorEvent(); emitErr != nil {
 					return emitErr
 				}
 			}
@@ -872,29 +874,6 @@ func (t *ResponsesToAnthropicWriter) emitMessageDelta(stopReason string) error {
 func (t *ResponsesToAnthropicWriter) emitMessageStop() error {
 	t.bw.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	return t.flushEvent()
-}
-
-func (t *ResponsesToAnthropicWriter) emitStreamErrorEvent(errType, msg string) error {
-	if t.lifecycle.State() == StreamStarted {
-		if err := t.lifecycle.Fail(); err != nil {
-			return err
-		}
-	}
-	if !t.lifecycle.OutputStarted() {
-		t.closed = true
-		return &providers.UpstreamErrorResponse{
-			Status: responsesFailureStatus(errType),
-			Body:   responsesErrorBody(errType, msg),
-		}
-	}
-	t.bw.WriteString("event: error\ndata: ")
-	t.bw.Write(responsesError(errType, msg))
-	t.bw.WriteString("\n\n")
-	if err := t.flushEvent(); err != nil {
-		return err
-	}
-	t.closed = true
-	return nil
 }
 
 func (t *ResponsesToAnthropicWriter) emitEmptyCompletion() error {

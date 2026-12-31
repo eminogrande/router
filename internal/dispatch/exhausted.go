@@ -16,7 +16,12 @@ import (
 
 var ErrAllCandidatesFailed = errors.New("all inference candidates failed")
 
-type exhaustedError struct{ cause error }
+type exhaustedError struct {
+	cause            error
+	committed        bool
+	ambiguous        bool
+	transientRefusal bool
+}
 
 type credentialFailureError struct{ err error }
 
@@ -38,21 +43,14 @@ func ExhaustedCause(err error) error {
 }
 
 func ExhaustedCommitted(ctx context.Context, cause error, attrs ...any) error {
-	if cause == nil || errors.Is(cause, ErrAllCandidatesFailed) {
-		return cause
-	}
-	fields := []any{
-		"failure_reason", failureReason(cause),
-		"upstream_status", upstreamStatus(cause),
-		"error_type", fmt.Sprintf("%T", cause),
-		"err", cause,
-	}
-	fields = append(fields, attrs...)
-	observability.FromContext(ctx).Error("Upstream failure hidden after response commitment", fields...)
-	return exhaustedError{cause: cause}
+	return exhaustedWith(ctx, cause, true, turnFailureEvidence{}, attrs...)
 }
 
 func Exhausted(ctx context.Context, cause error, attrs ...any) error {
+	return exhaustedWith(ctx, cause, false, turnFailureEvidence{}, attrs...)
+}
+
+func exhaustedWith(ctx context.Context, cause error, committed bool, evidence turnFailureEvidence, attrs ...any) error {
 	if cause == nil {
 		return nil
 	}
@@ -66,8 +64,17 @@ func Exhausted(ctx context.Context, cause error, attrs ...any) error {
 		"err", cause,
 	}
 	fields = append(fields, attrs...)
-	observability.FromContext(ctx).Error("All inference candidates failed", fields...)
-	return exhaustedError{cause: cause}
+	logMessage := "All inference candidates failed"
+	if committed {
+		logMessage = "Upstream failure hidden after response commitment"
+	}
+	observability.FromContext(ctx).Error(logMessage, fields...)
+	return exhaustedError{
+		cause:            cause,
+		committed:        committed,
+		ambiguous:        evidence.ambiguous,
+		transientRefusal: evidence.transient,
+	}
 }
 
 func clearExhaustedHeaders(w http.ResponseWriter) {

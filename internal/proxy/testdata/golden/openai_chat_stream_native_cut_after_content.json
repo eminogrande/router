@@ -114,17 +114,17 @@
           {
             "data": {
               "error": {
-                "code": "upstream_error",
-                "message": "Anthropic cut the stream.",
-                "type": "server_error"
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
+                "type": "api_error"
               }
             }
           },
           {
             "data": {
               "error": {
-                "code": "upstream_error",
-                "message": "All models are busy right now — please retry in a moment.",
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
                 "type": "api_error"
               }
             }
@@ -133,10 +133,10 @@
       },
       "dispatch_error": {
         "outcome": "error: upstream returned status 503",
-        "kind": 1,
+        "kind": 52,
         "status": 503,
-        "message": "All models are busy right now — please retry in a moment.",
-        "retry_after": true
+        "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
+        "no_client_retry": true
       },
       "pin_events": [
         {

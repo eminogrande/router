@@ -83,7 +83,7 @@ func MessagesHandler(svc MessagesProxy, authSvc *auth.Service, vocab ingress.Err
 			if ok {
 				ingress.LogDispatchErrorClass(log, cls, err)
 				if cls.RetryAfter {
-					c.Header("Retry-After", "1")
+					c.Header("Retry-After", ingress.RetryAfterHeader(cls))
 				}
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")
@@ -185,6 +185,9 @@ func writeAnthropicError(c *gin.Context, status int, errType, message string) {
 
 func writeAnthropicClassifiedError(c *gin.Context, cls ingress.DispatchErrorClass) {
 	body := gin.H{"type": anthropicErrorType(cls), "message": cls.Message}
+	if code := ingress.OpenAIErrorCode(cls.Kind); code != "" {
+		body["code"] = code
+	}
 	if cls.ContextOverflow != nil {
 		body["context_overflow"] = cls.ContextOverflow
 	}

@@ -94,12 +94,13 @@ func flushUpstreamErrorRendered(w http.ResponseWriter, err error, render func([]
 		return
 	}
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
-		message := allModelsBusyMessageFor(err)
-		body := fmt.Sprintf(`{"error":{"code":%d,"message":%q,"status":"UNAVAILABLE"}}`, http.StatusServiceUnavailable, message)
+		cls := capacityOrBusyClass(err)
+		body := fmt.Sprintf(`{"error":{"code":%d,"message":%q,"status":"UNAVAILABLE"}}`, http.StatusServiceUnavailable, cls.Message)
 		if render != nil {
-			body = fmt.Sprintf(`{"error":{"code":"service_unavailable","message":%q,"type":"api_error"}}`, message)
+			body = fmt.Sprintf(`{"error":{"code":%q,"message":%q,"type":"api_error"}}`, openAIExhaustedCode(err), cls.Message)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		setCapacityRetryHeaders(w, cls)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(body))
 		return
@@ -167,17 +168,41 @@ func emitOpenAISSEErrorEvent(sink http.ResponseWriter, err error) error {
 	return emitSSEErrorEvent(sink, err, openAISSEErrorFrame)
 }
 
+func emitAnthropicCommittedSSEErrorEvent(sink http.ResponseWriter, err error) error {
+	return emitSSEErrorEventForCommittedOutcome(sink, err, anthropicSSEErrorFrame)
+}
+
+func emitOpenAICommittedSSEErrorEvent(sink http.ResponseWriter, err error) error {
+	return emitSSEErrorEventForCommittedOutcome(sink, err, openAISSEErrorFrame)
+}
+
 func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame) error {
+	return emitSSEErrorEventWithOutcome(sink, err, frame, nil)
+}
+
+func emitSSEErrorEventForCommittedOutcome(sink http.ResponseWriter, err error, frame sseErrorFrame) error {
+	if callerGone(err) {
+		return emitSSEErrorEvent(sink, err, frame)
+	}
+	cls := committedOutcomeClass()
+	return emitSSEErrorEventWithOutcome(sink, err, frame, &cls)
+}
+
+func emitSSEErrorEventWithOutcome(sink http.ResponseWriter, err error, frame sseErrorFrame, outcome *ingress.DispatchErrorClass) error {
 	var resp *providers.UpstreamErrorResponse
 	status := http.StatusBadGateway
 	body, _ := jsonpath.SetBytes([]byte(frame.fallbackBody), "error.message", attributedStreamFailure(err))
-	switch cls, classified := ClassifyDispatchError(err); {
+	cls, classified := ClassifyDispatchError(err)
+	keepBody := false
+	switch {
 	case errors.Is(err, dispatch.ErrAllCandidatesFailed):
 		status = http.StatusServiceUnavailable
-		body = frame.classifiedBody(ingress.DispatchErrorClass{Kind: ingress.DispatchErrorUpstreamStatus, Message: allModelsBusyMessageFor(err)})
+		body = frame.classifiedBody(capacityOrBusyClass(err))
+		keepBody = true
 	case classified && (cls.Kind == ingress.DispatchErrorContextWindowExceeded || cls.Kind == ingress.DispatchErrorCompactionUnservable):
 		status = cls.Status
 		body = frame.classifiedBody(cls)
+		keepBody = true
 	case errors.As(err, &resp):
 		status = resp.Status
 		candidate := attributedErrorBody(frame.translateUpstream(resp.Body), err)
@@ -189,6 +214,9 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 		status = cls.Status
 		body = frame.classifiedBody(cls)
 	}
+	if outcome != nil && !keepBody {
+		body = frame.classifiedBody(*outcome)
+	}
 	_, _ = sink.Write([]byte(frame.prefix))
 	_, _ = sse.WriteJSONChunk(sink, body)
 	_, _ = sink.Write([]byte("\n\n"))
@@ -199,8 +227,11 @@ func emitSSEErrorEvent(sink http.ResponseWriter, err error, frame sseErrorFrame)
 }
 
 func anthropicErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
-	return []byte(fmt.Sprintf(`{"type":"error","error":%s}`, classifiedErrorFields(cls,
-		"type", errorFrameType(cls), "message", cls.Message)))
+	fields := []string{"type", errorFrameType(cls), "message", cls.Message}
+	if code := ingress.OpenAIErrorCode(cls.Kind); code != "" {
+		fields = append(fields, "code", code)
+	}
+	return []byte(fmt.Sprintf(`{"type":"error","error":%s}`, classifiedErrorFields(cls, fields...)))
 }
 
 func openAIErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
@@ -208,12 +239,15 @@ func openAIErrorFrameBody(cls ingress.DispatchErrorClass) []byte {
 	if code == "" {
 		code = "upstream_error"
 	}
-	return []byte(fmt.Sprintf(`{"error":%s}`, classifiedErrorFields(cls,
-		"message", cls.Message, "type", errorFrameType(cls), "code", code)))
+	fields := []string{"message", cls.Message, "type", errorFrameType(cls), "code", code}
+	return []byte(fmt.Sprintf(`{"error":%s}`, classifiedErrorFields(cls, fields...)))
 }
 
 func classifiedErrorFields(cls ingress.DispatchErrorClass, kv ...string) string {
 	body := make(map[string]any, len(kv)/2+1)
+	if retryAfter := capacityFrameRetryAfter(cls); retryAfter != 0 {
+		body["retry_after"] = retryAfter
+	}
 	for i := 0; i+1 < len(kv); i += 2 {
 		body[kv[i]] = kv[i+1]
 	}
@@ -240,9 +274,11 @@ func flushUpstreamErrorAsAnthropic(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
+		cls := capacityOrBusyClass(err)
 		w.Header().Set("Content-Type", "application/json")
+		setCapacityRetryHeaders(w, cls)
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"api_error","message":%q}}`, allModelsBusyMessageFor(err))
+		_, _ = fmt.Fprintf(w, `%s`, anthropicErrorFrameBody(cls))
 		return
 	}
 	var resp *providers.UpstreamErrorResponse

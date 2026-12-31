@@ -707,7 +707,7 @@ func TestMessagesHandler_AllCandidatesFailedUsesClean503(t *testing.T) {
 	rec := postMessages(t.Context(), engine, []byte(validAnthropicBody))
 
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
+	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","code":"capacity_exhausted","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "token rate limit exceeded")
 	assert.NotContains(t, rec.Body.String(), "internal-model")
 }

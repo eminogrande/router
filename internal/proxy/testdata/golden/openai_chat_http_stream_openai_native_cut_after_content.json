@@ -108,17 +108,17 @@
           {
             "data": {
               "error": {
-                "code": "upstream_error",
-                "message": "OpenAI cut the stream.",
-                "type": "server_error"
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
+                "type": "api_error"
               }
             }
           },
           {
             "data": {
               "error": {
-                "code": "upstream_error",
-                "message": "All models are busy right now — please retry in a moment.",
+                "code": "upstream_outcome_unknown",
+                "message": "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again.",
                 "type": "api_error"
               }
             }

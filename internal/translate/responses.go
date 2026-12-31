@@ -375,9 +375,10 @@ type ResponsesWriter struct {
 	responseID string
 	createdAt  int64
 
-	failureCode    string
-	failureMessage string
-	failureDetail  any
+	failureCode       string
+	failureRetryAfter int
+	failureMessage    string
+	failureDetail     any
 
 	statusCode       int
 	streaming        bool
@@ -1462,12 +1463,6 @@ func (t *ResponsesWriter) failureError() map[string]any {
 		return t.failureErrorObject(t.failureCode, t.failureMessage)
 	}
 	return map[string]any{"code": "upstream_error", "message": "Upstream call failed."}
-}
-
-func (t *ResponsesWriter) SetUpstreamFailureMessage(message string) {
-	if t.failureCode == "" && message != "" {
-		t.failureCode, t.failureMessage = "upstream_error", message
-	}
 }
 
 func (t *ResponsesWriter) FailContextOverflow(streaming bool, code, message string) error {

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/openaicompat"
 	"weave-os/router/internal/proxy"
@@ -18,18 +19,25 @@ import (
 	"weave-os/router/internal/router/hmm"
 )
 
-func TestProxyFinalErrorIsGenericAfterEveryRouteRefuses(t *testing.T) {
-	for _, ingress := range []string{"messages", "chat"} {
-		t.Run(ingress, func(t *testing.T) {
-			var genericBody string
-			for _, status := range []int{
-				http.StatusBadRequest,
-				http.StatusUnauthorized,
-				http.StatusForbidden,
-				http.StatusTooManyRequests,
-				http.StatusBadGateway,
-				http.StatusServiceUnavailable,
+// Same clean 503 on both ingress surfaces with no private detail or upstream
+// header leaking; the body is generic per outcome (transient refusals carry
+// the capacity code, permanent ones stay uncoded) rather than across both.
+func TestProxyFinalErrorIsGenericPerOutcomeAfterEveryRouteRefuses(t *testing.T) {
+	for _, surface := range []string{"messages", "chat"} {
+		t.Run(surface, func(t *testing.T) {
+			bodies := map[dispatch.ExhaustionOutcome]string{}
+			for _, tc := range []struct {
+				status int
+				want   dispatch.ExhaustionOutcome
+			}{
+				{http.StatusBadRequest, dispatch.ExhaustionPermanent},
+				{http.StatusUnauthorized, dispatch.ExhaustionPermanent},
+				{http.StatusForbidden, dispatch.ExhaustionPermanent},
+				{http.StatusTooManyRequests, dispatch.ExhaustionTransient},
+				{http.StatusBadGateway, dispatch.ExhaustionTransient},
+				{http.StatusServiceUnavailable, dispatch.ExhaustionTransient},
 			} {
+				status := tc.status
 				t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
 					primary := refusingUpstream(http.StatusBadRequest, "private-primary-detail")
 					defer primary.Close()
@@ -47,7 +55,7 @@ func TestProxyFinalErrorIsGenericAfterEveryRouteRefuses(t *testing.T) {
 					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
 					body := []byte(`{"model":"deepseek/deepseek-v4-pro","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
 					var err error
-					if ingress == "messages" {
+					if surface == "messages" {
 						err = svc.ProxyMessages(context.Background(), body, rec, req)
 					} else {
 						err = svc.ProxyOpenAIChatCompletion(context.Background(), body, rec, req)
@@ -57,13 +65,18 @@ func TestProxyFinalErrorIsGenericAfterEveryRouteRefuses(t *testing.T) {
 					assert.NotContains(t, rec.Body.String(), "private-primary-detail")
 					assert.NotContains(t, rec.Body.String(), "private-last-detail")
 					assert.Empty(t, rec.Header().Get("X-Upstream-Private"))
-					if genericBody == "" {
-						genericBody = rec.Body.String()
+					assert.Contains(t, rec.Body.String(), "All models are busy right now")
+					outcome := dispatch.ExhaustionOutcomeOf(err)
+					assert.Equal(t, tc.want, outcome, "status %d must classify as %v", status, tc.want)
+					if seen, ok := bodies[outcome]; ok {
+						assert.Equal(t, seen, rec.Body.String())
 					} else {
-						assert.Equal(t, genericBody, rec.Body.String())
+						bodies[outcome] = rec.Body.String()
 					}
 				})
 			}
+			assert.Contains(t, bodies[dispatch.ExhaustionTransient], ingress.CapacityExhaustedCode)
+			assert.NotContains(t, bodies[dispatch.ExhaustionPermanent], ingress.CapacityExhaustedCode)
 		})
 	}
 }
