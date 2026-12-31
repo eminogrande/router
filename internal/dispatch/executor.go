@@ -22,17 +22,18 @@ type Attempt struct {
 type Transport struct {
 	trace *AttemptTrace
 
-	Attempt     AttemptFunc
-	Committed   func() bool
-	Reset       func()
-	Prepare     func(ctx context.Context, attempt Attempt) (context.Context, error)
-	Terminal    func(attempt Attempt, err error) bool
-	Bound       func(attempt Attempt, err error) bool
-	RetryDelay  func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
-	Cooling     func(provider string) bool
-	OperationID string
-	Describe    func(attempt Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis
-	hasBackup   func(context.Context, Attempt, []indexedTarget, *Clients) bool
+	Attempt             AttemptFunc
+	Committed           func() bool
+	Reset               func()
+	Prepare             func(ctx context.Context, attempt Attempt) (context.Context, error)
+	Terminal            func(attempt Attempt, err error) bool
+	Bound               func(attempt Attempt, err error) bool
+	RetryDelay          func(attempt Attempt, err error, backoff time.Duration) (delay time.Duration, retry bool)
+	Cooling             func(provider string) bool
+	OperationID         string
+	Describe            func(attempt Attempt, outcome inference.AttemptOutcome, err error) inference.AttemptDiagnosis
+	deferRefusedAccount func(ctx context.Context, attempt Attempt, err error, remaining []indexedTarget)
+	hasBackup           func(context.Context, Attempt, []indexedTarget, *Clients) bool
 }
 
 type AttemptSink interface {

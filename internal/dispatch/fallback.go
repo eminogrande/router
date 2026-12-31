@@ -213,6 +213,9 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	lastProvider := in.InitialDecision.Provider
 	evidence := turnFailureEvidence{}
 	ctx, accounts := f.Accounts.Begin(ctx, in.InitialDecision)
+	refusedAccounts := f.refusedAccountWalk(executor.Clients(), in.InitialDecision.Model, func(provider string) bool {
+		return in.auto.cooling(provider)
+	})
 	transport := Transport{
 		OperationID: string(in.Purpose),
 		hasBackup:   in.hasBackup,
@@ -235,6 +238,9 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 			return requestcontext.ChatSponsor(ctx) != nil || errors.As(err, &abort)
 		},
 		Bound: func(Attempt, error) bool { return accounts.Bound() },
+		deferRefusedAccount: func(attemptCtx context.Context, attempt Attempt, err error, remaining []indexedTarget) {
+			refusedAccounts.afterRefusal(attemptCtx, attempt.Target.Provider, err, remaining)
+		},
 		Cooling: func(provider string) bool {
 			return in.auto.cooling(provider)
 		},

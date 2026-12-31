@@ -41,6 +41,14 @@ func (in *FailoverInputs) hasBackup(ctx context.Context, a Attempt, remaining []
 }
 
 func (e *Executor) runAttempt(ctx context.Context, a Attempt, client providers.Client, t Transport, remaining []indexedTarget) error {
+	err := e.attemptWithBackupReserve(ctx, a, client, t, remaining)
+	if err != nil && t.deferRefusedAccount != nil {
+		t.deferRefusedAccount(ctx, a, err, remaining)
+	}
+	return err
+}
+
+func (e *Executor) attemptWithBackupReserve(ctx context.Context, a Attempt, client providers.Client, t Transport, remaining []indexedTarget) error {
 	deadline, ok := ctx.Deadline()
 	if !ok || t.hasBackup == nil || t.committed() || !t.hasBackup(ctx, a, remaining, e.clients) {
 		return t.Attempt(ctx, a, client)
