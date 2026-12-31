@@ -92,6 +92,20 @@ func unconfiguredProvidersForTurn(ctx context.Context, s *Service, requestedMode
 	return direct
 }
 
+func nameUnconfiguredEligibilityProvider(ctx context.Context, s *Service, requestedModel string, decision router.Decision, err error) error {
+	var eligibility *translationEligibilityError
+	if s == nil || ctx == nil || err == nil || !errors.As(err, &eligibility) || eligibility.provider != decision.Provider {
+		return err
+	}
+	if !slices.Contains(unconfiguredProvidersForTurn(ctx, s, requestedModel, decision), decision.Provider) {
+		return err
+	}
+	if decision.Model != requestedModel && !slices.Contains(unconfiguredProvidersForTurn(ctx, s, decision.Model, decision), decision.Provider) {
+		return err
+	}
+	return &unconfiguredProviderError{model: requestedModel, providers: []string{decision.Provider}, cause: err}
+}
+
 func allModelsBusyMessageFor(err error) string {
 	var unconfigured *unconfiguredProviderError
 	if errors.As(err, &unconfigured) {
