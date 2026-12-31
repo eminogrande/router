@@ -80,6 +80,7 @@ type Request struct {
 	SkipSessionPin               bool
 	DecisionOnly                 bool
 	EstimatedInputTokens         int
+	RequestedMaxTokens           int
 	OrganizationID               string
 	InstallationID               string
 	ClientApp                    string

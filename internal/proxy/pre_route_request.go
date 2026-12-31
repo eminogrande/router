@@ -62,6 +62,7 @@ func preRouteRequest(ctx context.Context, s *Service, in preRouteRequestInput) r
 		ForceModel:                   in.forceModel,
 		ForceCluster:                 in.forceCluster,
 		EstimatedInputTokens:         in.feats.Tokens,
+		RequestedMaxTokens:           in.feats.MaxTokens,
 		HasTools:                     in.feats.HasTools,
 		HasImages:                    in.feats.HasImages,
 		ImageCount:                   in.feats.ImageCount,

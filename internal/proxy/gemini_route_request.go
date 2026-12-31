@@ -27,6 +27,7 @@ func geminiRouteRequest(ctx context.Context, s *Service, headers http.Header, in
 		RequestedModel:               input.feats.Model,
 		ForceCluster:                 input.forceCluster,
 		EstimatedInputTokens:         input.feats.Tokens,
+		RequestedMaxTokens:           input.feats.MaxTokens,
 		HasTools:                     input.feats.HasTools,
 		HasImages:                    input.feats.HasImages,
 		ImageCount:                   input.feats.ImageCount,
