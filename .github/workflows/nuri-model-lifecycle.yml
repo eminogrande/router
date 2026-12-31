@@ -138,6 +138,9 @@ jobs:
           go build ./...
           go vet ./internal/router/catalog/... ./cmd/model-discovery/... ./internal/githubissues/...
           go test -count=1 ./internal/router/catalog/... ./cmd/model-discovery/... ./internal/githubissues/...
+          # The same ratchet the pull request's own Test workflow runs. A binding that
+          # grows a Go file past the size limits stops here, before a pull request opens.
+          go run ./scripts/arch_ratchet -base origin/paymentrequired
           python3 -m unittest scripts.test_nuri_model_lifecycle
           python3 bench/nuri/eval_model.py --all-enabled --dry-run > /dev/null
           python3 - <<'PY'
@@ -178,8 +181,8 @@ jobs:
           {
             cat "$work/body.md"
             echo "Checks run in the actor job before this pull request was opened: gofmt, the secret scan,"
-            echo "\`go build ./...\`, \`go vet\`, the catalog and discovery tests, the actor's own tests, the pool"
-            echo "dry run and the scorer's pool loader. A pull request opened with the job's own token starts no"
+            echo "\`go build ./...\`, \`go vet\`, the catalog and discovery tests, the architecture ratchet, the actor's own"
+            echo "tests, the pool dry run and the scorer's pool loader. A pull request opened with the job's own token starts no"
             echo "new workflow run, so re-run them here before merging:"
             echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo
