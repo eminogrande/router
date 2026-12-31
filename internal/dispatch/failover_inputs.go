@@ -23,6 +23,7 @@ type FailoverInputs struct {
 	FlushErr                        func(w http.ResponseWriter, err error)
 	DeferFlushOnExhaustion          bool
 	DeferExhaustion                 bool
+	onAttemptError                  func(error)
 	auto                            *AutoRecovery
 	siblingReady                    siblingProbe
 	Purpose                         inference.Purpose

@@ -36,7 +36,7 @@ type ChatRescue struct {
 
 func (o *ChatRescue) ArmRescues(ctx context.Context) context.Context {
 	ctx = o.ArmSiblings(ctx, o.RouteRes.CallerModelPassthrough || strings.HasPrefix(o.Decision.Reason, translate.ReasonUserForceModel))
-	*o.PreOutputRescueArmed = o.CodexRetryViable || o.RescueArmed
+	*o.PreOutputRescueArmed = o.CodexRetryViable || o.RescueDeferred()
 	return ctx
 }
 
@@ -44,7 +44,7 @@ func (o *ChatRescue) DispatchPrimary(ctx context.Context) {
 	if o.AttemptBuildErr != nil {
 		o.WinnerIdx, o.ProxyErr = -1, o.AttemptBuildErr
 	} else {
-		o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueArmed)
+		o.DispatchPrimaryAttempt(ctx, o.CyberRetryViable || o.CodexRetryViable || o.ClaudeRetryViable || o.RescueDeferred())
 	}
 	if o.SubscriptionStatePaidTargetAttempted {
 		o.CodexRetryViable = false
@@ -161,10 +161,11 @@ func (o *ChatRescue) CodexRetry(ctx context.Context) {
 				Writer:                 o.ContentSink,
 				Prelude:                preludeBuf,
 				InitialDecision:        o.Decision,
+				onAttemptError:         o.noteAttemptError,
 				Bindings:               subBindings,
 				Attempt:                subAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
-				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueArmed,
+				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueDeferred(),
 				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.DispatchOrigin(o.Decision),
@@ -211,10 +212,11 @@ func (o *ChatRescue) ClaudeRetry(ctx context.Context) {
 				Writer:                 o.ContentSink,
 				Prelude:                preludeBuf,
 				InitialDecision:        o.Decision,
+				onAttemptError:         o.noteAttemptError,
 				Bindings:               subBindings,
 				Attempt:                subAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
-				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueArmed,
+				DeferFlushOnExhaustion: o.CyberRetryViable || o.RescueDeferred(),
 				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.DispatchOrigin(o.Decision),
@@ -227,7 +229,7 @@ func (o *ChatRescue) ClaudeRetry(ctx context.Context) {
 	}
 
 	if ((o.CodexRetryViable && !o.CodexRetryRan) || (o.ClaudeRetryViable && !o.ClaudeRetryRan)) &&
-		!o.CyberRetryViable && !o.RescueArmed && o.ProxyErr != nil && !preludeBuf.Committed() {
+		!o.CyberRetryViable && !o.RescueDeferred() && o.ProxyErr != nil && !preludeBuf.Committed() {
 		o.FlushDeferredErr()
 	}
 }
@@ -267,10 +269,11 @@ func (o *ChatRescue) CyberRetry(ctx context.Context) {
 				Writer:                 o.ContentSink,
 				Prelude:                preludeBuf,
 				InitialDecision:        o.CyberRetryTarget,
+				onAttemptError:         o.noteAttemptError,
 				Bindings:               retryBindings,
 				Attempt:                retryAttempt,
 				FlushErr:               o.FlushErrAsOpenAI,
-				DeferFlushOnExhaustion: o.RescueArmed,
+				DeferFlushOnExhaustion: o.RescueDeferred(),
 				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(o.Surface),
 				Origin:                 routeRes.RescueOrigin(),
@@ -281,7 +284,7 @@ func (o *ChatRescue) CyberRetry(ctx context.Context) {
 			o.Marker = retryMarker
 		}
 	}
-	if o.CyberRetryViable && !o.CyberRetryRan && !o.RescueArmed && o.ProxyErr != nil && !preludeBuf.Committed() {
+	if o.CyberRetryViable && !o.CyberRetryRan && !o.RescueDeferred() && o.ProxyErr != nil && !preludeBuf.Committed() {
 		o.FlushDeferredErr()
 	}
 }

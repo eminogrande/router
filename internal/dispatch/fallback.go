@@ -254,9 +254,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 	}
 	transport.Attempt = func(attemptCtx context.Context, attempt Attempt, client providers.Client) error {
 		err := markCredentialFailure(attemptCtx, accounts.Serve(ctx, attemptCtx, AccountAttempt{Inputs: in, Plan: plan, Attempt: attempt, Client: client}))
-		if err != nil && !accounts.Bound() {
-			in.auto.observe(attemptCtx, attempt, err)
-		}
+		observePlannedAttemptError(attemptCtx, in, accounts.Bound(), attempt, err)
 		return err
 	}
 
@@ -306,6 +304,18 @@ func shouldHideExhausted(result Result, err error) bool {
 		return false
 	default:
 		return IsExhaustionFailure(err) || result.Outcome.AttemptCount > 1 && upstreamStatus(err) != 0
+	}
+}
+
+func observePlannedAttemptError(attemptCtx context.Context, in FailoverInputs, bound bool, attempt Attempt, err error) {
+	if err == nil {
+		return
+	}
+	if in.onAttemptError != nil {
+		in.onAttemptError(err)
+	}
+	if !bound {
+		in.auto.observe(attemptCtx, attempt, err)
 	}
 }
 

@@ -48,16 +48,23 @@ func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChai
 	chain.Auto = t.autoRecovery(ctx)
 }
 
-func automaticTurnCanRescue(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
+func canRetryAutoTurn(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
 	if blocked || (req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic) {
 		return false
 	}
-	if turn.StickyHit && (turn.TurnType != turntype.MainLoop || !automaticSibling(ctx, req, router.Decision{Metadata: turn.FreshMetadata})) {
+	if turn.StickyHit && !automaticSibling(ctx, req, router.Decision{Metadata: turn.FreshMetadata}) {
 		return false
 	}
 	return !turn.HardPinned && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
 		!turn.CallerModelPassthrough && !subscriptionStateModelsEnabled(ctx) && !billing.SubscriptionOnlyFromContext(ctx) &&
 		automaticSibling(ctx, req, decision)
+}
+
+func automaticTurnCanRescue(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
+	if turn.StickyHit && turn.TurnType != turntype.MainLoop {
+		return false
+	}
+	return canRetryAutoTurn(ctx, req, turn, decision, blocked)
 }
 
 func (t *autoRoutes) autoRecovery(ctx context.Context) *dispatch.AutoRecovery {

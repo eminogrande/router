@@ -31,6 +31,14 @@ func rescuePortsFor(s *Service) dispatch.RescuePorts {
 	}
 }
 
+func autoRetryWindowFor(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked bool) dispatch.AutoRetryWindow {
+	return dispatch.AutoRetryWindow{
+		Enabled: canRetryAutoTurn(ctx, *chain.Request, chain.RouteRes, chain.Decision, blocked),
+		Now:     s.clock.Now,
+		Sleep:   s.engine.RetrySleep(),
+	}
+}
+
 type rescueCredentialPort struct{ s *Service }
 
 var _ dispatch.RescueCredentials = rescueCredentialPort{}

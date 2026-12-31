@@ -102,7 +102,7 @@ func (m *MessagesRescue) DispatchPrimary(ctx context.Context) {
 	if m.AttemptBuildErr != nil {
 		m.WinnerIdx, m.ProxyErr = -1, m.AttemptBuildErr
 	} else {
-		m.DispatchPrimaryAttempt(ctx, m.BaselineViable || m.SubscriptionRetryEligible || m.RescueArmed)
+		m.DispatchPrimaryAttempt(ctx, m.BaselineViable || m.SubscriptionRetryEligible || m.RescueDeferred())
 	}
 	if m.SubscriptionStatePaidTargetAttempted {
 		m.SubscriptionRetryEligible = false
@@ -267,7 +267,7 @@ func (m *MessagesRescue) BaselineRescue(ctx context.Context) context.Context {
 		((m.BaselineEligible && (isRetryableDispatchFailure(m.ProxyErr) || providers.IsUpstreamModelNotFound(m.ProxyErr))) ||
 			(m.BaselineViable && (m.CapabilityRejected || translate.IsIntrinsicallyIncompatible(m.ProxyErr) || m.CrossBindingRejected))) {
 		ctx = m.DispatchBaseline(ctx)
-	} else if m.BaselineViable && !m.RescueArmed && m.ProxyErr != nil {
+	} else if m.BaselineViable && !m.RescueDeferred() && m.ProxyErr != nil {
 		m.FlushDeferredErr()
 	}
 	return ctx
@@ -305,7 +305,7 @@ func (m *MessagesRescue) DispatchBaseline(ctx context.Context) context.Context {
 	baselinePrep, baselineEmitErr := env.PrepareAnthropic(r.Header, baselineOpts)
 	if baselineEmitErr != nil {
 		log.Error("Baseline failover: emit Anthropic body failed; surfacing original error", "err", baselineEmitErr, "baseline_model", m.BaselineModel)
-		if !m.RescueArmed {
+		if !m.RescueDeferred() {
 			m.FlushDeferredErr()
 		}
 	} else {
@@ -331,6 +331,7 @@ func (m *MessagesRescue) DispatchBaseline(ctx context.Context) context.Context {
 			Writer:          m.ContentSink,
 			Prelude:         preludeBuf,
 			InitialDecision: baselineDecision,
+			onAttemptError:  m.noteAttemptError,
 			Bindings:        baselineBindings,
 			Attempt:         baselineAttempt,
 			FlushErr:        m.FlushErrAsAnthropic,
@@ -367,7 +368,7 @@ func (m *MessagesRescue) SubscriptionRetry(ctx context.Context) {
 		subPrep, subEmitErr := env.PrepareAnthropic(r.Header, subOpts)
 		if subEmitErr != nil {
 			log.Error("Subscription failover: emit Anthropic body failed; surfacing original error", "err", subEmitErr, "model", m.Decision.Model)
-			if !m.RescueArmed {
+			if !m.RescueDeferred() {
 				m.FlushDeferredErr()
 			}
 		} else if subBindings := m.Routing.ResolveBindingsForDispatch(subCtx, m.Decision); len(subBindings) == 0 {
@@ -375,7 +376,7 @@ func (m *MessagesRescue) SubscriptionRetry(ctx context.Context) {
 				"model", m.Decision.Model,
 				"err", m.ProxyErr,
 				"upstream_status", providers.UpstreamStatus(m.ProxyErr))
-			if !m.RescueArmed {
+			if !m.RescueDeferred() {
 				m.FlushDeferredErr()
 			}
 		} else {
@@ -397,10 +398,11 @@ func (m *MessagesRescue) SubscriptionRetry(ctx context.Context) {
 				Writer:                 m.ContentSink,
 				Prelude:                preludeBuf,
 				InitialDecision:        m.Decision,
+				onAttemptError:         m.noteAttemptError,
 				Bindings:               subBindings,
 				Attempt:                subAttempt,
 				FlushErr:               m.FlushErrAsAnthropic,
-				DeferFlushOnExhaustion: m.RescueArmed,
+				DeferFlushOnExhaustion: m.RescueDeferred(),
 				DeferExhaustion:        true,
 				Purpose:                routeRes.DispatchPurpose(inference.PurposeAnthropicMessages),
 				Origin:                 routeRes.DispatchOrigin(m.Decision),
@@ -415,7 +417,7 @@ func (m *MessagesRescue) SubscriptionRetry(ctx context.Context) {
 			}
 		}
 	}
-	if m.SubscriptionRetryEligible && !m.RescueArmed && !m.BaselineAttempted && !m.SubscriptionRetryRan && m.ProxyErr != nil && !preludeBuf.Committed() {
+	if m.SubscriptionRetryEligible && !m.RescueDeferred() && !m.BaselineAttempted && !m.SubscriptionRetryRan && m.ProxyErr != nil && !preludeBuf.Committed() {
 		m.FlushDeferredErr()
 	}
 }

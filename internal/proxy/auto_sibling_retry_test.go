@@ -68,10 +68,17 @@ func TestAutoChatRetriesOnlyWithoutReadySibling(t *testing.T) {
 			if tc.lastFails {
 				backup = &fakeProvider{proxyErr: busy}
 			}
-			var sleeps int
+			var sameBindingSleeps, walkSleeps int
 			svc := makeProxyService(first, map[string]providers.Client{first.Provider: primary, next.Provider: backup}).
 				WithDeploymentKeyedProviders(map[string]struct{}{first.Provider: {}, next.Provider: {}}).
-				WithRetrySleep(func(ctx context.Context, _ time.Duration) error { sleeps++; return ctx.Err() })
+				WithRetrySleep(func(ctx context.Context, d time.Duration) error {
+					if d < time.Second {
+						sameBindingSleeps++
+					} else {
+						walkSleeps++
+					}
+					return ctx.Err()
+				})
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
@@ -80,12 +87,14 @@ func TestAutoChatRetriesOnlyWithoutReadySibling(t *testing.T) {
 			if tc.lastFails {
 				require.Error(t, err)
 				require.Len(t, backup.proxyBodies, 1+dispatch.MaxSameBindingRetries)
-				require.Equal(t, dispatch.MaxSameBindingRetries, sleeps)
+				require.Equal(t, dispatch.MaxSameBindingRetries, sameBindingSleeps)
+				require.Equal(t, 1, walkSleeps)
 				return
 			}
 			require.NoError(t, err)
 			require.Len(t, backup.proxyBodies, 1)
-			require.Zero(t, sleeps)
+			require.Zero(t, sameBindingSleeps)
+			require.Zero(t, walkSleeps)
 			require.Equal(t, 1, strings.Count(rec.Body.String(), `"content":"hi"`))
 			require.Equal(t, 1, strings.Count(rec.Body.String(), "data: [DONE]"))
 		})
