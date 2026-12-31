@@ -233,6 +233,26 @@ measurement), reports insufficient evidence, and is excluded from the speed refe
 when a later run collects enough graded answers; no partial profile is written in the meantime. The
 pool's `measured.samples` records that graded answer count.
 
+### Nightly probe disablement and capability classes (#410, #577)
+
+The probe is a text completion, so it can hide an image or tool route. Before setting `enabled: false` on a model
+whose provider/transport fail streak reached 3, the guard computes the classes the model serves and keeps it if it is
+the last enabled route for any of them; the streak keeps counting and the disable happens on a later round once a
+peer confirms every class. Classes come only from an explicit `capabilities` (or `input_capabilities`) list of tokens
+on the pool entry. An entry with no list, a malformed list or an unrecognized token is unknown: it serves every class
+and confirms nothing as a peer. **No field in the shipped pool declares classes** (`capability`, `tier`, `skills` and
+`overall_win_rate` are quality scores, not capability evidence), and the Go catalog records only negative facts
+(`ImageInputUnsupported`, `ToolUseLow`), never a confirmation that a peer has image or tool support. Upstream listings
+retain no modality/tool metadata, and the coverage findings schema lacks it (`docs/NURI-MODEL-COVERAGE.md`). With every
+entry undeclared, today's guard therefore keeps every failing route: selective disablement is deliberately inactive,
+not broken. A numeric score must never be read as a class.
+
+To make declarations auditable, add a `capabilities: [text, image|tools, ...]` list to a pool entry only in a reviewed
+pool PR that records the offline evidence behind each token (an image/tool probe transcript or upstream documentation
+for that exact model revision); the guard needs no code change to consume it. `scripts.test_nuri_probe` pins the
+current behavior: a non-last declared peer disables after the streak while the last image route stays, an unverified
+quality-only entry never stands in for a declaration, and the shipped pool keeps every failing route.
+
 ### One-time operator activation
 
 This is an explicit production operation, not part of fixing the source. Use an independently reviewed,

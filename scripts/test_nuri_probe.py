@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -34,6 +35,21 @@ PROBE_STAGE = chunk(
     "# --- 1. probe every enabled model, plus every model this loop disabled -------",
     "\n# --- 2. re-measure the pool",
 )
+
+# The script's shared Python helpers, loaded once as a module so tests can ask
+# the guard directly what the shipped pool's classes are.
+def _helpers():
+    namespace: dict = {}
+    exec(compile(HELPERS, "nuri_auto.py", "exec"), namespace)  # noqa: S102 - the code under test
+    return types.SimpleNamespace(**namespace)
+
+
+HELPERS_NS = _helpers()
+
+
+def na_last_route_classes(config: dict, model: str) -> list:
+    return HELPERS_NS.last_route_classes(config, model)
+
 
 # Synthetic curl: reads the probe request, lets the fixture's bindings answer in
 # order, records every requested/served identity and returns the HTTP status the
@@ -923,6 +939,98 @@ class ProbeCycleTests(unittest.TestCase):
                 )
                 self.assertIn("kept last route", trace["probe_line"])
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+
+    def test_non_last_image_peer_disables_while_the_last_image_route_stays(self) -> None:
+        # #577 acceptance: two declared peers. The non-last image-capable route
+        # fails; after the configured streak it is disabled, and the route that
+        # is then last for image and text stays enabled and untouched.
+        self.set_pool({
+            "spare-vision": pool_entry("alpha_gateway", capabilities=["text", "image"]),
+            "last-vision": pool_entry("beta_forge", capabilities=["text", "image"]),
+            "plain": pool_entry("gamma_gateway", capabilities=["text"]),
+        })
+        self.set_state()
+        scenario = {"models": {
+            "spare-vision": routed(binding("alpha_gateway/vision-2", 503)),
+            "last-vision": routed(binding("beta_forge/vision-1", 200)),
+            "plain": routed(binding("gamma_gateway/text-1", 200)),
+        }}
+        for round_number in (1, 2, 3):
+            trace = self.run_round(scenario)
+            models = trace["config"]["models"]
+            self.assertEqual(models["spare-vision"]["enabled"], round_number < 3)
+            self.assertEqual(trace["state"]["models"]["spare-vision"]["fail_streak"], round_number)
+            self.assertNotIn("kept_last_route", trace["state"]["models"]["spare-vision"])
+            self.assertTrue(models["last-vision"]["enabled"])
+            self.assertTrue(models["plain"]["enabled"])
+        self.assertIn("disabled: spare-vision", trace["pool_line"])
+        self.assertTrue(trace["state"]["models"]["spare-vision"]["auto_disabled"])
+        self.assertEqual(trace["state"]["models"]["spare-vision"]["disabled_at"],
+                         trace["state"]["models"]["spare-vision"]["last_probe"])
+        # The survivor now serves image and text alone; nothing about it changed.
+        self.assertEqual(na_last_route_classes(self.pool(), "last-vision"), ["image"])
+        self.assertEqual(models["last-vision"]["provider"], "beta_forge")
+        self.assertNotIn("spare-vision", self.state()["models"]["last-vision"])
+
+    def test_unverified_quality_fields_never_stand_in_for_a_class_declaration(self) -> None:
+        # #577: the real pool's shape. A peer carrying only a numeric `capability`
+        # prior, a tier and measured skills (no `capabilities` list) is unknown;
+        # a high score must never masquerade as confirmed image coverage, so the
+        # declared last image route stays protected through the streak.
+        unverified = pool_entry(
+            "beta_forge", tier="frontier", capability=0.95,
+            skills={"coding": 0.9, "reasoning": 0.9, "general": 0.9},
+        )
+        self.assertNotIn("capabilities", unverified)
+        self.set_pool({
+            "last-vision": pool_entry("alpha_gateway", capabilities=["text", "image"]),
+            "scored-peer": unverified,
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            "last-vision": routed(binding("alpha_gateway/vision-1", 503)),
+            "scored-peer": routed(binding("beta_forge/text-1", 200)),
+        }}
+        for round_number in (1, 2, 3, 4):
+            trace = self.run_round(scenario)
+            vision = trace["state"]["models"]["last-vision"]
+            self.assertEqual(vision["fail_streak"], round_number)
+            self.assertTrue(trace["config"]["models"]["last-vision"]["enabled"])
+            self.assertFalse(vision.get("auto_disabled"))
+            if round_number >= 3:
+                # Unknown covers every class, so the streak cannot even free text.
+                self.assertEqual(vision["kept_last_route"], ["image", "text", "tools"])
+                self.assertIn(
+                    "kept last route for image/text/tools: last-vision", trace["probe_line"]
+                )
+            self.assertNotIn("disabled:", trace["pool_line"])
+            self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+
+    def test_shipped_pool_has_no_class_evidence_and_keeps_every_failing_route(self) -> None:
+        # The pool the nightly loop actually reads (config/nuri-models.yaml)
+        # declares no capability classes: `capability`, `tier` and `skills` are
+        # quality fields. Pin that, so a change that starts reading one of them
+        # as a class fails here before it can auto-disable a real route.
+        shipped = yaml.safe_load((REPO / "config/nuri-models.yaml").read_text(encoding="utf-8"))
+        helper = HELPERS_NS
+        models = shipped["models"]
+        enabled = {name for name, entry in models.items() if entry.get("enabled") is True}
+        self.assertTrue(enabled)
+        for name, entry in models.items():
+            with self.subTest(model=name):
+                self.assertNotIn("capabilities", entry)
+                self.assertNotIn("input_capabilities", entry)
+                self.assertIsInstance(entry["capability"], (int, float))
+                self.assertEqual(helper.confirmed_classes(entry), set())
+                self.assertEqual(
+                    helper.capability_classes(entry), set(helper.CAPABILITY_CLASSES)
+                )
+        for name in sorted(enabled):
+            with self.subTest(last_route=name):
+                self.assertEqual(
+                    helper.last_route_classes(shipped, name), ["image", "text", "tools"]
+                )
 
     def test_last_tool_capable_route_is_not_disabled_by_a_text_probe(self) -> None:
         self.set_pool({
