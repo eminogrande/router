@@ -661,6 +661,60 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(budget["tokens"]["max_output_tokens_total"], 12 * 1024)
         self.assertIn("Auto", plan["operator_action"])
         self.assertIn("--sample coverage --limit 12", plan["operator_action"])
+        self.assertNotIn("--all-enabled, which", plan["operator_action"].split("do not use")[0])
+
+    def test_operator_action_prescribes_a_per_target_model_run(self):
+        # eval_model.py exits 2 without --model or --all-enabled, and the
+        # per-target Auto budget (auto_requests = per_model * runs) only holds
+        # for per-target --model runs, so the prescription must carry --model.
+        plan = self.build(limit=12)["calibration_plan"]
+        action = plan["operator_action"]
+        self.assertIn("eval_model.py --model <target_id> --sample coverage --limit 12", action)
+        self.assertIn("--sample", action)
+        self.assertIn("--limit", action)
+        self.assertIn("once per target", action)
+        self.assertIn("--all-enabled", action)
+        self.assertNotRegex(action, r"eval_model\.py --all-enabled")
+        self.assertRegex(action, r"not --all-enabled|never --all-enabled|do not use --all-enabled")
+        self.assertIn("--evaluation-report", action)
+        target_runs = plan["budget"]["auto_requests"] == plan["tool_prompts_per_model"] * len(plan["targets"])
+        self.assertTrue(target_runs)
+
+    def test_disabled_or_refusal_only_entry_with_grades_is_measured(self):
+        # A deferred reason applies only to an entry that is not measured:
+        # verified grades promote a disabled or refusal-only entry too.
+        pool = write_pool(
+            self.root / "pool.yaml",
+            {
+                MODEL: entry(enabled=False),
+                "synthetic/model-b": entry(refusal_only=True),
+                "synthetic/model-c": entry(),
+            },
+        )
+        report_path = self.root / "report.json"
+        results = graded_report(MODEL, ["a", "b", "c"])["results"] + graded_report(
+            "synthetic/model-b", ["a", "b", "c"]
+        )["results"]
+        document = graded_report(MODEL, ["a", "b", "c"])
+        document["results"] = results
+        report_path.write_text(json.dumps(document), encoding="utf-8")
+        report = self.build(
+            pools=[("checkout", pool)],
+            report_paths=[report_path],
+            limit=12,
+        )
+        rows = {row["model_id"]: row for row in report["snapshots"][0]["entries"]}
+        for model in (MODEL, "synthetic/model-b"):
+            self.assertEqual(rows[model]["tools_evidence"], "measured", model)
+            self.assertEqual(rows[model]["tools_measurement"], "verified", model)
+            self.assertIsNone(rows[model]["deferred_reason"], model)
+        self.assertEqual(rows[MODEL]["serving"], "disabled")
+        self.assertTrue(rows["synthetic/model-b"]["refusal_only"])
+        self.assertEqual(rows["synthetic/model-c"]["tools_evidence"], "unmeasured")
+        self.assertEqual(rows["synthetic/model-c"]["deferred_reason"], "missing_grade_evidence")
+        # Grades do not make a non-serving entry a calibration target.
+        targets = [target["model_id"] for target in report["calibration_plan"]["targets"]]
+        self.assertEqual(targets, ["synthetic/model-c"])
 
     def test_budget_with_no_eligible_target_sizes_nothing(self):
         pool = write_pool(

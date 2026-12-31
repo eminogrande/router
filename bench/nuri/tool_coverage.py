@@ -179,9 +179,13 @@ def tools_row_census(reports: Sequence[Mapping[str, Any]]) -> dict[str, dict[str
     no status claim, and with a completed answer by the coverage owner's own
     rule (``nuri_model_lifecycle.row_claims_complete_answer``, #421):
     ``finish_reason`` must be present and ``stop`` or ``end_turn``, and an
-    ``answer_complete`` key, when present, must be exactly true. That is the
-    completion test ``nuri_model_coverage.valid_graded_row`` applies to a
-    verified grade, so a row is never credited here and refused there. A
+    ``answer_complete`` key, when present, must be exactly true. That matches
+    the identity, status and completion checks
+    ``nuri_model_coverage.valid_graded_row`` applies to a verified grade, so a
+    row is never credited here and refused there on those grounds. Parity covers
+    those grounds only: judge-verdict rejection (a low or missing median grade)
+    still withholds the verified grade in ``valid_graded_row`` without
+    uncrediting the answer here. A
     reroute, an absent, null, empty or padded identity, any other status
     (including 2xx), an absent, empty, null or non-completed ``finish_reason``
     (for example ``length``, ``content_filter`` or ``tool_calls``) and a
@@ -448,7 +452,8 @@ def calibration_plan(
             upper_bound += eval_model._cost(raw, eval_model._input_tokens(prompt), MAX_OUTPUT_TOKENS)
     if per_model and runs:
         operator_action = (
-            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d once per target (%d run(s)) and re-run this check with --evaluation-report. "
+            "Separately authorize the spend, then run bench/nuri/eval_model.py --model <target_id> --sample %s --limit %d once per target, one run per target with that target's ID (%d run(s)), and re-run this check with --evaluation-report. "
+            "eval_model.py requires --model or --all-enabled; use per-target --model runs, not --all-enabled, because --all-enabled evaluates every enabled model in one run and the Auto budget here counts one appended Auto route per target run. "
             "Each run appends the Auto route, so Auto answers, judge requests and tokens are counted once per target run. "
             "eval_model.py defaults to --limit %d; pass --limit %d so its %d tool prompt(s) match this budget. "
             "This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check."
@@ -492,7 +497,7 @@ def calibration_plan(
                 "retry_amplification": None,
                 "rate_limit_backoff": None,
             },
-            "note": "target_upper_bound_usd prices the tool prompts on the target routes only; the non-tool target requests of the same runs are not priced. One eval_model.py run per target, each appending the Auto route. Judge and auto routes cost unknown. Retries are not in the evaluator, so retry amplification is unknown.",
+            "note": "target_upper_bound_usd prices the tool prompts on the target routes only, even though each eval_model.py run executes the full sample and the non-tool target requests of the same runs are not priced. One eval_model.py run per target with --model <target_id> (not --all-enabled), each appending the Auto route. Judge and auto routes cost unknown. Retries are not in the evaluator, so retry amplification is unknown.",
         },
         "acceptance_criteria": [
             "one report grades at least %d distinct tools prompts for the exact model ID" % coverage.actor.MIN_SAMPLES,
