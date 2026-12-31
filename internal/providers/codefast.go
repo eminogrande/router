@@ -6,27 +6,32 @@ import (
 )
 
 const (
-	ProviderCodeFastCodex              = "codefast_codex"
-	ProviderCodeFastNova               = "codefast_nova"
-	ProviderCodeFastPAYGOpenAI         = "codefast_payg_openai"
-	ProviderCodeFastPAYGAnthropic      = "codefast_payg_anthropic"
-	ProviderCodeFastUnlimitedOpenAI    = "codefast_unlimited_openai"
-	ProviderCodeFastUnlimitedAnthropic = "codefast_unlimited_anthropic"
+	ProviderCodeFastCodex               = "codefast_codex"
+	ProviderCodeFastNova                = "codefast_nova"
+	ProviderCodeFastPAYGOpenAI          = "codefast_payg_openai"
+	ProviderCodeFastPAYGAnthropic       = "codefast_payg_anthropic"
+	ProviderCodeFastUnlimitedOpenAI     = "codefast_unlimited_openai"
+	ProviderCodeFastUnlimitedAnthropic  = "codefast_unlimited_anthropic"
+	ProviderCodeFastUnlimitedOpenAI2    = "codefast_unlimited_openai_2"
+	ProviderCodeFastUnlimitedAnthropic2 = "codefast_unlimited_anthropic_2"
 
 	CodeFastPoolPAYG      = "payg"
 	CodeFastPoolUnlimited = "unlimited"
 )
 
 type codeFastRoute struct {
-	baseURL string
-	pool    string
+	baseURL   string
+	pool      string
+	keyEnvVar string
 }
 
 var codeFastRoutes = map[string]codeFastRoute{
-	ProviderCodeFastPAYGOpenAI:         {baseURL: "https://api.codefast.app/v1", pool: CodeFastPoolPAYG},
-	ProviderCodeFastPAYGAnthropic:      {baseURL: "https://api.codefast.app", pool: CodeFastPoolPAYG},
-	ProviderCodeFastUnlimitedOpenAI:    {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited},
-	ProviderCodeFastUnlimitedAnthropic: {baseURL: "https://api.codefast.app/core/packages/unlimited", pool: CodeFastPoolUnlimited},
+	ProviderCodeFastPAYGOpenAI:          {baseURL: "https://api.codefast.app/v1", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastPAYGAnthropic:       {baseURL: "https://api.codefast.app", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastUnlimitedOpenAI:     {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastUnlimitedAnthropic:  {baseURL: "https://api.codefast.app/core/packages/unlimited", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastUnlimitedOpenAI2:    {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY_2"},
+	ProviderCodeFastUnlimitedAnthropic2: {baseURL: "https://api.codefast.app/core/packages/unlimited", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY_2"},
 }
 
 func CodeFastBaseURL(provider string) string {
@@ -68,10 +73,12 @@ func init() {
 	ProviderFamilies[ProviderCodeFastPAYGAnthropic] = FamilyAnthropic
 	ProviderFamilies[ProviderCodeFastUnlimitedOpenAI] = FamilyOpenAICompat
 	ProviderFamilies[ProviderCodeFastUnlimitedAnthropic] = FamilyAnthropic
+	ProviderFamilies[ProviderCodeFastUnlimitedOpenAI2] = FamilyOpenAICompat
+	ProviderFamilies[ProviderCodeFastUnlimitedAnthropic2] = FamilyAnthropic
 	APIKeyEnvVars[ProviderCodeFastCodex] = "CODEFAST_CODEX_API_KEY"
 	APIKeyEnvVars[ProviderCodeFastNova] = "CODEFAST_NOVA_API_KEY"
-	for provider := range codeFastRoutes {
-		APIKeyEnvVars[provider] = "CODEFAST_API_KEY"
+	for provider, route := range codeFastRoutes {
+		APIKeyEnvVars[provider] = route.keyEnvVar
 		if err := ValidateCodeFastBaseURL(provider, CodeFastBaseURL(provider)); err != nil {
 			panic(err)
 		}

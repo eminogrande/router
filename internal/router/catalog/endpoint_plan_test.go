@@ -27,6 +27,8 @@ func TestBindingIsVerifiedIncludedRequiresOpenModelAndIncludedEndpoint(t *testin
 	const open = "moonshotai/kimi-k3.1"
 	require.True(t, BindingIsVerifiedIncluded(open, providers.ProviderCodeFastUnlimitedOpenAI))
 	require.True(t, BindingIsVerifiedIncluded(open, providers.ProviderCodeFastUnlimitedAnthropic))
+	require.True(t, BindingIsVerifiedIncluded(open, providers.ProviderCodeFastUnlimitedOpenAI2))
+	require.True(t, BindingIsVerifiedIncluded(open, providers.ProviderCodeFastUnlimitedAnthropic2))
 	for _, provider := range []string{
 		providers.ProviderCodeFastPAYGOpenAI,
 		providers.ProviderCodeFastPAYGAnthropic,
@@ -54,8 +56,10 @@ func TestVerifiedIncludedOpenModelsAndProviders(t *testing.T) {
 			BindingIsVerifiedIncluded(id, providers.ProviderCodeFastUnlimitedAnthropic), id)
 	}
 	assert.Equal(t, map[string]struct{}{
-		providers.ProviderCodeFastUnlimitedOpenAI:    {},
-		providers.ProviderCodeFastUnlimitedAnthropic: {},
+		providers.ProviderCodeFastUnlimitedOpenAI:     {},
+		providers.ProviderCodeFastUnlimitedAnthropic:  {},
+		providers.ProviderCodeFastUnlimitedOpenAI2:    {},
+		providers.ProviderCodeFastUnlimitedAnthropic2: {},
 	}, VerifiedIncludedProviders())
 	for _, id := range IDsWithSource(SourceClosedSource) {
 		assert.NotContains(t, ids, id)

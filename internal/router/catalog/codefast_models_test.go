@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"slices"
 	"testing"
 
 	"weave-os/router/internal/providers"
@@ -176,4 +177,80 @@ func TestCodeFastUnlimitedBindings(t *testing.T) {
 		require.True(t, found, id)
 		require.Equal(t, providers.ProviderCodeFastUnlimitedOpenAI, preferred.Provider, id)
 	}
+}
+
+// TestCodeFastSecondUnlimitedKeyAppendsAfterEveryExistingBinding pins #527: the
+// optional second Unlimited account mirrors the primary's upstream, price and
+// included marker, and trails every existing binding so no existing binding index
+// moves. While CODEFAST_API_KEY_2 is unset the provider is never deployment-keyed,
+// so the appended bindings stay inert.
+func TestCodeFastSecondUnlimitedKeyAppendsAfterEveryExistingBinding(t *testing.T) {
+	t.Parallel()
+	existing := map[string][]string{
+		"deepseek/deepseek-v4.1-flash": {
+			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderFireworks, providers.ProviderCodeFastPAYGOpenAI,
+			providers.ProviderOpenAIGateway, providers.ProviderOpenRouter, providers.ProviderConcentrate,
+		},
+		"deepseek/deepseek-v4.1-flash-1214": {
+			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderFireworks,
+		},
+		"moonshotai/kimi-k3.1": {
+			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderFireworks, providers.ProviderCodeFastPAYGOpenAI,
+			providers.ProviderOpenAIGateway, providers.ProviderTogether,
+			providers.ProviderOpenRouter, providers.ProviderConcentrate,
+		},
+		"qwen/qwen4-max": {
+			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderDeepInfra, providers.ProviderCodeFastPAYGOpenAI, providers.ProviderOpenAIGateway,
+		},
+		"z-ai/glm-5.4": {
+			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
+			providers.ProviderOpenRouter, providers.ProviderOpenAIGateway,
+		},
+	}
+	siblings := map[string]string{
+		providers.ProviderCodeFastUnlimitedOpenAI:    providers.ProviderCodeFastUnlimitedOpenAI2,
+		providers.ProviderCodeFastUnlimitedAnthropic: providers.ProviderCodeFastUnlimitedAnthropic2,
+	}
+	for id, before := range existing {
+		model, ok := ByID(id)
+		require.True(t, ok, id)
+		got := make([]string, 0, len(model.Providers))
+		for _, binding := range model.Providers {
+			got = append(got, binding.Provider)
+		}
+		want := append(slices.Clone(before),
+			providers.ProviderCodeFastUnlimitedOpenAI2, providers.ProviderCodeFastUnlimitedAnthropic2)
+		require.Equal(t, want, got, "%s keeps every existing binding index and trails the second account", id)
+		for primary, sibling := range siblings {
+			first, found := BindingFor(id, primary)
+			require.True(t, found, "%s on %s", id, primary)
+			second, found := BindingFor(id, sibling)
+			require.True(t, found, "%s on %s", id, sibling)
+			assert.Equal(t, first.UpstreamID, second.UpstreamID, id)
+			assert.Equal(t, first.Price, second.Price, id)
+			assert.True(t, second.CodeFastIncluded, id)
+			assert.False(t, second.ForceModelOnly, id)
+			assert.Equal(t, EndpointPlanIncluded, EndpointPlanForBinding(second), id)
+		}
+	}
+	for _, model := range Models {
+		for _, binding := range model.Providers {
+			for _, sibling := range siblings {
+				if binding.Provider == sibling {
+					require.Contains(t, existing, model.ID, "the second account must not bind an extra model")
+				}
+			}
+		}
+	}
+	require.Len(t, CodeFastModels(), len(existing))
+	require.Equal(t, []string{
+		"deepseek/deepseek-v4.1-flash",
+		"moonshotai/kimi-k3.1",
+		"qwen/qwen4-max",
+		"z-ai/glm-5.4",
+	}, CodeFastSponsorModels(), "the free-chat sponsor roster is untouched")
 }
