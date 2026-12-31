@@ -60,17 +60,35 @@ COLLAPSE_SOFT_SHARE = 0.65
 REFUSAL_ONLY_QUALITY_EDGE = 0.05
 REFUSAL_MIN_CONFIDENCE_DEFAULT = 0.80
 
-# Conservative cold-start prior (#513). A candidate without a row in the pool
-# table has no measured skills, so its tier-derived default capability is only a
-# guess. On a high-difficulty turn that guess must not beat a measured model:
-# the newcomer keeps a conservative prior and ranks below the best measured
-# candidate, outside the near-tie band and without the speed bonus, so neither
-# price nor throughput can hand it a hard turn before it is measured. The prior
-# is a floor, not an exclusion: the newcomer still beats measured models weaker
-# than it, still wins easier turns, and with no measured candidate on offer
-# nothing changes at all (#197/#286). A measured row ends the adjustment.
-COLD_START_HIGH_STAKES_PRIOR = 0.50
-COLD_START_HIGH_STAKES_GAP = 0.05
+# Conservative cold-start prior (#513, extended to the `medium` band by #534).
+# A candidate without a row in the pool table has no measured skills, so its
+# tier-derived default capability is only a guess. On a medium- or
+# high-difficulty turn (or a tool-error escalation) that guess must not beat a
+# measured model: the newcomer keeps a conservative prior and ranks below the
+# best measured candidate, outside the near-tie band and without the speed
+# bonus, so neither price nor throughput can hand it such a turn before it is
+# measured. `low` turns stay open to exploration. The prior is a floor, not an
+# exclusion: the newcomer still beats measured models weaker than it, still
+# wins easier turns, and with no measured candidate on offer nothing changes
+# at all (#197/#286). A measured row ends the adjustment.
+COLD_START_PRIOR = 0.50
+COLD_START_GAP = 0.05
+
+# Price-only near-tie guards (#534). The near-tie band saves cost among
+# candidates whose ranking scores differ by less than `near_tie_width`, but a
+# tie that small must not be claimed on price alone by a candidate whose
+# measured p50 latency is a multiple of the band's fastest peer's, or whose
+# skill rests on a handful of graded answers. `speed_score` is the pool's
+# fastest p50 over the model's own p50 (scripts/nuri_model_lifecycle.py), so
+# a ratio of 0.5 excludes a candidate measured at more than twice the fastest
+# peer's p50. At the top of the `medium` band that deficit is worth at least
+# 0.5 * 0.12 * (1 - 0.66) = 0.0204 of speed bonus, a full band width, so such a
+# candidate only sits in the band on a quality edge smaller than the band: the
+# latency gap is real, the quality edge is not. An unmeasured route carries the
+# default speed score of 0.5, which the ratio can never exclude. The sample
+# guard applies only when the pool file states a count; unknown is never thin.
+NEAR_TIE_SPEED_RATIO = 0.5
+NEAR_TIE_MIN_SAMPLES = 5
 
 # Output length used to price a turn whose expected length Go cannot supply.
 # The scorer must not price an unknown reply as free, so it keeps a fixed
@@ -411,6 +429,7 @@ def _candidate_capability(
             overall_win_rate=known.overall_win_rate,
             speed_score=known.speed_score,
             refusal_only=known.refusal_only,
+            measured_samples=known.measured_samples,
         ),
         canonical or identity,
     )
@@ -450,17 +469,18 @@ def _cold_start_qualities(
     qualities: Sequence[float],
     cold_start: Sequence[bool],
     *,
-    high_stakes: bool,
+    conservative: bool,
     routing: RoutingPrefs,
 ) -> tuple[list[float], bool]:
-    """Apply the #513 conservative prior to unmeasured candidates.
+    """Apply the conservative prior to unmeasured candidates.
 
-    Returns the qualities to rank with and whether the prior is in force. A
-    measured candidate is never adjusted; an unmeasured one ranks at most just
-    below the best measured candidate, far enough that the near-tie band cannot
-    reach it, and never below the conservative prior itself.
+    `conservative` is true on a medium- or high-difficulty turn and on a
+    tool-error escalation. Returns the qualities to rank with and whether the
+    prior is in force. A measured candidate is never adjusted; an unmeasured
+    one ranks at most just below the best measured candidate, far enough that
+    the near-tie band cannot reach it, and never below the prior itself.
     """
-    if not high_stakes or not any(cold_start):
+    if not conservative or not any(cold_start):
         return list(qualities), False
     measured = [quality for quality, cold in zip(qualities, cold_start) if not cold]
     if not measured:
@@ -468,8 +488,8 @@ def _cold_start_qualities(
         return list(qualities), False
     band = routing.near_tie_width if routing.near_tie_enabled else 0.0
     cap = max(
-        COLD_START_HIGH_STAKES_PRIOR,
-        max(measured) - band - COLD_START_HIGH_STAKES_GAP,
+        COLD_START_PRIOR,
+        max(measured) - band - COLD_START_GAP,
     )
     return [
         min(quality, cap) if cold else quality
@@ -495,13 +515,58 @@ def _cold_start_utilities(
     if not measured:
         return list(utilities)
     cap = max(
-        quality_weight * COLD_START_HIGH_STAKES_PRIOR,
-        max(measured) - COLD_START_HIGH_STAKES_GAP,
+        quality_weight * COLD_START_PRIOR,
+        max(measured) - COLD_START_GAP,
     )
     return [
         (min(item[0], cap), *item[1:]) if cold else item
         for item, cold in zip(utilities, cold_start)
     ]
+
+
+def _price_tie_candidates(
+    near_ties: Sequence[_Utility],
+    *,
+    cold_start: Sequence[bool],
+    ranking_quality: Sequence[float],
+    hard_turn: bool,
+) -> list[_Utility]:
+    """The near-tie candidates that may claim a price-only tie (#534).
+
+    A thin-sample candidate, or a measured candidate far slower than the
+    fastest measured peer in the band, is set aside so it cannot win the tie
+    on price alone. The latency guard follows the speed bonus: it applies
+    only where the scorer prices throughput at all (not on hard turns), it
+    compares against the band's own fastest measured member, and it never
+    demotes the band's top-ranked candidate, which leads on quality instead of
+    stealing a tie. The sample guard is about the reliability of the quality
+    estimate itself, so it applies on every turn. A candidate from outside the
+    band is never pulled in, nobody is dropped from the reported scores, and
+    when the guards would leave nothing to choose from the unguarded band
+    decides as before.
+    """
+    if len(near_ties) < 2:
+        return list(near_ties)
+    fastest = max(
+        (item[5].speed_score for item in near_ties if not cold_start[item[3]]),
+        default=None,
+    )
+    top_rank = max(ranking_quality[item[3]] for item in near_ties)
+
+    def steals(item: _Utility) -> bool:
+        samples = item[5].measured_samples
+        if samples is not None and samples < NEAR_TIE_MIN_SAMPLES:
+            return True
+        return (
+            fastest is not None
+            and not hard_turn
+            and not cold_start[item[3]]
+            and ranking_quality[item[3]] < top_rank
+            and item[5].speed_score < fastest * NEAR_TIE_SPEED_RATIO
+        )
+
+    solid = [item for item in near_ties if not steals(item)]
+    return solid or list(near_ties)
 
 
 def _reads_media(candidate: Mapping[str, Any]) -> bool:
@@ -609,15 +674,16 @@ def score_candidates(
     discipline and already filters candidates before calling the sidecar, and
     a model that is on offer but not yet in the table is an untrained newcomer:
     it keeps its roster identity, gets a tier-derived default capability and
-    can win its place by being tried. On a high-difficulty turn that default is
-    only a guess, so a newcomer beside measured candidates gets the #513
-    conservative cold-start prior: it ranks below the best measured candidate,
-    outside the near-tie band and without the speed bonus, and it cannot win on
-    price or throughput until it has a measured row. It is never dropped, still
-    serves when it is the only route or the easiest suitable turn, and still
-    beats measured candidates weaker than the prior. The only ids dropped here
-    are the ones the pool file explicitly disables, zero-winners, text-only
-    routes on a media turn and refusal-only routes without a refusal signal.
+    can win its place by being tried. On a medium- or high-difficulty turn that
+    default is only a guess, so a newcomer beside measured candidates gets the
+    #513 conservative cold-start prior: it ranks below the best measured
+    candidate, outside the near-tie band and without the speed bonus, and it
+    cannot win on price or throughput until it has a measured row. It is never
+    dropped, still serves when it is the only route or the easiest suitable
+    turn, and still beats measured candidates weaker than the prior. The only
+    ids dropped here are the ones the pool file explicitly disables,
+    zero-winners, text-only routes on a media turn and refusal-only routes
+    without a refusal signal.
     """
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
@@ -711,8 +777,9 @@ def score_candidates(
             for capability, _canonical, _candidate in profiles
         ],
         cold_start,
-        # High-stakes means the `high` difficulty band or a tool-error escalation.
-        high_stakes=escalate or policy_label(difficulty) == "high",
+        # Conservative turns are the `medium` and `high` difficulty bands
+        # (#534) or a tool-error escalation (#513).
+        conservative=escalate or policy_label(difficulty) in ("medium", "high"),
         routing=routing,
     )
     for index, (capability, canonical, candidate) in enumerate(profiles):
@@ -817,8 +884,16 @@ def score_candidates(
             for item in selectable
             if ranking_quality[item[3]] >= top_rank - band - 1e-12
         ]
+        # Price decides only among the near ties that may claim a price-only
+        # tie (#534): never a thin-sample or far slower candidate over a solid
+        # fast peer.
         chosen = min(
-            near_ties,
+            _price_tie_candidates(
+                near_ties,
+                cold_start=cold_start,
+                ranking_quality=ranking_quality,
+                hard_turn=hard_turn,
+            ),
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
         )
 

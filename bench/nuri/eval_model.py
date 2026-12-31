@@ -1174,6 +1174,9 @@ def update_config_skills(
         skills["overall_win_rate"] = overall
         raw["skills"] = skills
         raw["capability"] = overall
+        # #534: the pool row states how many graded answers back these skills,
+        # so the scorer can tell a thin sample from a solid one.
+        raw["measured_samples"] = len(rows)
         updated.append(model)
     return updated
 

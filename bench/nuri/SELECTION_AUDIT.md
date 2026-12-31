@@ -47,19 +47,26 @@ Schema-only tool definitions produce `tools` before coding text is examined. #44
 
 ## Baseline wins by domain
 
+Replayed on 2026-12-30 with #534 (conservative cold-start prior extended to the `medium` band,
+plus measured-latency / sample-depth guards on price-only near-ties). The guards change no baseline
+winner on this pool; the medium-band prior does. The pre-#534 replay is recorded in git history.
+
 | model | domains |
 |---|---|
-| deepseek/deepseek-v4.1-flash | `{"coding": 22, "general": 56}` |
-| deepseek/deepseek-v4.1-flash-1214 | `{"reasoning": 24}` |
-| moonshotai/kimi-k3.1 | `{"general": 67, "tools": 27}` |
-| qwen/qwen4-max | `{"coding": 16, "general": 31}` |
-| z-ai/glm-5.4 | `{"coding": 62, "general": 3}` |
+| deepseek/deepseek-v4.1-flash | `{"coding": 28, "general": 53}` |
+| deepseek/deepseek-v4.1-flash-1214 | `{"reasoning": 2}` |
+| moonshotai/kimi-k3.1 | `{"general": 70, "tools": 27}` |
+| qwen/qwen4-max | `{"coding": 23, "general": 31, "reasoning": 5}` |
+| z-ai/glm-5.4 | `{"coding": 49, "general": 3, "reasoning": 17}` |
 
 ## In-memory sensitivity
 
-Target `deepseek/deepseek-v4.1-flash-1214` baseline wins: `{"reasoning": 24}`.
-With coding substituted as 1.0 only in memory: `{"coding": 24, "reasoning": 24}`.
-Changed winners: 126. This is sensitivity, not a calibrated score.
+Target `deepseek/deepseek-v4.1-flash-1214` baseline wins: `{"reasoning": 2}` (was `{"reasoning": 24}` before #534).
+The target has no pool row, and all 24 frozen reasoning turns sit at difficulty 0.425-0.43 (medium band), so the
+extended cold-start prior caps the unmeasured revision below the measured pool rows on 22 of them.
+With coding substituted as 1.0 only in memory: `{"coding": 24, "reasoning": 24}` (unchanged: the target then
+carries a measured value, so no cold-start prior applies).
+Changed winners: 155. This is sensitivity, not a calibrated score.
 
 ## Identity probes
 

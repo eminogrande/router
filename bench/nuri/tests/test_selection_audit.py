@@ -26,8 +26,16 @@ class SelectionAuditTest(unittest.TestCase):
         self.assertEqual(len(baseline["decisions"]), 308)
         self.assertEqual([r["source"] for r in baseline["decisions"]].count("go_tasks"), 8)
         self.assertNotIn("coding", sensitivity["target_baseline_wins"])
-        self.assertEqual(sensitivity["target_baseline_wins"], {"reasoning": 24})
-        self.assertEqual(sensitivity["target_override_wins"]["coding"], 24)
+        # #534: the target is a catalog revision with no pool row, i.e. an
+        # unmeasured newcomer. All 24 frozen reasoning turns sit at difficulty
+        # 0.425-0.43 (medium band), so the extended cold-start prior caps it
+        # below the measured pool rows: 22 of its 24 baseline wins move to
+        # measured models. The near-tie guards change no baseline winner on
+        # this pool (no measured_samples and no >2x measured speed gap inside
+        # a band), and the sensitivity replay, where the target carries an
+        # in-memory measured value, keeps its counts.
+        self.assertEqual(sensitivity["target_baseline_wins"], {"reasoning": 2})
+        self.assertEqual(sensitivity["target_override_wins"], {"coding": 24, "reasoning": 24})
         self.assertFalse(sensitivity["automatic_score_write"])
 
     def test_identity_and_missing_profile_probes(self):

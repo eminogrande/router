@@ -1366,5 +1366,62 @@ class CoverageSampleTests(unittest.TestCase):
         self.assertNotIn("planned", report["sampling"])
 
 
+class MeasuredSamplesTests(unittest.TestCase):
+    """#534: a calibrated row records how many graded answers back its skills.
+
+    The scorer's near-tie sample-depth guard reads `measured_samples` from the
+    pool file. Only explicit, complete, healthy-judged evidence teaches the
+    config (#421), so the count is the number of rows that actually updated a
+    skill, never the number of attempts.
+    """
+
+    @staticmethod
+    def row(domain: str, quality, **overrides):
+        row = {
+            "model": "a",
+            "domain": domain,
+            "latency_ms": 1.0,
+            "answer_complete": True,
+            "finish_reason": "stop",
+            "quality": quality,
+        }
+        row.update(overrides)
+        return row
+
+    def test_update_records_the_number_of_teaching_rows(self):
+        config = {"models": {"a": EvalModelTests.entry(0.8, 1.0)}}
+        rows = [
+            self.row("coding", 0.6),
+            self.row("coding", 1.0),
+            self.row("general", 0.8),
+            # Attempted, but none of these may teach the config or count.
+            self.row("coding", 0.9, answer_complete=False, finish_reason="length"),
+            self.row("coding", 0.9, judge_results=[{"failure": "empty"}]),
+            self.row("coding", None, error="timeout"),
+            self.row("coding", 0.9, model="other"),
+        ]
+        self.assertEqual(eval_model.update_config_skills(config, rows), ["a"])
+        entry = config["models"]["a"]
+        self.assertEqual(3, entry["measured_samples"])
+        self.assertAlmostEqual((0.6 + 1.0 + 0.8) / 3, entry["capability"])
+
+    def test_a_repeated_update_replaces_the_count(self):
+        config = {"models": {"a": dict(EvalModelTests.entry(0.8, 1.0), measured_samples=9)}}
+        self.assertEqual(
+            eval_model.update_config_skills(config, [self.row("general", 0.5)]), ["a"]
+        )
+        self.assertEqual(1, config["models"]["a"]["measured_samples"])
+
+    def test_no_teaching_row_leaves_the_count_untouched(self):
+        entry = dict(EvalModelTests.entry(0.8, 1.0), measured_samples=4)
+        config = {"models": {"a": entry}}
+        self.assertEqual(
+            eval_model.update_config_skills(config, [self.row("general", 0.9, error="x")]),
+            [],
+        )
+        self.assertEqual(entry, config["models"]["a"])
+        self.assertEqual(4, config["models"]["a"]["measured_samples"])
+
+
 if __name__ == "__main__":
     unittest.main()

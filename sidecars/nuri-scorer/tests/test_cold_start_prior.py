@@ -1,18 +1,23 @@
-"""Conservative cold-start prior on high-difficulty turns (#513).
+"""Conservative cold-start prior on medium- and high-difficulty turns (#513, #534).
 
 An offered model without a row in the pool table has no measured skills: its
 tier-derived default capability is only a guess. Before #513 that guess was
 generous enough that a free, fast, unmeasured custom endpoint outscored every
 calibrated model on `high`-difficulty turns — outright, through the speed
-bonus, or through the near-tie band picking the cheapest candidate.
+bonus, or through the near-tie band picking the cheapest candidate. #534
+extends the same prior to the `medium` band, where the newcomer's optimistic
+tier prior and speed bonus let it sit inside the near-tie band of a measured
+model and win medium turns on price alone.
 
 These tests pin the repair and the invariants it must not break:
 
-* on a high-difficulty turn a calibrated model beats an unmeasured newcomer,
-  however cheap or fast the newcomer is;
+* on a medium- or high-difficulty turn a calibrated model beats an unmeasured
+  newcomer, however cheap or fast the newcomer is;
+* `low` turns stay open to exploration: the newcomer still wins an easy turn;
 * the newcomer is never dropped and still serves when it is the only route,
-  on an easier turn, or when the measured candidates are weaker than its
-  conservative prior (#197/#286: a new model earns its place by being tried);
+  when nothing measured is on offer, or when the measured candidates are
+  weaker than its conservative prior (#197/#286: a new model earns its place
+  by being tried);
 * once the newcomer has a measured row it competes on those measurements
   alone, with no cold-start adjustment.
 
@@ -24,9 +29,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dataclasses import replace
+
 import pytest
 
-from capability_table import SKILL_DOMAINS, ModelCapability, load_capability_table
+from capability_table import (
+    DEFAULT_ROUTING_PREFS,
+    SKILL_DOMAINS,
+    ModelCapability,
+    load_capability_table,
+)
 from scorer import score_candidates
 from stage1 import extract_stage1
 
@@ -102,6 +114,63 @@ def test_calibrated_model_beats_unmeasured_newcomer_on_hard_turns(
     assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
 
 
+@pytest.mark.parametrize("difficulty", [0.34, 0.50, 0.66])
+def test_medium_turns_cap_the_newcomer_below_the_measured_model(
+    difficulty: float,
+) -> None:
+    # #534: before the extension the newcomer's tier prior plus its speed
+    # bonus kept it inside the near-tie band of the calibrated model, and its
+    # free price then won the medium turn.
+    table = strong_table()
+    decision = score_candidates(
+        difficulty,
+        FEATURES,
+        [*offered(STRONG), unmeasured()],
+        table=table,
+        task_domain="reasoning",
+    )
+    assert decision.policy_label == "medium"
+    assert decision.model == STRONG
+    assert set(decision.candidate_scores) == {STRONG, NEWCOMER}
+    assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
+
+
+def test_medium_prior_starts_at_the_policy_band_boundary() -> None:
+    # 0.34 is the `medium` band: just below it the newcomer still wins the
+    # price tie, at it the conservative prior takes over.
+    low = score_candidates(
+        0.3399, FEATURES, [*offered(STRONG), unmeasured()], table=strong_table()
+    )
+    assert low.policy_label == "low"
+    assert low.model == NEWCOMER
+    medium = score_candidates(
+        0.34, FEATURES, [*offered(STRONG), unmeasured()], table=strong_table()
+    )
+    assert medium.policy_label == "medium"
+    assert medium.model == STRONG
+
+
+def test_medium_media_turn_does_not_bypass_cold_start_prior() -> None:
+    # Both candidates can read the image, but the free newcomer's lower
+    # adjusted score must still lose to the calibrated model on a medium turn.
+    candidates = [
+        dict(
+            unmeasured(),
+            capabilities={"tier": "frontier", "supports_images": True},
+        ),
+        dict(offered(STRONG)[0], capabilities={"supports_images": True}),
+    ]
+    decision = score_candidates(
+        0.50,
+        extract_stage1({"has_images": True, "estimated_input_tokens": 1500}),
+        candidates,
+        table=strong_table(),
+        task_domain="reasoning",
+    )
+    assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
+    assert decision.model == STRONG
+
+
 def test_hard_media_turn_does_not_bypass_cold_start_prior() -> None:
     # Both candidates can read the image, but the free newcomer's lower
     # adjusted score must still lose to the calibrated model on a hard turn.
@@ -164,12 +233,48 @@ def test_only_unmeasured_candidates_still_pick_one_on_a_hard_turn() -> None:
     assert decision.model in {NEWCOMER, "custom/other"}
 
 
-@pytest.mark.parametrize("difficulty", [0.20, 0.50])
-def test_easier_turns_still_let_the_newcomer_win(difficulty: float) -> None:
+@pytest.mark.parametrize("difficulty", [0.20, 0.30])
+def test_low_turns_stay_open_to_the_newcomer(difficulty: float) -> None:
+    # #534 keeps `low` turns explorable: no prior, so the free newcomer still
+    # wins the price tie against the calibrated model.
     decision = score_candidates(
         difficulty, FEATURES, [*offered(STRONG), unmeasured()], table=strong_table()
     )
+    assert decision.policy_label == "low"
     assert decision.model == NEWCOMER
+
+
+def test_tool_error_escalation_on_a_medium_turn_keeps_the_prior() -> None:
+    # Escalations were already high-stakes under #513; a medium turn that
+    # escalates must keep capping the newcomer's reported utility.
+    stage1 = extract_stage1(
+        {"estimated_input_tokens": 1500, "consecutive_tool_errors": 2}
+    )
+    assert stage1.consecutive_tool_errors >= 2
+    decision = score_candidates(
+        0.50,
+        stage1,
+        [*offered(STRONG), unmeasured()],
+        table=strong_table(),
+        task_domain="coding",
+        routing=replace(DEFAULT_ROUTING_PREFS, escalation_enabled=True),
+    )
+    assert decision.model == STRONG
+    assert decision.candidate_scores[NEWCOMER] < decision.candidate_scores[STRONG]
+
+
+def test_medium_turn_with_only_unmeasured_candidates_picks_one() -> None:
+    # Zero measured candidates on offer: the prior has nothing to anchor to
+    # and every route stays eligible with its unadjusted score.
+    other = dict(unmeasured(), roster_id="custom/other", catalog_id="custom/other")
+    adjusted = score_candidates(
+        0.50, FEATURES, [unmeasured(), other], table=strong_table(), task_domain="coding"
+    )
+    solo = score_candidates(
+        0.50, FEATURES, [unmeasured()], table=strong_table(), task_domain="coding"
+    )
+    assert adjusted.model in {NEWCOMER, "custom/other"}
+    assert adjusted.candidate_scores[NEWCOMER] == pytest.approx(solo.score)
 
 
 def test_newcomer_still_beats_measured_models_weaker_than_its_prior() -> None:

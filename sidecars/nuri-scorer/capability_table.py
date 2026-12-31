@@ -55,6 +55,9 @@ class ModelCapability:
     # Abliterated / uncensored models serve refusal turns only. The scorer
     # excludes them from every request that carries no refusal signal.
     refusal_only: bool = False
+    # How many graded answers back `skills` (an evaluator fact, #534). None
+    # means the pool file does not say: unknown is never treated as thin.
+    measured_samples: int | None = None
 
 
 class CapabilityTable(dict[str, ModelCapability]):
@@ -112,6 +115,13 @@ def _boolean(value: Any, name: str) -> bool:
     return value
 
 
+def _count(value: Any, name: str) -> int:
+    """A sample count is a plain integer of graded answers, never a guess."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be an integer >= 1")
+    return value
+
+
 def _skills(raw: Mapping[str, Any], model: str) -> tuple[dict[str, float], float | None]:
     raw_skills = raw.get("skills") or {}
     if not isinstance(raw_skills, Mapping):
@@ -165,6 +175,11 @@ def load_capability_table(path: str | Path | None = None) -> dict[str, ModelCapa
             overall_win_rate=overall,
             speed_score=_finite(raw.get("speed_score", 0.5), f"{model}.speed_score", maximum=1.0),
             refusal_only=_boolean(raw.get("refusal_only", False), f"{model}.refusal_only"),
+            measured_samples=(
+                _count(raw["measured_samples"], f"{model}.measured_samples")
+                if raw.get("measured_samples") is not None
+                else None
+            ),
         )
         table[model] = entry
     if not table:
@@ -289,6 +304,8 @@ def table_payload(table: Mapping[str, ModelCapability]) -> dict[str, Any]:
             "speed_score": entry.speed_score,
             "refusal_only": entry.refusal_only,
         }
+        if entry.measured_samples is not None:
+            payload["measured_samples"] = entry.measured_samples
         if entry.skills or entry.overall_win_rate is not None:
             payload["skills"] = {domain: entry.skills[domain] for domain in SKILL_DOMAINS if domain in entry.skills}
             if entry.overall_win_rate is not None:

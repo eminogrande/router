@@ -453,10 +453,14 @@ def _run(scenario, table, candidates):
 
 
 # The replayed winners, measured on this branch (synthetic inputs only).
+# Since #534 the conservative cold-start prior covers the `medium` band too,
+# so the unmeasured variant no longer wins `mid_tool_turn` from the measured
+# pool: it is capped below the measured winner there and only a `low` turn
+# stays open to it. Both runs still score the variant under its own id.
 REPLAY_WINNERS = {
     "hard_coding_turn": ("other/frontier", "other/frontier"),
     "easy_greeting": ("other/frontier", "other/frontier"),
-    "mid_tool_turn": ("other/mid", "acme/large:vision"),
+    "mid_tool_turn": ("other/mid", "other/mid"),
 }
 
 
@@ -491,7 +495,7 @@ def replay_report(monkeypatch) -> list[dict[str, object]]:
 
 
 def test_offline_replay_before_after_winners(monkeypatch) -> None:
-    """The replay must show the actual winner change, not a string comparison."""
+    """The replay must show the resolver's effect on scores, not just names."""
     rows = replay_report(monkeypatch)
     assert [row["scenario"] for row in rows] == list(REPLAY_WINNERS)
     for row in rows:
@@ -504,8 +508,12 @@ def test_offline_replay_before_after_winners(monkeypatch) -> None:
         # ranked under its own roster id (cold start, not dropped).
         assert "acme/large:vision" in row["after_scores"]
         assert row["after_scores"]["acme/large:vision"] != row["before_scores"]["acme/large:vision"]
-    changed = [row["scenario"] for row in rows if row["before_winner"] != row["after_winner"]]
-    assert changed == ["mid_tool_turn"]
+    assert [row["scenario"] for row in rows if row["before_winner"] != row["after_winner"]] == []
+    mid = next(row for row in rows if row["scenario"] == "mid_tool_turn")
+    # #534: on a medium turn the newcomer's own score is capped below the
+    # measured winner's, and it never wins on price or throughput.
+    assert mid["after_scores"]["acme/large:vision"] < mid["after_scores"]["other/mid"]
+    assert mid["after_scores"]["acme/large:vision"] > mid["before_scores"]["acme/large:vision"]
     for row in rows:
         print(
             f"{row['scenario']}: before winner={row['before_winner']} "
