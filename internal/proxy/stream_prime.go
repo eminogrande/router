@@ -48,3 +48,14 @@ func noteStreamPrime(log *slog.Logger, prime *sse.PrimeWriter, formats ingress.F
 	}
 	log.Info("Streaming turn primed with an early keepalive", "prime_delay_ms", formats.PrimeDelay.Milliseconds())
 }
+
+func flushPrimedRefusal(prime *sse.PrimeWriter, sink http.ResponseWriter, emit func(http.ResponseWriter, error) error, err error) {
+	if prime == nil || emit == nil || err == nil {
+		return
+	}
+	prime.Close()
+	if !prime.Primed() {
+		return
+	}
+	_ = emit(sink, err)
+}
