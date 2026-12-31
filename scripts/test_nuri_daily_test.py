@@ -78,6 +78,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             self._send(200, {"model": model, "choices": [{"message": {"content": "OK"}}]})
         elif spec == "empty":
             self._send(200, {"model": model, "choices": [{"message": {"content": ""}}]})
+        elif spec == "dict_choices":
+            self._send(200, {"model": model, "choices": {"unexpected": "shape"}})
         elif spec == "drop":
             self.close_connection = True  # no answer at all: connection failure
         elif isinstance(spec, tuple) and spec[0] == "http":
@@ -129,6 +131,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             if isinstance(spec, tuple) and spec[0] == "http":
                 self._send(spec[1], {"error": "synthetic"})
                 return
+            if isinstance(spec, tuple) and spec[0] == "sleep":
+                time.sleep(spec[1])
             models = state.route_model if isinstance(state.route_model, list) else [state.route_model]
             self._send(200, {"model": models[index % len(models)], "effort": "medium"})
             return
@@ -337,8 +341,15 @@ class LiveModelsTest(unittest.TestCase):
 class P95Test(unittest.TestCase):
     def test_nearest_rank_ceiling_matches_workflow(self):
         self.assertEqual(daily.p95(list(range(1, 21))), 19)
+        self.assertEqual(daily.p95(list(range(1, 11))), 10)
         self.assertEqual(daily.p95([5]), 5)
         self.assertEqual(daily.p95([]), 0.0)
+
+
+class AnswerTest(unittest.TestCase):
+    def test_non_list_choices_returns_empty_strings(self):
+        self.assertEqual(daily.answer({"choices": {"unexpected": "shape"}}), ("", ""))
+        self.assertEqual(daily.answer({"choices": "not-a-list"}), ("", ""))
 
 
 class PromptBatteryTest(unittest.TestCase):
@@ -592,10 +603,28 @@ class DailyRunTest(unittest.TestCase):
             self.assertFalse(read_report(self.work)["gates"]["answers_non_empty"])
 
     def test_p95_limit_gate(self):
-        with synthetic_router() as server:
-            code = run_daily(server, self.config, self.work, argv=("--p95-limit-ms", "0"))
+        with synthetic_router(route_specs=[("sleep", 0.015)]) as server:
+            code = run_daily(server, self.config, self.work, argv=("--p95-limit-ms", "1"))
             self.assertEqual(code, 1)
             self.assertFalse(read_report(self.work)["gates"]["route_p95_within_limit"])
+
+    def test_malformed_dict_choices_fails_closed_with_summary(self):
+        with synthetic_router(model_behavior={"synth/beta": "dict_choices"}) as server:
+            code = run_daily(server, self.config, self.work)
+            self.assertEqual(code, 1)
+            report = read_report(self.work)
+            rows = {row["model"]: row for row in report["models"]}
+            self.assertEqual(rows["synth/beta"]["status"], "failed")
+            self.assertEqual(rows["synth/beta"]["reason"], "empty_answer")
+            self.assertIn("empty_answer", read_summary(self.work))
+
+    def test_invalid_p95_limit_env_writes_setup_fail_summary(self):
+        with synthetic_router() as server:
+            code = run_daily(server, self.config, self.work, env={"NURI_ROUTE_P95_LIMIT_MS": "not-a-number"})
+            self.assertEqual(code, 2)
+            self.assertEqual(read_report(self.work)["status"], "setup_fail")
+            self.assertIn("SETUP FAIL", read_summary(self.work))
+            self.assertEqual(server.state.calls, [])
 
     def test_collapse_with_two_reachable_models_fails(self):
         with synthetic_router(route_model="synth/alpha") as server:

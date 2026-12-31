@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import statistics
@@ -271,7 +272,11 @@ def select_token(base_url, candidates):
 
 def answer(payload):
     """(content, reasoning) of the first choice, stripped; "" when absent."""
-    choices = payload.get("choices") or []
+    if not isinstance(payload, dict):
+        return "", ""
+    choices = payload.get("choices")
+    if not isinstance(choices, list):
+        choices = []
     first = choices[0] if choices and isinstance(choices[0], dict) else {}
     message = first.get("message")
     message = message if isinstance(message, dict) else {}
@@ -466,13 +471,20 @@ def main(argv=None):
     parser.add_argument("--work-dir", default=os.environ.get("NURI_WORK_DIR") or default_work_dir())
     parser.add_argument("--route-calls", type=int, default=ROUTE_CALLS)
     parser.add_argument("--chat-calls", type=int, default=CHAT_CALLS)
-    parser.add_argument("--p95-limit-ms", type=float, default=float(os.environ.get("NURI_ROUTE_P95_LIMIT_MS", "300")))
+    parser.add_argument("--p95-limit-ms", default=os.environ.get("NURI_ROUTE_P95_LIMIT_MS", "300"))
     parser.add_argument("--date", default=datetime.now(timezone.utc).date().isoformat())
     args = parser.parse_args(argv)
 
     work = Path(args.work_dir)
     work.mkdir(parents=True, exist_ok=True)
     base_url = args.base_url.rstrip("/")
+
+    try:
+        p95_limit = float(args.p95_limit_ms)
+    except (TypeError, ValueError):
+        return setup_fail(work, args.date, base_url, f"invalid p95 limit {args.p95_limit_ms!r}")
+    if not math.isfinite(p95_limit) or p95_limit < 0:
+        return setup_fail(work, args.date, base_url, f"invalid p95 limit {args.p95_limit_ms!r}")
 
     try:
         config_text = Path(args.config).read_text(encoding="utf-8")
@@ -559,7 +571,7 @@ def main(argv=None):
         chat_rows=chat_rows,
         route_calls=args.route_calls,
         chat_calls=args.chat_calls,
-        p95_limit=args.p95_limit_ms,
+        p95_limit=p95_limit,
         live_listing=live_ids is not None,
     )
     write_outputs(work, report, markdown)
