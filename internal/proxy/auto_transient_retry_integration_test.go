@@ -89,10 +89,9 @@ func succeedChatJSON(model string) func(http.ResponseWriter) error {
 }
 
 type autoTransientHarness struct {
-	choices []router.Decision
-	svc     *proxy.Service
-	repo    *capturingBillingRepo
-	ctx     context.Context
+	svc  *proxy.Service
+	repo *capturingBillingRepo
+	ctx  context.Context
 }
 
 func newAutoTransientHarness(t *testing.T, r router.Router, clients map[string]providers.Client, keyed map[string]struct{}, formats ingress.Formats) *autoTransientHarness {
@@ -239,6 +238,7 @@ func scriptedAutoRecoveryProviders(choices []router.Decision, err error, tc auto
 }
 
 func runAutoTransientRecoveryCase(t *testing.T, pool []router.Decision, err error, tc autoTransientRecoveryCase) {
+	t.Helper()
 	choices := pool
 	if tc.sole {
 		choices = pool[:1]
