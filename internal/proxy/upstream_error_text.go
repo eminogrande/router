@@ -23,7 +23,10 @@ func redactedUpstreamErrorText(err error) string {
 }
 
 func upstreamErrorType(err error) string {
-	body := upstreamErrorBody(err)
+	return upstreamErrorTypeFromBody(upstreamErrorBody(err))
+}
+
+func upstreamErrorTypeFromBody(body []byte) string {
 	if !jsonpath.ValidBytes(body) {
 		return ""
 	}
