@@ -311,8 +311,10 @@ func oauthCredentialProvider(creds *requestcontext.Credentials) string {
 }
 
 func (s *Service) gatewaySiblingAllowed(ctx context.Context, sibling router.Decision) bool {
-	_, held := s.gatewayProvidersForRequest(ctx)[sibling.Provider]
-	return held
+	if _, held := s.gatewayProvidersForRequest(ctx)[sibling.Provider]; held {
+		return true
+	}
+	return slices.Contains(s.customBindingsForRequest(ctx)[sibling.Model], sibling.Provider)
 }
 
 func (s *Service) siblingRescueAllowed(ctx context.Context, gatewayHeld bool) bool {
