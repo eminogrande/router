@@ -262,6 +262,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.attempt, attemptBuildErr = t.buildAttempt(t.decision, t.opts, t.marker, fundingCtx)
 	if attemptBuildErr != nil && !translate.IsIntrinsicallyIncompatible(attemptBuildErr) {
 		attemptBuildErr = nameUnconfiguredEligibilityProvider(ctx, t.s, t.feats.Model, t.decision, attemptBuildErr)
+		t.flushPrimedRefusal(attemptBuildErr)
 		spans.FinishInferenceSpan(t.inferenceSpan, t.decision, t.decision.Provider, -1, attemptBuildErr)
 		return ctx, attemptBuildErr
 	}
@@ -319,6 +320,13 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.proxyErr = nameUnconfiguredProvider(ctx, t.s, t.feats.Model, t.decision, t.proxyErr)
 	t.winnerIdx, t.finalProvider = t.rescue.WinnerIdx, t.rescue.FinalProvider
 	return ctx, nil
+}
+
+func (t *chatTurnDispatch) flushPrimedRefusal(err error) {
+	if t.isResponsesWriter {
+		return
+	}
+	flushPrimedRefusal(t.prime, t.contentSink, emitOpenAISSEErrorEvent, err)
 }
 
 func (t *chatTurnDispatch) finish(ctx context.Context) (context.Context, error) {

@@ -284,6 +284,7 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 	attempt, attemptBuildErr := buildAttempt(t.decision, t.opts, t.marker, fundingCtx)
 	if attemptBuildErr != nil && !translate.IsIntrinsicallyIncompatible(attemptBuildErr) {
 		attemptBuildErr = nameUnconfiguredEligibilityProvider(ctx, t.s, t.feats.Model, t.decision, attemptBuildErr)
+		flushPrimedRefusal(t.prime, t.contentSink, emitAnthropicSSEErrorEvent, attemptBuildErr)
 		spans.FinishInferenceSpan(t.inferenceSpan, t.decision, t.decision.Provider, -1, attemptBuildErr)
 		return ctx, attemptBuildErr
 	}

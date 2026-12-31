@@ -394,6 +394,10 @@ func attributedErrorBody(body []byte, err error) []byte {
 }
 
 func attributedStreamFailure(err error) string {
+	var unconfigured *unconfiguredProviderError
+	if errors.As(err, &unconfigured) {
+		return unconfiguredProviderMessage(unconfigured.model, unconfigured.providers)
+	}
 	var attributed attributedError
 	if errors.As(err, &attributed) && attributed.prefix != "" {
 		return attributed.prefix + "."
