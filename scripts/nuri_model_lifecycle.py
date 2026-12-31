@@ -1341,7 +1341,14 @@ def identity_target(
             reject_publisher(nearest)
     known = provider_known.get(record["key"])
     if known:
-        add(known[0], "findings-known-binding:%s:%s" % (provider, known[1]))
+        # The provider's own binding is the strongest evidence, but it is evidence
+        # about the binding, not a licence to override the publisher veto: an offer
+        # whose publisher evidence conflicts with the bound catalog model is kept
+        # separate for review like any other candidate (#558).
+        if publisher_ok(known[0], endpoint_proven(known[0])):
+            add(known[0], "findings-known-binding:%s:%s" % (provider, known[1]))
+        else:
+            reject_publisher(known[0])
 
     base = sorted(record.get("base_evidence") or [])
     # The strongest evidence: this provider already binds this exact upstream.
@@ -1941,6 +1948,35 @@ def plan(
                 bound = (knowledge.get(target, {}).get("providers", {}).get(name) or {}).get("upstream_id", "")
             if not bound and key in known_by_key:
                 bound = known_by_key[key][1]
+            # A fold through a known binding must clear the same publisher veto the
+            # candidate paths apply: when the offer's publisher evidence conflicts
+            # with the catalog model that owns the binding, the candidate path
+            # recorded "kept separate for review" and the fold may not contradict it
+            # by mapping the offer onto that mismatched model (#558). The anchor is
+            # the model the fold maps onto: the resolved target, or the model whose
+            # known binding spells this upstream. A bare advertised id declares no
+            # publisher, and an offer whose endpoint is exactly the one the binding
+            # already spells makes no cross-publisher claim, so neither is vetoed.
+            fold_anchor = target or next(
+                (entry["model_id"] for entry in provider.get("known") or [] if entry["upstream_id"] == bound),
+                "",
+            )
+            fold_conflict = (
+                bool(fold_anchor)
+                and bool(rows[0]["publisher_evidence"])
+                and endpoint_identity(upstream, caps) != endpoint_identity(bound, caps)
+                and not publisher_evidence_compatible(
+                    rows[0]["publisher_evidence"],
+                    publisher_evidence(
+                        model_publisher(fold_anchor, caps), knowledge.get(fold_anchor, {}).get("metadata", {})
+                    ),
+                    aliases=True,
+                )
+            )
+            if fold_conflict:
+                # Keep the offer on its own identity: never retarget a binding onto
+                # the catalog model the conflict note just refused.
+                bound = ""
             if bound and bound in known_upstreams:
                 result["folded"].append(
                     {

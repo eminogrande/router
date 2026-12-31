@@ -2159,6 +2159,115 @@ class DeterministicIdentityTests(unittest.TestCase):
             self.assertEqual(1, len(reviews), (key, result[key]))
             self.assertEqual("south/quasar-7", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
 
+    def test_a_conflicting_publisher_offer_never_folds_onto_the_known_binding(self):
+        # #558: the same provider's own known binding is the strongest evidence, but
+        # it is evidence about the binding, not a licence to override the publisher
+        # veto. When the advertised id carries a publisher prefix that conflicts with
+        # the catalog model the binding points at, the normalized-key path records
+        # "kept separate for review" and must not also fold the offer onto that model.
+        # The binding spells a different upstream than the offer, so only the
+        # known-binding candidate can fold it; the second spelling adds a route
+        # wrapper, which the publisher prefix survives.
+        for identifier in ("makerai/Drift-8", "hf:makerai/Drift-8"):
+            with self.subTest(identifier=identifier):
+                state = empty_state()
+                result = self.plan(
+                    [
+                        listed(
+                            "acme",
+                            known=[{"model_id": "maker/drift-8", "upstream_id": "maker/drift-8"}],
+                            unbound=[unbound(identifier, (1.0, 2.0))],
+                        )
+                    ],
+                    state=state,
+                )
+
+                self.assertEqual([], result["folded"])
+                self.assertEqual(
+                    [("new_model", "makerai/drift-8")],
+                    [(entry["kind"], entry["model_id"]) for entry in result["bind"]],
+                )
+                self.assertEqual(
+                    {
+                        "makerai/drift-8": {
+                            "source": "SourceOpenSource",
+                            "hmm_target": False,
+                            "bindings": [
+                                {"const": "ProviderAcme", "upstream_id": identifier, "input": 1.0, "output": 2.0}
+                            ],
+                        }
+                    },
+                    state["models"],
+                )
+                for key in ("unresolved", "skipped"):
+                    reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+                    self.assertEqual(1, len(reviews), (key, result[key]))
+                    self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_an_agreeing_publisher_offer_still_folds_onto_the_known_binding(self):
+        # The counterfactual for #558: the guard is the publisher veto, not a ban on
+        # folding through a known binding. An offer whose publisher evidence agrees
+        # with the catalog model keeps folding, and so does a bare advertised id that
+        # declares no publisher at all.
+        for identifier in ("hf:maker/drift-8", "maker/drift-8-2.0", "Drift-8"):
+            with self.subTest(identifier=identifier):
+                state = empty_state()
+                result = self.plan(
+                    [
+                        listed(
+                            "acme",
+                            known=[{"model_id": "maker/drift-8", "upstream_id": "maker/drift-8"}],
+                            unbound=[unbound(identifier, (1.0, 2.0))],
+                        )
+                    ],
+                    state=state,
+                )
+
+                self.assertEqual([], result["bind"])
+                self.assertEqual(
+                    [("maker/drift-8", "acme", [identifier], "maker/drift-8")],
+                    [
+                        (
+                            entry["model_id"],
+                            entry["provider"],
+                            entry["upstream_ids"],
+                            entry["bound_upstream_id"],
+                        )
+                        for entry in result["folded"]
+                    ],
+                )
+                self.assertEqual([], result["unresolved"])
+                self.assertEqual({}, state["models"])
+
+    def test_an_offer_spelling_the_bound_upstream_exactly_still_folds(self):
+        # The other side of the #558 guard: when the advertised id spells the
+        # upstream the known binding already carries, the offer makes no
+        # cross-publisher claim, so the publisher prefix disagreement between the
+        # catalog model id and its own upstream is the catalog's business and the
+        # fold stands.
+        state = empty_state()
+        result = self.plan(
+            [
+                listed(
+                    "acme",
+                    known=[{"model_id": "maker/drift-8", "upstream_id": "makerai/Drift-8"}],
+                    unbound=[unbound("makerai/Drift-8", (1.0, 2.0))],
+                )
+            ],
+            state=state,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual(
+            [("maker/drift-8", "acme", ["makerai/Drift-8"], "makerai/Drift-8")],
+            [
+                (entry["model_id"], entry["provider"], entry["upstream_ids"], entry["bound_upstream_id"])
+                for entry in result["folded"]
+            ],
+        )
+        self.assertEqual([], result["unresolved"])
+        self.assertEqual({}, state["models"])
+
     def test_a_verified_alias_without_exact_endpoint_proof_does_not_bind(self):
         # The alias alone is not identity evidence: without a binding that spells
         # the offered upstream exactly, neither the nearest hint nor the
