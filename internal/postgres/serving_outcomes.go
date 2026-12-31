@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"weave-os/router/internal/dispatch"
@@ -109,6 +111,17 @@ type outcomeEvidence struct {
 	rows             int64
 }
 
+func servedProviderParams(installationID uuid.UUID, allInstallations bool, from, to time.Time) sqlc.GetInferenceAttemptServedProvidersParams {
+	return sqlc.GetInferenceAttemptServedProvidersParams{
+		AllInstallations: allInstallations,
+		InstallationID:   installationID,
+		FromTime:         pgtype.Timestamptz{Time: from, Valid: true},
+		ToTime:           pgtype.Timestamptz{Time: to, Valid: true},
+		ServedOutcomes:   []string{string(inference.AttemptOutcomeServed)},
+		MainPurposes:     userFacingPurposes(),
+	}
+}
+
 func (r *TelemetryRepo) ServingOutcomes(ctx context.Context, installationID string, from, to time.Time) (turnrecord.ServingOutcomes, error) {
 	var id uuid.UUID
 	allInstallations := installationID == ""
@@ -119,11 +132,39 @@ func (r *TelemetryRepo) ServingOutcomes(ctx context.Context, installationID stri
 		}
 		id = parsed
 	}
-	rows, err := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout).GetInferenceAttemptOutcomeSignatures(ctx, outcomeSignatureParams(id, allInstallations, from, to))
+	queries := dbbudget.QueriesWithTimeout(r.tx, dashboardQueryTimeout)
+	rows, err := queries.GetInferenceAttemptOutcomeSignatures(ctx, outcomeSignatureParams(id, allInstallations, from, to))
 	if err != nil {
 		return turnrecord.ServingOutcomes{}, err
 	}
-	return servingOutcomesFromSignatures(rows), nil
+	served, err := queries.GetInferenceAttemptServedProviders(ctx, servedProviderParams(id, allInstallations, from, to))
+	if err != nil {
+		return turnrecord.ServingOutcomes{}, err
+	}
+	out := servingOutcomesFromSignatures(rows)
+	out.ServedProviders = servedProvidersFromRows(served)
+	return out, nil
+}
+
+func servedProvidersFromRows(rows []sqlc.GetInferenceAttemptServedProvidersRow) []turnrecord.ServedProvider {
+	byProvider := map[string]int64{}
+	for _, row := range rows {
+		if row.RequestCount <= 0 {
+			continue
+		}
+		byProvider[row.Provider] += row.RequestCount
+	}
+	out := make([]turnrecord.ServedProvider, 0, len(byProvider))
+	for provider, requests := range byProvider {
+		out = append(out, turnrecord.ServedProvider{Provider: provider, Requests: requests})
+	}
+	slices.SortFunc(out, func(a, b turnrecord.ServedProvider) int {
+		if a.Requests != b.Requests {
+			return cmp.Compare(b.Requests, a.Requests)
+		}
+		return cmp.Compare(a.Provider, b.Provider)
+	})
+	return out
 }
 
 func servingOutcomesFromSignatures(rows []sqlc.GetInferenceAttemptOutcomeSignaturesRow) turnrecord.ServingOutcomes {

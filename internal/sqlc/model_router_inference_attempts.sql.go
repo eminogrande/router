@@ -363,6 +363,116 @@ func (q *Queries) GetInferenceAttemptOutcomeSignatures(ctx context.Context, arg 
 	return items, nil
 }
 
+const getInferenceAttemptServedProviders = `-- name: GetInferenceAttemptServedProviders :many
+WITH attempt_rows AS (
+    SELECT installation_id, request_id, operation_id, attempt_index, purpose, outcome, provider
+    FROM router.model_router_inference_attempts
+    WHERE ($1::boolean OR installation_id = $2::uuid)
+      AND created_at >= $3::timestamptz
+      AND created_at < $4::timestamptz
+),
+user_facing_operations AS (
+    SELECT installation_id, request_id, operation_id
+    FROM attempt_rows
+    GROUP BY installation_id, request_id, operation_id
+    HAVING BOOL_OR(purpose = ANY($5::text[]))
+),
+served_requests AS (
+    SELECT DISTINCT ON (a.installation_id, a.request_id) a.provider
+    FROM attempt_rows a
+    JOIN user_facing_operations o
+      ON o.installation_id = a.installation_id
+     AND o.request_id = a.request_id
+     AND o.operation_id = a.operation_id
+    WHERE a.outcome = ANY($6::text[])
+    ORDER BY a.installation_id, a.request_id, a.attempt_index, a.operation_id
+)
+SELECT provider, COUNT(*)::bigint AS request_count
+FROM served_requests
+GROUP BY provider
+ORDER BY request_count DESC, provider
+`
+
+type GetInferenceAttemptServedProvidersParams struct {
+	AllInstallations bool
+	InstallationID   uuid.UUID
+	FromTime         pgtype.Timestamptz
+	ToTime           pgtype.Timestamptz
+	MainPurposes     []string
+	ServedOutcomes   []string
+}
+
+type GetInferenceAttemptServedProvidersRow struct {
+	Provider     string
+	RequestCount int64
+}
+
+// The provider that actually served each user-facing request in a window, for
+// the Health read model. One row per served request, keyed by
+// (installation_id, request_id) so a retry, several operations of one request
+// and two installations sharing a request_id never count more than once. The
+// serving provider is the provider of the served attempt with the lowest
+// attempt_index across the request's main-inference operations (the same
+// operations the user-request outcome signatures read), so a rescue away from
+// the first route counts against the provider that served, not the one tried
+// first, not the policy-selected plan and not a configured provider. Ancillary
+// operations never attribute a request. The counts sum to the user-request
+// `served` signature count of the same [from_time, to_time) window.
+//
+//	WITH attempt_rows AS (
+//	    SELECT installation_id, request_id, operation_id, attempt_index, purpose, outcome, provider
+//	    FROM router.model_router_inference_attempts
+//	    WHERE ($1::boolean OR installation_id = $2::uuid)
+//	      AND created_at >= $3::timestamptz
+//	      AND created_at < $4::timestamptz
+//	),
+//	user_facing_operations AS (
+//	    SELECT installation_id, request_id, operation_id
+//	    FROM attempt_rows
+//	    GROUP BY installation_id, request_id, operation_id
+//	    HAVING BOOL_OR(purpose = ANY($5::text[]))
+//	),
+//	served_requests AS (
+//	    SELECT DISTINCT ON (a.installation_id, a.request_id) a.provider
+//	    FROM attempt_rows a
+//	    JOIN user_facing_operations o
+//	      ON o.installation_id = a.installation_id
+//	     AND o.request_id = a.request_id
+//	     AND o.operation_id = a.operation_id
+//	    WHERE a.outcome = ANY($6::text[])
+//	    ORDER BY a.installation_id, a.request_id, a.attempt_index, a.operation_id
+//	)
+//	SELECT provider, COUNT(*)::bigint AS request_count
+//	FROM served_requests
+//	GROUP BY provider
+//	ORDER BY request_count DESC, provider
+func (q *Queries) GetInferenceAttemptServedProviders(ctx context.Context, arg GetInferenceAttemptServedProvidersParams) ([]GetInferenceAttemptServedProvidersRow, error) {
+	rows, err := q.db.Query(ctx, getInferenceAttemptServedProviders,
+		arg.AllInstallations,
+		arg.InstallationID,
+		arg.FromTime,
+		arg.ToTime,
+		arg.MainPurposes,
+		arg.ServedOutcomes,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetInferenceAttemptServedProvidersRow
+	for rows.Next() {
+		var i GetInferenceAttemptServedProvidersRow
+		if err := rows.Scan(&i.Provider, &i.RequestCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getInferenceAttempts = `-- name: GetInferenceAttempts :many
 SELECT id, created_at, installation_id, request_id, operation_id, attempt_index, purpose, policy_id, registry_revision, policy_revision, model, provider, binding_index, outcome, failure_reason, upstream_status_code, latency_ms, usage_known, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd_micros, error_class, failure_owner, body_translated, subscription_account_id, credential_source, capacity_source, funding_pool_id, selection_policy_sha256, capacity_observed_at
 FROM router.model_router_inference_attempts

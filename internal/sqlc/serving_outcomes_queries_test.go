@@ -70,3 +70,55 @@ func TestInferenceAttemptOutcomeSignatureQueryWindowsAttemptsAndTelemetry(t *tes
 		t.Fatalf("the upper window boundary must be exclusive:\n%s", query)
 	}
 }
+
+func TestInferenceAttemptServedProviderQueryAttributesEachAnsweredRequestOnce(t *testing.T) {
+	query := getInferenceAttemptServedProviders
+	for _, want := range []string{
+		"DISTINCT ON (a.installation_id, a.request_id) a.provider",
+		// The lowest attempt index of the request's main-inference operations is
+		// the serving attempt: a rescue counts against the provider that served.
+		"ORDER BY a.installation_id, a.request_id, a.attempt_index, a.operation_id",
+		"outcome = ANY($",
+		"HAVING BOOL_OR(purpose = ANY($",
+		"created_at >= $",
+		"created_at < $",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("served-provider query does not carry %q:\n%s", want, query)
+		}
+	}
+	for _, forbidden := range []string{
+		// The attribution reads attempts only: no telemetry decision provider,
+		// no plan provider and no attempt_index sum may stand in for served.
+		"model_router_request_telemetry",
+		"decision_provider",
+		"plan_provider",
+		"SUM(attempt_index)",
+		"created_at <= $",
+		// Requests are keyed per installation: two installations sharing a
+		// request id never collapse.
+		"DISTINCT ON (a.request_id)",
+		"GROUP BY request_id\n",
+	} {
+		if strings.Contains(query, forbidden) {
+			t.Fatalf("served-provider query must not contain %q:\n%s", forbidden, query)
+		}
+	}
+}
+
+func TestInferenceAttemptServedProviderQuerySharesTheOutcomeSignatureWindow(t *testing.T) {
+	outcomes := getInferenceAttemptOutcomeSignatures
+	served := getInferenceAttemptServedProviders
+	for _, want := range []string{
+		"WHERE (",
+		"::boolean OR installation_id = ",
+		"::uuid)",
+		"created_at >= ",
+		"::timestamptz",
+		"created_at < ",
+	} {
+		if !strings.Contains(served, want) || !strings.Contains(outcomes, want) {
+			t.Fatalf("both outcome queries must window attempts identically, missing %q", want)
+		}
+	}
+}
