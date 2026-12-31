@@ -1008,26 +1008,6 @@ func unknownArtifactErr(query policy.Query, status int) error {
 	return fmt.Errorf("policy sidecar has no artifact %q: %w", query.ArtifactSHA256, router.ErrPolicyPinUnavailable)
 }
 
-type PolicyStatusError struct {
-	Status  int
-	Message string
-}
-
-func (e *PolicyStatusError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("policy sidecar status %d: %s", e.Status, e.Message)
-	}
-	return fmt.Sprintf("policy sidecar status %d", e.Status)
-}
-
-func policyStatusError(status int, payload []byte) error {
-	var parsed struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(payload, &parsed)
-	return &PolicyStatusError{Status: status, Message: parsed.Error}
-}
-
 func wireRoutingKnobs(knobs *router.Overrides) *routingKnobs {
 	if knobs == nil {
 		return nil

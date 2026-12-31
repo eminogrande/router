@@ -81,9 +81,9 @@ func decodeRouteResponse(query policy.Query, status int, payload []byte, expecte
 			return policy.Result{}, err
 		}
 		if parsed.Error != "" {
-			return policy.Result{}, fmt.Errorf("policy sidecar status %d: %s", status, parsed.Error)
+			return policy.Result{}, &PolicyStatusError{Status: status, Message: parsed.Error}
 		}
-		return policy.Result{}, fmt.Errorf("policy sidecar status %d", status)
+		return policy.Result{}, &PolicyStatusError{Status: status}
 	}
 	policySHA256 := firstNonEmpty(parsed.PolicyArtifactSHA256, parsed.PolicySHA256)
 	if err := checkPolicyResponsePin(expectedPolicySHA256, policySHA256, parsed.SchemaVersion, parsed.RouteID, query.RouteID); err != nil {
