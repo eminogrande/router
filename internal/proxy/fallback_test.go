@@ -192,7 +192,7 @@ func TestDispatchWithFallback_AllProvidersFailReturnsClean503(t *testing.T) {
 	assert.Equal(t, 1, first.calls)
 	assert.Equal(t, 1, second.calls)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
+	assert.JSONEq(t, `{"type":"error","error":{"type":"api_error","code":"capacity_exhausted","message":"All models are busy right now — please retry in a moment."}}`, rec.Body.String())
 	for _, header := range []string{
 		requestcontext.HeaderRouterDecision,
 		requestcontext.HeaderRouterProvider,

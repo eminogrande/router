@@ -16,7 +16,10 @@ import (
 
 var ErrAllCandidatesFailed = errors.New("all inference candidates failed")
 
-type exhaustedError struct{ cause error }
+type exhaustedError struct {
+	cause     error
+	committed bool
+}
 
 type credentialFailureError struct{ err error }
 
@@ -49,7 +52,7 @@ func ExhaustedCommitted(ctx context.Context, cause error, attrs ...any) error {
 	}
 	fields = append(fields, attrs...)
 	observability.FromContext(ctx).Error("Upstream failure hidden after response commitment", fields...)
-	return exhaustedError{cause: cause}
+	return exhaustedError{cause: cause, committed: true}
 }
 
 func Exhausted(ctx context.Context, cause error, attrs ...any) error {

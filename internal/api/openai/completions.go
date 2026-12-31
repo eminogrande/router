@@ -65,7 +65,7 @@ func ChatCompletionHandler(svc ChatCompletions, authSvc *auth.Service, vocab ing
 			if ok {
 				ingress.LogDispatchErrorClass(log, cls, err)
 				if cls.RetryAfter {
-					c.Header("Retry-After", "1")
+					c.Header("Retry-After", ingress.RetryAfterHeader(cls))
 				}
 				if cls.NoClientRetry {
 					c.Header("x-should-retry", "false")

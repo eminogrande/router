@@ -2,6 +2,8 @@ package ingress
 
 import (
 	"log/slog"
+	"strconv"
+
 	"weave-os/router/internal/observability/logsafe"
 	"weave-os/router/internal/refusal"
 )
@@ -60,6 +62,8 @@ const (
 	DispatchErrorSubscriptionUnavailableForTurn
 	DispatchErrorNoEligibleArm
 	DispatchErrorToolSchemaTooLarge
+	DispatchErrorCapacityExhausted
+	DispatchErrorCapacityOutcomeUnknown
 )
 
 type ContextOverflowDetail struct {
@@ -118,9 +122,33 @@ type ErrorVocabulary struct {
 
 const OpenAIContextOverflowCode = "context_length_exceeded"
 
+const (
+	CapacityExhaustedCode      = "capacity_exhausted"
+	CapacityOutcomeUnknownCode = "upstream_outcome_unknown"
+)
+
+var capacitySignalCodes = map[DispatchErrorKind]string{
+	DispatchErrorCapacityExhausted:      CapacityExhaustedCode,
+	DispatchErrorCapacityOutcomeUnknown: CapacityOutcomeUnknownCode,
+}
+
+const CapacityRetryAfterSeconds = 10
+
+func IsCapacitySignal(kind DispatchErrorKind) bool {
+	_, ok := capacitySignalCodes[kind]
+	return ok
+}
+
 func OpenAIErrorCode(kind DispatchErrorKind) string {
 	if kind == DispatchErrorContextWindowExceeded {
 		return OpenAIContextOverflowCode
 	}
-	return ""
+	return capacitySignalCodes[kind]
+}
+
+func RetryAfterHeader(cls DispatchErrorClass) string {
+	if IsCapacitySignal(cls.Kind) {
+		return strconv.Itoa(CapacityRetryAfterSeconds)
+	}
+	return "1"
 }

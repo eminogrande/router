@@ -110,6 +110,7 @@
         "status": 503,
         "headers": {
           "Content-Type": "application/json",
+          "Retry-After": "10",
           "X-Router-Context-Estimate-Kind": "approximate",
           "X-Router-Context-Estimate-Tokens": "39",
           "X-Router-Context-Output-Reserve-Tokens": "8000",
@@ -118,7 +119,7 @@
         },
         "body": {
           "error": {
-            "code": null,
+            "code": "capacity_exhausted",
             "message": "All models are busy right now — please retry in a moment.",
             "param": null,
             "type": "api_error"

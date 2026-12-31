@@ -55,6 +55,26 @@ responses cannot carry the final cost in HTTP headers because headers flush
 before usage is known; stream clients should read the `weave_cost` object on
 the final Anthropic `message_delta` usage event.
 
+## Capacity signal
+
+When every authorized route has refused and the router's own bounded retry
+window is spent, `/v1/messages`, `/v1/chat/completions` and `/v1/responses`
+answer `503` with the usual "All models are busy right now" message. The
+error object carries a `code` that tells an agent whether waiting can help
+(#572):
+
+| `error.code`              | Meaning                                                                  | Client hint                                      |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
+| `capacity_exhausted`      | Every route refused transiently (429, 5xx, network) and nothing reached the caller. Nothing was charged; a retry repeats no work. | `Retry-After: 10`, the rescue walk's backoff ceiling. Wait and retry; never poll faster. |
+| `upstream_outcome_unknown`| An upstream failed after answer bytes had already been committed to the client. The upstream may have accepted the work; a blind retry may duplicate it. | `x-should-retry: false`. Reconcile before retrying. |
+| _(no capacity code)_      | Every route refused permanently (400, 401, 403, 404), or an unrelated class. | Unchanged: do not wait on capacity; auth, policy, entitlement and request failures keep their own refusal codes and statuses. |
+
+The HTTP status and message are the same in all three cases, so existing
+clients are unaffected; only the `code` and the two headers are new. The same
+`code` appears in the `event: error` frame when the stream had already
+started. Classification: `dispatch.ExhaustionOutcomeOf`; rendering:
+`ingress.OpenAIErrorCode`, `ingress.RetryAfterHeader`.
+
 ## Model switches
 
 On successful main-loop and tool-result responses, compare `x-router-model`

@@ -11,14 +11,7 @@ import (
 
 func classifyPreUpstreamError(err error) ingress.DispatchErrorClass {
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
-		return ingress.DispatchErrorClass{
-			Kind:       ingress.DispatchErrorUpstreamStatus,
-			Status:     http.StatusServiceUnavailable,
-			Message:    allModelsBusyMessageFor(err),
-			RetryAfter: true,
-			LogLevel:   "error",
-			LogMessage: "All inference candidates failed",
-		}
+		return capacityOrBusyClass(err)
 	}
 	return ingress.DispatchErrorClass{Kind: ingress.DispatchErrorAnthropicFederationUnavailable, Status: http.StatusServiceUnavailable, Message: "Anthropic workload federation is unavailable.", RetryAfter: true}
 }

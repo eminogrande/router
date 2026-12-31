@@ -12,12 +12,17 @@ import (
 
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/inference"
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 )
 
-func TestFinalErrorIsGenericForEveryLastUpstreamStatus(t *testing.T) {
+// Every route refusing must still answer with the same clean 503 and never
+// leak the last upstream's private detail. Since the capacity signal, the body
+// is generic per outcome instead of across all of them: transient refusals
+// carry capacity_exhausted, permanent ones keep the uncoded body.
+func TestFinalErrorIsGenericPerOutcomeForEveryLastUpstreamStatus(t *testing.T) {
 	writers := map[string]func(http.ResponseWriter, error){
 		"buffered":  flushBufferedIfPresent,
 		"openai":    flushUpstreamErrorAsOpenAI,
@@ -25,7 +30,7 @@ func TestFinalErrorIsGenericForEveryLastUpstreamStatus(t *testing.T) {
 	}
 	for name, flush := range writers {
 		t.Run(name, func(t *testing.T) {
-			var genericBody string
+			bodies := map[dispatch.ExhaustionOutcome]string{}
 			for _, status := range []int{
 				http.StatusBadRequest,
 				http.StatusUnauthorized,
@@ -40,13 +45,22 @@ func TestFinalErrorIsGenericForEveryLastUpstreamStatus(t *testing.T) {
 					require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 					assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 					assert.NotContains(t, rec.Body.String(), "private-upstream-detail")
-					if genericBody == "" {
-						genericBody = rec.Body.String()
+					assert.Contains(t, rec.Body.String(), "All models are busy right now")
+					outcome := dispatch.ExhaustionOutcomeOf(err)
+					assert.Contains(t, []dispatch.ExhaustionOutcome{dispatch.ExhaustionPermanent, dispatch.ExhaustionTransient}, outcome)
+					if seen, ok := bodies[outcome]; ok {
+						assert.Equal(t, seen, rec.Body.String())
 					} else {
-						assert.Equal(t, genericBody, rec.Body.String())
+						bodies[outcome] = rec.Body.String()
 					}
 				})
 			}
+			if name == "buffered" {
+				return // the Gemini-shaped body carries no code
+			}
+			assert.Contains(t, bodies[dispatch.ExhaustionTransient], ingress.CapacityExhaustedCode)
+			assert.NotContains(t, bodies[dispatch.ExhaustionPermanent], ingress.CapacityExhaustedCode)
+			assert.NotEqual(t, bodies[dispatch.ExhaustionTransient], bodies[dispatch.ExhaustionPermanent])
 		})
 	}
 }
