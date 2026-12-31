@@ -6,7 +6,8 @@ and a faster response each answer a different question.
 
 ## Start here
 
-From the repository root, use Python 3.12 with PyYAML 6 installed.
+From the repository root, use Python 3.12 with the scorer runtime dependencies
+(`PyYAML`, `numpy`, `xgboost`, `httpx` in [sidecars/nuri-scorer/pyproject.toml](../sidecars/nuri-scorer/pyproject.toml)) installed.
 
 ```sh
 python3 bench/nuri/maintenance.py
