@@ -25,8 +25,8 @@ func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
 			provider, baseURL string
 			family            providers.TranslationFamily
 		}{
-			{providers.ProviderCodeFastPAYGOpenAI, "https://api.codefast.app/v1", providers.FamilyOpenAICompat},
-			{providers.ProviderCodeFastPAYGAnthropic, "https://api.codefast.app", providers.FamilyAnthropic},
+			{providers.ProviderCodeFastPAYGOpenAI, "https://api.codefast.app/open-source-api/v1", providers.FamilyOpenAICompat},
+			{providers.ProviderCodeFastPAYGAnthropic, "https://api.codefast.app/claude-vertex-api", providers.FamilyAnthropic},
 			{providers.ProviderCodeFastUnlimitedOpenAI, "https://api.codefast.app/core/packages/unlimited/v1", providers.FamilyOpenAICompat},
 			{providers.ProviderCodeFastUnlimitedAnthropic, "https://api.codefast.app/core/packages/unlimited", providers.FamilyAnthropic},
 		} {
@@ -43,6 +43,19 @@ func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
 		}
 		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedOpenAI], clients[providers.ProviderCodeFastPAYGOpenAI])
 		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedAnthropic], clients[providers.ProviderCodeFastPAYGAnthropic])
+	}
+}
+
+// TestCodeFastPAYGBaseURLsArePublishedPerAPIBases pins #527 Part 2: the metered
+// (PAYG) CodeFast routes use the published per-API bases instead of the retired
+// aggregate-catalog /v1 and bare-host URLs, while keeping the PAYG pool untouched.
+func TestCodeFastPAYGBaseURLsArePublishedPerAPIBases(t *testing.T) {
+	for provider, want := range map[string]string{
+		providers.ProviderCodeFastPAYGOpenAI:    "https://api.codefast.app/open-source-api/v1",
+		providers.ProviderCodeFastPAYGAnthropic: "https://api.codefast.app/claude-vertex-api",
+	} {
+		require.Equal(t, want, providers.CodeFastBaseURL(provider), provider)
+		require.Equal(t, providers.CodeFastPoolPAYG, providers.CodeFastBillingPool(provider), provider)
 	}
 }
 
@@ -64,6 +77,8 @@ func TestCodeFastBaseURLsAreExactPinnedHTTPSRoutes(t *testing.T) {
 			"https://api.codefast.app/v1?billing=payg",
 			"https://api.codefast.app/v1#override",
 			"https://api.codefast.app/wrong/v1",
+			"https://api.codefast.app/v1",
+			"https://api.codefast.app",
 		} {
 			require.Error(t, providers.ValidateCodeFastBaseURL(provider, invalid), invalid)
 		}
