@@ -460,12 +460,17 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(vision["capability"], 0.7)
         self.assertEqual(vision["input_usd"], 1.0)
 
-    def test_included_plan_429_and_quota_reset_need_three_passes_to_recover(self) -> None:
+    def test_included_plan_429_is_a_funding_signal_not_a_failure(self) -> None:
+        # An included-plan 429 is the plan/funding signal owned by #379, not a
+        # provider or transport failure. It must not increment fail_streak or
+        # disable the route (#410); the model stays enabled and, once the plan
+        # answers again, passes accrue normally.
         self.set_pool({
             "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
             "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
         })
         self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
         refused = {
             "models": {
                 "vision-model": routed(
@@ -482,11 +487,13 @@ class ProbeCycleTests(unittest.TestCase):
                 "text-model": routed(binding("beta_forge/text-1", 200)),
             }
         }
-        for round_number in (1, 2, 3):
+        for _ in (1, 2, 3, 4):
             trace = self.run_round(refused)
             state = trace["state"]["models"]["vision-model"]
-            self.assertEqual(state["fail_streak"], round_number)
-            self.assertEqual(trace["config"]["models"]["vision-model"]["enabled"], round_number < 3)
+            self.assertEqual(state.get("fail_streak", 0), 0)
+            self.assertEqual(state.get("pass_streak", 0), 0)
+            self.assertTrue(trace["config"]["models"]["vision-model"]["enabled"])
+            self.assertFalse(state.get("auto_disabled"))
             calls = self.calls_for(trace["calls"], "vision-model")
             self.assertEqual({call["status"] for call in calls}, {429})
             self.assertEqual({call["served"] for call in calls}, {None})
@@ -499,23 +506,25 @@ class ProbeCycleTests(unittest.TestCase):
                 {a["funding"] for call in calls for a in call["attempts"]},
                 {"included_plan"},
             )
-        self.assertIn("disabled: vision-model", trace["pool_line"])
-        for pass_number in (1, 2, 3):
+            self.assertNotIn("disabled:", trace["pool_line"])
+            # A rate-limited round writes no pool change at all.
+            self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+            self.assertIn("vision-model", trace["probe"]["rate_limited"])
+        self.assertIn("vision-model", trace["probe"]["rate_limited"])
+        self.assertIn("429", trace["probe_line"])
+        for pass_number in (1, 2):
             trace = self.run_round(recovered)
             state = trace["state"]["models"]["vision-model"]
             self.assertEqual(state["pass_streak"], pass_number)
             self.assertEqual(state["fail_streak"], 0)
-            self.assertEqual(trace["config"]["models"]["vision-model"]["enabled"], pass_number == 3)
-            self.assertEqual(bool(state.get("auto_disabled")), pass_number < 3)
-            self.assertEqual(state.get("reenabled_at") is not None, pass_number == 3)
+            # Never disabled, so there is nothing to re-enable.
+            self.assertTrue(trace["config"]["models"]["vision-model"]["enabled"])
+            self.assertFalse(state.get("auto_disabled"))
+            self.assertNotIn("re-enabled", trace["pool_line"])
             calls = self.calls_for(trace["calls"], "vision-model")
             self.assertEqual({call["served"] for call in calls}, {"alpha_gateway/talios-vision"})
             self.assertEqual({call["status"] for call in calls}, {200})
             self.assertEqual({call["served_funding"] for call in calls}, {"included_plan"})
-            if pass_number < 3:
-                self.assertNotIn("re-enabled", trace["pool_line"])
-            else:
-                self.assertIn("re-enabled: vision-model", trace["pool_line"])
             self.assertTrue(trace["config"]["models"]["text-model"]["enabled"])
         self.assertEqual(trace["state"]["models"]["text-model"]["pass_streak"], 6)
 
@@ -576,39 +585,226 @@ class ProbeCycleTests(unittest.TestCase):
         self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
         self.assertEqual(trace["state"]["models"], {})
 
-    def test_stale_discovery_rejection_disables_then_recovery_waits_for_three_passes(self) -> None:
+    def test_all_rate_limited_cycle_reports_classifications_without_writing(self) -> None:
+        # Every probe 429: the every-probe-failed guard fires and writes nothing,
+        # but the infrastructure report still classifies the refusals (#410).
+        self.set_pool({
+            "plan-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "peer-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        before_state = self.state_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            "plan-model": routed(binding("alpha_gateway/plan", 429, funding="included_plan")),
+            "peer-model": routed(binding("beta_forge/peer", 429, funding="included_plan")),
+        }}
+        trace = self.run_round(scenario)
+        self.assertIn(
+            "every probe failed; treated as infrastructure, nothing changed",
+            trace["probe_line"],
+        )
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
+        self.assertEqual(trace["state"]["models"], {})
+        self.assertEqual(trace["probe"]["disabled"], [])
+        self.assertEqual(trace["probe"]["reenabled"], [])
+        self.assertEqual(trace["probe"]["rejected"], [])
+        self.assertEqual(sorted(trace["probe"]["rate_limited"]), ["peer-model", "plan-model"])
+        self.assertIn("rate-limited (funding signal, not counted)", trace["probe_line"])
+        self.assertIn("plan-model(429)", trace["probe_line"])
+        self.assertIn("peer-model(429)", trace["probe_line"])
+        self.assertNotIn("disabled:", trace["pool_line"])
+
+    def test_mixed_rejected_and_rate_limited_cycle_reports_classifications_without_writing(self) -> None:
+        # A stale-discovery 404 plus a plan 429 and nothing else: the guard fires,
+        # writes nothing, and still reports both classifications (#410).
+        self.set_pool({
+            "stale-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "plan-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        before_state = self.state_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            # stale-model is absent from the router catalog: 404 before dispatch.
+            "plan-model": routed(binding("beta_forge/plan", 429, funding="included_plan")),
+        }}
+        trace = self.run_round(scenario)
+        self.assertIn(
+            "every probe failed; treated as infrastructure, nothing changed",
+            trace["probe_line"],
+        )
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+        self.assertEqual(self.state_path.read_text(encoding="utf-8"), before_state)
+        self.assertEqual(trace["state"]["models"], {})
+        self.assertEqual(trace["probe"]["disabled"], [])
+        self.assertEqual(trace["probe"]["reenabled"], [])
+        self.assertEqual(trace["probe"]["rejected"], ["stale-model"])
+        self.assertEqual(trace["probe"]["rate_limited"], ["plan-model"])
+        self.assertIn("rejected (router-side, not counted): stale-model(404)", trace["probe_line"])
+        self.assertIn("rate-limited (funding signal, not counted): plan-model(429)", trace["probe_line"])
+        self.assertNotIn("disabled:", trace["pool_line"])
+
+    def test_stale_discovery_404_is_not_a_provider_failure(self) -> None:
+        # A model the router catalog no longer knows is rejected before any
+        # binding is dispatched: a router-side rejection (stale discovery), not
+        # a provider or transport failure. It must not increment fail_streak or
+        # disable the route (#410), and is surfaced in the report instead.
         self.set_pool({
             "vision-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
             "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
         })
         self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
         missing = {"models": {"text-model": routed(binding("beta_forge/text-1", 200))}}
-        for round_number in (1, 2, 3):
+        for _ in (1, 2, 3, 4):
             trace = self.run_round(missing)
             state = trace["state"]["models"]["vision-model"]
-            self.assertEqual(state["fail_streak"], round_number)
-            self.assertEqual(trace["config"]["models"]["vision-model"]["enabled"], round_number < 3)
+            self.assertEqual(state.get("fail_streak", 0), 0)
+            self.assertEqual(state.get("pass_streak", 0), 0)
+            self.assertTrue(trace["config"]["models"]["vision-model"]["enabled"])
+            self.assertFalse(state.get("auto_disabled"))
             calls = self.calls_for(trace["calls"], "vision-model")
             self.assertEqual({call["result"] for call in calls}, {"unknown_model"})
             self.assertEqual({call["status"] for call in calls}, {404})
             self.assertEqual({call["served"] for call in calls}, {None})
             for call in calls:
                 self.assertEqual(call["attempts"], [], "an unknown catalog model is never dispatched")
-        self.assertIn("disabled: vision-model", trace["pool_line"])
+            self.assertNotIn("disabled:", trace["pool_line"])
+            self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+            self.assertIn("vision-model", trace["probe"]["rejected"])
+            self.assertIn("vision-model(404)", trace["probe_line"])
+        self.assertNotIn("vision-model", trace["probe"]["rate_limited"])
+        # Discovery refresh: once the model answers, the model was never
+        # disabled, so the very first pass is a pass and nothing is re-enabled.
         refreshed = {
             "models": {
                 "vision-model": routed(binding("alpha_gateway/vision-1", 200)),
                 "text-model": routed(binding("beta_forge/text-1", 200)),
             }
         }
-        for pass_number in (1, 2, 3):
+        for pass_number in (1, 2):
             trace = self.run_round(refreshed)
             state = trace["state"]["models"]["vision-model"]
             self.assertEqual(state["pass_streak"], pass_number)
             self.assertEqual(state["fail_streak"], 0)
-            self.assertEqual(trace["config"]["models"]["vision-model"]["enabled"], pass_number == 3)
+            self.assertTrue(trace["config"]["models"]["vision-model"]["enabled"])
+            self.assertFalse(state.get("auto_disabled"))
+            self.assertNotIn("re-enabled", trace["pool_line"])
             calls = self.calls_for(trace["calls"], "vision-model")
             self.assertEqual({call["served"] for call in calls}, {"alpha_gateway/vision-1"})
+
+    def test_router_rejections_and_rate_limits_never_increment_fail_streak(self) -> None:
+        # 400 and 404 are router-side request/model rejections (stale discovery),
+        # 429 is the plan/funding signal owned by #379. None is a provider or
+        # transport failure, so none may increment fail_streak or disable the
+        # route, even across many rounds with a healthy text peer defeating the
+        # every-probe-failed guard (#410).
+        self.set_pool({
+            "bad-request": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "stale-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "limited-model": pool_entry("gamma_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("delta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        before_config = self.config_path.read_text(encoding="utf-8")
+        scenario = {"models": {
+            "bad-request": routed(binding("alpha_gateway/bad", 400)),
+            # stale-model is absent from the router catalog, so the router
+            # rejects it with 404 before dispatching any binding.
+            "limited-model": routed(binding("gamma_gateway/limited", 429, funding="included_plan")),
+            "text-model": routed(binding("delta_forge/text-1", 200)),
+        }}
+        for _ in (1, 2, 3, 4):
+            trace = self.run_round(scenario)
+            for name in ("bad-request", "stale-model", "limited-model"):
+                state = trace["state"]["models"][name]
+                self.assertEqual(state.get("fail_streak", 0), 0, name)
+                self.assertEqual(state.get("pass_streak", 0), 0, name)
+                self.assertTrue(trace["config"]["models"][name]["enabled"], name)
+                self.assertFalse(state.get("auto_disabled"), name)
+            self.assertNotIn("disabled:", trace["pool_line"])
+            self.assertEqual(self.config_path.read_text(encoding="utf-8"), before_config)
+            self.assertTrue(trace["config"]["models"]["text-model"]["enabled"])
+        self.assertIn("bad-request(400)", trace["probe_line"])
+        self.assertIn("stale-model(404)", trace["probe_line"])
+        self.assertIn("limited-model(429)", trace["probe_line"])
+        self.assertEqual(sorted(trace["probe"]["rejected"]), ["bad-request", "stale-model"])
+        self.assertEqual(trace["probe"]["rate_limited"], ["limited-model"])
+        stale_calls = self.calls_for(trace["calls"], "stale-model")
+        self.assertTrue(stale_calls)
+        for call in stale_calls:
+            self.assertEqual(call["attempts"], [])
+            self.assertEqual(call["status"], 404)
+
+    def test_only_provider_and_transport_failures_increment_fail_streak(self) -> None:
+        # 5xx, connection/timeout (status 0) and an empty/unusable 200 are
+        # genuine provider or transport failures and keep counting toward
+        # fail_streak, so such a route is still disabled after three rounds
+        # when a confirmed peer covers every class it serves.
+        self.set_pool({
+            "server-error": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "empty-answer": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "timeout-model": pool_entry("gamma_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("delta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state()
+        scenario = {"models": {
+            "server-error": routed(binding("alpha_gateway/err", 500)),
+            "empty-answer": routed(binding("beta_forge/empty", 200, answer="")),
+            "timeout-model": routed(binding("gamma_gateway/timeout", 0)),
+            "text-model": routed(binding("delta_forge/text-1", 200)),
+        }}
+        for round_number in (1, 2, 3):
+            trace = self.run_round(scenario)
+            for name in ("server-error", "empty-answer", "timeout-model"):
+                state = trace["state"]["models"][name]
+                self.assertEqual(state["fail_streak"], round_number, name)
+                self.assertEqual(state["pass_streak"], 0, name)
+                self.assertEqual(
+                    trace["config"]["models"][name]["enabled"], round_number < 3, name
+                )
+            self.assertTrue(trace["config"]["models"]["text-model"]["enabled"])
+        self.assertIn("disabled:", trace["pool_line"])
+        for name in ("server-error", "empty-answer", "timeout-model"):
+            self.assertIn(name, trace["pool_line"])
+            self.assertEqual(trace["probe"]["rejected"], [])
+            self.assertEqual(trace["probe"]["rate_limited"], [])
+
+    def test_uncounted_refusal_neither_advances_nor_cancels_a_fail_streak(self) -> None:
+        # A rate-limited or rejected round is no health evidence: it neither
+        # adds to fail_streak nor resets a genuine streak. A model sitting at
+        # fail_streak 2 is not disabled by a 429; the next genuine provider
+        # failure reaches 3 and disables it.
+        self.set_pool({
+            "flaky-model": pool_entry("alpha_gateway", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+            "text-model": pool_entry("beta_forge", capabilities=["text"], skills=TEXT_ONLY_SKILLS),
+        })
+        self.set_state({"models": {"flaky-model": {
+            "fail_streak": 2, "pass_streak": 0, "last_probe": "2026-01-01T00:00:00+00:00",
+        }}})
+        limited = {"models": {
+            "flaky-model": routed(binding("alpha_gateway/flaky", 429)),
+            "text-model": routed(binding("beta_forge/text-1", 200)),
+        }}
+        trace = self.run_round(limited)
+        state = trace["state"]["models"]["flaky-model"]
+        self.assertEqual(state["fail_streak"], 2)
+        self.assertEqual(state["pass_streak"], 0)
+        self.assertTrue(trace["config"]["models"]["flaky-model"]["enabled"])
+        self.assertFalse(state.get("auto_disabled"))
+        self.assertNotIn("disabled:", trace["pool_line"])
+        failing = {"models": {
+            "flaky-model": routed(binding("alpha_gateway/flaky", 503)),
+            "text-model": routed(binding("beta_forge/text-1", 200)),
+        }}
+        trace = self.run_round(failing)
+        state = trace["state"]["models"]["flaky-model"]
+        self.assertEqual(state["fail_streak"], 3)
+        self.assertFalse(trace["config"]["models"]["flaky-model"]["enabled"])
+        self.assertTrue(state.get("auto_disabled"))
+        self.assertIn("disabled: flaky-model", trace["pool_line"])
 
     def test_explicit_operator_disable_is_not_probed_or_reenabled(self) -> None:
         self.set_pool({

@@ -26,6 +26,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the probe suite's YAML reader
+        run: python3 -m pip install --disable-pip-version-check 'pyyaml==6.0.5'
       - name: Test release guards and serving configuration
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -36,6 +41,7 @@ jobs:
             scripts.test_nuri_auto_improve \
             scripts.test_nuri_model_lifecycle scripts.test_nuri_model_coverage \
             scripts.test_scorer_contract \
+            scripts.test_nuri_probe \
             deploy.nuri.test_release deploy.nuri.test_activate \
             scripts.test_nuri_activation_client
           python3 -m unittest scripts.test_nuri_binding_probe

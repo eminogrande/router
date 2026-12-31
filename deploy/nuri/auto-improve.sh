@@ -1045,21 +1045,59 @@ if not rows:
 if all(row["http"] == 0 for row in rows):
     print(json.dumps({"line": "router unreachable during probes; nothing changed", "disabled": [], "reenabled": []}))
     raise SystemExit(0)
+def classify(rows):
+    # Shared by the every-probe-failed guard and the normal summary so an
+    # all-refused round still reports which refusals were router-side
+    # rejections and which were the plan/funding rate limit (#410).
+    failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"]]
+    rejected = [row for row in rows if row["http"] in (400, 404)]
+    rate_limited = [row for row in rows if row["http"] == 429]
+    detail = ""
+    if failed:
+        detail += " (failing: %s)" % ", ".join(failed)
+    if rejected:
+        detail += "; rejected (router-side, not counted): %s" % ", ".join(
+            "%s(%d)" % (row["model"], row["http"]) for row in rejected
+        )
+    if rate_limited:
+        detail += "; rate-limited (funding signal, not counted): %s" % ", ".join(
+            "%s(%d)" % (row["model"], row["http"]) for row in rate_limited
+        )
+    return failed, rejected, rate_limited, detail
+
+
+failed, rejected, rate_limited, detail = classify(rows)
 if not any(row["ok"] for row in rows):
-    print(json.dumps({"line": "every probe failed; treated as infrastructure, nothing changed", "disabled": [], "reenabled": []}))
+    print(json.dumps({
+        "line": "every probe failed; treated as infrastructure, nothing changed" + detail,
+        "disabled": [],
+        "reenabled": [],
+        "rejected": [row["model"] for row in rejected],
+        "rate_limited": [row["model"] for row in rate_limited],
+    }))
     raise SystemExit(0)
 
 disabled, reenabled, kept = [], [], []
 for row in rows:
     entry = state["models"].setdefault(row["model"], {})
     entry["last_probe"] = datetime.now(timezone.utc).isoformat()
+    http = row["http"]
     if row["ok"]:
         entry["pass_streak"] = int(entry.get("pass_streak") or 0) + 1
         entry["fail_streak"] = 0
         entry.pop("kept_last_route", None)
-    else:
+    elif http == 0 or 500 <= http < 600 or http == 200:
+        # Genuine provider/transport failure: a connection error or timeout
+        # (curl status 0), a 5xx, or a 200 whose body has no usable answer.
+        # Only these count toward the model's fail_streak (#410).
         entry["fail_streak"] = int(entry.get("fail_streak") or 0) + 1
         entry["pass_streak"] = 0
+    else:
+        # Router-side request/model rejections (400/404, e.g. stale discovery)
+        # and the plan/funding rate limit (429) are not provider or transport
+        # failures. They are surfaced in the report but neither advance nor
+        # cancel a health streak, and never disable or re-enable a route.
+        continue
     model_entry = config["models"].get(row["model"])
     if not isinstance(model_entry, dict):
         continue
@@ -1092,13 +1130,17 @@ for row in rows:
 if disabled or reenabled:
     na.write_config(config_path, config)
 na.save_state(state_path, state)
-failed = ["%s(%d)" % (row["model"], row["http"]) for row in rows if not row["ok"]]
-line = "%d/%d ok" % (len(rows) - len(failed), len(rows))
-if failed:
-    line += " (failing: %s)" % ", ".join(failed)
+line = "%d/%d ok" % (len(rows) - len(failed), len(rows)) + detail
 for item in kept:
     line += "; kept last route for %s: %s" % ("/".join(item["classes"]), item["model"])
-print(json.dumps({"line": line, "disabled": disabled, "reenabled": reenabled, "kept": kept}))
+print(json.dumps({
+    "line": line,
+    "disabled": disabled,
+    "reenabled": reenabled,
+    "kept": kept,
+    "rejected": [row["model"] for row in rejected],
+    "rate_limited": [row["model"] for row in rate_limited],
+}))
 PY
 PROBE_LINE="$(field probe.json line)"
 if [ -n "$(field probe.json disabled)$(field probe.json reenabled)" ]; then
