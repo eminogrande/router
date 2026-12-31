@@ -92,19 +92,20 @@ func TestParseModelIDs_StaysConsistentWithEntryIDs(t *testing.T) {
 	}
 }
 
-// countedReader proves the failed-listing read stops at the cap.
+// countedReader records bytes consumed so a cap is asserted in bytes, not in
+// Read call count, which depends on the buffer sizes ReadAll chooses.
 type countingReader struct {
-	data  []byte
-	reads int
+	data     []byte
+	consumed int
 }
 
 func (r *countingReader) Read(p []byte) (int, error) {
 	if len(r.data) == 0 {
 		return 0, io.EOF
 	}
-	r.reads++
 	n := copy(p, r.data)
 	r.data = r.data[n:]
+	r.consumed += n
 	return n, nil
 }
 
@@ -141,22 +142,25 @@ func TestNewModelListStatusErrorFromReader_KeepsOnlyAllowlistedMachineCode(t *te
 }
 
 func TestNewModelListStatusErrorFromReader_CapsTheReadAndDiscardsTheBody(t *testing.T) {
-	padding := strings.Repeat("x", providers.MaxModelListErrorBytes)
 	beyond := `{"error":{"code":"NO_ACTIVE_PACKAGE"}}`
-	reader := &countingReader{data: []byte(padding + beyond)}
+	// Whitespace padding keeps the whole body valid JSON, so an unbounded read
+	// would find the code past the cap and this test would fail.
+	reader := &countingReader{data: []byte(strings.Repeat(" ", providers.MaxModelListErrorBytes) + beyond)}
 
 	err := providers.NewModelListStatusErrorFromReader(http.StatusForbidden, reader)
 
 	var statusErr *providers.ModelListHTTPStatusError
 	require.ErrorAs(t, err, &statusErr)
 	assert.Empty(t, statusErr.UpstreamCode, "a code past the cap is not read")
-	assert.LessOrEqual(t, reader.reads, providers.MaxModelListErrorBytes/512+1, "the failed body is read in bounded chunks, never whole")
-	assert.NotContains(t, err.Error(), "xxxx")
+	assert.Equal(t, providers.MaxModelListErrorBytes, reader.consumed, "exactly the cap is consumed")
+	assert.Equal(t, beyond, string(reader.data), "only the suffix past the cap stays unread")
+	assert.NotContains(t, err.Error(), "NO_ACTIVE_PACKAGE")
 
-	inPrefix := strings.Repeat(" ", providers.MaxModelListErrorBytes-64) + `{"error":{"code":"API_KEY_REQUIRED"}}`
-	err = providers.NewModelListStatusErrorFromReader(http.StatusUnauthorized, strings.NewReader(inPrefix))
+	allowed := `{"error":{"code":"API_KEY_REQUIRED"}}`
+	atCap := strings.Repeat(" ", providers.MaxModelListErrorBytes-len(allowed)) + allowed
+	err = providers.NewModelListStatusErrorFromReader(http.StatusUnauthorized, strings.NewReader(atCap))
 	require.ErrorAs(t, err, &statusErr)
-	assert.Equal(t, "api_key_required", statusErr.UpstreamCode)
+	assert.Equal(t, "api_key_required", statusErr.UpstreamCode, "a code ending at the cap is read")
 }
 
 func TestModelListUpstreamCode_IsLowercaseAndBounded(t *testing.T) {

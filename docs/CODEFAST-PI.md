@@ -191,13 +191,18 @@ Public, unauthenticated probes on 2026-12-30 (`curl -sS -o /dev/null -w '%{http_
 A `401` proves only that an auth gate fronts the path prefix, not that a `/models` route exists behind it, not
 entitlement, and not that a chat or messages path on that URL is documented. Neither the Open Source nor the Claude
 API publishes a `/models` endpoint; only the Gemini package page does. A listing on those two surfaces is an
-inferred discovery method, and a `403` from it is answered after key validation: read its machine code
-(`upstream_code` in `GET /internal/v1/model-discovery` and in the discovery findings) before drawing a conclusion.
-`NO_ACTIVE_PACKAGE`, `INSUFFICIENT_WALLET_BALANCE` and the like point at the account's package or balance for that
-API; `FORBIDDEN` or `MODEL_NOT_INCLUDED` on `/models` points at the listing method, and the aggregate catalog
-filtered by `codefast_api_slug` is the discovery source to use instead. Neither case changes serving: a failed
-listing never enters the entitlement cooldown and never retires a binding. An authenticated check needs the
-operator's key, an authorized budget and an explicit request.
+inferred discovery method, and a `403` from it is answered after key validation. The machine code of the production
+`403` and its cause are unverified until a discovery run reports it (`upstream_code` in
+`GET /internal/v1/model-discovery` and in the discovery findings). A code names what the gateway refused on that one
+request; no code on its own establishes why, and none is evidence that a chat or messages request on that base would
+be refused. Codes such as `NO_ACTIVE_PACKAGE` or `INSUFFICIENT_WALLET_BALANCE` are a reason to check that account's
+mode, package and balance for that API on the Modes and package pages, not a finding; `FORBIDDEN` or
+`MODEL_NOT_INCLUDED` do not by themselves show that the listing method is the cause either. The public aggregate
+catalog `GET https://api.codefast.app/v1/models`, filtered by `codefast_api_slug`, is only a best-effort fallback
+for learning which ids an API family serves: it answers without a key, so it is never an entitlement test and never
+evidence that this account is served on a route. A failed listing changes no serving: it never enters the entitlement
+cooldown and never retires a binding. An authenticated check needs the operator's key, an authorized budget and an
+explicit request.
 
 The local Pi checks of 2026-12-15 (Pi `1.10.0`, capture-only plus bounded live probes) established the request shapes
 and the clamping behavior quoted above, and direct low/max probes returned HTTP 200 for the models that account could
