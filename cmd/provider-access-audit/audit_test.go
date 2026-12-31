@@ -290,8 +290,8 @@ func TestExportCatalogSnapshotReusesCatalogAndProviderMetadata(t *testing.T) {
 	for _, b := range first.Bindings {
 		switch b.Price.Provenance {
 		case provenanceIncluded:
-			if b.Endpoint != "codefast_unlimited_openai" && b.Endpoint != "codefast_unlimited_anthropic" {
-				t.Fatalf("included provenance on unexpected endpoint %q", b.Endpoint)
+			if providersPlan := endpoints[b.Endpoint].Plan; providersPlan != planSubscription {
+				t.Fatalf("included provenance on %s plan endpoint %q", providersPlan, b.Endpoint)
 			}
 			seenIncluded = true
 		case provenancePayg:

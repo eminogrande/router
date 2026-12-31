@@ -114,6 +114,8 @@ func registerCodeFastBillingProviders(
 	}{
 		{providers.ProviderCodeFastUnlimitedOpenAI, "CodeFast unlimited OpenAI", providers.FamilyOpenAICompat},
 		{providers.ProviderCodeFastUnlimitedAnthropic, "CodeFast unlimited Anthropic", providers.FamilyAnthropic},
+		{providers.ProviderCodeFastUnlimitedOpenAI2, "CodeFast unlimited OpenAI (second key)", providers.FamilyOpenAICompat},
+		{providers.ProviderCodeFastUnlimitedAnthropic2, "CodeFast unlimited Anthropic (second key)", providers.FamilyAnthropic},
 		{providers.ProviderCodeFastPAYGOpenAI, "CodeFast PAYG OpenAI (explicit model only)", providers.FamilyOpenAICompat},
 		{providers.ProviderCodeFastPAYGAnthropic, "CodeFast PAYG Anthropic (quarantined)", providers.FamilyAnthropic},
 	} {

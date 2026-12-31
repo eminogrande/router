@@ -52,6 +52,8 @@ func TestCodeFastBaseURLsAreExactPinnedHTTPSRoutes(t *testing.T) {
 		providers.ProviderCodeFastPAYGAnthropic,
 		providers.ProviderCodeFastUnlimitedOpenAI,
 		providers.ProviderCodeFastUnlimitedAnthropic,
+		providers.ProviderCodeFastUnlimitedOpenAI2,
+		providers.ProviderCodeFastUnlimitedAnthropic2,
 	} {
 		require.NoError(t, providers.ValidateCodeFastBaseURL(provider, providers.CodeFastBaseURL(provider)))
 		for _, invalid := range []string{
@@ -107,6 +109,54 @@ func TestCodeFastChannelsAreSeparateAutoTargets(t *testing.T) {
 			require.Equal(t, ch.model, catalog.UpstreamIDFor(ch.model, binding.UpstreamID))
 			require.False(t, binding.CodeFastIncluded)
 			require.NotContains(t, catalog.CodeFastModels(), ch.model)
+		})
+	}
+}
+
+// TestCodeFastSecondUnlimitedKeyIsSeparateAndOptional pins #527: the second
+// Unlimited account uses CODEFAST_API_KEY_2, not the primary key, keeps the primary
+// pinned endpoint and family, and is not deployment-keyed while that variable is
+// unset, so the sibling routes stay inert.
+func TestCodeFastSecondUnlimitedKeyIsSeparateAndOptional(t *testing.T) {
+	t.Setenv("CODEFAST_CODEX_API_KEY", "")
+	t.Setenv("CODEFAST_NOVA_API_KEY", "")
+	t.Setenv("OPENAI_GATEWAY_TOKEN", "")
+	t.Setenv("CODEFAST_API_KEY", "synthetic-primary-secret")
+
+	for _, secondKey := range []string{"", "synthetic-second-secret"} {
+		name := "unset"
+		if secondKey != "" {
+			name = "set"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CODEFAST_API_KEY_2", secondKey)
+			clients := map[string]providers.Client{}
+			keyed := map[string]struct{}{}
+			registerExtraProviders(clients, keyed, slog.New(slog.NewTextHandler(io.Discard, nil)), false, nil)
+			for primary, sibling := range map[string]string{
+				providers.ProviderCodeFastUnlimitedOpenAI:    providers.ProviderCodeFastUnlimitedOpenAI2,
+				providers.ProviderCodeFastUnlimitedAnthropic: providers.ProviderCodeFastUnlimitedAnthropic2,
+			} {
+				require.Contains(t, clients, sibling)
+				require.Equal(t, "CODEFAST_API_KEY", providers.APIKeyEnvVar(primary))
+				require.Equal(t, "CODEFAST_API_KEY_2", providers.APIKeyEnvVar(sibling))
+				require.Equal(t, providers.CodeFastBaseURL(primary), providers.CodeFastBaseURL(sibling))
+				require.Equal(t, providers.FamilyFor(primary), providers.FamilyFor(sibling))
+				require.NotSame(t, clients[primary], clients[sibling], "the second account is its own client")
+				primaryClient, ok := clients[primary].(interface{ BaseURL() string })
+				require.True(t, ok)
+				siblingClient, ok := clients[sibling].(interface{ BaseURL() string })
+				require.True(t, ok)
+				require.Equal(t, primaryClient.BaseURL(), siblingClient.BaseURL())
+				_, primaryKeyed := keyed[primary]
+				require.True(t, primaryKeyed, "the primary key keeps working")
+				_, siblingKeyed := keyed[sibling]
+				require.Equal(t, secondKey != "", siblingKeyed, "the sibling is keyed only by its own variable")
+			}
+			require.Equal(t,
+				catalog.RoutingTargetSet(map[string]struct{}{providers.ProviderCodeFastUnlimitedOpenAI: {}}),
+				catalog.RoutingTargetSet(map[string]struct{}{providers.ProviderCodeFastUnlimitedOpenAI2: {}}),
+				"the second account serves exactly the primary's canonical models")
 		})
 	}
 }
