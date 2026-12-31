@@ -6,9 +6,15 @@ export interface HealthStepView {
   id: string;
   label: string;
   status: HealthStatus;
-  command: string;
+  /** The checklist report's exact word; empty without a report. */
+  state: string;
+  /** The current blocker the report names for this step. */
+  reason: string;
+  ageHours: number | null;
   nextAction: string;
 }
+
+const CHECKLIST_STATES = ["pass", "review", "failed", "missing", "stale"];
 
 function list<T>(value: T[] | null | undefined): T[] {
   return Array.isArray(value) ? value : [];
@@ -20,14 +26,45 @@ export function releaseLabel(overview: HealthOverview): string {
   return display;
 }
 
+function trustedStatus(status: string | undefined): HealthStatus {
+  return status === "observed" || status === "failed" ? status : "unknown";
+}
+
+function statusForState(state: string): HealthStatus {
+  if (state === "pass") return "observed";
+  if (state === "failed") return "failed";
+  return "unknown";
+}
+
 export function healthSteps(overview: HealthOverview): HealthStepView[] {
-  return list(overview.steps).map(step => ({
-    id: step.id,
-    label: step.label,
-    status: step.status === "observed" || step.status === "failed" ? step.status : "unknown",
-    command: step.command ?? "",
-    nextAction: step.next_action ?? "",
-  }));
+  return list(overview.steps).map(step => {
+    const reported = typeof step.state === "string" ? step.state : "";
+    const known = CHECKLIST_STATES.includes(reported);
+    const state = known ? reported : "";
+    // A state word this build does not know is never trusted, even when the
+    // response also says observed. Only a response without any state (an older
+    // build) falls back to its own status.
+    const status = reported !== "" ? (known ? statusForState(state) : "unknown") : trustedStatus(step.status);
+    return {
+      id: step.id,
+      label: step.label,
+      status,
+      state,
+      reason: step.reason ?? "",
+      ageHours: typeof step.age_hours === "number" ? step.age_hours : null,
+      nextAction: step.next_action ?? "",
+    };
+  });
+}
+
+export function refreshChecklistLabel(overview: HealthOverview): string {
+  const checklist = overview.refresh_checklist;
+  if (!checklist || checklist.status === "unknown") return "No checklist report read";
+  if (checklist.status !== "ok") return "Checklist report unreadable";
+  const overall = CHECKLIST_STATES.includes(checklist.overall ?? "")
+    ? (checklist.overall as string)
+    : "unknown";
+  return `Checklist report of ${checklist.as_of || "unknown time"}: overall ${overall}`;
 }
 
 export function readinessLabel(status: string): string {

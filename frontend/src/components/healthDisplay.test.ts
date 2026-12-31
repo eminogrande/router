@@ -10,6 +10,7 @@ import {
   outcomesLabel,
   readinessLabel,
   recordedOperationsSummary,
+  refreshChecklistLabel,
   releaseLabel,
   servedByProvider,
   servedProviderShareLabel,
@@ -113,7 +114,6 @@ function overview(overrides: Partial<HealthOverview> = {}): HealthOverview {
         incomplete: 0,
       },
     },
-    checklist_command: "python3 scripts/nuri_refresh_checklist.py",
     steps: [
       { id: "discover", label: "Discovery", status: "unknown" },
       { id: "publish", label: "Publish", status: "unknown" },
@@ -431,4 +431,45 @@ test("served-by-provider treats a sample whose rows do not add up as unknown", (
   expect(view.status).toBe("unknown");
   expect(view.sampleSize).toBeNull();
   expect(view.providers).toEqual([]);
+});
+
+test("checklist steps show the report's own state and never treat missing or stale as observed", () => {
+  const report = overview({
+    refresh_checklist: { status: "ok", as_of: "2026-12-30T08:00:00Z", max_age_hours: 24, overall: "review" },
+    steps: [
+      { id: "discover", label: "Discovery", status: "observed", state: "pass", age_hours: 2.5 },
+      { id: "normalize", label: "Normalize", status: "unknown", state: "review", reason: "unpriced" },
+      { id: "probe", label: "Probe", status: "unknown", state: "missing" },
+      { id: "benchmark", label: "Benchmark", status: "unknown", state: "stale" },
+      { id: "publish", label: "Publish", status: "unknown" },
+      { id: "compare", label: "Compare", status: "observed", state: "future-word" },
+    ],
+  });
+  expect(healthSteps(report).map(step => [step.id, step.state, step.status])).toEqual([
+    ["discover", "pass", "observed"],
+    ["normalize", "review", "unknown"],
+    ["probe", "missing", "unknown"],
+    ["benchmark", "stale", "unknown"],
+    ["publish", "", "unknown"],
+    ["compare", "", "unknown"],
+  ]);
+  expect(healthSteps(report)[0].ageHours).toBe(2.5);
+  expect(healthSteps(report)[1].reason).toBe("unpriced");
+  expect(healthSteps(report)[4].ageHours).toBeNull();
+  expect(refreshChecklistLabel(report)).toBe(
+    "Checklist report of 2026-12-30T08:00:00Z: overall review",
+  );
+});
+
+test("the checklist label never claims a report that was not read", () => {
+  expect(refreshChecklistLabel(overview())).toBe("No checklist report read");
+  expect(refreshChecklistLabel(overview({ refresh_checklist: { status: "unknown" } }))).toBe(
+    "No checklist report read",
+  );
+  expect(refreshChecklistLabel(overview({ refresh_checklist: { status: "unavailable" } }))).toBe(
+    "Checklist report unreadable",
+  );
+  expect(
+    refreshChecklistLabel(overview({ refresh_checklist: { status: "ok", as_of: "", overall: "future-word" } })),
+  ).toBe("Checklist report of unknown time: overall unknown");
 });

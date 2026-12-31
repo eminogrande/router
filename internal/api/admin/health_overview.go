@@ -22,6 +22,7 @@ type HealthOverviewHandler struct {
 	Version             VersionDetails
 	Readiness           HealthChecker
 	Outcomes            turnrecord.ServingOutcomeReader
+	Checklist           catalog.RefreshChecklistReader
 	ConfiguredProviders []string
 	Now                 func() time.Time
 }
@@ -29,7 +30,6 @@ type HealthOverviewHandler struct {
 const (
 	healthOutcomeWindow     = 24 * time.Hour
 	HealthStepStatusUnknown = "unknown"
-	healthChecklistCommand  = "python3 scripts/nuri_refresh_checklist.py --json-out refresh-checklist.json --discover findings.json --normalize coverage.json --reconcile lifecycle.json --probe probes.json --benchmark evaluation.json --simulate simulation.json --compare metrics.json --publish release.json"
 )
 
 type HealthRelease struct {
@@ -117,35 +117,35 @@ type HealthOutcomes struct {
 }
 
 type HealthStep struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	Status     string `json:"status"`
-	Command    string `json:"command,omitempty"`
-	NextAction string `json:"next_action,omitempty"`
+	ID         string   `json:"id"`
+	Label      string   `json:"label"`
+	Status     string   `json:"status"`
+	State      string   `json:"state"`
+	Reason     string   `json:"reason,omitempty"`
+	AgeHours   *float64 `json:"age_hours"`
+	NextAction string   `json:"next_action,omitempty"`
 }
 
 type HealthOverviewResponse struct {
-	GeneratedAt      string          `json:"generated_at"`
-	Release          HealthRelease   `json:"release"`
-	Readiness        HealthReadiness `json:"readiness"`
-	Catalog          HealthCatalog   `json:"catalog"`
-	Endpoints        HealthEndpoints `json:"endpoints"`
-	Outcomes         HealthOutcomes  `json:"outcomes"`
-	ChecklistCommand string          `json:"checklist_command"`
-	Steps            []HealthStep    `json:"steps"`
+	GeneratedAt      string                 `json:"generated_at"`
+	Release          HealthRelease          `json:"release"`
+	Readiness        HealthReadiness        `json:"readiness"`
+	Catalog          HealthCatalog          `json:"catalog"`
+	Endpoints        HealthEndpoints        `json:"endpoints"`
+	Outcomes         HealthOutcomes         `json:"outcomes"`
+	RefreshChecklist HealthRefreshChecklist `json:"refresh_checklist"`
+	Steps            []HealthStep           `json:"steps"`
 }
 
 var healthRefreshSteps = []HealthStep{
 	{
 		ID:         "discover",
 		Label:      "Discovery: every configured provider's advertised models are listed",
-		Command:    "go run ./cmd/model-discovery --json findings.json --out findings.md --github-repo ''",
 		NextAction: "Discovery contacts the running router to list provider models. Pass findings.json to the checklist as --discover.",
 	},
 	{
 		ID:         "normalize",
 		Label:      "Normalize: advertised ids fold into one canonical model per build",
-		Command:    "go run ./cmd/model-discovery --catalog-json catalog.json && python3 scripts/nuri_model_coverage.py --findings findings.json --catalog catalog.json --expected-endpoints deployment-endpoints.txt --endpoint-names --json-out coverage.json",
 		NextAction: "Prepare deployment-endpoints.txt independently from deployment configuration, one endpoint key per line, no secrets. Run in the matching checkout and keep coverage.json local. Review needs_review, unpriced and unknown_listing offers.",
 	},
 	{
@@ -187,12 +187,13 @@ func (h HealthOverviewHandler) Handle(c *gin.Context) {
 	}
 	generated := now()
 	response := HealthOverviewResponse{
-		GeneratedAt:      generated.UTC().Format(time.RFC3339),
-		Readiness:        HealthReadiness{Status: "unknown"},
-		Outcomes:         HealthOutcomes{Status: "unknown"},
-		ChecklistCommand: healthChecklistCommand,
-		Steps:            healthStepViews(),
+		GeneratedAt: generated.UTC().Format(time.RFC3339),
+		Readiness:   HealthReadiness{Status: "unknown"},
+		Outcomes:    HealthOutcomes{Status: "unknown"},
 	}
+	checklist, checklistEvidence := h.refreshChecklist(c)
+	response.RefreshChecklist = checklist
+	response.Steps = healthStepViews(checklistEvidence)
 	response.Release = h.release(c)
 	response.Readiness = h.readiness(c, generated)
 	response.Endpoints = h.endpoints(c)
@@ -205,15 +206,6 @@ func (h HealthOverviewHandler) Handle(c *gin.Context) {
 	response.Catalog = catalogHealth(configured)
 	response.Outcomes = h.outcomes(c, generated)
 	c.JSON(http.StatusOK, response)
-}
-
-func healthStepViews() []HealthStep {
-	steps := make([]HealthStep, 0, len(healthRefreshSteps))
-	for _, step := range healthRefreshSteps {
-		step.Status = HealthStepStatusUnknown
-		steps = append(steps, step)
-	}
-	return steps
 }
 
 func (h HealthOverviewHandler) release(c *gin.Context) HealthRelease {

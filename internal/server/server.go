@@ -26,6 +26,7 @@ import (
 	"weave-os/router/internal/provideraccounts"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/escalation/floor"
 	"weave-os/router/internal/router/policy"
 	"weave-os/router/internal/router/taskdomain"
@@ -107,6 +108,7 @@ type Features struct {
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
 	ServingOutcomes               turnrecord.ServingOutcomeReader
+	RefreshChecklist              catalog.RefreshChecklistReader
 	ProviderAccounts              *provideraccounts.Service
 	PaidWallets                   admin.PaidWalletReader
 	FeedbackLinks                 *feedback.Links
@@ -298,7 +300,8 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		mgmt := engine.Group("/admin/v1", middleware.WithTimeout(adminTimeout), middleware.WithAdminOnly(authSvc))
 		mgmt.GET("/health", admin.HealthOverviewHandler{
 			Auth: authSvc, Policy: features.PolicyStatus, Version: features.Version, Readiness: readinessChecker,
-			Outcomes: features.ServingOutcomes, ConfiguredProviders: features.ModelDiscoveryProviders, Now: time.Now,
+			Outcomes: features.ServingOutcomes, Checklist: features.RefreshChecklist,
+			ConfiguredProviders: features.ModelDiscoveryProviders, Now: time.Now,
 		}.Handle)
 		mgmt.GET("/keys", admin.ListAPIKeysHandler(authSvc))
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))

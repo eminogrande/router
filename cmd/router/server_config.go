@@ -8,6 +8,7 @@ import (
 	"weave-os/router/internal/api/admin"
 	"weave-os/router/internal/config"
 	"weave-os/router/internal/providers"
+	"weave-os/router/internal/refreshchecklist"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/server"
 	"weave-os/router/internal/server/middleware"
@@ -32,6 +33,15 @@ func withModelDiscovery(features server.Features, envKeyedProviders map[string]s
 	}
 	sort.Strings(configured)
 	features.ModelDiscoveryProviders = configured
+	return features
+}
+
+// withRefreshChecklist wires the read-only operator checklist report when its
+// path is configured. Unset keeps every refresh step unknown on /ui/health.
+func withRefreshChecklist(features server.Features) server.Features {
+	if path := strings.TrimSpace(config.GetOr("ROUTER_REFRESH_CHECKLIST_PATH", "")); path != "" {
+		features.RefreshChecklist = refreshchecklist.NewFileReader(path)
+	}
 	return features
 }
 

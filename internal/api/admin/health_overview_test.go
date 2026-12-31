@@ -13,6 +13,7 @@ import (
 	"weave-os/router/internal/api/admin"
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/policyregistry"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/server/middleware"
 	"weave-os/router/internal/telemetry/turnrecord"
 
@@ -31,6 +32,12 @@ type healthOutcomeReaderFunc func(context.Context, string, time.Time, time.Time)
 
 func (f healthOutcomeReaderFunc) ServingOutcomes(ctx context.Context, installationID string, from, to time.Time) (turnrecord.ServingOutcomes, error) {
 	return f(ctx, installationID, from, to)
+}
+
+type healthChecklistReaderFunc func(context.Context) (catalog.RefreshChecklist, bool, error)
+
+func (f healthChecklistReaderFunc) ReadRefreshChecklist(ctx context.Context) (catalog.RefreshChecklist, bool, error) {
+	return f(ctx)
 }
 
 // healthInstallationRepo returns the configured admin installation without
@@ -124,19 +131,112 @@ func stepIDs(response healthOverview) []string {
 	return ids
 }
 
-func TestHealthOverviewChecklistCommands(t *testing.T) {
+func TestHealthOverviewStepsCarryNoCommandsAndKeepScriptIdsAndOrder(t *testing.T) {
 	code, response := requestHealth(t, admin.HealthOverviewHandler{})
 	require.Equal(t, http.StatusOK, code)
 	require.Len(t, response.Steps, 8)
-	discover, normalize, reconcile := response.Steps[0], response.Steps[1], response.Steps[2]
-	assert.Contains(t, discover.Command, "--github-repo ''")
-	assert.Contains(t, normalize.Command, "--catalog-json catalog.json")
-	assert.Contains(t, normalize.Command, "--catalog catalog.json")
-	assert.Contains(t, normalize.Command, "--expected-endpoints deployment-endpoints.txt")
-	assert.Contains(t, normalize.Command, "--endpoint-names")
-	assert.Empty(t, reconcile.Command)
+	assert.Equal(t, []string{"discover", "normalize", "reconcile", "probe", "benchmark", "simulate", "compare", "publish"}, stepIDs(response))
+	reconcile := response.Steps[2]
 	assert.Contains(t, reconcile.NextAction, "disposable checkout")
 	assert.Contains(t, reconcile.NextAction, "lifecycle.json")
+	body, err := json.Marshal(response.raw)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "--json-out")
+	assert.NotContains(t, string(body), "nuri_refresh_checklist.py")
+	assert.NotContains(t, string(body), `"command"`)
+}
+
+func TestHealthOverviewChecklistStaysUnknownWithoutAReport(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.RefreshChecklist.Status)
+	assert.Empty(t, response.RefreshChecklist.AsOf)
+	for _, step := range response.Steps {
+		assert.Equal(t, admin.HealthStepStatusUnknown, step.Status, step.ID)
+		assert.Empty(t, step.State, step.ID)
+		assert.Nil(t, step.AgeHours, step.ID)
+	}
+
+	absent := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return catalog.RefreshChecklist{}, false, nil
+	})}
+	code, response = requestHealth(t, absent)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.RefreshChecklist.Status)
+	for _, step := range response.Steps {
+		assert.Equal(t, admin.HealthStepStatusUnknown, step.Status, step.ID)
+	}
+}
+
+func TestHealthOverviewChecklistReportEvidenceMapsEveryStepState(t *testing.T) {
+	age := 2.5
+	report := catalog.RefreshChecklist{
+		AsOf: "2026-12-30T08:00:00Z", MaxAgeHours: 24, Overall: "review",
+		Steps: []catalog.RefreshChecklistStep{
+			{ID: "discover", State: "pass", AgeHours: &age},
+			{ID: "normalize", State: "review", Reason: "2 unpriced offers need review"},
+			{ID: "reconcile", State: "failed", Reason: "lifecycle PR is a draft"},
+			{ID: "probe", State: "missing"},
+			{ID: "benchmark", State: "stale", Reason: "timestamp is 30h old"},
+			// An id outside the eight steps is ignored; "publish" stays unknown.
+			{ID: "unexpected", State: "pass"},
+		},
+	}
+	handler := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return report, true, nil
+	})}
+	code, response := requestHealth(t, handler)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "ok", response.RefreshChecklist.Status)
+	assert.Equal(t, "2026-12-30T08:00:00Z", response.RefreshChecklist.AsOf)
+	assert.Equal(t, "review", response.RefreshChecklist.Overall)
+	assert.EqualValues(t, 24, response.RefreshChecklist.MaxAgeHours)
+
+	require.Len(t, response.Steps, 8)
+	byID := map[string]admin.HealthStep{}
+	for _, step := range response.Steps {
+		byID[step.ID] = step
+	}
+	assert.Equal(t, "pass", byID["discover"].State)
+	assert.Equal(t, admin.HealthStepStatusObserved, byID["discover"].Status)
+	require.NotNil(t, byID["discover"].AgeHours)
+	assert.Equal(t, age, *byID["discover"].AgeHours)
+
+	assert.Equal(t, "review", byID["normalize"].State)
+	assert.Equal(t, admin.HealthStepStatusUnknown, byID["normalize"].Status, "review is evidence, never observed")
+	assert.Equal(t, "2 unpriced offers need review", byID["normalize"].Reason)
+
+	assert.Equal(t, "failed", byID["reconcile"].State)
+	assert.Equal(t, admin.HealthStepStatusFailed, byID["reconcile"].Status)
+	assert.Equal(t, "lifecycle PR is a draft", byID["reconcile"].Reason)
+
+	assert.Equal(t, "missing", byID["probe"].State)
+	assert.Equal(t, admin.HealthStepStatusUnknown, byID["probe"].Status)
+	assert.Equal(t, "stale", byID["benchmark"].State)
+	assert.Equal(t, admin.HealthStepStatusUnknown, byID["benchmark"].Status)
+	assert.Equal(t, "timestamp is 30h old", byID["benchmark"].Reason)
+
+	assert.Empty(t, byID["publish"].State, "a step the report did not name stays unknown")
+	assert.Equal(t, admin.HealthStepStatusUnknown, byID["publish"].Status)
+	assert.NotEmpty(t, byID["publish"].NextAction)
+}
+
+func TestHealthOverviewChecklistReadFailureKeepsStepsUnknown(t *testing.T) {
+	handler := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return catalog.RefreshChecklist{}, false, errors.New("permission denied: /srv/operator/report")
+	})}
+	code, response := requestHealth(t, handler)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unavailable", response.RefreshChecklist.Status)
+	assert.Empty(t, response.RefreshChecklist.AsOf)
+	for _, step := range response.Steps {
+		assert.Equal(t, admin.HealthStepStatusUnknown, step.Status, step.ID)
+		assert.Empty(t, step.Reason, step.ID)
+	}
+	body, err := json.Marshal(response.raw)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "permission denied")
+	assert.NotContains(t, string(body), "/srv/operator")
 }
 
 func TestHealthOverviewReportsUnknownWhenEvidenceIsMissing(t *testing.T) {

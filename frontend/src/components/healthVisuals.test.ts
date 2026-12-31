@@ -50,7 +50,6 @@ function overview(overrides: Partial<HealthOverview> = {}): HealthOverview {
       rescued: 0,
       unanswered: 0,
     },
-    checklist_command: "python3 scripts/nuri_refresh_checklist.py",
     steps: [],
     ...overrides,
   };
