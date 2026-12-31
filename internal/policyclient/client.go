@@ -557,7 +557,7 @@ func (c *Client) Decide(ctx context.Context, query policy.Query) (policy.Result,
 		return c.decideV5(ctx, query)
 	}
 	if query.SchemaVersion == policy.SchemaVersionV5 {
-		return policy.Result{}, errors.New("v5 classifier request requires a pinned release and selection")
+		return policy.Result{}, protocolError(errors.New("v5 classifier request requires a pinned release and selection"))
 	}
 	return c.decide(ctx, query)
 }
@@ -585,7 +585,7 @@ func (c *Client) decideV5(ctx context.Context, query policy.Query) (policy.Resul
 func (c *Client) classifyV5(ctx context.Context, path string, query policy.Query) (classifierResponseV5, error) {
 	requestBody, err := marshalClassifierRequestV5(query)
 	if err != nil {
-		return classifierResponseV5{}, err
+		return classifierResponseV5{}, protocolError(err)
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -593,24 +593,27 @@ func (c *Client) classifyV5(ctx context.Context, path string, query policy.Query
 	if err != nil {
 		return classifierResponseV5{}, err
 	}
-	var wire classifierResponseV5
-	if err := decodeStrictJSON(payload, &wire); err != nil {
-		return classifierResponseV5{}, fmt.Errorf("decode v5 classifier %s response (status %d): %w", path, status, err)
-	}
 	if status != http.StatusOK {
 		if pinErr := classifierPinUnavailable(query, status); pinErr != nil {
 			return classifierResponseV5{}, pinErr
 		}
-		if wire.Error != "" {
-			return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d: %s", path, status, wire.Error)
+		var rejected classifierResponseV5
+		_ = json.Unmarshal(payload, &rejected)
+		message := rejected.Error
+		if message == "" {
+			message = classifierErrorDetail(rejected.Detail)
 		}
-		if detail := classifierErrorDetail(wire.Detail); detail != "" {
-			return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d: %s", path, status, detail)
-		}
-		return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d", path, status)
+		return classifierResponseV5{}, &PolicyStatusError{Status: status, Message: message}
+	}
+	var wire classifierResponseV5
+	if err := decodeStrictJSON(payload, &wire); err != nil {
+		return classifierResponseV5{}, protocolError(fmt.Errorf("decode v5 classifier %s response (status %d): %w", path, status, err))
 	}
 	if err := validateClassifierResponseV5(query, wire); err != nil {
-		return classifierResponseV5{}, fmt.Errorf("invalid v5 classifier %s response: %w", path, err)
+		if errors.Is(err, router.ErrPolicyPinUnavailable) {
+			return classifierResponseV5{}, fmt.Errorf("invalid v5 classifier %s response: %w", path, err)
+		}
+		return classifierResponseV5{}, protocolError(fmt.Errorf("invalid v5 classifier %s response: %w", path, err))
 	}
 	return wire, nil
 }
@@ -666,7 +669,7 @@ func classifierPinUnavailable(query policy.Query, status int) error {
 func (c *Client) decide(ctx context.Context, query policy.Query) (policy.Result, error) {
 	body, err := marshalRouteRequest(query)
 	if err != nil {
-		return policy.Result{}, err
+		return policy.Result{}, protocolError(err)
 	}
 
 	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)

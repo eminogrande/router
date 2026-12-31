@@ -16,6 +16,11 @@ type SidecarStatusError interface {
 	SidecarStatus() (int, bool)
 }
 
+type SidecarProtocolError interface {
+	error
+	SidecarProtocol() bool
+}
+
 func (r *SidecarRouter) decideFailure(ctx context.Context, req router.Request, strict ResolvedCandidates, err error) (router.Decision, error) {
 	if decision, served := r.offlineScorerDecision(ctx, req, strict, err); served {
 		return decision, nil
@@ -27,11 +32,15 @@ func (r *SidecarRouter) decideFailure(ctx context.Context, req router.Request, s
 }
 
 func isScorerOutage(ctx context.Context, req router.Request, err error) bool {
-	if ctx.Err() != nil || IsPolicyRejection(err) {
+	if ctx.Err() != nil || IsPolicyRejection(err) || errors.Is(err, ErrClassifierWarming) {
 		return false
 	}
 	var answered SidecarStatusError
 	if errors.As(err, &answered) {
+		return false
+	}
+	var protocol SidecarProtocolError
+	if errors.As(err, &protocol) {
 		return false
 	}
 	return !scorerOwnsTurn(ctx, req)
