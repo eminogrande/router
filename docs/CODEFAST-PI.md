@@ -240,6 +240,17 @@ Router-side base URLs live in `internal/providers/codefast.go` and are changed s
 That move is a routing change with its own review, not a documentation fix; a client guide must not be where a
 routing constant changes.
 
+### Optional second Unlimited account (`CODEFAST_API_KEY_2`)
+
+Setting `CODEFAST_API_KEY_2` enables two sibling routes, `codefast_unlimited_openai_2` and
+`codefast_unlimited_anthropic_2`, on the same pinned Unlimited endpoints and in the same included pool as the
+primaries. Their bindings are appended after every existing binding of each included model, so no existing binding
+index or walk order changes. While the variable is unset the siblings are not deployment-keyed and are never called.
+A `403` package refusal or a `429` on the primary routes fails over to them; the turn is billed once against the
+route that served it. No PAYG route joins that walk. Set the variable only for an account whose Unlimited package is
+verified active: a non-entitled second key is refused per attempt and re-checked on the next turn, exactly like the
+primary, and nothing cools it permanently.
+
 Direct model/entitlement measurements remain coordinated with
 [issue #21](https://github.com/eminogrande/router/issues/21). Existing Codex/Nova behavior remains governed by
 [issue #60](https://github.com/eminogrande/router/issues/60).
