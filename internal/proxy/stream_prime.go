@@ -6,6 +6,7 @@ import (
 
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/sse"
+	"weave-os/router/internal/translate"
 )
 
 func startStreamPrime(w http.ResponseWriter, streaming bool, frame []byte, formats ingress.Formats) *sse.PrimeWriter {
@@ -18,6 +19,21 @@ func startStreamPrime(w http.ResponseWriter, streaming bool, frame []byte, forma
 	}
 	prime.Start()
 	return prime
+}
+
+func startChatStreamPrime(w http.ResponseWriter, streaming bool, formats ingress.Formats) *sse.PrimeWriter {
+	if rw, ok := w.(*translate.ResponsesWriter); ok {
+		var prime *sse.PrimeWriter
+		rw.WrapInner(func(inner http.ResponseWriter) http.ResponseWriter {
+			prime = startStreamPrime(inner, streaming, ingress.OpenAIPingFrame, formats)
+			if prime == nil {
+				return inner
+			}
+			return prime
+		})
+		return prime
+	}
+	return startStreamPrime(w, streaming, ingress.OpenAIPingFrame, formats)
 }
 
 func noteStreamPrime(log *slog.Logger, prime *sse.PrimeWriter, formats ingress.Formats) {

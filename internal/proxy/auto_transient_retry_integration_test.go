@@ -377,8 +377,8 @@ func TestProxyAutoTransientExhaustionStopsAfterBudgetWithUnchangedError(t *testi
 				elapsed := time.Since(start)
 
 				require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
-				assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget())
-				assert.LessOrEqual(t, elapsed, dispatch.AutoRetryBudget()+10*time.Second)
+				assert.GreaterOrEqual(t, elapsed, dispatch.SilentAutoRetryBudget())
+				assert.LessOrEqual(t, elapsed, dispatch.SilentAutoRetryBudget()+10*time.Second)
 				assert.Greater(t, a.callCount(), 2, "must run multiple rounds across the retry window")
 				assert.Contains(t, proxy.TerminalErrorMessage(err), "All models are busy right now")
 				if surface == "responses" {
@@ -432,7 +432,7 @@ func TestProxyAutoRetryAfterRespectedAndClampedToBudget(t *testing.T) {
 		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
 		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
 		dispatch.SetAutoRetryBudget(30 * time.Second)
-		t.Cleanup(func() { dispatch.SetAutoRetryBudget(dispatch.DefaultAutoRetryBudget) })
+		t.Cleanup(func() { dispatch.SetAutoRetryBudget(dispatch.DefaultKeepaliveAutoRetryBudget) })
 
 		synctest.Test(t, func(t *testing.T) {
 			start := time.Now()
@@ -550,6 +550,104 @@ func TestProxyAutoStreamingKeepalivesDuringRetryWait(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A silent turn keeps the short retry budget; only a stream whose keepalive
+// writer holds the connection open gets the longer configured budget.
+func TestProxyAutoRetryBudgetScopedToKeepaliveStreams(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	outageErr := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+	formats := ingress.New(500 * time.Millisecond)
+	formats.PrimeDelay = 200 * time.Millisecond
+	if dispatch.AutoRetryBudget() <= dispatch.SilentAutoRetryBudget() {
+		t.Fatal("fixture needs a stream budget longer than the silent budget")
+	}
+
+	t.Run("silent_nonstream_keeps_short_budget", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		b := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, formats)
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, false)
+			elapsed := time.Since(start)
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+			assert.GreaterOrEqual(t, elapsed, dispatch.SilentAutoRetryBudget())
+			assert.Less(t, elapsed, dispatch.AutoRetryBudget(), "a silent non-streaming turn must not be held for the stream budget")
+		})
+	})
+
+	t.Run("stream_without_keepalive_keeps_short_budget", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		b := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+			elapsed := time.Since(start)
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+			assert.GreaterOrEqual(t, elapsed, dispatch.SilentAutoRetryBudget())
+			assert.Less(t, elapsed, dispatch.AutoRetryBudget(), "a stream with keepalives disabled is silent and keeps the short budget")
+		})
+	})
+
+	for _, tc := range []struct{ surface, pingFrame string }{
+		{"chat", ": keepalive"}, {"messages", "event: ping"}, {"responses", ": keepalive"},
+	} {
+		t.Run(tc.surface+"_keepalive_stream_gets_long_budget", func(t *testing.T) {
+			a := &scriptedAutoProvider{last: failStep(outageErr)}
+			b := &scriptedAutoProvider{last: failStep(outageErr)}
+			clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+			keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+			h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, formats)
+
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				rec, err := callAutoSurface(h.ctx, h.svc, tc.surface, router.ModelAutomaticAlias, true)
+				elapsed := time.Since(start)
+				require.Error(t, err)
+				assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget(), "a keepalive-held stream gets the configured budget")
+				assert.Contains(t, rec.Body.String(), tc.pingFrame)
+				assert.Empty(t, h.repo.recordedDebits())
+			})
+		})
+	}
+}
+
+// Without a routing marker a multi-binding Responses turn emits no prelude, so
+// nothing reaches the caller before the answer. The stream must still be primed
+// so the caller sees keepalives while the retry window holds the turn open.
+func TestProxyAutoResponsesMarkerlessMultibindingPrimesKeepaliveBeforeAnswer(t *testing.T) {
+	decision := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
+	err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+	formats := ingress.New(500 * time.Millisecond)
+	formats.PrimeDelay = 200 * time.Millisecond
+	a := &scriptedAutoProvider{steps: []func(http.ResponseWriter) error{failStep(err503)}, last: succeedChatSSE(decision.Model)}
+	b := &scriptedAutoProvider{last: failStep(err503)}
+	clients := map[string]providers.Client{decision.Provider: a, providers.ProviderOpenRouter: b}
+	keyed := map[string]struct{}{decision.Provider: {}, providers.ProviderOpenRouter: {}}
+	h := newAutoTransientHarness(t, fixedRosterScorer{choices: []router.Decision{decision}}, clients, keyed, formats)
+	off := http.Header{"X-Weave-Routing-Marker": {"off"}}
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		rec, err := callAutoSurface(h.ctx, h.svc, "responses", router.ModelAutomaticAlias, true, off)
+		require.NoError(t, err)
+		assertAutoSurfaceServed(t, "responses", true, rec, decision.Model)
+		got := rec.Body.String()
+		assert.GreaterOrEqual(t, time.Since(start), time.Second, "must sleep backoff before Round 2 recovers")
+		assert.Contains(t, got, ": keepalive", "the suppressed prelude must not suppress keepalives")
+		assert.Less(t, strings.Index(got, ": keepalive"), strings.Index(got, `"delta":"hi"`),
+			"keepalives emitted during AutoRetry sleep must precede answer bytes")
+		assert.Equal(t, b.callCount()+1, a.callCount(), "both bindings fail once before the retried primary serves")
+		require.Len(t, h.repo.recordedDebits(), 1)
+	})
 }
 
 func TestProxyMakeProxyServiceNoRetrySleepDoesNotSpin(t *testing.T) {

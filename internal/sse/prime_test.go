@@ -167,3 +167,24 @@ func TestPrimeWriter_HeaderMutationDuringPrime(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, rec.body(), "done")
 }
+
+// The header copy happens on the first write only: the keepalive loop writes
+// from its own goroutine while the handler may still touch its header map.
+func TestPrimeWriter_HeadersAreSyncedOnTheFirstWriteOnly(t *testing.T) {
+	rec := newSyncRecorder()
+	prime := sse.NewPrimeWriter(rec, []byte(primeTestFrame), time.Hour, time.Hour)
+	require.NotNil(t, prime)
+	prime.Start()
+	defer prime.Close()
+
+	prime.Header().Set("Content-Type", "application/json")
+	_, err := prime.Write([]byte(`{"first":true}`))
+	require.NoError(t, err)
+	assert.Equal(t, "application/json", rec.header().Get("Content-Type"))
+
+	prime.Header().Set("X-Router-Model", "too-late")
+	_, err = prime.Write([]byte(`,"second":true}`))
+	require.NoError(t, err)
+	assert.Equal(t, `{"first":true},"second":true}`, rec.body())
+	assert.Empty(t, rec.header().Get("X-Router-Model"), "headers set after the first write are already sent and are not re-copied")
+}

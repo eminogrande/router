@@ -16,20 +16,25 @@ import (
 )
 
 const (
-	DefaultAutoRetryBudget = 5 * time.Minute
-	autoRetryBackoff       = time.Second
-	autoRetryBackoffMax    = 10 * time.Second
+	DefaultAutoRetryBudget          = time.Minute
+	DefaultKeepaliveAutoRetryBudget = 5 * time.Minute
+	autoRetryBackoff                = time.Second
+	autoRetryBackoffMax             = 10 * time.Second
 )
 
 var autoRetryBudgetNanos atomic.Int64
 
-func init() { autoRetryBudgetNanos.Store(int64(DefaultAutoRetryBudget)) }
+func init() { autoRetryBudgetNanos.Store(int64(DefaultKeepaliveAutoRetryBudget)) }
 
 func AutoRetryBudget() time.Duration { return time.Duration(autoRetryBudgetNanos.Load()) }
 
+func SilentAutoRetryBudget() time.Duration {
+	return min(AutoRetryBudget(), DefaultAutoRetryBudget)
+}
+
 func SetAutoRetryBudget(d time.Duration) {
 	if d <= 0 {
-		d = DefaultAutoRetryBudget
+		d = DefaultKeepaliveAutoRetryBudget
 	}
 	autoRetryBudgetNanos.Store(int64(d))
 }
@@ -38,6 +43,7 @@ type AutoRetryWindow struct {
 	Enabled bool
 	Now     func() time.Time
 	Sleep   func(context.Context, time.Duration) error
+	Budget  time.Duration
 }
 
 type autoRetryWait struct {
@@ -58,7 +64,11 @@ func newAutoRetryWait(port AutoRetryWindow) *autoRetryWait {
 	if sleep == nil {
 		sleep = sleepWithContext
 	}
-	return &autoRetryWait{now: now, sleep: sleep, budget: AutoRetryBudget(), delay: autoRetryBackoff}
+	budget := port.Budget
+	if budget <= 0 {
+		budget = AutoRetryBudget()
+	}
+	return &autoRetryWait{now: now, sleep: sleep, budget: budget, delay: autoRetryBackoff}
 }
 
 func (w *autoRetryWait) beginRound() {

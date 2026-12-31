@@ -115,6 +115,7 @@ func (b *PreludeBuffer) Discard() {
 	if b.committed.Load() {
 		return
 	}
+	h := b.inner.Header()
 	if b.OnDiscard != nil {
 		b.OnDiscard()
 	}
@@ -128,7 +129,6 @@ func (b *PreludeBuffer) Discard() {
 	if b.preludeSent {
 		return
 	}
-	h := b.inner.Header()
 	for k := range h {
 		delete(h, k)
 	}

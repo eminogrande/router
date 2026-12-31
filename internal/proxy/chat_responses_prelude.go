@@ -54,6 +54,7 @@ func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps
 	initialNativeResponses, responsesPreludeWillEmit := p.selectProtocol(ctx, d)
 	p.wrapResponsesKeepalive(d)
 	if err := p.wrapResponsesNotice(ctx, d, initialNativeResponses); err != nil {
+		p.closeResponsesKeepalive()
 		return chatResponsesPrelude{}, err
 	}
 	if p.responsesPreludeBuf != nil {
@@ -66,6 +67,7 @@ func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps
 	p.responseSwitch.buffer = p.preludeBuf
 	if p.isResponses {
 		if err := p.startResponses(ctx, d, initialNativeResponses, responsesPreludeWillEmit); err != nil {
+			p.closeResponsesKeepalive()
 			return chatResponsesPrelude{}, err
 		}
 	}
@@ -115,6 +117,13 @@ func (p *chatResponsesPrelude) wrapResponsesKeepalive(d chatResponsesPreludeDeps
 		p.closeKeepalive = keepalive.Close
 		return keepalive
 	})
+}
+
+func (p *chatResponsesPrelude) closeResponsesKeepalive() {
+	if p.closeKeepalive != nil {
+		p.closeKeepalive()
+		p.closeKeepalive = nil
+	}
 }
 
 func (p *chatResponsesPrelude) wrapResponsesNotice(ctx context.Context, d chatResponsesPreludeDeps, initialNativeResponses bool) error {

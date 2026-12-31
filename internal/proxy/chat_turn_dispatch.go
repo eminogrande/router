@@ -110,10 +110,11 @@ func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (
 	if err != nil {
 		return ctx, err
 	}
-	if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {
-		if prime := startStreamPrime(t.w, t.env.Stream(), ingress.OpenAIPingFrame, t.s.ingress); prime != nil {
-			defer prime.Close()
-			t.prime = prime
+	prime := startChatStreamPrime(t.w, t.env.Stream(), t.s.ingress)
+	if prime != nil {
+		defer prime.Close()
+		t.prime = prime
+		if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {
 			t.w = prime
 		}
 	}
@@ -298,7 +299,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		PreOutputRescueArmed: &t.preOutputRescueArmed,
 	}
 	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.isResponsesWriter || t.routeRes.UserForced)
-	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.routeRes.UserForced)
+	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.routeRes.UserForced, t.closeKeepalive != nil)
 	t.rescue.FlushErr = t.rescue.FlushErrAsOpenAI
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
