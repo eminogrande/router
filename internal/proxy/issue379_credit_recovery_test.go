@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
+	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/proxy"
@@ -38,7 +38,7 @@ func issue379Refusals() []issue379Refusal {
 			`{"error":{"code":"insufficient_credits","message":"insufficient credits"}}`, "")},
 		{name: "expired upstream credential", resetAfter: time.Minute, step: issue379UpstreamError(http.StatusUnauthorized,
 			`{"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"expired upstream credential"}}`, "")},
-		{name: "inactive plan", resetAfter: time.Minute, step: issue379UpstreamError(http.StatusForbidden,
+		{name: "inactive plan", resetAfter: dispatch.DefaultEntitlementCooldown, step: issue379UpstreamError(http.StatusForbidden,
 			`{"error":{"type":"permission_error","code":"PACKAGE_NOT_ACTIVE","message":"An active package is required."}}`, "")},
 		{name: "exhausted token quota", resetAfter: time.Minute, step: issue379UpstreamError(http.StatusTooManyRequests,
 			`{"error":{"type":"insufficient_quota","message":"token quota exhausted"}}`, "30")},
@@ -81,6 +81,16 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 			h, choices, upstreams := issue379CreditHarness(t, refusal)
 			refused := choices[0].Provider + "/" + choices[0].Model + "/" + goldenOutcome(refusal.step.err)
 			alternate := choices[1].Provider + "/" + choices[1].Model + "/ok"
+			turn2Attempts := []string{refused, alternate}
+			turn3Attempts := []string{choices[0].Provider + "/" + choices[0].Model + "/ok"}
+			turn3Served := choices[0].Provider
+			wantCalls := 5
+			if refusal.name == "inactive plan" {
+				turn2Attempts = []string{alternate}
+				turn3Attempts = []string{alternate}
+				turn3Served = choices[1].Provider
+				wantCalls = 3
+			}
 			turns := []struct {
 				turn         issue379Turn
 				wantAttempts []string
@@ -89,9 +99,9 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA},
 					[]string{refused, alternate}, choices[1].Provider},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA, advance: time.Second},
-					[]string{refused, alternate}, choices[1].Provider},
+					turn2Attempts, choices[1].Provider},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: issue379SessionA, advance: refusal.resetAfter},
-					[]string{choices[0].Provider + "/" + choices[0].Model + "/ok"}, choices[0].Provider},
+					turn3Attempts, turn3Served},
 				{issue379Turn{installationID: issue379InstallationA, organizationID: issue379OrganizationA, sessionID: "issue379-session-c", advance: time.Second},
 					[]string{choices[0].Provider + "/" + choices[0].Model + "/ok"}, choices[0].Provider},
 				{issue379Turn{installationID: issue379InstallationB, organizationID: issue379OrganizationB, sessionID: issue379SessionB, advance: time.Second},
@@ -116,7 +126,7 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 			}
 
 			calls, _ := upstreams[choices[0].Provider].snapshot()
-			require.Len(t, calls, 5, "the rescued session retries the route on each turn and adopts it once it answers")
+			require.Len(t, calls, wantCalls, "the rescued session honors any active entitlement cooldown and adopts the route once healthy")
 			require.Equal(t, issue379InstallationB, calls[len(calls)-1].InstallationID)
 			for _, d := range choices {
 				_, ok := catalog.BindingFor(d.Model, d.Provider)
@@ -126,14 +136,9 @@ func TestIssue379CreditRefusalsRecoverWithoutRestart(t *testing.T) {
 	}
 }
 
-// TestIssue379InactiveEntitlementCooldownRegression is the precise regression
-// for the observed gap: a new session retries the same 403 provider one second
-// later. It stays skipped by default because #358 owns the runtime provider
-// cooldown; ROUTER_ISSUE379_KNOWN_GAPS=1 opts in and reproduces the failure.
+// TestIssue379InactiveEntitlementCooldownRegression pins #358: a new session
+// one second after PACKAGE_NOT_ACTIVE skips the cooling binding cleanly.
 func TestIssue379InactiveEntitlementCooldownRegression(t *testing.T) {
-	if os.Getenv("ROUTER_ISSUE379_KNOWN_GAPS") != "1" {
-		t.Skip("known gap owned by #358: entitlement refusal has no provider cooldown across sessions; set ROUTER_ISSUE379_KNOWN_GAPS=1 to reproduce the failing assertion")
-	}
 	choices := backupPool(t, 3).choices
 	refusal := issue379Refusals()[2].step
 	first := &issue379Provider{respond: func(context.Context, router.Decision) goldenStep { return refusal }}

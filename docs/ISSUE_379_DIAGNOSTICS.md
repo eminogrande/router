@@ -48,7 +48,8 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 | All routes refused | Every distinct callable binding is attempted before the walk ends, verified as a set over `trace.Attempts` independent of retry count: both bindings of the shared model, the model unique to the down provider, and the alternate binding of the fourth route's model. No answer bytes, no billing. |
 | Committed stream / cancellation | Committed partial stream never dispatches a second route and bills nothing. Cancellation produces no answer and no billing; the fork's existing golden also records a canceled second binding attempt. |
 | Listing offline, inference healthy | `ListUpstreamModels` returns the listing error; both inference turns still serve and bill once. Healthy listing with inference down fails with no billing. Catalog bindings stay present. |
-| 402 / 401 / 403 / 429 refusal then refill | First turn rescues to the funded alternate. The rescued session re-attempts the refused route on the next turn while it still refuses, and serves it once it answers, without a restart. A new session on the same Service serves the recovered route too. Another installation retries its own route independently. |
+| 402 / 401 / 429 refusal then refill | First turn rescues to the funded alternate. The rescued session re-attempts the refused route on the next turn while it still refuses, and serves it once it answers, without a restart. A new session on the same Service serves the recovered route too. Another installation retries its own route independently. |
+| 403 entitlement refusal then refill | First turn rescues to the funded alternate and cools that `(provider, credential)` binding for 5 m (`dispatch.DefaultEntitlementCooldown`). Subsequent turns/sessions skip the cooling binding while healthy alternates exist; after the TTL elapses, new sessions on the same Service serve the recovered primary route cleanly without restart (while an existing session with an active `"auto"` pin may retain its cache-stable alternate). |
 | Funding boundary | No funded route refuses before dispatch with 402. A customer key funds only its provider; a failed customer-funded route does not fall through to another provider's deployment key. Customer keys for both routes fund the alternate. |
 | Inbound authorization | Rejected caller API key/OAuth stops the walk: no alternate attempt and no billing. |
 | Token allowance vs context overflow | 402 `max_tokens` affordability is billing-blocked; 400 context overflow classifies as context window exceeded and is not billing-blocked. |
@@ -56,11 +57,11 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 
 ## Observed gaps (reproducible skipped regressions)
 
-1. **#358: no provider-level entitlement cooldown across sessions.**
-   `TestIssue379InactiveEntitlementCooldownRegression` skips by default with the
-   owning issue. Opted in, it fails because a new session one second later
-   attempts the `PACKAGE_NOT_ACTIVE` provider again:
-   `expected [bedrock/... ok]`, actual `[together/... upstream_status_403 bedrock/... ok]`.
+1. **#358 (fixed): credential-binding entitlement cooldown across sessions.**
+   `TestIssue379InactiveEntitlementCooldownRegression` now runs by default (no
+   skip) and verifies that a new session one second after `PACKAGE_NOT_ACTIVE`
+   routes directly to the funded alternate without retrying the cooling binding.
+   Wait-free 403 cooldown behavior is further verified in `provider_entitlement_cooldown_test.go`.
 2. **#42: balance-aware gate / max-token clamp remains absent.** The current
    behavior is per-turn rescue and a soft rescue pin (continuity planner
    enabled); the raw provider wording is hidden in these paths, but the router
@@ -72,17 +73,12 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
 4. **#394 catalog/provider changes** are separate; no catalog entry is removed
    in these tests. **#400** owns image routing and is not covered here.
 
-To reproduce the skipped regression without editing files, opt in via
-`ROUTER_ISSUE379_KNOWN_GAPS=1` (only the #358 test reads it):
+To check #358 and #379 behavior directly without env overrides:
 
 ```sh
-ROUTER_ISSUE379_KNOWN_GAPS=1 GOMAXPROCS=2 go test -p 1 ./internal/proxy \
+GOMAXPROCS=2 go test -p 1 ./internal/proxy \
   -run '^TestIssue379InactiveEntitlementCooldownRegression$' -count=1
 ```
-
-It fails offline as described above. Without the variable it skips with a
-message naming the owning issue and the opt-in; every current-behavior check
-still runs in the normal suite, so coverage is not silently lost.
 
 ## Limitations
 

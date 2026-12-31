@@ -148,14 +148,7 @@ func (s *Service) routeWithoutPin(
 		res.Origin = policy.OverrideSourceDeployment
 		return res, nil
 	}
-	req.EnabledProviders = automaticFundedProviders(ctx, s, req, reqHeaders, forceModelFound)
-	decision, err := s.routeFor(ctx, strategy, req)
-	if err != nil {
-		return res, err
-	}
-	res.Decision = decision
-	res.Fresh = decision
-	return res, nil
+	return routeWithoutPinWithEntitlementCooldown(ctx, s, strategy, req, res, reqHeaders, forceModelFound)
 }
 
 func (s *Service) classifierModelDecision(ctx context.Context, req router.Request, tt turntype.TurnType) (router.Decision, bool) {
@@ -504,7 +497,7 @@ func (s *Service) runTurnLoop(
 	}
 	applySwitchHistory(&res, pin, switchHistory, forceHistory)
 	req, res.ObservedOverflowModels = s.excludeObservedOverflowModels(ctx, req, res, max(contextWindowOutputReserve, feats.MaxTokens))
-	req.EnabledProviders = automaticFundedProviders(ctx, s, req, reqHeaders, forcedProvider != "")
+	entitlementScope := applyAutomaticEntitlementCooldown(ctx, s, &req, reqHeaders, forcedProvider != "")
 	req.Session.PolicyTurnContext = buildPolicyTurnContext(req, res, pin, switchHistory, s.clock.Now())
 	res.EscalateEffort = pinFound && !pin.LastTurnEndedAt.IsZero() &&
 		(pin.LastOutputTokens == 0 || pin.ConsecutiveUpstreamErrors > 0)
@@ -592,11 +585,11 @@ func (s *Service) runTurnLoop(
 		return res, nil
 	}
 
-	return sessionTurnFor(ctx, s, sessionTurnInput{
+	return routeSessionTurnWithEntitlementFallback(ctx, s, sessionTurnInput{
 		env: env, feats: feats, strategy: strategy, req: req, pin: pin, pinFound: pinFound, switchHistory: switchHistory,
 		prefixBroken: prefixBroken, sessionPins: sessionPins, installationID: installationID, reqHeaders: reqHeaders,
 		forcedTier: forcedTierFloor,
-	}).RouteEscalated(ctx, s.escalationHelper(), s.escalationFacts(ctx, env, res, apiKeyID), res)
+	}, entitlementSessionTurnOptions{escalation: s.escalationHelper(), facts: s.escalationFacts(ctx, env, res, apiKeyID), res: res, scope: entitlementScope})
 }
 
 func modelExcludedForRecoveryProbe(req router.Request, model string) bool {

@@ -75,6 +75,7 @@ func (s *Service) resolveBindingsForDispatch(ctx context.Context, decision route
 		req.Excluded = s.excludedProvidersForRequest(ctx)
 		req.CustomerKeyedProviders = credentials.UsableBYOKProviders(ctx)
 	}
+	req.Cooling = coolingEntitlementProviders(ctx, s, nil, nil, decision.Provider)
 	bindings := dispatch.OrderedBindings(req)
 	return bindings
 }

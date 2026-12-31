@@ -222,6 +222,14 @@ func (l *accountLoop) admitLeased(ctx, credentialCtx context.Context, leased lea
 
 func (l *accountLoop) recordAccountAttempt(bookkeepingCtx, credentialCtx context.Context, leased leasedAccount, attemptStarted time.Time, attemptErr error) {
 	s, decision := l.s, l.decision
+	observeEntitlementOutcome(bookkeepingCtx, s, entitlementAttempt{
+		provider:  decision.Provider,
+		client:    l.client,
+		committed: committed(l.in.Prelude),
+		err:       attemptErr,
+		managed:   leased.managed,
+		accountID: leased.lease.AccountID,
+	})
 	if leased.managed {
 		observability.FromContext(bookkeepingCtx).Info("Subscription account attempt completed",
 			"subscription_event", auth.SubscriptionCredentialEventAttempted, "account_id", leased.lease.AccountID,

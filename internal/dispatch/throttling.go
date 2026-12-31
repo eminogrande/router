@@ -19,8 +19,9 @@ const (
 )
 
 type Throttling struct {
-	Overload  OverloadBreaker
-	RateLimit RateLimitPolicy
+	Overload    OverloadBreaker
+	RateLimit   RateLimitPolicy
+	Entitlement *EntitlementCooldown
 }
 
 type RateLimitPolicy struct {

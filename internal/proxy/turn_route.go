@@ -37,7 +37,7 @@ func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logg
 		err = router.ErrNoEligibleProvider
 	}
 	if err == nil {
-		preferCustomerKeyProvider(ctx, log, turn.Header, turn.Request.PlanProviders, &routeRes, turn.CheckTarget)
+		preferCustomerKeyProvider(ctx, log, turn.Header, turn.Request.PlanProviders, &routeRes, withEntitlementCooldownTargetCheck(ctx, s, turn.Header, routeRes.Decision.Provider, turn.CheckTarget))
 	}
 	spans.FinishRoutingSpan(routeSpan, routeRes.Decision, err)
 	routeMs := clock.Now().Sub(turn.Started).Milliseconds()

@@ -81,7 +81,13 @@ func (p rescueRoutingPort) CustomerAutoRescue(ctx context.Context, strategy rout
 	if reuse == "" {
 		delete(remaining, failed.Provider)
 	}
-	targets := p.repickAuto(ctx, strategy, req, failed, nil, remaining)
+	targets := repickWithEntitlementOrder(ctx, p, entitlementRepickRequest{
+		headers:   headers,
+		strategy:  strategy,
+		req:       req,
+		failed:    failed,
+		remaining: remaining,
+	})
 	targets = endpointAlternatives(req, targets, remaining)
 	seen := map[string]bool{}
 	return slices.DeleteFunc(targets, func(d router.Decision) bool {
@@ -102,7 +108,13 @@ func (p rescueRoutingPort) AutoRescue(ctx context.Context, strategy router.Strat
 	}
 	remaining := keyedProvidersExcluding(p.s, p.s.excludedProvidersForRequest(ctx))
 	delete(remaining, failed.Provider)
-	return p.repickAuto(ctx, strategy, req, failed, siblings, remaining)
+	return repickWithEntitlementOrder(ctx, p, entitlementRepickRequest{
+		strategy:  strategy,
+		req:       req,
+		failed:    failed,
+		siblings:  siblings,
+		remaining: remaining,
+	})
 }
 
 func (p rescueRoutingPort) repickAuto(ctx context.Context, strategy router.Strategy, req router.Request, failed router.Decision, siblings []router.Decision, remaining map[string]struct{}) []router.Decision {

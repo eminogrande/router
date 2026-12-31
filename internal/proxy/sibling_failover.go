@@ -79,13 +79,16 @@ func (p rescueRoutingPort) rescueDecisions(ctx context.Context, failed router.De
 	}
 	imageCount := requestcontext.RequestImageCountFromContext(ctx)
 	preferredProvider, planProviders := preferredProviderForRequest(ctx), planProvidersForRequest(ctx, s, nil)
-	providerFor := func(id string) (string, bool) {
-		if endpoint := order.endpoints[id]; endpoint != "" {
-			return endpoint, true
-		}
-		return siblingProvider(id, candidateProviders, available, imageCount, catalog.PreferredProviderFor(id, preferredProvider, planProviders))
-	}
-	return s.rescueWalkOrReadmitCooling(ctx, failed, candidates, reason, s.rescueExcludedModels(ctx), providerFor)
+	return rescueWalkWithEntitlementOrder(ctx, s, rescueEntitlementWalk{
+		available:          available,
+		failed:             failed,
+		order:              order,
+		reason:             reason,
+		candidateProviders: candidateProviders,
+		imageCount:         imageCount,
+		preferredProvider:  preferredProvider,
+		planProviders:      planProviders,
+	})
 }
 
 func (s *Service) rescueWalkOrReadmitCooling(
