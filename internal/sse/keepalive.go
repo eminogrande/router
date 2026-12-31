@@ -88,6 +88,15 @@ func (k *KeepaliveWriter) Flush() {
 	}
 }
 
+func (k *KeepaliveWriter) Armed() bool {
+	if k == nil {
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.armed && !k.stopped
+}
+
 func (k *KeepaliveWriter) Close() {
 	k.mu.Lock()
 	if k.closed {

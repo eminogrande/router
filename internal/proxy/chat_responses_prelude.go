@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/turntype"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
 )
 
@@ -44,12 +46,15 @@ type chatResponsesPrelude struct {
 	preludeBuf          *preludeBuffer
 	sink                http.ResponseWriter
 	makeMarkerSink      func(notice translate.RouterNotice) (http.ResponseWriter, error)
+	keepalive           *sse.KeepaliveWriter
 }
 
 func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps) (chatResponsesPrelude, error) {
 	p := chatResponsesPrelude{responsesBody: d.responsesBody}
 	initialNativeResponses, responsesPreludeWillEmit := p.selectProtocol(ctx, d)
+	p.wrapResponsesKeepalive(d)
 	if err := p.wrapResponsesNotice(ctx, d, initialNativeResponses); err != nil {
+		p.closeResponsesKeepalive()
 		return chatResponsesPrelude{}, err
 	}
 	if p.responsesPreludeBuf != nil {
@@ -62,6 +67,7 @@ func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps
 	p.responseSwitch.buffer = p.preludeBuf
 	if p.isResponses {
 		if err := p.startResponses(ctx, d, initialNativeResponses, responsesPreludeWillEmit); err != nil {
+			p.closeResponsesKeepalive()
 			return chatResponsesPrelude{}, err
 		}
 	}
@@ -100,6 +106,23 @@ func (p *chatResponsesPrelude) selectProtocol(ctx context.Context, d chatRespons
 		responsesPreludeWillEmit = false
 	}
 	return initialNativeResponses, responsesPreludeWillEmit
+}
+
+func (p *chatResponsesPrelude) wrapResponsesKeepalive(d chatResponsesPreludeDeps) {
+	if !p.isResponses || !d.stream || d.svc.ingress.Keepalive <= 0 {
+		return
+	}
+	p.responsesWriter.WrapInner(func(inner http.ResponseWriter) http.ResponseWriter {
+		p.keepalive = sse.NewKeepaliveWriter(inner, ingress.OpenAIPingFrame, d.svc.ingress.Keepalive)
+		return p.keepalive
+	})
+}
+
+func (p *chatResponsesPrelude) closeResponsesKeepalive() {
+	if p.keepalive != nil {
+		p.keepalive.Close()
+		p.keepalive = nil
+	}
 }
 
 func (p *chatResponsesPrelude) wrapResponsesNotice(ctx context.Context, d chatResponsesPreludeDeps, initialNativeResponses bool) error {

@@ -102,7 +102,7 @@ type chatTurnDispatch struct {
 	firstRouted          bool
 	firstRoutedDecorator *translate.NonStreamingTextDecorationWriter
 	prime                *sse.PrimeWriter
-	closeKeepalive       func()
+	keepalive            *sse.KeepaliveWriter
 }
 
 func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (context.Context, error) {
@@ -110,20 +110,24 @@ func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (
 	if err != nil {
 		return ctx, err
 	}
-	if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {
-		if prime := startStreamPrime(t.w, t.env.Stream(), ingress.OpenAIPingFrame, t.s.ingress); prime != nil {
-			defer prime.Close()
-			t.prime = prime
+	prime := startChatStreamPrime(t.w, t.env.Stream(), t.s.ingress)
+	if prime != nil {
+		t.prime = prime
+		if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {
 			t.w = prime
 		}
+		defer func() {
+			prime.Close()
+			noteResponsesStreamCommitted(t.responsesWriter, prime)
+		}()
 	}
 	fundingCtx, err := t.prepareSinks(ctx, credentialCtx)
 	if err != nil {
 		releaseUndeliveredFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.firstRouted, false)
 		return ctx, err
 	}
-	if t.closeKeepalive != nil {
-		defer t.closeKeepalive()
+	if t.keepalive != nil {
+		defer t.keepalive.Close()
 	}
 	t.proxyStart = t.s.clock.Now()
 	t.inferenceParentCtx = ctx
@@ -170,9 +174,8 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	if !isResponses {
 		clientSink, t.firstRoutedDecorator = wrapFirstRoutedResponseSink(t.w, translate.FormatOpenAI, t.env.Stream(), t.firstRouted, t.s.feedbackFooter(ctx, requestcontext.ClientIdentityFrom(ctx).ClientApp, t.routeRes.TurnType, t.footerEchoed))
 		if t.env.Stream() && t.s.ingress.Keepalive > 0 {
-			keepalive := sse.NewKeepaliveWriter(clientSink, ingress.OpenAIPingFrame, t.s.ingress.Keepalive)
-			t.closeKeepalive = keepalive.Close
-			clientSink = keepalive
+			t.keepalive = sse.NewKeepaliveWriter(clientSink, ingress.OpenAIPingFrame, t.s.ingress.Keepalive)
+			clientSink = t.keepalive
 		}
 	}
 	clientSink, *t.escalationCapture = t.s.captureEscalationResponse(clientSink, t.routeRes)
@@ -204,6 +207,9 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	t.responsesBody, t.responsesWriter, t.isResponses, t.responseSwitch = prelude.responsesBody, prelude.responsesWriter, prelude.isResponses, prelude.responseSwitch
 	t.responsesNotices, t.responsesPreludeBuf, t.preludeBuf, t.sink, t.makeMarkerSink = prelude.responsesNotices, prelude.responsesPreludeBuf, prelude.preludeBuf, prelude.sink, prelude.makeMarkerSink
 	t.openAINotices = prelude.openAINotices
+	if prelude.keepalive != nil {
+		t.keepalive = prelude.keepalive
+	}
 	if t.prime != nil && t.preludeBuf != nil {
 		t.preludeBuf.Primed = t.prime.Primed
 		t.preludeBuf.HoldUntilSeal = true
@@ -295,7 +301,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		PreOutputRescueArmed: &t.preOutputRescueArmed,
 	}
 	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.isResponsesWriter || t.routeRes.UserForced)
-	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.routeRes.UserForced)
+	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.routeRes.UserForced, keepaliveHeldFor(t.keepalive, t.prime))
 	t.rescue.FlushErr = t.rescue.FlushErrAsOpenAI
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)

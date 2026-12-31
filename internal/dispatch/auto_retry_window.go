@@ -7,22 +7,43 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/providers"
 )
 
 const (
-	AutoRetryBudget     = 60 * time.Second
-	autoRetryBackoff    = time.Second
-	autoRetryBackoffMax = 10 * time.Second
+	DefaultAutoRetryBudget          = time.Minute
+	DefaultKeepaliveAutoRetryBudget = 5 * time.Minute
+	autoRetryBackoff                = time.Second
+	autoRetryBackoffMax             = 10 * time.Second
 )
+
+var autoRetryBudgetNanos atomic.Int64
+
+func init() { autoRetryBudgetNanos.Store(int64(DefaultKeepaliveAutoRetryBudget)) }
+
+func AutoRetryBudget() time.Duration { return time.Duration(autoRetryBudgetNanos.Load()) }
+
+func SilentAutoRetryBudget() time.Duration {
+	return min(AutoRetryBudget(), DefaultAutoRetryBudget)
+}
+
+func SetAutoRetryBudget(d time.Duration) {
+	if d <= 0 {
+		d = DefaultKeepaliveAutoRetryBudget
+	}
+	autoRetryBudgetNanos.Store(int64(d))
+}
 
 type AutoRetryWindow struct {
 	Enabled bool
 	Now     func() time.Time
 	Sleep   func(context.Context, time.Duration) error
+	Budget  time.Duration
 }
 
 type autoRetryWait struct {
@@ -43,7 +64,11 @@ func newAutoRetryWait(port AutoRetryWindow) *autoRetryWait {
 	if sleep == nil {
 		sleep = sleepWithContext
 	}
-	return &autoRetryWait{now: now, sleep: sleep, budget: AutoRetryBudget, delay: autoRetryBackoff}
+	budget := port.Budget
+	if budget <= 0 {
+		budget = AutoRetryBudget()
+	}
+	return &autoRetryWait{now: now, sleep: sleep, budget: budget, delay: autoRetryBackoff}
 }
 
 func (w *autoRetryWait) beginRound() {
@@ -87,11 +112,10 @@ func (w *autoRetryWait) wait(ctx context.Context) bool {
 		w.deadline = after
 		return false
 	}
-	if wait >= remaining {
-		w.deadline = after
-		return false
-	}
 	w.delay = min(w.delay*2, autoRetryBackoffMax)
+	if wait >= remaining {
+		return ctx.Err() == nil
+	}
 	return after.Before(w.deadline) && ctx.Err() == nil
 }
 
@@ -114,11 +138,18 @@ func transientAutoFailure(err error) bool {
 		var urlErr *url.Error
 		return errors.As(err, &opErr) || errors.As(err, &urlErr)
 	}
+	if recoverableSubscriptionPoolFailure(err) {
+		return true
+	}
 	if status := upstreamStatus(err); status != 0 {
 		return status == http.StatusTooManyRequests ||
 			status >= http.StatusInternalServerError && status <= 599
 	}
 	return networkAutoFailure(err)
+}
+
+func recoverableSubscriptionPoolFailure(err error) bool {
+	return errors.Is(err, credentials.ErrSubscriptionPoolThrottled)
 }
 
 func networkAutoFailure(err error) bool {

@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
 )
 
@@ -31,12 +32,20 @@ func rescuePortsFor(ctx context.Context, s *Service, requestedModel string, deci
 	}
 }
 
-func autoRetryWindowFor(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked bool) dispatch.AutoRetryWindow {
-	return dispatch.AutoRetryWindow{
+func keepaliveHeldFor(keepalive *sse.KeepaliveWriter, prime *sse.PrimeWriter) bool {
+	return keepalive != nil && (keepalive.Armed() || prime.Pinging())
+}
+
+func autoRetryWindowFor(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked, keepalive bool) dispatch.AutoRetryWindow {
+	window := dispatch.AutoRetryWindow{
 		Enabled: canRetryAutoTurn(ctx, *chain.Request, chain.RouteRes, chain.Decision, blocked),
 		Now:     s.clock.Now,
 		Sleep:   s.engine.RetrySleep(),
 	}
+	if !keepalive {
+		window.Budget = dispatch.SilentAutoRetryBudget()
+	}
+	return window
 }
 
 type rescueCredentialPort struct{ s *Service }

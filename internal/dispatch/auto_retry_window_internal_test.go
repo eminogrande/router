@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
@@ -73,6 +74,7 @@ type autoRetryPorts struct {
 	RescueOverflow
 	byokProvider string
 	subPoolErr   bool
+	realPoolErr  bool
 }
 
 func (autoRetryPorts) AutoRescueAllowed(context.Context) bool { return true }
@@ -90,7 +92,12 @@ func (p autoRetryPorts) ResolveCredentials(ctx context.Context, provider, _ stri
 
 func (autoRetryPorts) ServedOnSubscription(context.Context) bool { return false }
 
-func (p autoRetryPorts) IsSubscriptionPoolError(err error) bool { return p.subPoolErr && err != nil }
+func (p autoRetryPorts) IsSubscriptionPoolError(err error) bool {
+	if p.realPoolErr {
+		return credentials.IsSubscriptionPoolError(err)
+	}
+	return p.subPoolErr && err != nil
+}
 
 func (autoRetryPorts) SubscriptionOnlySiblingAllowed(context.Context) bool { return false }
 
@@ -356,6 +363,20 @@ func TestAutoWalkDoesNotRetryPermanentOnlyExhaustion(t *testing.T) {
 	}
 }
 
+func assertClampedRetryAfterSpendsBudget(t *testing.T, slept []time.Duration) {
+	t.Helper()
+	var spent time.Duration
+	for _, waited := range slept {
+		spent += waited
+		if waited > 2*time.Minute {
+			t.Fatalf("slept %v, must never exceed the 120s Retry-After", waited)
+		}
+	}
+	if spent != AutoRetryBudget() {
+		t.Fatalf("slept %v, want the whole %v budget spent across clamped waits", slept, AutoRetryBudget())
+	}
+}
+
 func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 	t.Run("honours Retry-After above backoff", func(t *testing.T) {
 		rateLimited := &providers.UpstreamErrorResponse{
@@ -387,7 +408,7 @@ func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 		}
 	})
 
-	t.Run("clamps oversized Retry-After to remaining 60s budget", func(t *testing.T) {
+	t.Run("clamps oversized Retry-After to the remaining budget", func(t *testing.T) {
 		rateLimited := &providers.UpstreamErrorResponse{
 			Status:  http.StatusTooManyRequests,
 			Headers: http.Header{"Retry-After": []string{"120"}},
@@ -403,9 +424,7 @@ func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 
 		w.run(context.Background())
 
-		if want := []time.Duration{AutoRetryBudget}; !slices.Equal(w.clock.slept, want) {
-			t.Fatalf("slept = %v, want clamped %v", w.clock.slept, want)
-		}
+		assertClampedRetryAfterSpendsBudget(t, w.clock.slept)
 		if w.chain.ProxyErr == nil {
 			t.Fatal("terminal error must survive")
 		}
@@ -482,8 +501,8 @@ func TestAutoWalkStopsRetryingAfterTheBudget(t *testing.T) {
 	for _, d := range w.clock.slept {
 		spent += d
 	}
-	if spent != AutoRetryBudget {
-		t.Fatalf("waited %v, want exact %v budget", spent, AutoRetryBudget)
+	if spent != AutoRetryBudget() {
+		t.Fatalf("waited %v, want exact %v budget", spent, AutoRetryBudget())
 	}
 }
 
@@ -672,6 +691,49 @@ func TestTransientAutoFailureClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := transientAutoFailure(tc.err); got != tc.want {
 				t.Fatalf("transientAutoFailure(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// Production classifies seat throttling as a subscription pool error because the
+// throttled sentinel wraps the pool-unavailable sentinel. The walk must still
+// hold the turn open for it, while every other pool refusal ends the window.
+func TestAutoWalkRetriesThrottledSeatsButNoOtherSubscriptionPoolRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		retry   bool
+	}{
+		{"seat throttled", credentials.ErrSubscriptionPoolThrottled, true},
+		{"caller plan throttled", credentials.ErrCallerPlanThrottled, true},
+		{"pool unavailable", credentials.ErrSubscriptionPoolUnavailable, false},
+		{"pool exhausted", credentials.ErrSubscriptionPoolExhausted, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAutoRetryWalk(t, autoRetryWalkOptions{
+				failure:  tc.failure,
+				siblings: []router.Decision{route("first")},
+				rounds:   [][]router.Decision{{route("first")}},
+				dispatch: func(string, int) error {
+					return tc.failure
+				},
+			})
+			w.ports.realPoolErr = true
+			if !w.ports.IsSubscriptionPoolError(tc.failure) {
+				t.Fatal("fixture must be a subscription pool error in production classification")
+			}
+
+			w.run(context.Background())
+
+			if tc.retry {
+				if len(w.calls) < 2 || len(w.clock.slept) == 0 {
+					t.Fatalf("dispatched = %v, slept = %v, want the throttled turn held open across rounds", w.calls, w.clock.slept)
+				}
+				return
+			}
+			if want := []string{"first"}; !slices.Equal(w.calls, want) || len(w.clock.slept) != 0 {
+				t.Fatalf("dispatched = %v, slept = %v, want %v and no wait on a final pool refusal", w.calls, w.clock.slept, want)
 			}
 		})
 	}

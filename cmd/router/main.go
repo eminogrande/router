@@ -586,6 +586,7 @@ func main() {
 	rescuedFailureArmDemotion := config.GetOr("ROUTER_RESCUED_FAILURE_ARM_DEMOTION", "false") == "true"
 	transientRateLimit := transientRateLimitFromEnv()
 	rateLimitCooldownSeconds := parseEnvInt("ROUTER_RATE_LIMIT_COOLDOWN_SECONDS", proxy.DefaultRateLimitCooldownSeconds)
+	dispatch.SetAutoRetryBudget(time.Duration(parseEnvInt("ROUTER_AUTO_RETRY_BUDGET_SECONDS", int(dispatch.DefaultKeepaliveAutoRetryBudget/time.Second))) * time.Second)
 	providerOverloaded := config.GetOr("ROUTER_PROVIDER_OVERLOADED", "true") == "true"
 	nativeAnthropicResponseSignals := config.GetOr("ROUTER_NATIVE_ANTHROPIC_RESPONSE_SIGNALS", "true") == "true"
 	nativeOpenAIResponseSignals := config.GetOr("ROUTER_NATIVE_OPENAI_RESPONSE_SIGNALS", "true") == "true"

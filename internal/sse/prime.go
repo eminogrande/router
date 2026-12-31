@@ -20,6 +20,7 @@ type PrimeWriter struct {
 	mu      sync.Mutex
 	wrote   bool
 	primed  bool
+	synced  bool
 	stopped bool
 	started bool
 
@@ -115,7 +116,7 @@ func (p *PrimeWriter) WriteHeader(code int) {
 	if p.primed {
 		return
 	}
-	p.syncHeaders()
+	p.syncHeadersOnce()
 	p.inner.WriteHeader(code)
 }
 
@@ -126,8 +127,16 @@ func (p *PrimeWriter) Write(b []byte) (int, error) {
 	if p.primed {
 		return p.inner.Write(b)
 	}
-	p.syncHeaders()
+	p.syncHeadersOnce()
 	return p.inner.Write(b)
+}
+
+func (p *PrimeWriter) syncHeadersOnce() {
+	if p.synced {
+		return
+	}
+	p.synced = true
+	p.syncHeaders()
 }
 
 func (p *PrimeWriter) Flush() {
@@ -139,6 +148,15 @@ func (p *PrimeWriter) Flush() {
 	if p.flusher != nil {
 		p.flusher.Flush()
 	}
+}
+
+func (p *PrimeWriter) Pinging() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.started && !p.stopped && !p.wrote && p.interval > 0
 }
 
 func (p *PrimeWriter) Unwrap() http.ResponseWriter { return p.inner }

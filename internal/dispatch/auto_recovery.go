@@ -228,7 +228,7 @@ func (c *RescueChain) nextAutoRound(ctx context.Context, baseOrder []router.Deci
 }
 
 func (c *RescueChain) canRetryAuto(ctx context.Context, retry *autoRetryWait) bool {
-	if c.Credentials != nil && c.Credentials.IsSubscriptionPoolError(c.ProxyErr) {
+	if c.Credentials != nil && c.Credentials.IsSubscriptionPoolError(c.ProxyErr) && !recoverableSubscriptionPoolFailure(c.ProxyErr) {
 		return false
 	}
 	return retry != nil && retry.transientSeen && ctx.Err() == nil &&

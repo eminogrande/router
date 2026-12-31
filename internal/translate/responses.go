@@ -436,6 +436,7 @@ type ResponsesWriter struct {
 	toolMappings                map[string]ResponsesToolMapping
 
 	preserveConversationCompletion bool
+	innerStreamCommitted           bool
 }
 
 type responsesTextItem struct {
@@ -1454,57 +1455,6 @@ func (t *ResponsesWriter) sealInner() {
 	if s, ok := t.inner.(sealer); ok {
 		s.Seal()
 	}
-}
-
-func (t *ResponsesWriter) FinalizeError(err error) error {
-	if t.passthrough {
-		if !t.streaming {
-			return t.flushBufferedNativeBody(err)
-		}
-		if t.completedEmitted {
-			return nil
-		}
-		if !t.nativeStreamStarted && !t.nativePreludeCreated {
-			return nil
-		}
-		t.sealInner()
-		env := t.responseEnvelope("failed")
-		if t.nativeResponseID != "" {
-			env["id"] = t.nativeResponseID
-		}
-		env["output"] = t.nativeNoticeItems
-		if len(t.nativeNoticeItems) == 0 {
-			env["output"] = []any{}
-		}
-		env["error"] = t.failureError()
-		sequence := int64(1) + t.nativeSequenceShift
-		if t.nativeLastSequenceSet {
-			sequence = t.nativeLastSequence + 1
-		}
-		if err := t.writeNativeEvent("response.failed", sequence, map[string]any{"response": env}); err != nil {
-			return err
-		}
-		t.completedEmitted = true
-		return t.bw.Flush()
-	}
-	if !t.streaming || !t.headersEmitted || t.completedEmitted {
-		return nil
-	}
-	t.sealInner()
-	if t.lifecycle.State() == StreamStarted {
-		if err := t.lifecycle.Fail(); err != nil {
-			return err
-		}
-	}
-	closeErr := t.closeOpenItems()
-	if err := t.emitFailed(); err != nil {
-		return err
-	}
-	t.completedEmitted = true
-	if err := t.bw.Flush(); err != nil {
-		return err
-	}
-	return closeErr
 }
 
 func (t *ResponsesWriter) failureError() map[string]any {

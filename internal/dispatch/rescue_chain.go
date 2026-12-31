@@ -137,6 +137,9 @@ func (c *RescueChain) autoRetry() *autoRetryWait {
 		if c.AutoRetry.Sleep != nil {
 			c.retry.sleep = c.AutoRetry.Sleep
 		}
+		if c.AutoRetry.Budget > 0 {
+			c.retry.budget = c.AutoRetry.Budget
+		}
 	}
 	return c.retry
 }
