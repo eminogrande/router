@@ -500,6 +500,7 @@ func TestEntitlementCooldownIgnoresNonEntitlementFailures(t *testing.T) {
 }
 
 func newSecondKeyUpstreamWithBody(t *testing.T, status int, body string) *secondKeyUpstream {
+	t.Helper()
 	return newSecondKeyUpstreamWithHandler(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
