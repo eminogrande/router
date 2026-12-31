@@ -377,6 +377,20 @@ def publisher_evidence_compatible(left: Sequence[str], right: Sequence[str], ali
     )
 
 
+def publisher_gate(offer: Sequence[str], model: Sequence[str], endpoint_proof: bool) -> bool:
+    """The one publisher gate every identity path shares (#551, #557, #558).
+
+    Explicit publisher evidence must agree, or a reviewed alias relaxes the veto
+    only together with exact-endpoint proof. The alias alone never folds: both the
+    candidate paths in identity_target and the known-binding fold in plan() must
+    ask this same question, or a fold contradicts the "kept separate for review"
+    note the candidate path just recorded.
+    """
+    if publisher_evidence_compatible(offer, model):
+        return True
+    return endpoint_proof and publisher_evidence_compatible(offer, model, aliases=True)
+
+
 def endpoint_identity(raw: str, capabilities: Optional[set] = None) -> str:
     """Publisher-preserving normalized upstream spelling for exact binding evidence."""
     base, kept = model_parts(raw, capabilities)
@@ -1322,13 +1336,9 @@ def identity_target(
         )
 
     def publisher_ok(model_id: str, endpoint_proof: bool) -> bool:
-        if publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
-            return True
-        # A reviewed publisher alias folds only with exact-endpoint proof (#557);
-        # the alias alone never binds, and unreviewed publishers still veto (#551).
-        return endpoint_proof and publisher_evidence_compatible(
-            record["publisher_evidence"], evidence(model_id), aliases=True
-        )
+        # The shared gate (#551/#557): a reviewed alias folds only with exact-endpoint
+        # proof; the alias alone never binds, and unreviewed publishers still veto.
+        return publisher_gate(record["publisher_evidence"], evidence(model_id), endpoint_proof)
 
     nearest = str(entry.get("nearest_model_id") or "")
     if nearest:
@@ -1957,20 +1967,33 @@ def plan(
             # known binding spells this upstream. A bare advertised id declares no
             # publisher, and an offer whose endpoint is exactly the one the binding
             # already spells makes no cross-publisher claim, so neither is vetoed.
+            # A reviewed alias counts only with exact-endpoint proof, exactly as in
+            # identity_target: without a binding that spells the offered endpoint, the
+            # candidate path refused the alias and the fold may not accept it (#558).
             fold_anchor = target or next(
                 (entry["model_id"] for entry in provider.get("known") or [] if entry["upstream_id"] == bound),
                 "",
+            )
+            offered_endpoints = {
+                endpoint_identity(row["raw"], caps) for row in rows
+            } | {
+                endpoint_identity(str(row["entry"].get("bound_upstream_id") or ""), caps)
+                for row in rows if row["entry"].get("bound_upstream_id")
+            }
+            anchor_proven = any(
+                endpoint_identity(str(binding.get("upstream_id") or ""), caps) in offered_endpoints
+                for binding in knowledge.get(fold_anchor, {}).get("providers", {}).values()
             )
             fold_conflict = (
                 bool(fold_anchor)
                 and bool(rows[0]["publisher_evidence"])
                 and endpoint_identity(upstream, caps) != endpoint_identity(bound, caps)
-                and not publisher_evidence_compatible(
+                and not publisher_gate(
                     rows[0]["publisher_evidence"],
                     publisher_evidence(
                         model_publisher(fold_anchor, caps), knowledge.get(fold_anchor, {}).get("metadata", {})
                     ),
-                    aliases=True,
+                    anchor_proven,
                 )
             )
             if fold_conflict:

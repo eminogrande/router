@@ -2268,6 +2268,120 @@ class DeterministicIdentityTests(unittest.TestCase):
         self.assertEqual([], result["unresolved"])
         self.assertEqual({}, state["models"])
 
+    def test_a_reviewed_alias_without_endpoint_proof_never_folds_through_the_known_binding(self):
+        # The other half of #558: identity_target honors a reviewed publisher alias
+        # only with exact-endpoint proof (#557), so an alias-only offer is recorded
+        # as "kept separate for review". The plan's known-binding fold must ask the
+        # same question; accepting the alias unconditionally folded the offer onto a
+        # canonical model that no path created, right next to the review note that
+        # refused it.
+        for model_id, upstream, offered, price in (
+            ("z-ai/glm-5.2", "z-ai/GLM-5.2", "zai-org/GLM-5.2", (1.4, 4.4)),
+            ("minimax/minimax-m2.7", "minimax/MiniMax-M2.7", "MiniMaxAI/MiniMax-M2.7", (1.0, 2.0)),
+        ):
+            with self.subTest(model_id=model_id):
+                state = {
+                    "models": {
+                        model_id: {
+                            "source": "SourceOpenSource",
+                            "hmm_target": True,
+                            "bindings": [
+                                {"const": "ProviderBeta", "upstream_id": upstream, "input": price[0], "output": price[1]}
+                            ],
+                        }
+                    },
+                    "bindings": {},
+                    "retired": {},
+                }
+
+                result = self.plan(
+                    [
+                        listed(
+                            "acme",
+                            known=[{"model_id": model_id, "upstream_id": upstream}],
+                            unbound=[unbound(offered, price)],
+                        )
+                    ],
+                    state=state,
+                )
+
+                # No fold onto the catalog model, and none onto the offer's own
+                # spelling either: the alias was refused, so the offer is a new model.
+                self.assertEqual([], result["folded"])
+                self.assertEqual(
+                    [("new_model", offered.lower(), "acme", offered)],
+                    [
+                        (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                        for entry in result["bind"]
+                    ],
+                )
+                for key in ("unresolved", "skipped"):
+                    reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+                    self.assertEqual(1, len(reviews), (key, result[key]))
+                    self.assertEqual(model_id, reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+                # The catalog model keeps exactly the binding it had, and the new
+                # model gets exactly one.
+                self.assertEqual(
+                    [upstream],
+                    [binding["upstream_id"] for binding in state["models"][model_id]["bindings"]],
+                )
+                self.assertEqual(
+                    [
+                        {
+                            "const": "ProviderAcme",
+                            "upstream_id": offered,
+                            "input": price[0],
+                            "output": price[1],
+                        }
+                    ],
+                    state["models"][offered.lower()]["bindings"],
+                )
+
+    def test_a_reviewed_alias_with_endpoint_proof_still_folds_through_the_known_binding(self):
+        # The control for the alias guard: the same alias, same known binding, same
+        # unproven acme spelling, but another provider's binding of the catalog model
+        # spells the offered endpoint exactly. With that proof the candidate path
+        # accepts the alias, so the fold must too; a guard that merely banned aliases
+        # would fail here.
+        state = {
+            "models": {
+                "z-ai/glm-5.2": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderBeta", "upstream_id": "zai-org/GLM-5.2", "input": 1.4, "output": 4.4},
+                        {"const": "ProviderGamma", "upstream_id": "z-ai/GLM-5.2", "input": 1.4, "output": 4.4},
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [
+                listed(
+                    "acme",
+                    known=[{"model_id": "z-ai/glm-5.2", "upstream_id": "z-ai/GLM-5.2"}],
+                    unbound=[unbound("zai-org/GLM-5.2", (1.4, 4.4))],
+                )
+            ],
+            state=state,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual(
+            [("z-ai/glm-5.2", "acme", ["zai-org/GLM-5.2"], "z-ai/GLM-5.2")],
+            [
+                (entry["model_id"], entry["provider"], entry["upstream_ids"], entry["bound_upstream_id"])
+                for entry in result["folded"]
+            ],
+        )
+        # Alias plus proof is identity evidence, not a conflict.
+        self.assertEqual([], result["unresolved"])
+        self.assertEqual([], result["skipped"])
+        self.assertEqual(2, len(state["models"]["z-ai/glm-5.2"]["bindings"]))
+
     def test_a_verified_alias_without_exact_endpoint_proof_does_not_bind(self):
         # The alias alone is not identity evidence: without a binding that spells
         # the offered upstream exactly, neither the nearest hint nor the
