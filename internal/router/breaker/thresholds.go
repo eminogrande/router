@@ -8,7 +8,7 @@ const (
 
 	defaultOrgConfirmations = 2
 
-	defaultRecoveryBase = 30 * time.Second
+	defaultRecoveryBase = 10 * time.Second
 	defaultRecoveryCap  = 10 * time.Minute
 
 	probeLease = 15 * time.Minute

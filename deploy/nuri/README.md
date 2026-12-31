@@ -382,6 +382,16 @@ For a reusable binary, run `go build -o /usr/local/bin/nuri-token ./cmd/nuri-tok
 Evaluation spends upstream provider funds and router payments unless a valid token is used. Review the resulting config before re-enabling a model.
 A model that a followed provider starts advertising also arrives as a pull request from the model lifecycle actor (see [the chores](../../docs/CHORES.md#model-lifecycle-actor)); it binds the model, measures what the router already serves and adds the pool row. Nobody edits the pool on the host.
 
+## Transient provider availability
+
+A deployment provider that goes away, throttles or comes back mid-session is handled inside the running server; no container recreation is needed for that:
+
+1. **Upstream 429.** `ROUTER_TRANSIENT_RATE_LIMIT` is on by default (`false` restores lifetime session strikes), so a rescued 429 cools the model down for `ROUTER_RATE_LIMIT_COOLDOWN_SECONDS` (45) and the model is readmitted when the window ends.
+2. **Upstream 529 overload.** The per-model circuit breaker opens after 3 overloads in 2 minutes and offers one probe request after 10 s, doubling to a 10-minute cap on each failed probe; a successful probe closes the circuit (`docs/CONFIGURATION.md`, `ROUTER_PROVIDER_OVERLOADED`).
+3. **Gateway model refusal.** When an OpenAI- or Anthropic-compatible gateway answers that it does not serve a model, that fact hides the model on that endpoint for at most 5 minutes and is cleared as soon as the gateway serves the model again (`dispatch.Engine` gateway negative cache).
+
+Startup-only, unchanged by the above: a deployment provider's API key (`SYNTHETIC_API_KEY`, `OPENROUTER_API_KEY`, ...) and its catalog model map are read when the server process starts, so a new or rotated key needs the server recreated as in [Rotate or remove a deployment provider key](#rotate-or-remove-a-deployment-provider-key); per-model enablement and prices are hot-reloaded from `config/nuri-models.yaml` as described above.
+
 ## Wallet payments
 
 An unauthenticated inference request returns HTTP 402 and a base64 `PAYMENT-REQUIRED` header. A wallet decodes that x402 v2 challenge, signs the exact EIP-3009 Base USDC authorization (`eip155:8453`, asset `0x833589fcd6edb6e08f4c7c32d4f71b54bda02913`), then retries with the base64 payment payload:

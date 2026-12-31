@@ -9,6 +9,7 @@ import (
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 
 	"github.com/stretchr/testify/assert"
@@ -126,4 +127,45 @@ func TestGatewayUnservedModelsForRequest_IgnoresNonCatalogAliases(t *testing.T) 
 	))
 
 	assert.Nil(t, got)
+}
+
+// The served-turn path clears the memo through the same key derivation the
+// refusal path used, including the provider-keyed deployment gateway whose
+// credentials carry no base URL.
+func TestForgetGatewayLacksModel_MatchesRememberedKey(t *testing.T) {
+	const endpoint = "https://cortex.example.com/api/v2/cortex"
+	s := &Service{engine: dispatch.NewEngine(nil)}
+	ctx := context.WithValue(context.Background(), requestcontext.CredentialsContextKey{},
+		&requestcontext.Credentials{APIKey: []byte("k"), BaseURL: endpoint})
+	rememberGatewayLacksModel(ctx, s.engine, providers.ProviderOpenAIGateway, "grok-4.6")
+	forgetGatewayLacksModel(ctx, s.engine, providers.ProviderOpenAIGateway, "grok-4.6")
+	assert.False(t, s.engine.GatewayLacksModel(gatewayModelKey(endpoint, providers.ProviderOpenAIGateway, "grok-4.6")))
+
+	deploymentCtx := context.Background()
+	rememberGatewayLacksModel(deploymentCtx, s.engine, providers.ProviderOpenAIGateway, "grok-4.6")
+	assert.True(t, s.engine.GatewayLacksModel(gatewayModelKey("", providers.ProviderOpenAIGateway, "grok-4.6")))
+	forgetGatewayLacksModel(deploymentCtx, s.engine, providers.ProviderOpenAIGateway, "grok-4.6")
+	assert.False(t, s.engine.GatewayLacksModel(gatewayModelKey("", providers.ProviderOpenAIGateway, "grok-4.6")))
+
+	forgetGatewayLacksModel(deploymentCtx, s.engine, providers.ProviderXAI, "grok-4.6")
+	assert.False(t, s.engine.GatewayLacksModel(gatewayModelKey("", providers.ProviderXAI, "grok-4.6")))
+}
+
+// A served gateway turn clears the endpoint's refusal memo without a TTL
+// wait: the healthy answer is the evidence that readmits the model.
+func TestRecordServed_ClearsGatewayLacksModel(t *testing.T) {
+	const endpoint = "https://cortex.example.com/api/v2/cortex"
+	s := &Service{engine: dispatch.NewEngine(nil)}
+	l := &accountLoop{
+		subscriptionAccounts: &subscriptionAccounts{s: s},
+		decision:             router.Decision{Provider: providers.ProviderOpenAIGateway, Model: "grok-4.6"},
+	}
+	ctx := context.WithValue(context.Background(), requestcontext.CredentialsContextKey{},
+		&requestcontext.Credentials{APIKey: []byte("k"), BaseURL: endpoint})
+	rememberGatewayLacksModel(ctx, s.engine, l.decision.Provider, l.decision.Model)
+	require.True(t, s.engine.GatewayLacksModel(gatewayModelKey(endpoint, providers.ProviderOpenAIGateway, "grok-4.6")))
+
+	l.recordServed(ctx, ctx, ctx, leasedAccount{})
+
+	assert.False(t, s.engine.GatewayLacksModel(gatewayModelKey(endpoint, providers.ProviderOpenAIGateway, "grok-4.6")))
 }

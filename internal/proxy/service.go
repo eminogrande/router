@@ -697,25 +697,6 @@ func gatewayResponsesKey(ctx context.Context, provider string) string {
 	return requestcontext.EffectiveBaseURL(ctx, provider)
 }
 
-func gatewayModelKey(endpoint, provider, model string) string {
-	if !providers.IsGateway(provider) || model == "" {
-		return ""
-	}
-	endpoint = strings.TrimRight(endpoint, "/")
-	if endpoint == "" {
-		endpoint = provider
-	}
-	return endpoint + "|" + model
-}
-
-func rememberGatewayLacksModel(ctx context.Context, engine *dispatch.Engine, provider, model string) {
-	key := gatewayModelKey(requestcontext.EffectiveBaseURL(ctx, ""), provider, model)
-	if key == "" {
-		return
-	}
-	engine.RememberGatewayLacksModel(key)
-}
-
 func (s *Service) newTelemetryRecorder() telemetry.Recorder {
 	if s.turnTelemetry.emitter == nil {
 		return nil

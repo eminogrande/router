@@ -202,7 +202,7 @@ var Registry = []Definition{
 		Key:            KeyTransientRateLimit,
 		EnvVar:         "ROUTER_TRANSIENT_RATE_LIMIT",
 		Kind:           KindBool,
-		Description:    "Treat an upstream 429 as transient throttling: a rescued 429 demotes the primary model for a cooldown instead of the session, an in-turn rescue ignores cooling-down arms only when honouring them would leave no candidate, and same-binding retries honour Retry-After. Off by default.",
+		Description:    "Treat an upstream 429 as transient throttling: a rescued 429 demotes the primary model for a cooldown instead of the session, an in-turn rescue ignores cooling-down arms only when honouring them would leave no candidate, and same-binding retries honour Retry-After. On by default; set ROUTER_TRANSIENT_RATE_LIMIT=false for lifetime strikes.",
 		OrgOverridable: true,
 	},
 	{

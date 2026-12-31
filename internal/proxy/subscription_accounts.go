@@ -247,6 +247,7 @@ func (l *accountLoop) recordAccountAttempt(bookkeepingCtx, credentialCtx context
 
 func (l *accountLoop) recordServed(ctx, credentialCtx, bookkeepingCtx context.Context, leased leasedAccount) {
 	s, decision := l.s, l.decision
+	forgetGatewayLacksModel(credentialCtx, s.engine, decision.Provider, decision.Model)
 	if usage := managedSubscriptionUsageOf(ctx); usage != nil {
 		usage.WinningCredentials = requestcontext.CredentialsFromContext(credentialCtx)
 		if usage.GoogleSignInRetryServedPaid {
