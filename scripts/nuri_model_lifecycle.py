@@ -1372,6 +1372,22 @@ def identity_target(
             if not upstream:
                 continue
             if endpoint_identity(upstream, capabilities) in endpoints:
+                # An exact upstream spelling is not identity across publishers. Apply
+                # the same veto, and the same review reason, as the normalized-key path.
+                model_evidence = publisher_evidence(
+                    model_publisher(model_id, capabilities), knowledge.get(model_id, {}).get("metadata", {})
+                )
+                if not publisher_evidence_compatible(record["publisher_evidence"], model_evidence):
+                    rejection = {
+                        "model": record["raw"],
+                        "provider": provider,
+                        "reason": "publisher %s conflicts with catalog model %s; kept separate for review"
+                        % (record["publisher"] or "unknown", model_id),
+                        "constraints": record["constraints"],
+                    }
+                    if rejection not in rejected:
+                        rejected.append(rejection)
+                    continue
                 source = "catalog-binding-exact:%s:%s" % (provider_name, upstream)
                 if bound_up and endpoint_identity(bound_up, capabilities) == endpoint_identity(upstream, capabilities):
                     source = "findings-bound-upstream:%s" % bound_up

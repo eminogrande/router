@@ -1832,6 +1832,67 @@ class DeterministicIdentityTests(unittest.TestCase):
             state["models"]["south/quasar-7"]["bindings"],
         )
 
+    def test_an_exact_endpoint_match_from_an_unrelated_publisher_is_not_bound(self):
+        # A binding's upstream spelling can match the advertised id exactly while the
+        # catalog model belongs to another publisher. Endpoint equality alone is not
+        # identity evidence: the normalized-key path already vetoes this, and the
+        # cross-provider exact-endpoint path must not bind around that veto (#551).
+        state = {
+            "models": {
+                "maker/drift-8": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("makerai/Drift-8", (1.0, 2.0))])], state=state)
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "maker/drift-8"])
+        self.assertEqual("makerai/drift-8", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        # Both paths reject the same catalog model; the review names it once, not twice.
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_an_exact_endpoint_match_alone_records_the_publisher_rejection(self):
+        # Here the normalized keys differ, so the index path never sees this catalog
+        # model: only the exact-endpoint path can match it, and only it can report the
+        # publisher conflict it refuses.
+        state = {
+            "models": {},
+            "bindings": {
+                "maker/drift-8-pro": [
+                    {"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("makerai/Drift-8", (1.0, 2.0))])], state=state)
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "maker/drift-8-pro"])
+        self.assertEqual("makerai/drift-8", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["maker/drift-8-pro"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertIn("maker/drift-8-pro", reviews[0]["reason"])
+            self.assertEqual("acme", reviews[0]["provider"])
+
     def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
         state = empty_state()
         result = self.plan(
