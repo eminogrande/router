@@ -356,6 +356,20 @@ func TestAutoWalkDoesNotRetryPermanentOnlyExhaustion(t *testing.T) {
 	}
 }
 
+func assertClampedRetryAfterSpendsBudget(t *testing.T, slept []time.Duration) {
+	t.Helper()
+	var spent time.Duration
+	for _, waited := range slept {
+		spent += waited
+		if waited > 2*time.Minute {
+			t.Fatalf("slept %v, must never exceed the 120s Retry-After", waited)
+		}
+	}
+	if spent != AutoRetryBudget() {
+		t.Fatalf("slept %v, want the whole %v budget spent across clamped waits", slept, AutoRetryBudget())
+	}
+}
+
 func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 	t.Run("honours Retry-After above backoff", func(t *testing.T) {
 		rateLimited := &providers.UpstreamErrorResponse{
@@ -387,7 +401,7 @@ func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 		}
 	})
 
-	t.Run("clamps oversized Retry-After to remaining 60s budget", func(t *testing.T) {
+	t.Run("clamps oversized Retry-After to the remaining budget", func(t *testing.T) {
 		rateLimited := &providers.UpstreamErrorResponse{
 			Status:  http.StatusTooManyRequests,
 			Headers: http.Header{"Retry-After": []string{"120"}},
@@ -403,9 +417,7 @@ func TestAutoWalkRespectsRetryAfterClampedToBudget(t *testing.T) {
 
 		w.run(context.Background())
 
-		if want := []time.Duration{AutoRetryBudget}; !slices.Equal(w.clock.slept, want) {
-			t.Fatalf("slept = %v, want clamped %v", w.clock.slept, want)
-		}
+		assertClampedRetryAfterSpendsBudget(t, w.clock.slept)
 		if w.chain.ProxyErr == nil {
 			t.Fatal("terminal error must survive")
 		}
@@ -482,8 +494,8 @@ func TestAutoWalkStopsRetryingAfterTheBudget(t *testing.T) {
 	for _, d := range w.clock.slept {
 		spent += d
 	}
-	if spent != AutoRetryBudget {
-		t.Fatalf("waited %v, want exact %v budget", spent, AutoRetryBudget)
+	if spent != AutoRetryBudget() {
+		t.Fatalf("waited %v, want exact %v budget", spent, AutoRetryBudget())
 	}
 }
 

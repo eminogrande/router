@@ -346,7 +346,7 @@ func TestProxyAutoPermanentOnlyReturnsImmediately(t *testing.T) {
 				rec, err := callAutoSurface(h.ctx, h.svc, tc.surface, tc.model, false, headers)
 				elapsed := time.Since(start)
 				require.Error(t, err)
-				assert.Less(t, elapsed, 2*time.Second, "permanent-only and non-Auto turns must not enter the 60s retry window")
+				assert.Less(t, elapsed, 2*time.Second, "permanent-only and non-Auto turns must not enter the retry window")
 				if tc.status < 500 {
 					assert.Zero(t, elapsed, "permanent-only exhaustion must return with zero retry sleep")
 				}
@@ -357,7 +357,7 @@ func TestProxyAutoPermanentOnlyReturnsImmediately(t *testing.T) {
 	}
 }
 
-func TestProxyAutoTransientExhaustionStopsAfter60SecondsWithUnchangedError(t *testing.T) {
+func TestProxyAutoTransientExhaustionStopsAfterBudgetWithUnchangedError(t *testing.T) {
 	pool := newBackupScorer(t).choices[:2]
 	for _, surface := range []string{"chat", "messages", "responses"} {
 		t.Run(surface, func(t *testing.T) {
@@ -377,9 +377,9 @@ func TestProxyAutoTransientExhaustionStopsAfter60SecondsWithUnchangedError(t *te
 				elapsed := time.Since(start)
 
 				require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
-				assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget)
-				assert.LessOrEqual(t, elapsed, dispatch.AutoRetryBudget+10*time.Second)
-				assert.Greater(t, a.callCount(), 2, "must run multiple rounds across the 60s retry window")
+				assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget())
+				assert.LessOrEqual(t, elapsed, dispatch.AutoRetryBudget()+10*time.Second)
+				assert.Greater(t, a.callCount(), 2, "must run multiple rounds across the retry window")
 				assert.Contains(t, proxy.TerminalErrorMessage(err), "All models are busy right now")
 				if surface == "responses" {
 					cls, ok := proxy.ClassifyDispatchError(err)
@@ -398,7 +398,7 @@ func TestProxyAutoTransientExhaustionStopsAfter60SecondsWithUnchangedError(t *te
 	}
 }
 
-func TestProxyAutoRetryAfterRespectedAndClampedTo60Seconds(t *testing.T) {
+func TestProxyAutoRetryAfterRespectedAndClampedToBudget(t *testing.T) {
 	pool := newBackupScorer(t).choices[:2]
 	t.Run("honours_5s_retry_after", func(t *testing.T) {
 		rateErr := &providers.UpstreamErrorResponse{
@@ -431,15 +431,17 @@ func TestProxyAutoRetryAfterRespectedAndClampedTo60Seconds(t *testing.T) {
 		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
 		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
 		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, ingress.New(0))
+		dispatch.SetAutoRetryBudget(30 * time.Second)
+		t.Cleanup(func() { dispatch.SetAutoRetryBudget(dispatch.DefaultAutoRetryBudget) })
 
 		synctest.Test(t, func(t *testing.T) {
 			start := time.Now()
 			_, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, false)
 			elapsed := time.Since(start)
 			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
-			assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget)
-			assert.Less(t, elapsed, 90*time.Second, "Retry-After 120s must be clamped to the 60s budget")
-			assert.Equal(t, 1, a.callCount())
+			assert.GreaterOrEqual(t, elapsed, 30*time.Second)
+			assert.Less(t, elapsed, 60*time.Second, "Retry-After 120s must be clamped to the 30s budget")
+			assert.Equal(t, 2, a.callCount(), "the boundary attempt is granted once, then the budget ends")
 		})
 	})
 }
@@ -504,6 +506,7 @@ func TestProxyAutoStreamingKeepalivesDuringRetryWait(t *testing.T) {
 	}{
 		{name: "chat", surface: "chat", pingFrame: ": keepalive", answerKey: `"content":"hi"`},
 		{name: "messages", surface: "messages", pingFrame: "event: ping", answerKey: "event: message_start"},
+		{name: "responses", surface: "responses", pingFrame: ": keepalive", answerKey: `"delta":"hi"`},
 	} {
 		t.Run(tc.name+"/recovers_after_keepalives", func(t *testing.T) {
 			err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}

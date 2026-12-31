@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/turntype"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
 )
 
@@ -44,11 +46,13 @@ type chatResponsesPrelude struct {
 	preludeBuf          *preludeBuffer
 	sink                http.ResponseWriter
 	makeMarkerSink      func(notice translate.RouterNotice) (http.ResponseWriter, error)
+	closeKeepalive      func()
 }
 
 func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps) (chatResponsesPrelude, error) {
 	p := chatResponsesPrelude{responsesBody: d.responsesBody}
 	initialNativeResponses, responsesPreludeWillEmit := p.selectProtocol(ctx, d)
+	p.wrapResponsesKeepalive(d)
 	if err := p.wrapResponsesNotice(ctx, d, initialNativeResponses); err != nil {
 		return chatResponsesPrelude{}, err
 	}
@@ -100,6 +104,17 @@ func (p *chatResponsesPrelude) selectProtocol(ctx context.Context, d chatRespons
 		responsesPreludeWillEmit = false
 	}
 	return initialNativeResponses, responsesPreludeWillEmit
+}
+
+func (p *chatResponsesPrelude) wrapResponsesKeepalive(d chatResponsesPreludeDeps) {
+	if !p.isResponses || !d.stream || d.svc.ingress.Keepalive <= 0 {
+		return
+	}
+	p.responsesWriter.WrapInner(func(inner http.ResponseWriter) http.ResponseWriter {
+		keepalive := sse.NewKeepaliveWriter(inner, ingress.OpenAIPingFrame, d.svc.ingress.Keepalive)
+		p.closeKeepalive = keepalive.Close
+		return keepalive
+	})
 }
 
 func (p *chatResponsesPrelude) wrapResponsesNotice(ctx context.Context, d chatResponsesPreludeDeps, initialNativeResponses bool) error {
