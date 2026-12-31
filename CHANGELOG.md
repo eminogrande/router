@@ -2,6 +2,21 @@
 
 Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIED` marks untested claims.
 
+## 2026-12-31
+
+- CodeFast PAYG routes use the published per-API bases (issue #527 Part 2): `codefast_payg_openai` now points at
+  `https://api.codefast.app/open-source-api/v1` and `codefast_payg_anthropic` at `https://api.codefast.app/claude-vertex-api`,
+  replacing the retired aggregate-catalog `https://api.codefast.app/v1` and bare-host `https://api.codefast.app`.
+  `ValidateCodeFastBaseURL` pins the exact new paths and rejects both retired URLs. Pool isolation is unchanged:
+  the PAYG bindings stay `ForceModelOnly` with `EndpointPlanMetered`, the Unlimited routes keep their own pinned
+  `https://api.codefast.app/core/packages/unlimited*` endpoints and included pool, and the free-chat sponsorship gate
+  still admits only the pinned Unlimited route. No catalog pricing, export, or `golden_credentials_test.go` change.
+  Verified: public unauthenticated probes on 2026-12-31 (`https://api.codefast.app/open-source-api/v1/models` and
+  `https://api.codefast.app/claude-vertex-api/v1/models` answer `401`, i.e. routed; `/v1/models` answers `200` as the
+  aggregate catalog), `go test ./cmd/router/ ./internal/providers/... ./internal/router/... ./internal/dispatch/...
+  ./internal/credentials/...`, `go test ./internal/proxy/... ./internal/architecture/...`. UNVERIFIED: live
+  authenticated PAYG requests and production entitlement; no production mutation was performed.
+
 ## 2026-12-30
 
 - The read-only Health page (`/ui/health`) is now an at-a-glance console. It adds four separate status cards (serving reliability, unserved operations, active rescues, policy-refresh freshness) with green / amber / red / unknown tones; zero recorded traffic renders `No traffic`, never a green zero. It reads the existing `GET /v1/router/routing-distribution?grid=21` beside `GET /admin/v1/health` and draws the projected Auto model mix per quality-dial position, a single-model collapse gauge against the scorer's `anti_collapse_max_share` (`0.60`), catalog and folding counts (folded wire ids, unpriced and unconfigured bindings), and a reliability-anomaly list that keeps exhaustion, rescues, incomplete evidence, unserved ancillary operations, an unavailable endpoint lookup, unconfigured providers and a projected collapse distinct. Every model id on the page comes from the response: no model id is hardcoded, no threshold names a model, and a missing benchmark score or unmeasured tool quality is not reported as a fault. The copyable mutating refresh commands were removed from `HealthOverview.tsx`; the page renders no step command and issues only the two `GET`s. Verified: frontend `npm run test` (227), `npm run lint`, `npm run format:check`, `npm run typecheck`, and `python3 scripts/check_docs.py` (206 tracked Markdown files). UNVERIFIED: CI, a live deployment; no production mutation was performed.

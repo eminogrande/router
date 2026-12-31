@@ -236,9 +236,12 @@ The accepted routing boundary is in [the decision log](decisions.md) and
 6. Record only safe telemetry: logical route, pool, model, requested/effective effort, fallback/reservation state.
 
 Router-side base URLs live in `internal/providers/codefast.go` and are changed separately from this document. As of
-2026-12-30 they still name `https://api.codefast.app/v1` and `https://api.codefast.app` for the two metered routes.
-That move is a routing change with its own review, not a documentation fix; a client guide must not be where a
-routing constant changes.
+2026-12-31 the router's two metered (PAYG) routes use the published per-API bases: `https://api.codefast.app/open-source-api/v1`
+for `codefast_payg_openai` and `https://api.codefast.app/claude-vertex-api` for `codefast_payg_anthropic`. They no
+longer name the retired aggregate-catalog `https://api.codefast.app/v1` or the bare host `https://api.codefast.app`,
+and `ValidateCodeFastBaseURL` rejects both. The Unlimited routes keep their own pinned
+`https://api.codefast.app/core/packages/unlimited*` paths and pool, and the PAYG routes stay explicit-model only
+(`ForceModelOnly`) with no Auto or sponsorship change.
 
 ### Optional second Unlimited account (`CODEFAST_API_KEY_2`)
 

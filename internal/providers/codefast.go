@@ -26,8 +26,8 @@ type codeFastRoute struct {
 }
 
 var codeFastRoutes = map[string]codeFastRoute{
-	ProviderCodeFastPAYGOpenAI:          {baseURL: "https://api.codefast.app/v1", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
-	ProviderCodeFastPAYGAnthropic:       {baseURL: "https://api.codefast.app", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastPAYGOpenAI:          {baseURL: "https://api.codefast.app/open-source-api/v1", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
+	ProviderCodeFastPAYGAnthropic:       {baseURL: "https://api.codefast.app/claude-vertex-api", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedOpenAI:     {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedAnthropic:  {baseURL: "https://api.codefast.app/core/packages/unlimited", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedOpenAI2:    {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY_2"},
