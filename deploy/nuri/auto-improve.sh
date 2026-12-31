@@ -170,21 +170,19 @@ def load_config(path):
 #     class, so text-only evidence can never justify removing the last route
 #     for a class the pool cannot describe.
 #   - peer coverage (confirmed_classes): only a well-formed declaration
-#     confirms a replacement (covering `text` by default, plus `image`/`tools`
-#     for the tokens it recognizes and a positive measured tool skill); an
-#     unknown or malformed peer confirms nothing at all. With every entry
-#     undeclared (today's pool) no failing model can ever be auto-disabled.
+#     confirms a replacement (covering `text` by default plus `image`/`tools`
+#     for the tokens it recognizes); an unknown, malformed or undeclared peer
+#     confirms nothing at all. With every entry undeclared (today's pool) no
+#     failing model can ever be auto-disabled.
 #     #577: no pool field or catalog fact is an authoritative class source today
 #     (`capability`/`skills` are quality; the catalog records only negative
 #     ImageInput/ToolUse facts). A class is declared by an explicit list on
 #     the entry, backed by evidence in the pool PR; see deploy/nuri/README.md.
-#     One exception, kept from #511: a positive `skills.tools` confirms `tools`
-#     only on an entry that already carries a valid list, so it extends a
-#     declaration and never replaces one (an undeclared entry with the same
-#     score confirms nothing). Because the score is a quality number, a pool PR
-#     that adds a list to an entry with a positive `skills.tools` must record
-#     tool evidence for that entry; otherwise the bench score alone stands in
-#     for verification. Pin both halves before touching `confirmed_classes`.
+#     #583: that includes `skills.tools`. It is a quality score the scorer
+#     reads for escalation, never a declaration: a positive value adds no
+#     class, with or without a list. A `tools` token is the only way a peer
+#     counts as tool coverage, so a text-only peer can never free the last
+#     tools route. The scorer keeps reading the field; only the guard ignores it.
 CAPABILITY_CLASSES = ("text", "tools", "image")
 _IMAGE_CAPABILITY_TOKENS = {"image", "images", "vision", "multimodal", "omni", "video"}
 _TOOL_CAPABILITY_TOKENS = {"tool", "tools", "tooluse", "functioncalling", "functions"}
@@ -193,15 +191,6 @@ _TEXT_CAPABILITY_TOKENS = {"text", "general", "chat", "completion"}
 
 def _capability_token(value):
     return re.sub(r"[^a-z0-9]", "", value.lower())
-
-
-def _positive_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-
-
-def _measured_tool_skill(entry):
-    skills = entry.get("skills")
-    return isinstance(skills, dict) and _positive_number(skills.get("tools"))
 
 
 def confirmed_classes(entry):
@@ -222,8 +211,6 @@ def confirmed_classes(entry):
             classes.add("tools")
         elif compact not in _TEXT_CAPABILITY_TOKENS:
             return set()
-    if _measured_tool_skill(entry):
-        classes.add("tools")
     return classes
 
 
