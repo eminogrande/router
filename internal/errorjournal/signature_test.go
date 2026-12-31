@@ -69,6 +69,21 @@ func TestRedactDropsJSONPayloads(t *testing.T) {
 	}
 }
 
+func TestRedactKeepsArrayIndexPathsAndDropsBareArrays(t *testing.T) {
+	kept := Redact("Invalid value at 'messages[0].content': string expected")
+	if !strings.Contains(kept, "messages[0].content") {
+		t.Fatalf("array index path must survive redaction: %q", kept)
+	}
+	bare := Redact(`provider rejected [{"role":"user","content":"private prompt"}]`)
+	if strings.Contains(bare, "private prompt") {
+		t.Fatalf("bare json array payload must not survive redaction: %q", bare)
+	}
+	nested := Redact(`upstream rejected {"messages":[{"role":"user","content":"private prompt"}]}`)
+	if strings.Contains(nested, "private prompt") || strings.Contains(nested, "messages") {
+		t.Fatalf("nested json payload must not survive redaction: %q", nested)
+	}
+}
+
 func TestOriginTagsOurComponentsUpstreamAndExternal(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -133,5 +148,47 @@ func TestMessageFromBodyReadsStringAndObjectErrors(t *testing.T) {
 	}
 	if got := messageFromBody(nil); got != "" {
 		t.Fatalf("empty body message = %q", got)
+	}
+}
+
+func TestRedactRemovesJSONWithBracesInsideStrings(t *testing.T) {
+	message := Redact(`{"error":{"message":"invalid } value"}}`)
+	if strings.Contains(message, "invalid") || strings.Contains(message, "value") {
+		t.Fatalf("json payload with a brace inside a string must not survive redaction: %q", message)
+	}
+}
+
+func TestRedactRemovesJSONWithEscapedQuotes(t *testing.T) {
+	message := Redact(`{"message":"a \"quoted\" } word"}`)
+	if strings.Contains(message, "quoted") || strings.Contains(message, "word") {
+		t.Fatalf("json payload with escaped quotes must not survive redaction: %q", message)
+	}
+}
+
+func TestRedactFailsClosedOnUnterminatedJSON(t *testing.T) {
+	message := Redact(`prefix {"error":{"message":"secret value`)
+	if strings.Contains(message, "secret value") {
+		t.Fatalf("unterminated json must not survive redaction: %q", message)
+	}
+	if !strings.Contains(message, "prefix") {
+		t.Fatalf("the text before an unterminated json blob must survive redaction: %q", message)
+	}
+}
+
+func TestRedactFailsClosedOnUnterminatedJSONArray(t *testing.T) {
+	message := Redact(`prefix [{"role":"user","content":"private prompt"`)
+	if strings.Contains(message, "private prompt") {
+		t.Fatalf("unterminated json array must not survive redaction: %q", message)
+	}
+}
+
+func TestRedactKeepsOnlyShortArrayIndexPaths(t *testing.T) {
+	kept := Redact("Invalid value at 'messages[0].content': string expected")
+	if !strings.Contains(kept, "messages[0].content") {
+		t.Fatalf("array index path must survive redaction: %q", kept)
+	}
+	long := Redact("Invalid value at 'messages[12345].content'")
+	if strings.Contains(long, "12345") {
+		t.Fatalf("a long digit run must not survive redaction: %q", long)
 	}
 }

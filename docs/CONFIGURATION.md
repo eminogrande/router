@@ -19,6 +19,7 @@ This page is the exhaustive reference; the [README](../README.md) has the
 - [Routing](#routing)
   - [Kill switches and staged behaviors](#kill-switches-and-staged-behaviors)
 - [Per-organization flag overrides](#per-organization-flag-overrides)
+  - [Installation default model](#installation-default-model)
   - [Task-arm experiment](#task-arm-experiment)
 - [Plan-aware subscription routing](#plan-aware-subscription-routing)
 - [The `weave-auto-efficient` routing model](#the-weave-auto-efficient-routing-model)
@@ -27,6 +28,7 @@ This page is the exhaustive reference; the [README](../README.md) has the
 - [Task-domain classifier](#task-domain-classifier)
 - [BYOK encryption](#byok-encryption)
 - [Telemetry (OpenTelemetry)](#telemetry-opentelemetry)
+- [Continuous profiling](#continuous-profiling)
 
 ## Task-domain classifier
 
@@ -94,6 +96,7 @@ Claude Code keep using the user's logged-in plan.
 | `WAFER_API_KEY`   | *(none)*                                                  | Enables Wafer Serverless (both its OpenAI-compatible `wafer` and Anthropic-compatible `wafer_anthropic` surfaces; one key covers both). |
 | `WAFER_BASE_URL`  | `https://pass.wafer.ai/v1`                                | Override for the Wafer OpenAI-compatible endpoint (`wafer_anthropic` uses the fixed `/v1/messages` endpoint). |
 | `CODEFAST_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the OpenAI-compatible protocol. |
+| `CODEFAST_API_KEY_2` | *(none)* | Optional second CodeFast Unlimited account, on the same pinned Unlimited endpoints (`codefast_unlimited_openai_2` / `codefast_unlimited_anthropic_2`). Both routes stay inert while unset; when set, a 403 package refusal or a 429 on the primary Unlimited routes fails over to them, still inside the included pool. |
 | `CODEFAST_CODEX_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the Codex protocol. |
 | `CODEFAST_NOVA_API_KEY` | *(none)* | Enables the CodeFast unlimited surface on the Anthropic protocol. |
 | `CONCENTRATE_API_KEY` | *(none)* | Enables Concentrate (both its OpenAI-compatible `concentrate` and Anthropic-compatible `concentrate_anthropic` surfaces; one key covers both). A stored Concentrate BYOK key without a custom base URL also covers both surfaces. |
@@ -1020,6 +1023,30 @@ override, then organization override, then deployment default.
   `internal/proxy/flag_resolution.go`. Reading the deployment default off
   `proxy.Service` directly silently ignores any organization override.
 
+### Installation default model
+
+`installation_default_model` is an organization-only string flag override
+(Admin → Router → Flags). It names the routing model an installation serves
+for a request that omits the model — for example, a client whose router
+integration does not send one. The default is `weave-auto`, so an omitted
+model routes automatically. Other routing models can be used, such as
+`weave-auto-efficient` or `weave-hmm-20261019-0001v1`, subject to the same
+servability, admission and channel rules an explicit routing model request
+follows; a value that is not a routing model is ignored and the request keeps
+the built-in automatic routing, so a stale override cannot break clients.
+An explicit request model always wins over the default, and a direct model pin
+(`x-weave-force-model`) is never displaced by it. That precedence holds at
+admission too: any non-empty `x-weave-force-model` header keeps the request on
+automatic admission, and the serving path alone validates the header value
+(an unknown forced model is rejected there); an empty header value is treated
+as absent. A recognized default that cannot be served is not silently replaced
+by automatic routing: the request is refused with `503` when the model has no
+servable policy for the serving scope and no primary fallback, and with `403`
+when the model is not permitted for the scope. An enrolled classifier thread
+keeps precedence over the default. The default is read per
+request from the stored organization overrides, never from the request
+header.
+
 ### Task-arm experiment
 
 An opt-in randomized experiment, off at its defaults, that compares ordinary
@@ -1513,6 +1540,30 @@ and the effective mode for a request is the stricter of the two — so a tenant
 on a `full` deployment can opt down to `hashed` or `off`, but an installation
 asking for `full` under a `hashed` deployment still gets `hashed`.
 
+### Upstream 4xx diagnostics and error-journal redaction
+
+An upstream 4xx failure is recorded in three persisted sinks — the attempt log
+(`Upstream attempt failed`), the turn-complete logs, and the durable error
+journal — without provider free text unless the effective content-capture mode
+is not `off`.
+
+- Every sink carries the upstream status, the router's own error class and
+  failure owner, and `upstream_err_type` **only** when the provider's error
+  type is one of the known provider error types (`invalid_request_error`,
+  `authentication_error`, `permission_error`, `not_found_error`,
+  `rate_limit_error`, `api_error`, `overloaded_error`, `service_unavailable`).
+- `upstream_err_body` — the provider's `error.message` — is written only when
+  the effective content-capture mode is not `off`, capped at 160 bytes, and
+  stripped of JSON blobs, secrets, bearer tokens, credential assignments,
+  emails and URLs. It is never written to the error journal.
+- The provider's error `code` is never persisted: a provider can echo a
+  request-scoped identifier there.
+- Journal messages are redacted again on write. JSON objects and arrays are
+  removed whole, and a brace or bracket inside a JSON string does not end the
+  blob. An unterminated blob removes the rest of the message rather than
+  leaving a partial value behind. Short array-index paths such as
+  `messages[0].content` are kept so a schema rejection stays recognisable.
+
 
 | Variable                         | Default      | Purpose |
 | -------------------------------- | ------------ | ------- |
@@ -1536,6 +1587,13 @@ APM (HTTP server spans and Go runtime metrics, independent of the emitter above)
 The first five follow the [OTel SDK env spec](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/);
 `OTEL_BSP_*` follows the [Batch Span Processor spec](https://opentelemetry.io/docs/specs/otel/trace/sdk/#batch-span-processor).
 `OTEL_EXPORT_WORKERS` is a router-specific extension.
+
+## Continuous profiling
+
+`ROUTER_PROFILE_STORE_URI` turns on sampled allocation profiles, written to
+private storage as pprof files. It is unset by default. CPU profiles need a
+separate setting and are refused on arm64. See [PROFILING.md](PROFILING.md) for
+the settings, the known problem with CPU profiles, file layout, units and limits.
 
 ## Response context snapshot
 

@@ -1,0 +1,6 @@
+Synthetic stale drift index: it names paths that no longer differ and omits the
+shared serving path the fork actually changed.
+
+## Path coverage
+
+- **Row 1** — 2 path(s) [added 2, modified 0, deleted 0]: `internal/providers/model_lister.go`; `internal/providers/provider.go`

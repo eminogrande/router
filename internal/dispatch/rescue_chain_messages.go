@@ -256,8 +256,9 @@ func (m *MessagesRescue) Finish(ctx context.Context) {
 	}
 	m.FinalProvider = m.ServedProvider(unservedProvider)
 	m.Decision.Provider = m.FinalProvider
-	m.FailoverUsed = m.FinalProvider != m.PrimaryProvider || m.SubscriptionFailoverUsed || m.SiblingFailoverUsed || m.EarlyStopRedone
-	m.FailoverAttempted = m.FailoverUsed || m.BaselineAttempted || m.SubscriptionFailoverAttempted || m.SiblingRescueRan
+	rescueRoute := m.FinalProvider != m.PrimaryProvider || m.SubscriptionFailoverUsed || m.SiblingFailoverUsed || m.EarlyStopRedone
+	m.FailoverUsed = m.ProxyErr == nil && rescueRoute
+	m.FailoverAttempted = rescueRoute || m.BaselineAttempted || m.SubscriptionFailoverAttempted || m.SiblingRescueRan
 }
 
 func (m *MessagesRescue) BaselineRescue(ctx context.Context) context.Context {

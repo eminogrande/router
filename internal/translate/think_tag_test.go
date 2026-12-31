@@ -123,7 +123,8 @@ func TestThinkTagFlushEmpty(t *testing.T) {
 func TestThinkTagOnlyWhitespacePrefix(t *testing.T) {
 	var s thinkTagSplitter
 	segs := s.collect("   ", "   ")
-	assert.Empty(t, segs)
+	// No open tag ever follows, so the whitespace is answer text and survives.
+	assert.Equal(t, []thinkSegment{{kind: segText, text: "      "}}, segs)
 }
 
 func TestThinkTagCharByChar(t *testing.T) {
@@ -153,10 +154,10 @@ func TestThinkTagPartialOpenThenFull(t *testing.T) {
 
 func TestThinkTagFlushInsideScanning(t *testing.T) {
 	var s thinkTagSplitter
-	// Only open partial tag prefix — flush should drop whitespace.
+	// Only whitespace arrived; with no open tag it flushes as text.
 	segs := s.collect("  ")
 	segs = append(segs, s.Flush()...)
-	assert.Empty(t, segs)
+	assert.Equal(t, []thinkSegment{{kind: segText, text: "  "}}, segs)
 }
 
 func TestThinkTagFlushPendingPartialTag(t *testing.T) {

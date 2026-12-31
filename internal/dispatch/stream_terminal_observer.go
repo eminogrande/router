@@ -8,11 +8,10 @@ import (
 	"strings"
 
 	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
-
-	"github.com/tidwall/gjson"
 )
 
 type NativeStreamProtocol uint8
@@ -275,16 +274,16 @@ func (o *StreamTerminalObserver) observeEvent(event []byte) {
 	case NativeStreamAnthropic:
 		kind := string(eventType)
 		if kind == "" {
-			kind = gjson.GetBytes(payload, "type").String()
+			kind = jsonpath.GetBytes(payload, "type").String()
 		}
 		switch kind {
 		case anthropicMessageStartEvent:
 			o.state.MarkStarted()
 		case anthropicMessageStopEvent, ingress.StreamErrorEvent:
-			if !gjson.ValidBytes(payload) {
+			if !jsonpath.ValidBytes(payload) {
 				return
 			}
-			terminal := gjson.ParseBytes(payload)
+			terminal := jsonpath.ParseBytes(payload)
 			if terminal.IsObject() && terminal.Get("type").Str == kind {
 				o.state.MarkEnded()
 			}
@@ -299,13 +298,13 @@ func (o *StreamTerminalObserver) observeChatDone() {
 	o.state.MarkEnded()
 }
 
-func (o *StreamTerminalObserver) observeChatChoices(frame gjson.Result) {
+func (o *StreamTerminalObserver) observeChatChoices(frame jsonpath.Result) {
 	choices := frame.Get("choices")
 	if !choices.IsArray() {
 		return
 	}
 	malformed := false
-	choices.ForEach(func(_, choice gjson.Result) bool {
+	choices.ForEach(func(_, choice jsonpath.Result) bool {
 		if !choice.IsObject() {
 			malformed = true
 			return false
@@ -315,10 +314,10 @@ func (o *StreamTerminalObserver) observeChatChoices(frame gjson.Result) {
 	if malformed {
 		return
 	}
-	choices.ForEach(func(_, choice gjson.Result) bool {
+	choices.ForEach(func(_, choice jsonpath.Result) bool {
 		index := choice.Get("index").Int()
 		finishReason := choice.Get("finish_reason")
-		if finishReason.Type == gjson.String && finishReason.Str != "" {
+		if finishReason.Type == jsonpath.String && finishReason.Str != "" {
 			if o.finishedChoices == nil {
 				o.finishedChoices = make(map[int64]struct{})
 			}
@@ -337,10 +336,10 @@ func (o *StreamTerminalObserver) observeChatChoices(frame gjson.Result) {
 }
 
 func nativeEventIsWellFormed(protocol NativeStreamProtocol, eventType string, payload []byte) bool {
-	if !gjson.ValidBytes(payload) {
+	if !jsonpath.ValidBytes(payload) {
 		return false
 	}
-	root := gjson.ParseBytes(payload)
+	root := jsonpath.ParseBytes(payload)
 	switch protocol {
 	case NativeStreamAnthropic:
 		kind := eventType
@@ -356,10 +355,10 @@ func nativeEventIsWellFormed(protocol NativeStreamProtocol, eventType string, pa
 }
 
 func nativeBodyIsWellFormed(protocol NativeStreamProtocol, body []byte) bool {
-	if !gjson.ValidBytes(body) {
+	if !jsonpath.ValidBytes(body) {
 		return false
 	}
-	root := gjson.ParseBytes(body)
+	root := jsonpath.ParseBytes(body)
 	switch protocol {
 	case NativeStreamAnthropic, NativeNonStreamAnthropic:
 		return root.Get("type").String() == "message" && root.Get("content").Exists()
@@ -371,10 +370,10 @@ func nativeBodyIsWellFormed(protocol NativeStreamProtocol, body []byte) bool {
 }
 
 func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string, payload []byte, markReasoning func()) bool {
-	if !gjson.ValidBytes(payload) {
+	if !jsonpath.ValidBytes(payload) {
 		return false
 	}
-	root := gjson.ParseBytes(payload)
+	root := jsonpath.ParseBytes(payload)
 	switch protocol {
 	case NativeStreamAnthropic:
 		kind := eventType
@@ -393,7 +392,7 @@ func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string,
 		}
 	case NativeStreamOpenAIChat:
 		found := false
-		root.Get("choices").ForEach(func(_, choice gjson.Result) bool {
+		root.Get("choices").ForEach(func(_, choice jsonpath.Result) bool {
 			delta := choice.Get("delta")
 			if markReasoning != nil && (delta.Get("reasoning_content").Str != "" || delta.Get("reasoning").Str != "") {
 				markReasoning()
@@ -411,17 +410,17 @@ func nativeEventHasUsableOutput(protocol NativeStreamProtocol, eventType string,
 }
 
 func nativeBodyHasUsableOutput(protocol NativeStreamProtocol, body []byte) bool {
-	if !gjson.ValidBytes(body) {
+	if !jsonpath.ValidBytes(body) {
 		return false
 	}
-	root := gjson.ParseBytes(body)
+	root := jsonpath.ParseBytes(body)
 	switch protocol {
 	case NativeStreamAnthropic, NativeNonStreamAnthropic:
 		if root.Get("stop_reason").String() == "refusal" {
 			return true
 		}
 		found := false
-		root.Get("content").ForEach(func(_, block gjson.Result) bool {
+		root.Get("content").ForEach(func(_, block jsonpath.Result) bool {
 			if anthropicBlockHasUsableOutput(block) {
 				found = true
 				return false
@@ -431,7 +430,7 @@ func nativeBodyHasUsableOutput(protocol NativeStreamProtocol, body []byte) bool 
 		return found
 	case NativeStreamOpenAIChat:
 		found := false
-		root.Get("choices").ForEach(func(_, choice gjson.Result) bool {
+		root.Get("choices").ForEach(func(_, choice jsonpath.Result) bool {
 			message := choice.Get("message")
 			if chatMessageHasUsableOutput(message) || message.Get("reasoning_content").String() != "" {
 				found = true
@@ -445,7 +444,7 @@ func nativeBodyHasUsableOutput(protocol NativeStreamProtocol, body []byte) bool 
 	}
 }
 
-func anthropicBlockHasUsableOutput(block gjson.Result) bool {
+func anthropicBlockHasUsableOutput(block jsonpath.Result) bool {
 	switch block.Get("type").String() {
 	case "text", "tool_use", "server_tool_use":
 		return block.Get("text").String() != "" || block.Get("name").String() != ""
@@ -458,7 +457,7 @@ func anthropicBlockHasUsableOutput(block gjson.Result) bool {
 	}
 }
 
-func anthropicDeltaHasUsableOutput(delta gjson.Result) bool {
+func anthropicDeltaHasUsableOutput(delta jsonpath.Result) bool {
 	switch delta.Get("type").String() {
 	case "text_delta":
 		return delta.Get("text").String() != ""
@@ -473,14 +472,14 @@ func anthropicDeltaHasUsableOutput(delta gjson.Result) bool {
 	}
 }
 
-func chatMessageHasUsableOutput(message gjson.Result) bool {
+func chatMessageHasUsableOutput(message jsonpath.Result) bool {
 	if chatContentHasText(message.Get("content")) ||
 		message.Get("refusal").String() != "" ||
 		message.Get("function_call.name").String() != "" || message.Get("function_call.arguments").String() != "" {
 		return true
 	}
 	found := false
-	message.Get("tool_calls").ForEach(func(_, call gjson.Result) bool {
+	message.Get("tool_calls").ForEach(func(_, call jsonpath.Result) bool {
 		if call.Get("function.name").String() != "" || call.Get("function.arguments").String() != "" {
 			found = true
 			return false
@@ -490,16 +489,16 @@ func chatMessageHasUsableOutput(message gjson.Result) bool {
 	return found
 }
 
-func chatContentHasText(content gjson.Result) bool {
-	if content.Type == gjson.String {
+func chatContentHasText(content jsonpath.Result) bool {
+	if content.Type == jsonpath.String {
 		return strings.TrimSpace(content.Str) != ""
 	}
 	if !content.IsArray() {
 		return false
 	}
 	found := false
-	content.ForEach(func(_, part gjson.Result) bool {
-		if text := part.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.Str) != "" {
+	content.ForEach(func(_, part jsonpath.Result) bool {
+		if text := part.Get("text"); text.Type == jsonpath.String && strings.TrimSpace(text.Str) != "" {
 			found = true
 			return false
 		}

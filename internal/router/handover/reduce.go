@@ -18,6 +18,7 @@ const DefaultMaxReductionLevels = 6
 
 type Reducer struct {
 	Summarizer Summarizer
+	Access     SummarizerAccess
 	MaxLevels  int
 }
 
@@ -76,7 +77,7 @@ func (r Reducer) summarizeSplit(ctx context.Context, payload *translate.RequestE
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	text, usage, err := r.Summarizer.Summarize(ctx, payload, scope)
+	text, usage, err := r.Summarizer.Summarize(ctx, payload, scope, r.Access)
 	if err == nil {
 		return text, []Usage{usage}, nil
 	}

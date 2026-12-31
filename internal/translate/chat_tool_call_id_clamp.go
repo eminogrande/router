@@ -6,8 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
+	"weave-os/router/internal/jsonpath"
 )
 
 const maxToolCallIDLen = 64
@@ -29,33 +28,39 @@ func needsChatToolCallIDClamp(id string) bool {
 	return len(id) > maxToolCallIDLen || strings.Contains(id, thoughtSignatureIDDelimiter)
 }
 
-func clampChatToolCallIDs(body []byte) ([]byte, error) {
-	messages := gjson.GetBytes(body, "messages")
+func sanitizeOpenAIChatHistory(body []byte) ([]byte, error) {
+	messages := jsonpath.GetBytes(body, "messages")
 	if !messages.IsArray() {
 		return body, nil
 	}
-	clampedMessages := make([]string, 0, len(messages.Array()))
+	sanitizedMessages := make([]string, 0, len(messages.Array()))
 	changed := false
 	for i, msg := range messages.Array() {
-		raw, msgChanged, err := clampChatMessageToolCallIDs(msg)
+		raw, msgChanged, err := sanitizeOpenAIChatMessage(msg)
 		if err != nil {
-			return nil, fmt.Errorf("clamp chat tool call ids on message %d: %w", i, err)
+			return nil, fmt.Errorf("sanitize chat history on message %d: %w", i, err)
 		}
 		changed = changed || msgChanged
-		clampedMessages = append(clampedMessages, raw)
+		sanitizedMessages = append(sanitizedMessages, raw)
 	}
 	if !changed {
 		return body, nil
 	}
-	return sjson.SetRawBytes(body, "messages", []byte("["+strings.Join(clampedMessages, ",")+"]"))
+	return jsonpath.SetRawBytes(body, "messages", []byte("["+strings.Join(sanitizedMessages, ",")+"]"))
 }
 
-func clampChatMessageToolCallIDs(msg gjson.Result) (string, bool, error) {
+func sanitizeOpenAIChatMessage(msg jsonpath.Result) (string, bool, error) {
 	raw := msg.Raw
 	changed := false
 	var err error
+	if msg.Get("role").String() == "assistant" && msg.Get("reasoning_details").Exists() {
+		if raw, err = jsonpath.Delete(raw, "reasoning_details"); err != nil {
+			return "", false, err
+		}
+		changed = true
+	}
 	if id := msg.Get("tool_call_id").Str; needsChatToolCallIDClamp(id) {
-		if raw, err = sjson.Set(raw, "tool_call_id", clampOpenAIToolCallID(id)); err != nil {
+		if raw, err = jsonpath.Set(raw, "tool_call_id", clampOpenAIToolCallID(id)); err != nil {
 			return "", false, err
 		}
 		changed = true
@@ -69,7 +74,7 @@ func clampChatMessageToolCallIDs(msg gjson.Result) (string, bool, error) {
 		if !needsChatToolCallIDClamp(id) {
 			continue
 		}
-		if clampedCalls[j], err = sjson.Set(call.Raw, "id", clampOpenAIToolCallID(id)); err != nil {
+		if clampedCalls[j], err = jsonpath.Set(call.Raw, "id", clampOpenAIToolCallID(id)); err != nil {
 			return "", false, fmt.Errorf("call %d: %w", j, err)
 		}
 		callsChanged = true
@@ -77,14 +82,14 @@ func clampChatMessageToolCallIDs(msg gjson.Result) (string, bool, error) {
 	if !callsChanged {
 		return raw, changed, nil
 	}
-	raw, err = sjson.SetRaw(raw, "tool_calls", "["+strings.Join(clampedCalls, ",")+"]")
+	raw, err = jsonpath.SetRaw(raw, "tool_calls", "["+strings.Join(clampedCalls, ",")+"]")
 	return raw, true, err
 }
 
-func (e *RequestEnvelope) emitChatWithClampedToolCallIDs(ov EmitOverrides) ([]byte, error) {
+func (e *RequestEnvelope) emitSanitizedOpenAIChat(ov EmitOverrides) ([]byte, error) {
 	body, err := e.emitSameFormat(ov)
 	if err != nil {
 		return nil, err
 	}
-	return clampChatToolCallIDs(body)
+	return sanitizeOpenAIChatHistory(body)
 }

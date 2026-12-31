@@ -51,6 +51,33 @@ func TestEnforceMembershipServesTheFirstEligibleRankedFallback(t *testing.T) {
 	assert.Equal(t, providers.ProviderAnthropic, decision.Provider)
 }
 
+func TestEnforceMembershipSkipsTextOnlyRankedFallbackForImages(t *testing.T) {
+	picked := router.Decision{Model: "claude-opus-4-8", Provider: providers.ProviderAnthropic, Metadata: &router.RoutingMetadata{
+		CandidateModels: []string{"claude-opus-4-8", "z-ai/glm-5.1", "xiaomi/mimo-v2.6-pro"},
+		CandidateProviders: map[string]string{
+			"claude-opus-4-8":      providers.ProviderAnthropic,
+			"z-ai/glm-5.1":         providers.ProviderFireworks,
+			"xiaomi/mimo-v2.6-pro": providers.ProviderOpenRouter,
+		},
+	}}
+	req := router.Request{
+		HasImages:  true,
+		ImageCount: 5,
+		EnabledProviders: map[string]struct{}{
+			providers.ProviderAnthropic:  {},
+			providers.ProviderFireworks:  {},
+			providers.ProviderOpenRouter: {},
+		},
+		Candidates: router.Candidates{ExcludedModels: map[string]struct{}{picked.Model: {}}},
+	}
+
+	decision, err := candidates.EnforceMembership(context.Background(), router.Strategy("scripted"), req, picked)
+
+	require.NoError(t, err)
+	assert.Equal(t, "xiaomi/mimo-v2.6-pro", decision.Model)
+	assert.Equal(t, providers.ProviderOpenRouter, decision.Provider)
+}
+
 func TestEnforceMembershipKeepsAnAutomaticExclusionWithoutAnEligibleFallback(t *testing.T) {
 	picked := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
 

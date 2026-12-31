@@ -2,6 +2,72 @@
 
 This file is the single source of release notes for the `paymentrequired` fork. Release sections are newest first; development rounds remain in build order below. Dates come from the branch's Git history. Measurements describe only the named run; they are not guarantees. Work that was still on an integration branch or in a worktree is marked as not merged.
 
+## 402-v0.3.48 — 2026-12-31: Rate-limit cooldown env fix and settings retirement
+
+- The deploy Compose file and the updater's allow-list declared `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS`, a name the current router binary never reads; the router reads `ROUTER_RATE_LIMIT_COOLDOWN_SECONDS`. Both deploy files now use the name the Go source reads, and a new source-derived guard in `scripts/test_nuri_release.py` fails the release if any `ROUTER_*` setting the release Compose file declares for `server` or `NEW_SETTINGS` allows is absent from the Go sources (#526, #530).
+- The effective rate-limit cooldown remains 45 s (unchanged). Production always ran the router's built-in default because the old 120 sat under the dead name; correcting the name does not turn that never-effective value into the production default. The Compose file declares `ROUTER_RATE_LIMIT_COOLDOWN_SECONDS: ${ROUTER_RATE_LIMIT_COOLDOWN_SECONDS:-}` with no deploy-side default, and a release test pins the built-in `DefaultRateLimitCooldownSeconds` at 45. Operators who want a different cooldown set `ROUTER_RATE_LIMIT_COOLDOWN_SECONDS` in `.env.production`; a stale `ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS=` line there is ignored and may optionally be removed.
+- The updater gains a fail-closed `RETIRED_SETTINGS` retirement path in `deploy/nuri/release.py`: a live setting on that list that the release no longer declares is dropped instead of refusing the release, named in the journal without its value, and kept on the rollback snapshot. The list is not an allow-list: a retired name the release still declares is a value difference and still refuses, and a live setting that is neither declared nor retired still refuses. The scope is the one dead cooldown name (#526, #530).
+- This release supersedes `402-v0.3.47`: its artifact built, but the GitHub `publish` step aborted because PR #530 merged into `paymentrequired` mid-build (`tip != GITHUB_SHA`). Published tags are never moved, so the fix ships as a new version; every `402-v0.3.47` feature listed below is included in `402-v0.3.48`.
+
+Stack acceptance carries over from `402-v0.3.47`: `deploy/nuri/docker-compose.prod.yml` moves the core fingerprint (`core_paths` in `deploy/nuri/build-release.sh`) and `sidecars/nuri-scorer/` changed in the `402-v0.3.47` range, so the host updater refuses automatic apply. `deploy/nuri/release.py` sits outside `core_paths` and outside the release image: the host runs the installed `/usr/local/libexec/nuri-router-release.py`, and `--accept-stack` gates only the fingerprint check, so an operator who keeps the previous updater installed still gets `running settings differ from the release: ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS` from `check_settings`. Install this release's updater first (`git show <sha>:deploy/nuri/release.py > /usr/local/libexec/nuri-router-release.py`, running it read-only first per `deploy/nuri/README.md`), then run it once with `--apply --accept-stack`, and then rebuild and restart `nuri-scorer`; updating only the router image leaves the old scorer active. No database migration or final model-pool change is included. No production deployment or live quality claim is made.
+
+## 402-v0.3.47 — 2026-12-30: P0 failover hardening, cold-start prior, and think-tag stripping
+
+- Chat, Messages and Responses Auto can recover from a missing primary provider client through a funded alternate; explicit and forced requests keep their early refusal. A failed sidecar decision retries once without only automatic exclusions when that adds candidates, while hard, safety, media, credential and provider filters stay intact (#377, #408; #411, #498; #518, #522).
+- Rescue handling retries an empty completion on its binding before failover, lets a recovered route win the next healthy turn, reports `failover_used` only when a rescue served, keeps image rescue on capable routes, distinguishes image limits from context windows, reports missing providers behind all-window-excluded requests, protects the last route for a capability class, and serves a sole installed endpoint model except on vision turns (#505, #506, #502, #409, #496; #329, #510; #410, #511; #500).
+- Compatible handover summaries now use the selected target's credentials and protocol, preserve media constraints and share one deadline. Error-journal writes use a bounded asynchronous queue with shutdown draining instead of blocking the HTTP response (#139, #514; #158, #520).
+- Supported translated response paths move a leading `<think>` block into the reasoning channel instead of the visible answer, streaming and non-streaming; same-format raw passthrough and Gemini-to-Chat remain outside that split. Same-format OpenAI Chat history also strips assistant `reasoning_details` before forwarding (#322, #508; #521, #523).
+- On high-difficulty or tool-error turns with a measured candidate, an unmeasured newcomer ranks just below the best measured candidate without a speed or near-tie bonus; easier turns and all-unmeasured candidate sets remain eligible. Capability variants no longer inherit base profiles, near ties use expected output length, and promotion measures the candidate's own inference latency (#513, #517; #463, #487, #488).
+- Training skips unavailable judge providers without weakening quorum, collects difficulty judges independently, reports incomplete answers and exhausted judge budgets, and publishes skill profiles only from complete graded evidence (#87, #512; #489; #421, #473; #482). A new offline export turns an analytics telemetry export into deterministic per-call and per-session scorer training rows from a fixed metadata allowlist: rows that disallow training are dropped, prompt and response text is emitted only with an explicit capture opt-in followed by scrubbing, credential-shaped fields and structured identifier fields are never written (scrubbed opt-in text may still retain identifiers that appear inside the prose), and session hashes are salted and scoped to the installation. The scorer fails closed on training consent and keeps the Stage 1 streak (#516, #519).
+- Offline evaluation adds full domain/difficulty sampling, independent task-fit outcomes, self-check and paired comparisons, opt-in Pi and per-binding evidence, a bounded resumable upstream-only runner, independent pre-merge review and judge calibration checks, and failed-probe regressions (#460, #467, #466, #472, #469, #418, #479, #485, #480). An offline plan-mix comparison prices a logged usage window against published subscription plans and pay-as-you-go APIs in reference-model list-price dollars, ranking only plans with a published dollar allowance, crediting only included allowances and allocating overlapping lineups exactly for mixes of at most two plans (larger `--max-plans` mixes use a greedy upper bound on spill) (#337, #528).
+- The catalog gains Synthetic GPT-OSS 120B and a Synthetic binding on canonical GLM-5.3-Flash, with regenerated price artifacts. Routing-key model lists reflect what the installation can route, while offline audits add provider-access diffs and explicit image-input uncertainty and binding limits (#97, #340; #395, #404, #402).
+- The dashboard coalesces duplicate Spend telemetry requests, separates unanswered user requests from unserved operations in Health, names linked bearer users after their routing key, and lists x402 payers by wallet address (#477, #484, #497, #501). Health is now a visual, data-driven console built only from the existing read-only health and routing-distribution APIs, with status cards, per-model detail from live responses and no copyable mutating commands (#412, #529).
+- Payment hardening journals L402 payments and rejects payment-hash replays, reclaims stale settling rows with ambiguous cases fenced, adds an opt-in strict worker funding guard, and makes the x402 test's spending ceilings fail closed (#495, #493, #483, #474).
+- Requests that omit the model can use the installation default without overriding force-model precedence. Action-first reply guidance is optional, and attempt logs and the error journal retain short redacted upstream 4xx text behind the content-capture control (#504, #470, #503).
+- The updater auto-applies only pool-only releases with matching core fingerprints; Compose, migration and sidecar changes still require stack acceptance (#360, #509). Maintenance verifies the running scorer mount and snapshot provenance, rolls back unhealthy promotes, distinguishes unresolved Compose, adds an offline preflight and history-free settings-guard coverage, improves lifecycle reporting, and documents provider-key rotation (#373, #478, #491, #465, #490; #371, #515; #476, #494).
+- Added offline upstream-reuse and fork-drift reporting, fork, decision-log and model-review guides, corrected CodeFast guidance and dated Auto field notes. The Pi plugin binds the local 402-router provider with consistent credential handling (#486, #475, #492, #391, #471, #464; #342, #344).
+
+The scorer source changed (#463, #487, #488; #513, #517; #516, #519), so this is not a pool-only update and the host timer refuses it without operator stack acceptance: apply the stack update with `--apply --accept-stack`, then rebuild and restart `nuri-scorer`; updating only the router image leaves the old scorer active. The dashboard changes ship inside the router image and need no separate action. No database migration or final model-pool change is included. No production deployment or live quality claim is made.
+
+## 402-v0.3.46 — 2026-12-30: Optional Auto reply guidance and offline calibration
+
+- Three independent reply-guidance options for Auto requests are available and off by default; see [REPLY_GUIDANCE.md](REPLY_GUIDANCE.md). No general gain is proven.
+- Since 402-v0.3.45 the work is offline evidence checks and a balanced difficulty calibration (#455).
+
+The scoring pool is unchanged, nothing is activated, and no production claim is made.
+
+## 402-v0.3.45 — 2026-12-30: Upstream sync, offline task pilot and domain audit
+
+- Upstream sync (#447) includes failover on dial timeout, causal HMM history and API key cache invalidation.
+- Added an offline synthetic repository task pilot (#445).
+- Added an offline domain audit (#446).
+
+This release does not change the deployed scoring profiles, and no classifier candidate is activated.
+
+## 402-v0.3.44 — 2026-12-30: Chat fallback and subscription routing
+
+- Auto can try another route when the first model cannot represent a Chat Completions or Responses request. The fallback keeps the request's tool history and checks the serving provider's credentials and billing rules (#438).
+- Both CodeFast Unlimited endpoints can now receive requests for DeepSeek V4.1 Flash 1214. The catalog keeps the 1017 and 1214 builds separate. The provider may return a generic model name, so a successful request alone cannot confirm the exact build (#440).
+- Sponsored free chat retains its four approved models. Existing sponsors need no allowlist change.
+
+The scoring profiles from 402-v0.3.43 remain in use. No database migration or scorer restart is required.
+
+## 402-v0.3.43 — 2026-12-30: Incremental open-model calibration
+
+- Added three open-model profiles for existing bindings and refreshed six profiles from complete general and coding samples. Aligned four fallback price pairs with the catalog. Reasoning, tool and refusal-only measurements remain pending.
+- The [coverage report](NURI-MODEL-COVERAGE.md) distinguishes provisional profiles and reports graded domain means separately. The lifecycle workflow summarizes candidates from its existing listings without extra inference.
+
+The profile update preserves routing preferences, rescue, credentials and billing rules. No migration or difficulty retraining is required.
+
+## 402-v0.3.42 — 2026-12-29: Model inventory and refresh checks
+
+- The refresh tools account for advertised provider IDs, group aliases deterministically and keep distinct builds and capability variants separate (#374, #403, #407).
+- Operators can verify individual provider and model observations against a frozen inventory and review eight refresh steps in the [checklist](NURI-REFRESH-CHECKLIST.md). Missing observations or a dry run block promotion (#414, #415).
+- The post-release workflow stops after discovery. Scheduled and manual runs can still start measurement and open a review PR (#419).
+- The self-hosted `/ui/health` page is a read-only, admin-only Health view of release, readiness, recorded serving outcomes, catalog bindings and the exact eight checklist steps; missing evidence stays unknown (#412).
+
+Serving weights, model pool, credentials and fallback rules are unchanged. No migration or sidecar update is required.
+
 ## 402-v0.3.41 — 2026-12-29: A routing key can list the router's models
 
 - `GET /v1/models` was wired as an Anthropic passthrough, so it forwarded the

@@ -22,11 +22,16 @@ ENV = Path(os.environ.get('NURI_ENV_FILE', ROOT / '.env.production'))
 COMPOSE = ('docker', 'compose', '-p', 'nuri-router')
 RETRIES = 20
 # A release may introduce these settings without a hand-edited Compose file.
-NEW_SETTINGS = {'CODEFAST_API_KEY', 'CODEFAST_CODEX_API_KEY', 'CODEFAST_NOVA_API_KEY',
+NEW_SETTINGS = {'CODEFAST_API_KEY', 'CODEFAST_API_KEY_2', 'CODEFAST_CODEX_API_KEY', 'CODEFAST_NOVA_API_KEY',
                 'ROUTER_CODEX_ALLOW_EXTRA_CREDITS', 'ROUTER_FREE_CHAT_CODEFAST_BASE_URL',
-                'ROUTER_FREE_CHAT_CODEFAST_TOKEN', 'ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS',
+                'ROUTER_FREE_CHAT_CODEFAST_TOKEN', 'ROUTER_RATE_LIMIT_COOLDOWN_SECONDS',
                 'ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS', 'ROUTER_SUBSCRIPTION_POOLS_ENABLED',
                 'ROUTER_WALLET_BASE_RPC_URL', 'ROUTER_X402_PUBLIC_ORIGIN'}
+# Settings a release no longer declares. The running container keeps whatever
+# the installed Compose file injected, no operator edit can remove a key, and
+# the router never read these names, so a release drops them instead of
+# refusing. A retired name the release still declares is a value difference.
+RETIRED_SETTINGS = {'ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS'}
 
 
 def require(condition, message):
@@ -139,6 +144,15 @@ def check_settings(current, image, first, compose_file):
     for key in ('PATH', 'SSL_CERT_FILE', 'VERSION'):
         live.pop(key, None)
     changed = {k for k, v in live.items() if env.get(k) != v}
+    # Parenthesised on purpose: '-' binds tighter than '&' in Python, and the
+    # grouping is the scope. Only a live setting that (a) is on the retirement
+    # list and (b) the release does not declare is dropped; a retired name the
+    # release still declares stays in `changed` as a value difference.
+    retired = changed & (RETIRED_SETTINGS - env.keys())
+    if retired:
+        # Name the settings only; a value would be a private override.
+        print('Dropped retired settings: ' + ', '.join(sorted(retired)))
+        changed -= retired
     if first and env.get('ROUTER_FREE_CHAT_KEY') and env.get('ROUTER_FREE_CHAT_MODEL') == 'auto':
         if re.fullmatch(r'[a-z0-9.-]+/[a-z0-9.-]+', live.get('ROUTER_FREE_CHAT_MODEL', '')):
             changed.discard('ROUTER_FREE_CHAT_MODEL')
@@ -214,17 +228,23 @@ def sync(first, expected_commit=None, accept_stack=False):
     candidate = json.loads(run('docker', 'image', 'inspect', image))[0]
     labels = candidate['Config']['Labels']
     stack = labels['io.nuri.router.stack']
+    core = labels.get('io.nuri.router.stack.core')
     require(candidate['Os'] == 'linux' and candidate['Architecture'] == 'amd64'
             and labels['org.opencontainers.image.revision'] == sha and re.fullmatch('[0-9a-f]{64}', stack),
             'invalid release image')
-    require(not previous or previous['stack'] == stack or accept_stack,
+    core = core if isinstance(core, str) and re.fullmatch('[0-9a-f]{64}', core) else None
+    previous_core = previous.get('core') if isinstance(previous, dict) else None
+    # Equal core fingerprints prove the only stack change is the model pool. An
+    # older state or image without valid core metadata keeps the operator gate.
+    pool_only = core is not None and previous_core == core
+    require(not previous or previous['stack'] == stack or pool_only or accept_stack,
             'stack change requires operator review; rerun with --accept-stack')
     compose_file = stack_files(image, sha)
     snapshot, rollback = check_settings(current, image, first, compose_file)
     check_tag(tag, sha)
     require(latest() == (tag, sha) and server()['Image'] == old_id, 'release or host changed while staging')
     run('docker', 'image', 'tag', old_id, 'nuri-router-release:rollback')
-    pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack)))
+    pending.write_text(json.dumps(dict(tag=tag, sha=sha, image=candidate['Id'], stack=stack, core=core)))
     try:
         replace(snapshot, candidate['Id'], sha)
         pending.replace(state)

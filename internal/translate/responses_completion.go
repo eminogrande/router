@@ -5,9 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/usage"
-
-	"github.com/tidwall/gjson"
 )
 
 func applyResponsesCompletionStatus(env map[string]any, finishReason string, hasToolCalls bool) string {
@@ -54,18 +53,18 @@ func (t *ResponsesWriter) emitCompleted() error {
 }
 
 type bufferedChatCompletion struct {
-	root     gjson.Result
+	root     jsonpath.Result
 	parseErr error
 	emptyErr error
 }
 
 func classifyBufferedChatCompletion(body []byte) *bufferedChatCompletion {
-	if !gjson.ValidBytes(body) {
+	if !jsonpath.ValidBytes(body) {
 		return &bufferedChatCompletion{parseErr: errors.New("invalid JSON")}
 	}
-	completion := &bufferedChatCompletion{root: gjson.ParseBytes(body)}
+	completion := &bufferedChatCompletion{root: jsonpath.ParseBytes(body)}
 	choice := completion.root.Get("choices.0")
-	hasOutput := chatMessageHasUsableOutput(choice.Get("message"))
+	hasOutput := chatMessageHasAnswerOutput(choice.Get("message"))
 	if !responsesHasOutputOrCap(hasOutput, choice.Get("finish_reason").Str) {
 		completion.emptyErr = emptyCompletionOpenAIError()
 	}
@@ -99,7 +98,7 @@ func (t *ResponsesWriter) finalizeBufferedTranslatedCompletion() error {
 		return err
 	}
 
-	t.observeUsage(gjson.GetBytes(body, "usage"), usage.ParseOpenAI, nil)
+	t.observeUsage(jsonpath.GetBytes(body, "usage"), usage.ParseOpenAI, nil)
 	translated, err := completion.toResponse(t.responseID, t.model, t.createdAt, t.toolMappings, t.computeBadgeText(), t.footerText, t.UsageFacts())
 	if err != nil {
 		t.inner.Header().Set("Content-Type", "application/json")
@@ -137,11 +136,12 @@ func (c *bufferedChatCompletion) toResponse(responseID, model string, createdAt 
 
 	choice := root.Get("choices.0.message")
 	output := []any{}
-	if reasoning := chatDeltaReasoning(choice); reasoning != "" {
+	thinking, prose := splitLeadingThink(chatContentText(choice.Get("content")))
+	if reasoning := chatDeltaReasoning(choice) + thinking; reasoning != "" {
 		output = append(output, reasoningOutputItem(newResponsesID(routerReasoningItemIDPrefix), reasoning))
 	}
 	text := badge
-	text += chatContentText(choice.Get("content"))
+	text += prose
 	calls, _ := acceptedChatToolCallsWithMappings(choice.Get("tool_calls"), nil, false, mappings)
 	applyResponsesCompletionStatus(out, finishReason, len(calls) > 0)
 	if shouldAppendResponsesChatFooter(footer, text, finishReason, len(calls) > 0) {

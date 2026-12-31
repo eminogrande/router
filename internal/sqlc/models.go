@@ -1488,3 +1488,16 @@ type RouterUpstreamGatewayRetiredSessionIssuer struct {
 	SessionIssuerKid string
 	RetiredAt        pgtype.Timestamptz
 }
+
+type RouterX402Payment struct {
+	Payment     []byte
+	Idempotency []byte
+	Binding     []byte
+	RequestID   string
+	Started     pgtype.Timestamptz
+	State       string
+	Result      []byte
+	Receipt     string
+	Payer       *string
+	PaidAt      pgtype.Timestamptz
+}

@@ -15,18 +15,29 @@ archive="router-linux-amd64-$sha.tar.gz"
 # updater never reads them from a checkout. The same list is the fingerprint.
 paths=(db/init db/migrations db/pubsub config/nuri-models.yaml deploy/nuri/docker-compose.prod.yml
   sidecars/nuri-scorer sidecars/nuri-embedder)
+# Every stack path except the model pool. Equal core fingerprints prove a pool-only
+# release so the host updater can apply it without --accept-stack.
+core_paths=(db/init db/migrations db/pubsub deploy/nuri/docker-compose.prod.yml
+  sidecars/nuri-scorer sidecars/nuri-embedder)
+[[ " ${paths[*]} " == *" config/nuri-models.yaml "* ]] || fail 'model pool path missing from stack paths'
+[[ ${#core_paths[@]} -eq $(( ${#paths[@]} - 1 )) ]] || fail 'core stack paths must be every stack path except the model pool'
+for path in "${core_paths[@]}"; do
+  [[ " ${paths[*]} " == *" $path "* ]] || fail 'core stack paths must be every stack path except the model pool'
+done
 stack=$(git ls-tree HEAD "${paths[@]}" | sha256sum | cut -d ' ' -f1)
+core=$(git ls-tree HEAD "${core_paths[@]}" | sha256sum | cut -d ' ' -f1)
 
 # Send only the Dockerfile's committed inputs, never the runner's checkout.
 git archive HEAD -- Dockerfile .dockerignore go.mod go.sum cmd internal frontend "${paths[@]}" \
   ':(exclude)**/.env*' |
   docker build --load --platform linux/amd64 --target build-release-stage \
     --build-arg "ROUTER_SHA=$sha" --label "org.opencontainers.image.revision=$sha" \
-    --label "io.nuri.router.stack=$stack" --tag "$image" -
+    --label "io.nuri.router.stack=$stack" --label "io.nuri.router.stack.core=$core" \
+    --tag "$image" -
 
-identity='{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.nuri.router.stack"}}'
+identity='{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "io.nuri.router.stack"}} {{index .Config.Labels "io.nuri.router.stack.core"}}'
 actual=$(docker image inspect --format "$identity" "$image")
-[[ $actual == "linux/amd64 $sha $stack" ]] || fail 'image platform or labels do not match'
+[[ $actual == "linux/amd64 $sha $stack $core" ]] || fail 'image platform or labels do not match'
 
 tmp=$(mktemp -d .router-release.XXXXXXXX)
 cleanup() {

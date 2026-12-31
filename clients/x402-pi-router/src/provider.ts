@@ -42,7 +42,7 @@ export function registerX402(pi: ExtensionAPI, contextWindowOverride?: ContextWi
 		// Pi turns the resolved key into Authorization: Bearer <key>. Both
 		// nuri_sk_* and rk_* values pass through without inspection or logging.
 		authHeader: true,
-		headers: providerHeaders(getRole()),
+		headers: providerHeaders(getRole(), key),
 		models: modelsForContextWindow(contextWindowOverride),
 	});
 	return true;

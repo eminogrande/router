@@ -28,7 +28,7 @@ import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
@@ -58,7 +58,10 @@ DEFAULT_JUDGE_MODELS = (
     "minimax/minimax-m4",  # MiniMax: MiniMax-M4
     "deepseek/deepseek-v4.1-flash",  # CodeFast: deepseek-v4.1-flash-1017
 )
-DEFAULT_MIN_VALID_JUDGES = 3
+# #421: the termination strings that count as a normally stopped answer or
+# judge output. Anything else - a length limit, a content filter, a missing
+# reason - is incomplete evidence and never promotes.
+ACCEPTED_STOP_REASONS = ("stop", "end_turn")
 
 
 class JudgeIdentityError(RequestError):
@@ -79,6 +82,24 @@ CATEGORY_DOMAINS = {
     "security_audit": "reasoning",
 }
 QUALITY_COST_FORMULA = "mean_quality / (1 + 1000 * mean_cost_usd)"
+# Difficulty bands (#437, #455). The lifecycle's difficulty centre needs
+# MIN_BAND_SAMPLES graded prompts in each band, so its measurement sample
+# (#384) plans every domain and every band instead of rounding tiers.
+EASY_BAND = (0.0, 0.45)
+MID_BAND = (0.45, 0.70)
+HARD_BAND = (0.70, 1.0)
+BAND_ORDER = ("easy", "mid", "hard")
+MIN_BAND_SAMPLES = 2
+SAMPLING_MODES = ("balanced", "coverage")
+
+
+def difficulty_band(difficulty: float) -> str:
+    """The #437 band of a ``target_difficulty`` in [0, 1]."""
+    if difficulty < EASY_BAND[1]:
+        return "easy"
+    if difficulty < HARD_BAND[0]:
+        return "mid"
+    return "hard"
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -126,6 +147,226 @@ def evaluation_sample(prompts: Sequence[dict], limit: int) -> list[dict]:
             counts[key] += 1
         prompts = [prompt for _, prompt in sorted(ordered, key=lambda pair: pair[0])]
     return balanced_sample(prompts, limit)
+
+
+def coverage_targets(limit: int) -> Dict[str, int]:
+    """Per-domain target for a budget of ``limit`` prompts.
+
+    Every domain gets a share once the budget can hold one prompt each; a
+    smaller budget covers the first ``limit`` domains in ``DOMAINS`` order.
+    """
+    if limit >= len(DOMAINS):
+        base, extra = divmod(limit, len(DOMAINS))
+        return {domain: base + (1 if index < extra else 0) for index, domain in enumerate(DOMAINS)}
+    return {domain: (1 if index < limit else 0) for index, domain in enumerate(DOMAINS)}
+
+
+def _canonical_row(row: Mapping[str, Any]) -> str:
+    return json.dumps(row, sort_keys=True, default=str)
+
+
+def _band_of(prompt: Mapping[str, Any]) -> Optional[str]:
+    """The #437 band of a prompt, or ``None`` when it carries no usable label.
+
+    The numeric bounds are compared before any float conversion: a huge int
+    such as ``10 ** 400`` overflows ``math.isfinite`` and ``float()``, and a
+    label that is not in [0, 1] is unlabelled, never an exception.
+    """
+    raw = prompt.get("target_difficulty")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if raw != raw:  # NaN: every comparison below is false for it.
+        return None
+    if raw < 0 or raw > 1:
+        return None
+    return difficulty_band(float(raw))
+
+
+def coverage_sample(prompts: Sequence[dict], limit: int) -> Tuple[List[dict], Dict[str, Any]]:
+    """Plan a deterministic sample that covers every domain and difficulty band.
+
+    Returns the selected prompts in id order and the plan. The budget is
+    ``min(limit, unique prompts)`` and never repeats a prompt id. A prompt id
+    that appears twice with different rows is a fixture error, not an
+    order-dependent choice, and raises ``ValueError``; identical duplicate
+    rows count once. A prompt without a nonempty id is a ``ValueError``.
+
+    Labelled prompts (a ``target_difficulty`` in [0, 1]) are always spent
+    before any unlabelled one, across every domain, so an unlabelled row never
+    stands in for a domain shortfall while a labelled option exists anywhere.
+    One counting pass fixes how many prompts each band and domain cell takes,
+    and each cell then takes its prompts at evenly spaced positions across the
+    cell's difficulty range, so an equally graded sample is not biased toward
+    the easiest prompts of a band. Each pick goes, in order, to:
+
+    1. a domain nothing has covered yet, so all four domains are covered from
+       limit 4 whenever the fixture can;
+    2. a band below ``MIN_BAND_SAMPLES``, the least-covered band first, which
+       is the evidence difficulty calibration needs and therefore outranks the
+       per-domain remainder targets;
+    3. the largest remaining domain shortfall.
+
+    The band requirement never shrinks with the limit: every band under it and
+    every domain under its target is listed in ``shortfalls``, so a small
+    limit is never reported complete. Selection depends on ids and labels
+    only, never on input order, so a plan repeats exactly. The plan describes
+    the intended sample, never what was graded.
+    """
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    unique: Dict[str, dict] = {}
+    for prompt in prompts:
+        prompt_id = str(prompt.get("id") or "").strip()
+        if not prompt_id:
+            raise ValueError("coverage sample requires a nonempty prompt id")
+        if prompt_id in unique:
+            if _canonical_row(prompt) != _canonical_row(unique[prompt_id]):
+                raise ValueError("coverage sample refuses conflicting duplicate prompt id %r" % prompt_id)
+            continue
+        unique[prompt_id] = prompt
+    ordered = sorted(unique.values(), key=lambda p: str(p["id"]))
+
+    label = {str(p["id"]): (prompt_domain(p), _band_of(p)) for p in ordered}
+    domain_targets = coverage_targets(limit)
+    budget = min(limit, len(ordered))
+
+    # Cells are band x domain and hold only labelled prompts, each sorted by
+    # difficulty so a position inside a cell is a difficulty position.
+    cells: Dict[tuple, List[dict]] = {}
+    for prompt in ordered:
+        domain, band = label[str(prompt["id"])]
+        if band is None:
+            continue
+        cells.setdefault((band, domain), []).append(prompt)
+    for cell in cells.values():
+        cell.sort(key=lambda p: (p["target_difficulty"], str(p["id"])))
+
+    band_available = {
+        band: sum(len(cell) for (cell_band, _domain), cell in cells.items() if cell_band == band)
+        for band in BAND_ORDER
+    }
+    domain_available = {
+        domain: sum(len(cell) for (_band, cell_domain), cell in cells.items() if cell_domain == domain)
+        for domain in DOMAINS
+    }
+
+    # Counting pass: how many prompts each cell takes, no prompt chosen yet.
+    band_selected: Counter = Counter()
+    domain_selected: Counter = Counter()
+    cell_selected: Counter = Counter()
+    picks: List[tuple] = []
+
+    def open_cells() -> List[tuple]:
+        return [key for key, cell in cells.items() if len(cell) > cell_selected[key]]
+
+    def spread_key(key: tuple) -> tuple:
+        band, domain = key
+        return (
+            band_selected[band],
+            band_available[band],
+            domain_selected[domain],
+            len(cells[key]) - cell_selected[key],
+            DOMAINS.index(domain),
+            BAND_ORDER.index(band),
+        )
+
+    while len(picks) < budget:
+        options = open_cells()
+        if not options:
+            break
+        uncovered = [key for key in options if domain_selected[key[1]] == 0]
+        unfilled_bands = [
+            key for key in options if band_selected[key[0]] < MIN_BAND_SAMPLES
+        ]
+        short_domains = [
+            key for key in options if domain_selected[key[1]] < domain_targets[key[1]]
+        ]
+        if uncovered:
+            key = min(uncovered, key=spread_key)
+        elif unfilled_bands:
+            key = min(unfilled_bands, key=spread_key)
+        elif short_domains:
+            key = max(
+                short_domains,
+                key=lambda k: (
+                    domain_targets[k[1]] - domain_selected[k[1]],
+                    -domain_available[k[1]],
+                    -DOMAINS.index(k[1]),
+                    -BAND_ORDER.index(k[0]),
+                ),
+            )
+        else:
+            # Every target is met and the budget is not: take any labelled
+            # prompt rather than leave the budget unused.
+            key = min(options, key=spread_key)
+        cell_selected[key] += 1
+        band_selected[key[0]] += 1
+        domain_selected[key[1]] += 1
+        picks.append(key)
+
+    # Assignment pass: each cell spends its slots at evenly spaced positions.
+    taken: Set[str] = set()
+    for key in dict.fromkeys(picks):
+        cell = cells[key]
+        count = cell_selected[key]
+        if count >= len(cell):
+            chosen_in_cell = list(cell)
+        else:
+            chosen_in_cell = [
+                cell[min(len(cell) - 1, int((index + 0.5) / count * len(cell)))] for index in range(count)
+            ]
+        for prompt in chosen_in_cell:
+            taken.add(str(prompt["id"]))
+
+    # Unlabelled rows are spent last, across every domain, in id order.
+    for prompt in ordered:
+        if len(taken) >= budget:
+            break
+        if label[str(prompt["id"])][1] is None and str(prompt["id"]) not in taken:
+            taken.add(str(prompt["id"]))
+
+    chosen_ids = [str(p["id"]) for p in ordered if str(p["id"]) in taken][:budget]
+    shortfalls = []
+    for band in BAND_ORDER:
+        if band_selected[band] < MIN_BAND_SAMPLES:
+            shortfalls.append(
+                "band %s: planned %d of minimum %d" % (band, band_selected[band], MIN_BAND_SAMPLES)
+            )
+    for domain in DOMAINS:
+        if domain_selected[domain] < domain_targets[domain]:
+            shortfalls.append(
+                "domain %s: planned %d of target %d" % (domain, domain_selected[domain], domain_targets[domain])
+            )
+    plan = {
+        "mode": "coverage",
+        "limit": limit,
+        "available": len(ordered),
+        "selected_ids": chosen_ids,
+        "selected_order": "id order",
+        "planned": {
+            "bands": {
+                band: {
+                    "minimum": MIN_BAND_SAMPLES,
+                    "selected": band_selected[band],
+                    "available": band_available[band],
+                }
+                for band in BAND_ORDER
+            },
+            "domains": {
+                domain: {
+                    "target": domain_targets[domain],
+                    "selected": domain_selected[domain],
+                    "available": domain_available[domain],
+                }
+                for domain in DOMAINS
+            },
+        },
+        "unlabelled": sum(1 for p in ordered if label[str(p["id"])][1] is None),
+        "shortfalls": shortfalls,
+        "complete": not shortfalls,
+        "note": "sample plan from holdout labels before any answer; not graded support",
+    }
+    return [unique[prompt_id] for prompt_id in chosen_ids], plan
 
 
 def _finite_unit(value: Any, default: float = 0.0) -> float:
@@ -258,6 +499,83 @@ def _usage(response: Mapping[str, Any], prompt: Mapping[str, Any], answer: str) 
         return _input_tokens(prompt), max(1, math.ceil(len(answer) / 4))
 
 
+def _finish_reason(response: Mapping[str, Any]) -> str | None:
+    """The completion's finish_reason, or None when the metadata is missing.
+
+    #421: HTTP 200 says nothing about termination. A missing or non-string
+    finish_reason is reported as missing metadata, never assumed complete.
+    """
+    choices = response.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], Mapping):
+        return None
+    reason = choices[0].get("finish_reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+def judge_quorum(judge_models: Sequence[str]) -> int:
+    """Majority of the configured judges: two of the default three (#421)."""
+    return len(judge_models) // 2 + 1
+
+
+def min_valid_judges(args: Any) -> int:
+    """The minimum number of valid judge scores a row needs to be graded.
+
+    #206: ``--min-valid-judges`` or the pool's ``judge_min_valid`` sets it to 2
+    or 3. Without either, the default is the panel majority that #421 merged
+    (two of three), so the knob widens or tightens the merged rule and never
+    silently changes it.
+    """
+    minimum = getattr(args, "min_valid_judges", None)
+    if isinstance(minimum, int) and not isinstance(minimum, bool):
+        return minimum
+    return judge_quorum(args.judge_models)
+
+
+def termination_state(row: Mapping[str, Any]) -> str:
+    """The termination evidence a result row carries (#421).
+
+    The rule: ``finish_reason`` is required and must be an accepted stop
+    reason; ``answer_complete`` must be true whenever the key is present.
+
+    ``complete``: the row claims a normally stopped answer - a present
+    accepted ``finish_reason``, with ``answer_complete`` true when present.
+    ``incomplete``: the row claims a cut-short answer and names the reason.
+    ``unknown``: a boolean ``answer_complete`` claim without a named accepted
+    reason - a cut-short claim, or a completion claim whose ``finish_reason``
+    is absent or null (partial metadata claims nothing, #421 re-review).
+    ``unclaimed``: the row makes no claim at all - a legacy replay row that
+    omits ``answer_complete`` and ``finish_reason``, an explicit null
+    ``answer_complete``, or a reason-only row with a null ``finish_reason``.
+    Only ``complete`` is evidence; an omission can never promote.
+    """
+    answer_complete = row.get("answer_complete") if "answer_complete" in row else None
+    raw_reason = row.get("finish_reason") if "finish_reason" in row else None
+    reason = raw_reason if isinstance(raw_reason, str) and raw_reason else None
+    if answer_complete is True:
+        if "finish_reason" not in row:
+            # A completion claim without a named stop reason is partial
+            # metadata, not evidence (#421 re-review).
+            return "unknown"
+        if reason not in ACCEPTED_STOP_REASONS:
+            return "incomplete" if reason else "unknown"
+        return "complete"
+    if answer_complete is False:
+        return "incomplete" if reason else "unknown"
+    if "answer_complete" in row:
+        # Explicit null (or any non-boolean): no claim, whatever else it says.
+        return "unclaimed"
+    if "finish_reason" in row:
+        if reason in ACCEPTED_STOP_REASONS:
+            return "complete"
+        return "incomplete" if reason else "unclaimed"
+    return "unclaimed"
+
+
+def claims_complete_answer(row: Mapping[str, Any]) -> bool:
+    """Whether a row may promote, teach the pool config or verify a lifecycle."""
+    return termination_state(row) == "complete"
+
+
 def _judge_messages(prompt: Mapping[str, Any], answer: str) -> list[dict[str, str]]:
     original = "\n".join(
         str(message.get("content") or "")
@@ -375,6 +693,15 @@ async def evaluate_one(
         "quality": None,
         "judge_scores": [],
         "judge_failures": [],
+        "judge_results": [],
+        "finish_reason": None,
+        "answer_complete": None,
+        "answer_input_tokens": _input_tokens(prompt),
+        "answer_output_tokens": 0,
+        "answer_cost_usd": 0.0,
+        "judge_input_tokens": 0,
+        "judge_output_tokens": 0,
+        "judge_cost_usd": 0.0,
         "input_tokens": _input_tokens(prompt),
         "output_tokens": 0,
         "cost_usd": 0.0,
@@ -389,6 +716,8 @@ async def evaluate_one(
         raw = (config.get("models") or {}).get(selected) or {}
         quality = _dry_quality(prompt, selected, raw)
         output_tokens = 128 + int((_jitter(str(prompt["id"]), selected) + 0.5) * 128)
+        judge_scores = [max(0.0, quality - 0.02), quality, min(1.0, quality + 0.02)]
+        answer_cost = _cost(raw, base["input_tokens"], output_tokens)
         base.update(
             {
                 "selected_model": selected,
@@ -396,13 +725,28 @@ async def evaluate_one(
                 "inference_succeeded": True,
                 "graded": True,
                 "quality": quality,
-                "judge_scores": [
-                    max(0.0, quality - 0.02),
-                    quality,
-                    min(1.0, quality + 0.02),
+                "judge_scores": judge_scores,
+                # A dry run makes no judge call, so the mock verdicts are
+                # reported without usage and without cost; the row shape still
+                # matches a live row.
+                "judge_results": [
+                    {
+                        "model": model,
+                        "score": score,
+                        "finish_reason": "stop",
+                        "failure": None,
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "cost_usd": 0.0,
+                    }
+                    for model, score in zip(args.judge_models, judge_scores, strict=True)
                 ],
+                "finish_reason": "stop",
+                "answer_complete": True,
+                "answer_output_tokens": output_tokens,
+                "answer_cost_usd": answer_cost,
                 "output_tokens": output_tokens,
-                "cost_usd": _cost(raw, base["input_tokens"], output_tokens),
+                "cost_usd": answer_cost,
             }
         )
         base["latency_ms"] = (time.perf_counter() - started) * 1000
@@ -426,6 +770,9 @@ async def evaluate_one(
             finally:
                 # The speed table must exclude queueing and all three judge calls.
                 base["latency_ms"] = (time.perf_counter() - started) * 1000
+        finish_reason = _finish_reason(response)
+        base["finish_reason"] = finish_reason
+        base["answer_complete"] = finish_reason in ACCEPTED_STOP_REASONS
         selected = _served_model(response, response_headers)
         base["selected_model"] = selected
         if not selected or selected in AUTO_MODELS:
@@ -435,66 +782,147 @@ async def evaluate_one(
                 "router served %s instead of requested %s" % (selected, requested_model),
                 status,
             )
-        answer = _message_content(response)
+
+        # #421: a served response is billed whatever it contains. Its usage is
+        # read before the answer text, so a 200 that carried no text still
+        # reports the tokens it spent and their cost instead of a free call.
+        answer = ""
+        content_error = None
+        try:
+            answer = _message_content(response)
+        except RequestError as exc:
+            content_error = exc
         input_tokens, output_tokens = _usage(response, prompt, answer)
         raw = (config.get("models") or {}).get(selected) or (
             (config.get("models") or {}).get(requested_model) or {}
         )
+        answer_cost = _cost(raw, input_tokens, output_tokens)
         base.update(
             {
+                "answer_input_tokens": input_tokens,
+                "answer_output_tokens": output_tokens,
+                "answer_cost_usd": answer_cost,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
-                "cost_usd": _cost(raw, input_tokens, output_tokens),
+                "cost_usd": answer_cost,
             }
         )
+        if content_error is not None:
+            raise content_error
 
+        # #206: the answer arrived from the requested model. From here on a
+        # judge problem is a grading problem, never an inference failure; the
+        # row keeps its usage, cost and latency either way.
         base["inference_succeeded"] = True
 
-        async def judge(model: str) -> float:
+        async def judge(model: str) -> dict[str, Any]:
+            # #421: one exhausted or empty judge is a visible per-judge
+            # failure, not a row error; only scores, usage and non-sensitive
+            # termination metadata are recorded, never response text. A
+            # failed judge is never retried.
+            verdict: dict[str, Any] = {
+                "model": model,
+                "score": None,
+                "finish_reason": None,
+                "failure": None,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_usd": 0.0,
+            }
+            judge_messages = _judge_messages(prompt, answer)
             judge_payload = {
                 "model": model,
                 "max_tokens": 512,
                 "temperature": 0,
-                "messages": _judge_messages(prompt, answer),
+                "messages": judge_messages,
                 "metadata": {"user_id": "nuri-judge-" + str(uuid.uuid4())},
             }
-            async with semaphore:
-                _, judged, headers = await _post(
-                    args.url, judge_payload, api_key, args.timeout, _pin(model)
-                )
+            try:
+                async with semaphore:
+                    _, judged, headers = await _post(
+                        args.url, judge_payload, api_key, args.timeout, _pin(model)
+                    )
+            except RequestError:
+                verdict["failure"] = "request"
+                return verdict
+            # #421: a judge call is billed whatever it returns. Its usage is
+            # read before the score, so a truncated, empty or untrusted judge
+            # still reports what it spent.
+            judge_input, judge_output = _usage(judged, {"messages": judge_messages}, "")
+            judge_raw = (config.get("models") or {}).get(model) or {}
+            verdict["input_tokens"] = judge_input
+            verdict["output_tokens"] = judge_output
+            verdict["cost_usd"] = _cost(judge_raw, judge_input, judge_output)
+            verdict["finish_reason"] = _finish_reason(judged)
             if _served_model(judged, headers) != model:
-                raise JudgeIdentityError("unverified served identity for judge %s" % model)
-            return _judge_score(_message_content(judged))
+                # #369: a paired judge grade only counts when the endpoint
+                # confirms the requested judge served it. The call is still
+                # billed above, and the row fails closed below.
+                verdict["failure"] = "identity"
+                return verdict
+            if verdict["finish_reason"] not in ACCEPTED_STOP_REASONS:
+                # Fail closed: a judge that does not say it stopped (a length
+                # limit, a content filter, or no termination metadata at all)
+                # cannot be trusted, even when its text parses as a score.
+                verdict["failure"] = verdict["finish_reason"] or "missing_metadata"
+                return verdict
+            try:
+                content = _message_content(judged)
+            except RequestError:
+                verdict["failure"] = "empty"
+                return verdict
+            try:
+                verdict["score"] = _judge_score(content)
+            except ValueError:
+                verdict["failure"] = "invalid"
+            return verdict
 
-        outcomes = await asyncio.gather(
-            *(judge(model) for model in args.judge_models), return_exceptions=True
+        verdicts = list(await asyncio.gather(*(judge(model) for model in args.judge_models)))
+        base["judge_results"] = verdicts
+        judge_input_tokens = sum(int(verdict["input_tokens"]) for verdict in verdicts)
+        judge_output_tokens = sum(int(verdict["output_tokens"]) for verdict in verdicts)
+        judge_cost = math.fsum(float(verdict["cost_usd"]) for verdict in verdicts)
+        base.update(
+            {
+                "judge_input_tokens": judge_input_tokens,
+                "judge_output_tokens": judge_output_tokens,
+                "judge_cost_usd": judge_cost,
+                "input_tokens": base["answer_input_tokens"] + judge_input_tokens,
+                "output_tokens": base["answer_output_tokens"] + judge_output_tokens,
+                "cost_usd": base["answer_cost_usd"] + judge_cost,
+            }
         )
-        scores = []
-        identity_error = None
-        for model, outcome in zip(args.judge_models, outcomes):
-            if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
-                raise outcome
-            if isinstance(outcome, Exception):
-                # Never copy arbitrary provider or transport exception text into reports.
-                if isinstance(outcome, JudgeIdentityError):
-                    identity_error = outcome
-                    reason = "unverified identity"
-                elif isinstance(outcome, ValueError):
-                    reason = "invalid score"
-                else:
-                    reason = "judge request failed"
-                base["judge_failures"].append({"model": model, "error": reason})
-            else:
-                scores.append(float(outcome))
-        # A substituted judge invalidates the panel even at reduced quorum.
-        if identity_error is not None:
-            raise identity_error
+        # #206: the row names every judge that did not deliver a valid score by
+        # model and fixed category only; provider or transport exception text
+        # is never copied into a report.
+        base["judge_failures"] = [
+            {"model": verdict["model"], "error": verdict["failure"]}
+            for verdict in verdicts
+            if verdict["failure"] is not None
+        ]
+        identity_failure = next(
+            (verdict["model"] for verdict in verdicts if verdict.get("failure") == "identity"),
+            None,
+        )
+        if identity_failure is not None:
+            # A substituted judge invalidates the panel even at a reduced
+            # minimum (#206). The completed inference stays recorded above:
+            # succeeded, ungraded, and counted in errors, not inference_errors.
+            raise JudgeIdentityError(
+                "unverified served identity for judge %s" % identity_failure
+            )
+        scores = [float(verdict["score"]) for verdict in verdicts if verdict["score"] is not None]
         base["judge_scores"] = scores
-        # An answer is judged only when enough judges score it; a judge outage
-        # is neither the model's fault nor evidence of poor quality.
-        if len(scores) >= getattr(args, "min_valid_judges", DEFAULT_MIN_VALID_JUDGES):
+        # #206: an answer is judged only when the configured minimum number of
+        # judges scored it. Below the minimum the row abstains: a judge outage
+        # is neither the model's fault nor evidence of poor quality, so the
+        # answer stays succeeded, ungraded and out of the mean instead of
+        # borrowing a fabricated zero grade.
+        if len(scores) >= min_valid_judges(args):
             base["graded"] = True
             base["quality"] = float(statistics.median(scores))
+        else:
+            base["quality"] = None
     except (RequestError, ValueError) as exc:
         base["error"] = str(exc)[:160]
     base["status"] = status
@@ -547,6 +975,26 @@ def _has_grade(row: Mapping[str, Any]) -> bool:
     return not row.get("error") and math.isfinite(_finite_unit(row.get("quality"), math.nan))
 
 
+def _judge_failed(row: Mapping[str, Any]) -> bool:
+    """Whether any recorded judge verdict failed (#421 re-review).
+
+    A quorum of healthy judges still grades the row in the report, but a
+    failed judge is incomplete evidence: the row never promotes and never
+    teaches the pool config. Rows without recorded verdicts (older replays)
+    make no judge claim; a malformed verdict entry or a present non-list
+    verdict record fails closed.
+    """
+    verdicts = row.get("judge_results")
+    if not isinstance(verdicts, list):
+        # Absent or explicit null makes no judge claim; a present non-list
+        # record is malformed and fails closed (#421 final review).
+        return "judge_results" in row and verdicts is not None
+    return any(
+        not isinstance(verdict, dict) or bool(verdict.get("failure"))
+        for verdict in verdicts
+    )
+
+
 def summarize_results(
     results: Sequence[Mapping[str, Any]], models: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
@@ -571,6 +1019,45 @@ def summarize_results(
             values = [float(row["quality"]) for row in graded if row["domain"] == domain]
             if values:
                 domain_scores[domain] = statistics.fmean(values)
+        # #421: incomplete answers and exhausted judge budgets are reported
+        # separately from request errors and stay in `ungraded` instead of
+        # disappearing. #206: only inference failures and graded answers enter
+        # the mean_quality denominator; an ungraded answer (judge outage,
+        # panel identity error) neither lowers the mean nor earns credit.
+        incomplete = 0
+        missing_termination = 0
+        unclaimed = 0
+        judge_calls = 0
+        judge_cost = 0.0
+        judge_failures = 0
+        for row in rows:
+            state = termination_state(row)
+            if state == "incomplete":
+                incomplete += 1
+            elif state == "unknown":
+                missing_termination += 1
+            elif state == "unclaimed" and not row.get("error"):
+                # A legacy replay row that never claimed completion is not
+                # evidence, exactly like an explicit null. A request error is
+                # already visible as an error and is not double counted.
+                unclaimed += 1
+            verdicts = row.get("judge_results")
+            if verdicts is None:
+                continue
+            if not isinstance(verdicts, list):
+                # #421 final review: a present non-list verdict record is
+                # malformed; count it as a judge failure instead of crashing
+                # the report, exactly as _judge_failed fails closed.
+                judge_failures += 1
+                continue
+            for verdict in verdicts:
+                judge_calls += 1
+                if not isinstance(verdict, dict):
+                    judge_failures += 1
+                    continue
+                judge_cost += float(verdict.get("cost_usd") or 0.0)
+                if verdict.get("failure"):
+                    judge_failures += 1
         summaries[model] = {
             "requests": len(rows),
             "succeeded": len(successful),
@@ -578,6 +1065,13 @@ def summarize_results(
             "errors": sum(bool(row.get("error")) for row in rows),
             "graded": len(graded),
             "ungraded": len(ungraded),
+            "incomplete_answers": incomplete,
+            "missing_finish_metadata": missing_termination,
+            "unclaimed_termination": unclaimed,
+            "judge_calls": judge_calls,
+            "total_calls": len(rows) + judge_calls,
+            "judge_failures": judge_failures,
+            "judge_cost_usd": judge_cost,
             "mean_quality": mean_quality,
             "skill_win_rates": domain_scores,
             "overall_win_rate": mean_quality if rows else None,
@@ -655,6 +1149,16 @@ def _finite_score(summary: Mapping[str, Any]) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
+def _exact_counter(value: Any) -> bool:
+    """Whether an evidence counter is an exact int (#421 final review).
+
+    Fractions, strings and booleans are not counts; coercing them with
+    ``int()`` truncated a fractional failure count to zero and promoted
+    incomplete evidence. A present malformed counter fails closed instead.
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def promotion_proof(
     summaries: Mapping[str, Mapping[str, Any]],
     all_enabled: Sequence[str],
@@ -679,11 +1183,39 @@ def promotion_proof(
         )
     )
     beats_every = complete and beats_evaluated
+    # #421: a win measured on errored requests, truncated answers, missing
+    # termination metadata, legacy rows that never claimed completion,
+    # quorum-less abstentions or failed judges is incomplete evidence and
+    # never promotes, regardless of the scores.
+    incomplete_evidence = {
+        model: {
+            field: summary.get(field)
+            for field in (
+                "errors",
+                "ungraded",
+                "judge_failures",
+                "incomplete_answers",
+                "missing_finish_metadata",
+                "unclaimed_termination",
+            )
+            # #421 final review: a present counter must be an exact int. A
+            # malformed counter (a fraction like 0.9, a string, a bool)
+            # fails closed as incomplete evidence instead of being
+            # truncated to zero by int(). An absent counter makes no claim.
+            if summary.get(field) is not None
+            and (not _exact_counter(summary.get(field)) or summary.get(field))
+        }
+        for model, summary in summaries.items()
+    }
+    incomplete_evidence = {model: counts for model, counts in incomplete_evidence.items() if counts}
+    complete_evidence = not incomplete_evidence
     return {
         "formula": QUALITY_COST_FORMULA,
         "all_enabled_evaluated": complete,
         "error_free": error_free,
         "evidence_complete": evidence_complete,
+        "complete_evidence": complete_evidence,
+        "incomplete_evidence": incomplete_evidence,
         "compared_models": singles,
         "routing_quality_cost_score": routing_score,
         "single_model_quality_cost_scores": {
@@ -692,7 +1224,7 @@ def promotion_proof(
         "beats_every_evaluated_model": beats_evaluated,
         "beats_every_single_model": beats_every,
         "anti_collapse_passed": not bool(anti_collapse["collapse_warning"]),
-        "promotion_passed": beats_every and not bool(anti_collapse["collapse_warning"]),
+        "promotion_passed": beats_every and not bool(anti_collapse["collapse_warning"]) and complete_evidence,
     }
 
 
@@ -701,7 +1233,16 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        if row["model"] not in AUTO_MODELS and _has_grade(row):
+        # #421: only explicit, complete evidence teaches the pool config. A
+        # truncated answer, missing termination metadata, a legacy replay
+        # row that never claimed completion or a row with a failed judge
+        # keeps its measured score in the report but never updates a skill.
+        if (
+            row["model"] not in AUTO_MODELS
+            and _has_grade(row)
+            and claims_complete_answer(row)
+            and not _judge_failed(row)
+        ):
             grouped[str(row["model"])].append(row)
     updated = []
     for model, rows in grouped.items():
@@ -756,6 +1297,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
     parser.add_argument("--output", type=Path, help="optional JSON report path")
     parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument(
+        "--sample",
+        choices=SAMPLING_MODES,
+        default="balanced",
+        help="balanced: tier round-robin (default); coverage: every domain and difficulty band",
+    )
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--dry-run", action="store_true", help="deterministic offline mock; no network")
@@ -771,7 +1318,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="valid scores required: 2 or 3 (default 3, config: judge_min_valid)",
+        help="valid scores required: 2 or 3 (default: panel majority, "
+        "config: judge_min_valid)",
     )
     return parser
 
@@ -790,7 +1338,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config_path = args.update_config or args.config
     try:
         config = load_config(config_path)
-        configured_minimum = config.get("judge_min_valid", DEFAULT_MIN_VALID_JUDGES)
+        configured_minimum = config.get("judge_min_valid", judge_quorum(args.judge_models))
         minimum = (
             args.min_valid_judges if args.min_valid_judges is not None else configured_minimum
         )
@@ -806,9 +1354,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ids = [str(p["id"]) for p in population if p.get("id") is not None]
         if not population or any(not value.strip() for value in ids) or len(set(ids)) != len(population):
             parser.error("prompts must contain nonempty IDs unique after string conversion")
-        prompts = evaluation_sample(population, args.limit)
-        if len(prompts) != min(args.limit, len(population)):
-            parser.error("cannot sample requested prompts from the available difficulty tiers")
+        if args.sample == "coverage":
+            prompts, sampling = coverage_sample(population, args.limit)
+        else:
+            prompts = balanced_sample(population, args.limit)
+            if len(prompts) != min(args.limit, len(population)):
+                parser.error("cannot sample requested prompts from the available difficulty tiers")
+            sampling = {
+                "mode": args.sample,
+                "limit": args.limit,
+                "selected_ids": [str(p["id"]) for p in prompts],
+            }
         singles = enabled_models(config) if args.all_enabled else [args.model]
         if not singles or any(model not in (config.get("models") or {}) for model in singles):
             parser.error("--model must exist in the selected model config")
@@ -836,8 +1392,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "dry_run": args.dry_run,
             "url": _safe_url(args.url),
             "judge_models": args.judge_models,
-            "min_valid_judges": args.min_valid_judges,
+            "min_valid_judges": min_valid_judges(args),
+            "judge_quorum": judge_quorum(args.judge_models),
             "holdout_sha256": hashlib.sha256(args.prompts.read_bytes()).hexdigest(),
+            "sampling": sampling,
             "models": summaries,
             "anti_collapse": anti_collapse,
             "promotion_proof": proof,
@@ -855,7 +1413,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered, encoding="utf-8")
     print(rendered, end="")
-    return 1 if any(row.get("error") for row in results) else 0
+    # #421: keep the run fail-closed without turning a judged failure into a
+    # row error: truncated answers, missing termination metadata, unclaimed
+    # legacy rows and quorum abstentions mark a partial run, exactly as
+    # request errors do.
+    return (
+        1
+        if any(
+            row.get("error")
+            or not claims_complete_answer(row)
+            or row.get("quality") is None
+            for row in results
+        )
+        else 0
+    )
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import (
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/timing"
 )
 
 func preferredProviderForRequest(ctx context.Context) string {
@@ -29,6 +30,8 @@ func planProvidersForRequest(ctx context.Context, s *Service, headers http.Heade
 }
 
 func requestEligibility(ctx context.Context, s *Service, surface string, headers http.Header) (credentials.Eligibility, error) {
+	stage := timing.PathFrom(ctx).Start(timing.Credentials)
+	defer stage.End()
 	enabled := s.enabledProvidersForRequest(ctx, surface, headers)
 	if (surface != providers.ProviderGoogle || geminiCrossFormatAllowed(ctx)) && credentials.PaidCapacityUnfunded(ctx) {
 		enabled = restrictToCustomerFundedProviders(ctx, headers, enabled)
@@ -36,6 +39,12 @@ func requestEligibility(ctx context.Context, s *Service, surface string, headers
 	enabled, err := credentials.ApplyWeaveCreditsPolicy(ctx, enabled)
 	if err != nil {
 		return credentials.Eligibility{}, err
+	}
+	if workerIncludedOnly(ctx) {
+		enabled = workerIncludedProviders(s, enabled)
+		if len(enabled) == 0 {
+			return credentials.Eligibility{}, policy.ErrNoRoutableModels
+		}
 	}
 	if sponsor := requestcontext.ChatSponsor(ctx); sponsor != nil {
 		gateway := sponsor.Provider()

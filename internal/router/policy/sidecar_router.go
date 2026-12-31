@@ -439,10 +439,8 @@ func (r *SidecarRouter) Route(ctx context.Context, req router.Request) (router.D
 		Candidates:               resolved.Candidates,
 	}
 	query.InteractionStateInputs = r.classifierReadsInteractionStateInputs(capabilities)
-	res, err := r.decider.Decide(ctx, query)
+	res, resolved, err := r.decide(ctx, req, query, resolved)
 	if err != nil {
-		observability.FromContext(ctx).Error("Policy router sidecar decision failed",
-			append([]any{"strategy", strategy, "err", err}, candidateLogFields(resolved)...)...)
 		if errors.Is(err, router.ErrPolicyPinUnavailable) {
 			return router.Decision{}, fmt.Errorf("%s: sidecar decide: %w", strategy, err)
 		}

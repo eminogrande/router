@@ -52,3 +52,29 @@ func TestEveryChannelRoutingModelIsRecognizedForTheUpstreamLoopGuard(t *testing.
 		require.True(t, IsRoutingModel(string(model)), "%s must be refused as an upstream wire model", model)
 	}
 }
+
+func TestConfiguredRoutingModel(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured string
+		wantModel  RoutingModel
+		wantOK     bool
+	}{
+		{name: "empty", configured: ""},
+		{name: "whitespace", configured: "   "},
+		{name: "alias", configured: ModelAutomaticAlias, wantModel: ModelAutomatic, wantOK: true},
+		{name: "display name", configured: ModelAutomaticDisplayName, wantModel: ModelAutomatic, wantOK: true},
+		{name: "automatic", configured: string(ModelAutomatic), wantModel: ModelAutomatic, wantOK: true},
+		{name: "assigned profile", configured: string(ModelAutoEfficient), wantModel: ModelAutoEfficient, wantOK: true},
+		{name: "versioned hmm id", configured: string(ModelHMM), wantModel: ModelHMM, wantOK: true},
+		{name: "whitespace trimmed", configured: "  " + string(ModelHMM) + "  ", wantModel: ModelHMM, wantOK: true},
+		{name: "unknown", configured: "weave-missing"},
+		{name: "concrete model id", configured: "gpt-6.1-sol"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, ok := ConfiguredRoutingModel(tc.configured)
+			require.Equal(t, tc.wantOK, ok)
+			require.Equal(t, tc.wantModel, model)
+		})
+	}
+}

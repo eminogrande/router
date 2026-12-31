@@ -7,8 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	"weave-os/router/internal/observability"
 )
 
 const (
@@ -53,9 +57,13 @@ type Config struct {
 	Journal               *PostgresJournal
 	TokenStore            TokenStore
 	InternalRouterKey     string
+	verifiedKeys          *verifiedKeyCache
 }
 
 func Middleware(cfg Config) gin.HandlerFunc {
+	if cfg.verifiedKeys == nil {
+		cfg.verifiedKeys = newVerifiedKeyCache(verifiedKeyTTL, verifiedKeyCapacity, time.Now)
+	}
 	return func(c *gin.Context) {
 		if !cfg.Enabled || !protectedPath(c.Request.URL.Path) {
 			c.Next()
@@ -87,16 +95,31 @@ func serveNuriToken(c *gin.Context, cfg Config, token string) {
 		writeUnauthorized(c)
 		return
 	}
-	if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
-		if errors.Is(err, ErrInvalidToken) {
-			writeUnauthorized(c)
-		} else {
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "token_store_unavailable"})
-		}
+	record, err := cfg.TokenStore.Authenticate(c.Request.Context(), token)
+	if err == nil {
+		cfg.verifiedKeys.remember(token, record)
+		injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
+		c.Next()
+		return
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		cfg.verifiedKeys.forget(token)
+		writeUnauthorized(c)
+		return
+	}
+	observability.FromGin(c).Warn("Nuri token store unavailable; falling back to a remembered key", "err", err)
+	if _, ok := cfg.verifiedKeys.lookup(token); !ok {
+		writePaymentEdgeBusy(c)
 		return
 	}
 	injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
 	c.Next()
+}
+
+func writePaymentEdgeBusy(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Retry-After", "1")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "service_unavailable"})
 }
 
 func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
@@ -107,6 +130,12 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 		if verifier, ok := cfg.Verifier.(*PayAIVerifier); ok && payment.Rail == RailX402 {
 			serveExact(c, cfg, verifier, payment.Credential)
 			return true
+		}
+		if verifier, ok := cfg.Verifier.(*PayAIVerifier); ok && payment.Rail == RailL402 {
+			if serveL402(c, cfg, verifier, payment) {
+				return true
+			}
+			continue
 		}
 		c.Request.Header.Del(PaymentSignatureHeader)
 		receipt, err := verifyWithReceipt(c.Request.Context(), cfg.Verifier, payment)
@@ -123,6 +152,41 @@ func serveVerifiedPayment(c *gin.Context, cfg Config) bool {
 		return true
 	}
 	return false
+}
+
+func serveL402(c *gin.Context, cfg Config, verifier *PayAIVerifier, payment Payment) bool {
+	paymentHash, err := verifier.verifyL402(payment.Credential)
+	if err != nil {
+		return false
+	}
+	if cfg.Journal == nil {
+		writeJournalUnavailable(c)
+		return true
+	}
+	id := c.Writer.Header().Get("X-Request-ID")
+	if id == "" {
+		id = uuid.NewString()
+		c.Header("X-Request-ID", id)
+	}
+	claimed, err := cfg.Journal.claimL402(c.Request.Context(), paymentHash, id)
+	if err != nil {
+		writeJournalUnavailable(c)
+		return true
+	}
+	if !claimed {
+		return false
+	}
+	c.Request.Header.Del(PaymentSignatureHeader)
+	injectInternalRouterKey(c.Request, "", cfg.InternalRouterKey)
+	c.Request.Header.Set(PaymentRailHeader, payment.Rail)
+	c.Header(PaymentRailHeader, payment.Rail)
+	c.Next()
+	return true
+}
+
+func writeJournalUnavailable(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "journal_unavailable"})
 }
 
 func protectedPath(path string) bool {

@@ -6,7 +6,8 @@ and a faster response each answer a different question.
 
 ## Start here
 
-From the repository root, use Python 3.12 with PyYAML 6 installed.
+From the repository root, use Python 3.12 with the scorer runtime dependencies
+(`PyYAML`, `numpy`, `xgboost`, `httpx` in [sidecars/nuri-scorer/pyproject.toml](../sidecars/nuri-scorer/pyproject.toml)) installed.
 
 ```sh
 python3 bench/nuri/maintenance.py
@@ -95,20 +96,23 @@ python3 bench/nuri/eval_model.py --url "${CHAT_URL:?}" --model "${PINNED_MODEL:?
   with the serving revisions and panel. A forced request uses strict passthrough. The evaluator checks
   the router model header first, falling back to the response identity. This verifies what the endpoint
   reports. It cannot prove which weights a gateway loaded.
-- [ ] **Separate failures from weak answers.** The default grade is the median of three verified
-  scores. For a screening run, `--min-valid-judges 2` or `judge_min_valid: 2` allows two valid
-  scores. The CLI overrides the pool setting. Check `judge_failures` and the `graded` count.
-  Below the minimum, an answered request stays in `succeeded` with `quality: null`. It contributes
-  no grade to the mean or skills. Only inference failures reduce the mean as failed attempts.
-  A substituted or unidentified judge invalidates the panel even if two other judges answered.
-  This counts in report `errors`, separately from `inference_errors`. Any error or ungraded
+- [ ] **Separate failures from weak answers.** Judges grade correctness, completeness and instruction
+  following from 0 to 1. The grade is the median of the valid scores once a majority of the panel
+  scored (two of three by default). `--min-valid-judges 2` or `judge_min_valid: 2` sets that minimum
+  explicitly, up to all three; the CLI overrides the pool setting. Check `judge_failures` and the
+  `graded` count. Below the minimum, an answered request stays in `succeeded` with `quality: null`.
+  It contributes no grade to the mean or skills. Only inference failures reduce the mean as failed
+  attempts. A substituted or unidentified judge invalidates the panel even if two other judges
+  answered. This counts in report `errors`, separately from `inference_errors`. Any error or ungraded
   answer blocks promotion. Review coverage before updating profiles and rerun incomplete samples.
 - [ ] **Compare by domain.** The `paired_quality` report matches prompt IDs and counts Auto wins, ties,
   losses and ungraded pairs per pinned model. Positive mean differences favor Auto. The counts include
   pairs where either answer came from a judge, flagged as `judge_overlap_pairs`. Review tool recovery
-  and coding failures first. Short samples now interleave categories within tiers. The 300-prompt replay
-  keeps its previous order. Rerun old short baselines because the selected IDs and latency timing changed.
-  Answer latency excludes client semaphore waits and grading. Estimate judge spend separately from answer cost.
+  and coding failures first. The evaluator default keeps the legacy tier round-robin; `--sample coverage`
+  plans every domain and difficulty band before grading. The offline checklist's short samples interleave
+  categories within tiers, and the 300-prompt replay keeps its previous order. Rerun old short baselines
+  because the latency timing changed. Answer latency excludes client semaphore waits and grading. Estimate
+  judge spend separately from answer cost.
 
 For the whole pool, replace `--model "${PINNED_MODEL:?}"` with `--all-enabled`. Check the call count
 and overlap first. To propose skills, copy the pool file to an ignored working path and use

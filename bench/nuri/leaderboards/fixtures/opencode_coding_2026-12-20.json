@@ -1,0 +1,69 @@
+{
+  "entries": [
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": "v4.1-flash",
+      "score": 0.7
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "glm-5.4",
+      "name": "GLM 5.4",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 0.2
+    },
+    {
+      "budget": "unlimited",
+      "citation": "https://example.invalid/benchlm",
+      "coverage": null,
+      "evidence": "independent",
+      "harness": "nuri-harness-v3",
+      "model_id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "openness": "unknown",
+      "reasoning_effort": "high",
+      "reported_rank": null,
+      "revision": null,
+      "score": 0.63
+    }
+  ],
+  "metric": {
+    "direction": "higher",
+    "name": "pass rate",
+    "scale": [
+      0,
+      1
+    ]
+  },
+  "schema_version": "nuri-public-scores-v1",
+  "source": {
+    "kind": "independent",
+    "name": "opencode",
+    "retrieved_at": "2026-12-20",
+    "url": "https://example.invalid/opencode"
+  },
+  "task": {
+    "benchmark": "OpenCode Eval",
+    "components": [
+      "swe-bench-verified"
+    ],
+    "domain": "coding",
+    "harness": "nuri-harness-v3"
+  }
+}

@@ -204,12 +204,15 @@ func TestProxyOpenAIChatCompletion_EmptyAutoStreamSwitchesProvider(t *testing.T)
 			body := []byte(`{"model":"auto","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", nil)
 			require.NoError(t, svc.ProxyOpenAIChatCompletion(authedCtx(uuid.NewString()), body, rec, req))
-			require.Len(t, primary.proxyBodies, 1)
 			if tc.keepPrimary {
+				require.Len(t, primary.proxyBodies, 1)
 				require.Empty(t, backup.proxyBodies)
 				assert.Contains(t, rec.Body.String(), tc.stream)
 				return
 			}
+			// An empty completion says nothing about the provider that sent it, so
+			// that binding is retried once before the walk switches providers.
+			require.Len(t, primary.proxyBodies, 2)
 			assert.NotContains(t, rec.Body.String(), "private")
 			require.Len(t, backup.proxyBodies, 1)
 			assert.Contains(t, rec.Body.String(), `"content":"hi"`)

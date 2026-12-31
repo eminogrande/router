@@ -51,7 +51,7 @@ and the retraining rollback read the health test's reports.
 | --- | --- | --- | --- |
 | [Error digest](#error-digest) | daily 01:10 | 40 min | `chores/error-digest-<date>.md` |
 | [Model discovery](#model-discovery) (plain cron, not an agent) | daily 04:40 | — | `model-discovery-<date>.md` |
-| [Model lifecycle actor](#model-lifecycle-actor) (GitHub Actions, not a host chore) | daily 05:30 and after a release | — | one pull request on `model-lifecycle` |
+| [Model lifecycle actor](#model-lifecycle-actor) (GitHub Actions, not a host chore) | daily 05:30 and on demand | — | one pull request on `model-lifecycle` |
 | [Credit watch](#credit-watch) | every 6 h at :20 | 20 min | `chores/credit-watch-<date>-<HH>Z.md`, `alerts/credit-watch.md` |
 | [Pool measurement](#pool-measurement) | daily 02:15 | 60 min | `chores/pool-measure-<date>.md`, `measure-<date>.json` |
 | [Retraining](#retraining) | Sundays 03:20 | 90 min | `chores/retrain-<date>.md` |
@@ -216,6 +216,42 @@ check with it); `GITHUB_TOKEN` (or the root-only `NURI_GITHUB_TOKEN_FILE`, defau
 issue filing; `NURI_DISCOVERY_REPO` selects the repository and disables filing when empty; `NURI_DISCOVERY_PROVIDERS`
 scopes the run; `NURI_REPORTS_DIR` moves the report.
 
+### Check image capability before a catalog update
+
+Run this offline after changing providers, folding aliases or updating a model build.
+Set the count to the number of images in the task. This reads the checkout and does
+not need a key, call a provider or change routing.
+
+```sh
+work=$(mktemp -d)
+go run ./cmd/model-discovery --catalog-json "$work/catalog.json" --check-images 1
+python3 - "$work/catalog.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as source:
+    snapshot = json.load(source)
+print(snapshot["image_check"])
+for model in snapshot["models"]:
+    for binding in model["bindings"]:
+        print(model["id"], binding["provider"], binding["upstream_id"],
+              binding["image_check"], binding.get("max_images_per_request", "no recorded limit"))
+PY
+```
+
+The check covers all catalog bindings, including ones only available with an explicit
+request or a particular plan. Omitting `--check-images` preserves the usual export.
+
+- `unsupported` means the catalog explicitly marks the model as unable to read images.
+- `over_limit` means the request exceeds this binding's image limit. Another binding
+  for the same model can have a different limit.
+- `unverified` means no recorded constraint rules the binding out. The model's
+  `image_input` is `unknown`. An absent limit gives no evidence of unlimited support.
+
+A model counts once in `blocked_models` when no binding passes these static checks.
+All other models count once in `unverified_models`. Check the caller's access separately.
+Before claiming support, verify a synthetic image reached the actual serving provider
+and that the answer depends on its contents. Record a fallback success against the route
+that answered. Never remove the image to obtain a successful status.
+
 ## Model lifecycle actor
 
 **Purpose.** Turn what discovery found into a pull request that binds a new model, measures what the router can already
@@ -226,8 +262,11 @@ tags or releases.
 
 `.github/workflows/nuri-model-lifecycle.yml` runs daily at 05:30 UTC, on demand and after a published release. It runs
 `cmd/model-discovery --json` twice, two minutes apart, against `https://auto.paymentrequired.com` with the repository
-secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well. Then
-`scripts/nuri_model_lifecycle.py` decides and edits:
+secret `NURI_INTERNAL_SERVICE_TOKEN`, so the labelled discovery issues are filed or updated from GitHub as well.
+After a release the workflow ends at discovery. It does not receive the operator key, run inference or open a lifecycle PR.
+Only the scheduled and manually dispatched runs proceed to `scripts/nuri_model_lifecycle.py` with the operator key.
+Those runs can spend money. For a capped pilot, use the [offline checklist](NURI-REFRESH-CHECKLIST.md) and review
+the call and cost limits separately. The actor performs these steps:
 
 - **Bind.** Every model a followed provider advertises without a binding gets the advertised upstream id. A model the
   catalog already knows gains a `ProviderBinding`; an unknown id becomes an untiered row
@@ -356,6 +395,8 @@ Do what steps 1 ("probe every enabled model") and 2 ("re-measure the pool") of
 
 Done: every enabled model was probed and has a fresh `measured` block stamped today or is listed with the reason it
 kept the old one, every model that failed three runs in a row is disabled, and the scorer still serves.
+Begin the Markdown report with exactly `Result: ok` for a completed measurement with accepted samples
+and a verified scorer, or `Result: failed` if blocked, unsuccessful or incomplete.
 Output: `/opt/nuri-router/reports/chores/pool-measure-<date>.md`; raw `/opt/nuri-router/reports/measure-<date>.json`.
 <!-- /prompt:pool-measure -->
 
@@ -399,6 +440,9 @@ probe, measure, label or embed; the only rollback is the health rule below.
 
 Done: the served version is either unchanged with a stated reason, a new version that passed every gate and is
 confirmed by the scorer's readiness output, or the previous version restored because the health rule fired.
+Begin the Markdown report with exactly `Result: ok` for a completed evaluation (including a candidate
+rejected by a valid gate), `Result: no_new_data` if there was nothing to train or re-evaluate, or
+`Result: failed` for blocked, unsuccessful or incomplete work.
 Output: `/opt/nuri-router/reports/chores/retrain-<date>.md`.
 <!-- /prompt:retrain -->
 

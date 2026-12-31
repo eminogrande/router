@@ -45,18 +45,19 @@ var expectedSessionAffinityMechanism = map[string]sessionAffinityMechanism{
 // off expectedSessionAffinityMechanism because the generic
 // x-session-affinity header default is correct for them.
 var defaultMechanismProviders = map[string]struct{}{
-	providers.ProviderFireworks:               {},
-	providers.ProviderDeepInfra:               {},
-	providers.ProviderMiniMax:                 {},
-	providers.ProviderSynthetic:               {},
-	providers.ProviderTogether:                {},
-	providers.ProviderMeta:                    {},
-	providers.ProviderWafer:                   {},
-	providers.ProviderConcentrate:             {},
-	providers.ProviderAllModels:               {},
-	providers.ProviderCodeFastCodex:           {},
-	providers.ProviderCodeFastPAYGOpenAI:      {},
-	providers.ProviderCodeFastUnlimitedOpenAI: {},
+	providers.ProviderFireworks:                {},
+	providers.ProviderDeepInfra:                {},
+	providers.ProviderMiniMax:                  {},
+	providers.ProviderSynthetic:                {},
+	providers.ProviderTogether:                 {},
+	providers.ProviderMeta:                     {},
+	providers.ProviderWafer:                    {},
+	providers.ProviderConcentrate:              {},
+	providers.ProviderAllModels:                {},
+	providers.ProviderCodeFastCodex:            {},
+	providers.ProviderCodeFastPAYGOpenAI:       {},
+	providers.ProviderCodeFastUnlimitedOpenAI:  {},
+	providers.ProviderCodeFastUnlimitedOpenAI2: {},
 }
 
 // TestSessionAffinityCoversEveryOpenAICompatProvider guards against a new

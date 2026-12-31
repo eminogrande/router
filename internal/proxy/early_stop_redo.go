@@ -10,10 +10,11 @@ import (
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
+	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/translate"
 )
 
-const ReasonEarlyStopRedo = "early-stop-redo"
+const ReasonEarlyStopRedo = sessionpin.ReasonRescueEarlyStopRedo
 
 const markerReasonEarlyStop = "re-served after an early stop"
 

@@ -5,9 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
-
-	"github.com/tidwall/gjson"
 )
 
 const (
@@ -46,7 +45,19 @@ func upstreamErrorHTTPStatus(err error) (int, bool) {
 	return 0, false
 }
 
-func chatMessageHasUsableOutput(choice gjson.Result) bool {
+func chatMessageHasAnswerOutput(message jsonpath.Result) bool {
+	if _, prose := splitLeadingThink(chatContentText(message.Get("content"))); prose != "" {
+		return true
+	}
+	for _, toolCall := range message.Get("tool_calls").Array() {
+		if toolCall.Get("function.name").String() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func chatMessageHasUsableOutput(choice jsonpath.Result) bool {
 	if chatContentHasText(choice.Get("content")) {
 		return true
 	}
@@ -58,17 +69,12 @@ func chatMessageHasUsableOutput(choice gjson.Result) bool {
 	return false
 }
 
-func chatCompletionHasReasoningOutput(body []byte) bool {
-	reasoning := gjson.GetBytes(body, "choices.0.message.reasoning_content")
-	return reasoning.Type == gjson.String && reasoning.String() != ""
-}
-
-func chatContentHasText(content gjson.Result) bool {
+func chatContentHasText(content jsonpath.Result) bool {
 	return chatContentText(content) != ""
 }
 
-func chatContentText(content gjson.Result) string {
-	if content.Type == gjson.String {
+func chatContentText(content jsonpath.Result) string {
+	if content.Type == jsonpath.String {
 		return content.String()
 	}
 	if !content.IsArray() {
@@ -76,7 +82,7 @@ func chatContentText(content gjson.Result) string {
 	}
 	var text strings.Builder
 	for _, part := range content.Array() {
-		if part.Get("text").Type == gjson.String && part.Get("text").String() != "" {
+		if part.Get("text").Type == jsonpath.String && part.Get("text").String() != "" {
 			text.WriteString(part.Get("text").String())
 		}
 	}
@@ -84,7 +90,7 @@ func chatContentText(content gjson.Result) string {
 }
 
 func anthropicResponseHasUsableOutput(body []byte) bool {
-	for _, block := range gjson.GetBytes(body, "content").Array() {
+	for _, block := range jsonpath.GetBytes(body, "content").Array() {
 		switch block.Get("type").String() {
 		case "text", "tool_use":
 			if block.Get("text").String() != "" || block.Get("name").String() != "" {
@@ -99,7 +105,7 @@ func anthropicResponseHasUsableOutput(body []byte) bool {
 	return false
 }
 
-func responsesResponseHasUsableOutput(resp gjson.Result) bool {
+func responsesResponseHasUsableOutput(resp jsonpath.Result) bool {
 	for _, item := range resp.Get("output").Array() {
 		if responsesItemHasUsableOutput(item) {
 			return true
@@ -108,7 +114,7 @@ func responsesResponseHasUsableOutput(resp gjson.Result) bool {
 	return false
 }
 
-func responsesItemHasUsableOutput(item gjson.Result) bool {
+func responsesItemHasUsableOutput(item jsonpath.Result) bool {
 	switch responsesItemType(item.Get("type").String()) {
 	case responsesMessageItem:
 		for _, part := range item.Get("content").Array() {
@@ -147,7 +153,7 @@ func nativeResponsesStatusIsAnswerTerminal(status string) bool {
 	}
 }
 
-func nativeResponsesIsEmptyTerminal(resp gjson.Result) bool {
+func nativeResponsesIsEmptyTerminal(resp jsonpath.Result) bool {
 	if !resp.Get("output").IsArray() {
 		return false
 	}
@@ -157,7 +163,7 @@ func nativeResponsesIsEmptyTerminal(resp gjson.Result) bool {
 	return !nativeResponsesResponseHasUsableOutput(resp)
 }
 
-func nativeResponsesResponseHasUsableOutput(resp gjson.Result) bool {
+func nativeResponsesResponseHasUsableOutput(resp jsonpath.Result) bool {
 	for _, item := range resp.Get("output").Array() {
 		if nativeResponsesItemHasUsableOutput(item) {
 			return true
@@ -166,7 +172,7 @@ func nativeResponsesResponseHasUsableOutput(resp gjson.Result) bool {
 	return false
 }
 
-func nativeResponsesItemHasUsableOutput(item gjson.Result) bool {
+func nativeResponsesItemHasUsableOutput(item jsonpath.Result) bool {
 	if responsesItemHasUsableOutput(item) {
 		return true
 	}
@@ -186,7 +192,7 @@ func nativeResponsesItemHasUsableOutput(item gjson.Result) bool {
 	return false
 }
 
-func nativeResponsesContentHasUsableOutput(part gjson.Result) bool {
+func nativeResponsesContentHasUsableOutput(part jsonpath.Result) bool {
 	switch responsesContentType(part.Get("type").String()) {
 	case responsesOutputText:
 		return part.Get("text").String() != ""

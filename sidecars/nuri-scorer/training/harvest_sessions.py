@@ -65,7 +65,9 @@ CORRECTION = re.compile(
 
 # --- scrubbing -------------------------------------------------------------
 # Order matters: strip whole private keys and JWTs before the generic
-# assignment rule, and strip URL credentials before plain emails.
+# assignment rule, and strip URL credentials before plain emails. The
+# router-issued ``rk_``/``ra_``/``rs_`` prefixes are listed explicitly: their
+# 24-character alphanumeric body is too short for the generic token detector.
 SCRUB_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]", str], ...] = (
     (
         "private-key",
@@ -80,7 +82,7 @@ SCRUB_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]", str], ...] = (
     (
         "api-key",
         re.compile(
-            r"\b(?:nuri_sk_|llmgtwy_|sk-or-|sk-cp-|sk-kimi-|sk-proj-|sk-ant-|sk-live-|sk-test-|sk-|rk_live_|rk_|"
+            r"\b(?:nuri_sk_|llmgtwy_|sk-or-|sk-cp-|sk-kimi-|sk-proj-|sk-ant-|sk-live-|sk-test-|sk-|rk_live_|rk_|ra_|rs_|"
             r"ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xoxb-|xoxp-|xoxa-|npm_|pypi-|dop_v1_|hf_|"
             r"AIza|ya29\.)[A-Za-z0-9_\-.~]{8,}"
         ),
@@ -120,7 +122,7 @@ SCRUB_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]", str], ...] = (
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
 _KEY_PREFIX = re.compile(
-    r"\b(?:nuri_sk_|llmgtwy_|sk-or-|sk-cp-|sk-kimi-|sk-proj-|sk-ant-|sk-live-|sk-test-|sk-|rk_live_|rk_|"
+    r"\b(?:nuri_sk_|llmgtwy_|sk-or-|sk-cp-|sk-kimi-|sk-proj-|sk-ant-|sk-live-|sk-test-|sk-|rk_live_|rk_|ra_|rs_|"
     r"ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xoxb-|xoxp-|xoxa-|npm_|pypi-|dop_v1_|hf_|AIza|ya29\.)"
     r"[A-Za-z0-9_\-.~]{8,}"
 )

@@ -174,7 +174,6 @@
           "ErrorClass": "upstream_5xx",
           "EstimatedInputTokens": 1,
           "FailoverAttempted": true,
-          "FailoverUsed": true,
           "FailureOwner": "provider",
           "FinalModelFamily": "deepseek/deepseek-v-pro",
           "FreshDecisionModel": "deepseek/deepseek-v4-pro",

@@ -48,8 +48,7 @@ func collectDeltas(out string) (thinking, text string) {
 
 func TestThinkTagStreaming_RoutesLeadingThinkToThinking(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
 
 	// <think> split across deltas, then the real answer.
@@ -79,8 +78,7 @@ func TestThinkTagStreaming_RoutesLeadingThinkToThinking(t *testing.T) {
 
 func TestThinkTagStreaming_MidProseStaysText(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
 
 	feedChat(t, w,
@@ -94,7 +92,7 @@ func TestThinkTagStreaming_MidProseStaysText(t *testing.T) {
 	assert.Contains(t, out, `"content_block":{"type":"text"`)
 }
 
-func TestThinkTagStreaming_DisabledPassesThrough(t *testing.T) {
+func TestThinkTagStreaming_SplitsWithoutOptIn(t *testing.T) {
 	rec := httptest.NewRecorder()
 	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
@@ -105,15 +103,17 @@ func TestThinkTagStreaming_DisabledPassesThrough(t *testing.T) {
 	require.NoError(t, w.Finalize())
 
 	out := rec.Body.String()
-	// Without the flag, the <think> tag stays in the text channel.
-	assert.NotContains(t, out, `"content_block":{"type":"thinking"`)
-	assert.Contains(t, out, "<think>")
+	// Splitting is model-agnostic: no per-model opt-in decides it.
+	assert.Contains(t, out, `"content_block":{"type":"thinking"`)
+	assert.NotContains(t, out, "<think>")
+	thinking, text := collectDeltas(out)
+	assert.Equal(t, "reasoning", thinking)
+	assert.Equal(t, "answer", text)
 }
 
 func TestThinkTagStreaming_ThinkingThenToolCall(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
 
 	feedChat(t, w,
@@ -133,8 +133,7 @@ func TestThinkTagStreaming_ThinkingThenToolCall(t *testing.T) {
 
 func TestThinkTagNonStreaming_SplitsThinkingAndText(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(false)) // buffered path
 	w.WriteHeader(http.StatusOK)
 
@@ -159,8 +158,7 @@ func TestThinkTagNonStreaming_SplitsThinkingAndText(t *testing.T) {
 
 func TestThinkTagNonStreaming_ReasoningAndTagFoldIntoOneBlock(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(false)) // buffered path
 	w.WriteHeader(http.StatusOK)
 
@@ -188,8 +186,7 @@ func TestThinkTagNonStreaming_ReasoningAndTagFoldIntoOneBlock(t *testing.T) {
 
 func TestThinkTagNonStreaming_NoLeadingThinkUnchanged(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(false))
 	w.WriteHeader(http.StatusOK)
 
@@ -209,8 +206,7 @@ func TestThinkTagNonStreaming_NoLeadingThinkUnchanged(t *testing.T) {
 
 func TestThinkTagStreaming_UnclosedFlushedAsThinking(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
 
 	// finish_reason=length, never closed the tag.
@@ -271,8 +267,7 @@ func TestReasoningContent_MultipleThinkingBlocksReadTheSameStreamedOrNot(t *test
 
 func TestThinkTagStreaming_UTF8EmDashAtCut(t *testing.T) {
 	rec := httptest.NewRecorder()
-	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil).
-		WithThinkTagReasoning(true)
+	w := translate.NewAnthropicSSETranslator(rec, "xiaomi/mimo-v2.5-pro", nil)
 	require.NoError(t, w.Prelude(true))
 
 	openTag, closeTag := "<"+"think>", "</"+"think>"

@@ -9,6 +9,7 @@ import (
 	"weave-os/router/internal/auth"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/candidates"
@@ -277,18 +278,18 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 		}, nil
 	}
 
+	availableProviders := req.EnabledProviders
+	if availableProviders == nil {
+		availableProviders = s.credentials.KeyedProviders
+	}
 	model, found := catalog.ByID(req.RequestedModel)
-	if !found {
+	if !found && !installedEndpointBinding(req, availableProviders) {
 		return router.Decision{}, &PassthroughModelUnknownError{
 			Model:                    req.RequestedModel,
 			RoutingPolicyPassthrough: auth.RoutingPassthroughFrom(ctx) && !auth.ClientModelPassthroughFrom(ctx),
 		}
 	}
 
-	availableProviders := req.EnabledProviders
-	if availableProviders == nil {
-		availableProviders = s.credentials.KeyedProviders
-	}
 	if availableProviders == nil {
 		if model.PrimaryProvider() == "" {
 			return router.Decision{}, fmt.Errorf("requested model %q has no available provider: %w", req.RequestedModel, router.ErrNoEligibleProvider)
@@ -309,4 +310,9 @@ func (s *Service) callerModelPassthroughDecision(ctx context.Context, req router
 		Model:    req.RequestedModel,
 		Reason:   blindExperimentPublicDecisionReason,
 	}, nil
+}
+
+func installedEndpointBinding(req router.Request, available map[string]struct{}) bool {
+	binding, found := catalog.ResolveBindingWithCustomPreferring(req.RequestedModel, available, req.CustomBindings, catalog.PreferredProviderFor(req.RequestedModel, req.PreferredProvider, req.PlanProviders))
+	return found && providers.CustomProtocol(binding.Provider) != ""
 }

@@ -386,6 +386,36 @@ func (r *installationRepo) UpdateFlagOverrides(ctx context.Context, externalID, 
 	return nil
 }
 
+func (r *installationRepo) UpdateBoolFlagOverride(ctx context.Context, externalID, id string, key flags.Key, value *bool) error {
+	parsed, err := uuid.Parse(id)
+	if err != nil {
+		return err
+	}
+	q := dbbudget.Queries(r.tx)
+	var rows int64
+	if value == nil {
+		rows, err = q.UpdateModelRouterInstallationClearFlagOverride(ctx, sqlc.UpdateModelRouterInstallationClearFlagOverrideParams{
+			ID:         parsed,
+			ExternalID: externalID,
+			FlagKey:    string(key),
+		})
+	} else {
+		rows, err = q.UpdateModelRouterInstallationBoolFlagOverride(ctx, sqlc.UpdateModelRouterInstallationBoolFlagOverrideParams{
+			ID:         parsed,
+			ExternalID: externalID,
+			FlagKey:    string(key),
+			Value:      *value,
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return auth.ErrInstallationNotFound
+	}
+	return nil
+}
+
 type apiKeyRepo struct {
 	tx sqlc.DBTX
 }

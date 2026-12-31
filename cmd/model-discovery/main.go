@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ type options struct {
 	out         string
 	jsonPath    string
 	catalogJSON string
+	imageCount  int
 	routerURL   string
 	providers   []string
 	repo        string
@@ -86,7 +88,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) er
 		return err
 	}
 	if opts.catalogJSON != "" {
-		return writeCatalogJSON(opts.catalogJSON)
+		return writeCatalogJSON(opts.catalogJSON, opts.imageCount)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
@@ -99,6 +101,15 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	out := flags.String("out", "-", "report path, - for stdout")
 	jsonPath := flags.String("json", "", "findings JSON path; empty writes no findings file")
 	catalogJSON := flags.String("catalog-json", "", "write the checkout's catalog as JSON to this path and exit; no router call")
+	var imageCount int
+	flags.Func("check-images", "check a positive image count against offline catalog limits", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return errors.New("--check-images requires a positive image count")
+		}
+		imageCount = n
+		return nil
+	})
 	routerURL := flags.String("router-url", defaultRouterURL, "base URL of the running router that owns the provider credentials")
 	providersFlag := flags.String("providers", "", "comma-separated providers to check; empty checks every configured provider")
 	repo := flags.String("github-repo", defaultRepo, "owner/name for issue filing; empty disables")
@@ -109,6 +120,9 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 	}
 	if flags.NArg() > 0 {
 		return options{}, errors.New("unexpected positional arguments")
+	}
+	if imageCount > 0 && strings.TrimSpace(*catalogJSON) == "" {
+		return options{}, errors.New("--check-images requires --catalog-json")
 	}
 	token := getenv("GITHUB_TOKEN")
 	if *tokenStdin {
@@ -122,6 +136,7 @@ func parseOptions(args []string, getenv func(string) string) (options, error) {
 		out:         *out,
 		jsonPath:    strings.TrimSpace(*jsonPath),
 		catalogJSON: strings.TrimSpace(*catalogJSON),
+		imageCount:  imageCount,
 		routerURL:   strings.TrimRight(strings.TrimSpace(*routerURL), "/"),
 		providers:   splitProviders(*providersFlag),
 		repo:        strings.TrimSpace(*repo),

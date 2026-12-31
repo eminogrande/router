@@ -146,14 +146,18 @@ function useComparisonLabel(range: DateRange) {
   return comparisonModel ? formatRouterModelName(comparisonModel) : COMPARISON_FALLBACK;
 }
 
-/** Bucketed cost for the range plus the same-length window before it, for period change. */
-function useCostSeries(granularity: Granularity, range: DateRange) {
-  const current = useRouterMetricSeries({
+function useCurrentCostSeries(granularity: Granularity, range: DateRange) {
+  return useRouterMetricSeries({
     granularity,
     group: RouterMetricGroup.CostType,
     range,
     type: RouterMetricType.Cost,
   });
+}
+
+/** Bucketed cost for the range plus the same-length window before it, for period change. */
+function useCostSeries(granularity: Granularity, range: DateRange) {
+  const current = useCurrentCostSeries(granularity, range);
   const previous = useRouterMetricSeries({
     granularity: null,
     group: RouterMetricGroup.CostType,
@@ -390,7 +394,7 @@ const CUMULATIVE_KEYS = [CUMULATIVE_KEY] as const;
 
 export function RouterCumulativeSavingsChart({ className, granularity, range }: SpendChartProps) {
   const comparisonModel = useComparisonLabel(range);
-  const { current } = useCostSeries(granularity, range);
+  const current = useCurrentCostSeries(granularity, range);
   const rows = useMemo(
     () =>
       LoadState.map(current, ({ values }) =>
