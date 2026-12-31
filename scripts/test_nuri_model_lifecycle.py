@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -3328,3 +3329,110 @@ json.dump({
 
             self.assertEqual(1, code)
             self.assertEqual(EMPTY_GENERATED, (root / actor.GENERATED_PATH).read_text(encoding="utf-8"))
+
+
+class LifecycleGateTests(unittest.TestCase):
+    """The actor's pull request opens only after the architecture ratchet passes.
+
+    The Test workflow runs ``go run ./scripts/arch_ratchet`` on every pull request,
+    so a lifecycle change that grows a Go file past the limits must be refused before
+    the pull request opens (#364). The check step runs the same ratchet against
+    ``origin/paymentrequired``, and a failing ratchet stops the job before the step
+    that opens or updates the pull request.
+    """
+
+    WORKFLOW = REPO / ".github" / "workflows" / "nuri-model-lifecycle.yml"
+    CHECK_STEP = "      - name: Check the change before it becomes a pull request\n"
+    PR_STEP = "      - name: Open or update the pull request\n"
+    RATCHET = "go run ./scripts/arch_ratchet -base origin/paymentrequired"
+    # A non-generated file of the catalog package, grown past the ratchet's 500-line file limit.
+    OVER_LIMIT = "internal/router/catalog/discovered.go"
+
+    def step_body(self, workflow, marker):
+        self.assertEqual(1, workflow.count(marker), marker)
+        step = workflow.split(marker, 1)[1].split("\n      - ", 1)[0]
+        return marker + step
+
+    def test_the_ratchet_runs_in_the_check_step_before_the_pull_request_step(self):
+        workflow = self.WORKFLOW.read_text(encoding="utf-8")
+        check = self.step_body(workflow, self.CHECK_STEP)
+        self.assertIn("        if: steps.actor.outputs.changed == 'true'\n", check)
+        self.assertIn("          set -euo pipefail\n", check)
+        self.assertIn("          " + self.RATCHET + "\n", check)
+        # The ratchet fails the step, and the job, before any step that opens or updates the pull request.
+        self.assertLess(workflow.index(self.RATCHET), workflow.index(self.PR_STEP))
+        self.assertEqual(1, workflow.count(self.RATCHET))
+        self.assertNotIn("continue-on-error", check)
+        pull_request = self.step_body(workflow, self.PR_STEP)
+        for bypass in ("continue-on-error", "always()", "failure()"):
+            self.assertNotIn(bypass, pull_request)
+        # The pull request body lists the ratchet among the checks the job ran.
+        self.assertIn("the architecture ratchet, the actor's own", workflow)
+
+    @staticmethod
+    def ratchet(root, base):
+        completed = subprocess.run(
+            ["go", "run", "./scripts/arch_ratchet", "-base", base],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        return completed.returncode, completed.stdout + completed.stderr
+
+    def gate(self, mutate):
+        """Run the check step's ratchet on a disposable worktree of HEAD after ``mutate`` it."""
+        if shutil.which("go") is None:
+            self.skipTest("go is not on PATH")
+        with tempfile.TemporaryDirectory() as work:
+            completed = subprocess.run(
+                ["git", "worktree", "add", "-q", "--detach", work, "HEAD"],
+                cwd=str(REPO),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            try:
+                mutate(Path(work))
+                # HEAD is the worktree's base commit: the same merge base the job compares against.
+                return self.ratchet(work, "HEAD")
+            finally:
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", work],
+                    cwd=str(REPO),
+                    capture_output=True,
+                    timeout=120,
+                )
+
+    def test_a_compliant_generated_catalog_passes_the_ratchet(self):
+        # A binding the actor adds regenerates catalog_discovered.go, which carries the
+        # generated-file marker, so the ratchet measures it not at all and passes.
+        state = actor.parse_generated(GENERATED.read_text(encoding="utf-8"))
+        actor.add_discovered_binding(
+            state,
+            "synthetic/new-model",
+            {"const": "ProviderSynthetic", "upstream_id": "synthetic-upstream", "input": 1.0, "output": 2.0},
+        )
+
+        def bind(root):
+            (root / actor.GENERATED_PATH).write_text(actor.render_generated(state), encoding="utf-8")
+
+        code, output = self.gate(bind)
+        self.assertEqual(0, code, output)
+        self.assertIn("arch_ratchet: OK", output)
+
+    def test_an_over_limit_change_fails_the_ratchet_before_a_pull_request_opens(self):
+        # Growing a non-generated Go file of the catalog package past the file limit is
+        # what the ratchet rejects; it names the file and the limit, and the check step
+        # stops before the pull request step runs.
+        def grow(root):
+            path = root / self.OVER_LIMIT
+            text = path.read_text(encoding="utf-8")
+            padding = "".join("\t_ = %d\n" % n for n in range(510))
+            path.write_text(text + "\nvar _pad = func() {\n" + padding + "}\n", encoding="utf-8")
+
+        code, output = self.gate(grow)
+        self.assertEqual(1, code, output)
+        self.assertIn(self.OVER_LIMIT + ": file_lines", output)
+        self.assertIn("limit 500", output)
