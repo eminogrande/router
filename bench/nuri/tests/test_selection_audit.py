@@ -2,6 +2,7 @@ import io
 import json
 import sys
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -111,6 +112,45 @@ class SelectionAuditTest(unittest.TestCase):
         self.assertEqual(len(factors), 5)
         self.assertIn("ranking_quality", factors[0])
         self.assertIn("selection_reason", factors[0])
+
+    def test_shipped_report_explains_every_candidate(self):
+        # #534 review (ThinkPad): `explain_candidates` was only ever called
+        # from tests, so the shipped `--json` / Markdown report left every
+        # non-selected candidate as `pending_explanation` with an empty
+        # `selection_reason`, contradicting SELECTION_AUDIT.md. Drive the real
+        # `build_report()` / `replay()` path, not the helper directly.
+        outcomes = Counter(
+            row["outcome"]
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+        )
+        self.assertNotIn("pending_explanation", outcomes)
+        self.assertEqual(outcomes["selected"], len(self.report["baseline"]["decisions"]))
+        for decision in self.report["baseline"]["decisions"]:
+            for row in decision["candidates"]:
+                self.assertTrue(row["selection_reason"], (decision["prompt_id"], row["catalog_id"]))
+        # The #534 behavior the audit documents is now visible in the shipped
+        # output: the prior-capped newcomer loses ranking on the medium
+        # reasoning turns, naming the cold-start prior.
+        newcomers = [
+            row
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+            if row["cold_start"] and decision["domain"] == "reasoning" and row["outcome"] != "selected"
+        ]
+        self.assertEqual(22, len(newcomers))
+        for row in newcomers:
+            self.assertIn(row["outcome"], {"lost_ranking", "lost_near_tie_ranking"})
+            self.assertIn("cold-start prior", row["selection_reason"])
+        # A guarded near-tie loss carries the guard's concrete reason.
+        guarded = [
+            row
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+            if row["outcome"] == "lost_near_tie_guard"
+        ]
+        for row in guarded:
+            self.assertRegex(row["selection_reason"], r"lost near-tie guard: .*(sample|speed)")
 
     def test_medium_band_newcomer_loses_ranking_under_the_prior_not_a_price_tie(self):
         # #534 review: on the medium reasoning turns the prior moves, the

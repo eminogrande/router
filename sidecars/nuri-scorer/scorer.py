@@ -81,8 +81,9 @@ COLD_START_GAP = 0.05
 # skill rests on a handful of graded answers. `speed_score` is the pool's
 # fastest p50 over the model's own p50 (scripts/nuri_model_lifecycle.py), so
 # a ratio of 0.5 excludes a candidate measured at more than twice the fastest
-# peer's p50. At the top of the `medium` band that deficit is worth at least
-# 0.5 * 0.12 * (1 - 0.66) = 0.0204 of speed bonus, a full band width, so such a
+# peer's p50. Across the `medium` band that deficit is worth roughly a
+# band width of speed bonus (0.5 * 0.12 * (1 - 0.67) = 0.0198 at the top of
+# the band, 0.0204 at difficulty 0.66, against a 0.02 band), so such a
 # candidate only sits in the band on a quality edge smaller than the band: the
 # latency gap is real, the quality edge is not. An unmeasured route carries the
 # default speed score of 0.5, which the ratio can never exclude. The sample
