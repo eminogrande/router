@@ -2028,6 +2028,220 @@ class DeterministicIdentityTests(unittest.TestCase):
             declared_state["models"]["z-ai/glm-5.2"]["bindings"],
         )
 
+    def test_a_verified_publisher_alias_binds_on_exact_endpoint_proof(self):
+        # #557: the catalog itself maps these model-id publishers to a different
+        # upstream publisher prefix (minimax <-> MiniMaxAI, z-ai <-> zai-org,
+        # xiaomi <-> XiaomiMiMo in internal/router/catalog/catalog.go). When a
+        # provider advertises that exact upstream spelling, the reviewed alias
+        # plus the endpoint proof folds the offer onto the catalog model instead
+        # of creating a duplicate under the upstream prefix.
+        for model_id, upstream, price in (
+            ("minimax/minimax-m2.7", "MiniMaxAI/MiniMax-M2.7", (1.0, 2.0)),
+            ("z-ai/glm-5.2", "zai-org/GLM-5.2", (1.4, 4.4)),
+            ("xiaomi/mimo-v2.6-flash", "XiaomiMiMo/MiMo-V2.6-Flash", (0.14, 0.28)),
+        ):
+            with self.subTest(model_id=model_id):
+                state = {
+                    "models": {
+                        model_id: {
+                            "source": "SourceOpenSource",
+                            "hmm_target": True,
+                            "bindings": [
+                                {
+                                    "const": "ProviderBeta",
+                                    "upstream_id": upstream,
+                                    "input": price[0],
+                                    "output": price[1],
+                                }
+                            ],
+                        }
+                    },
+                    "bindings": {},
+                    "retired": {},
+                }
+
+                result = self.plan(
+                    [listed("acme", unbound=[unbound(upstream, price, nearest=model_id)])],
+                    state=state,
+                )
+
+                self.assertEqual(
+                    [("binding", model_id, "acme", upstream)],
+                    [
+                        (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                        for entry in result["bind"]
+                    ],
+                )
+                # The alias with endpoint proof is identity evidence, not a conflict:
+                # no path may report the folded model as "kept separate for review".
+                self.assertEqual([], result["unresolved"])
+                self.assertEqual(
+                    [
+                        {"const": "ProviderBeta", "upstream_id": upstream, "input": price[0], "output": price[1]},
+                        {"const": "ProviderAcme", "upstream_id": upstream, "input": price[0], "output": price[1]},
+                    ],
+                    state["models"][model_id]["bindings"],
+                )
+
+    def test_a_verified_publisher_alias_binds_without_a_nearest_hint(self):
+        # The cross-provider exact-endpoint path alone carries the proof; the
+        # nearest hint is not required for a reviewed alias to bind (#557).
+        state = {
+            "models": {
+                "minimax/minimax-m2.7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderBeta",
+                            "upstream_id": "MiniMaxAI/MiniMax-M2.7",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("acme", unbound=[unbound("MiniMaxAI/MiniMax-M2.7", (1.0, 2.0))])],
+            state=state,
+        )
+
+        self.assertEqual(
+            [("binding", "minimax/minimax-m2.7", "acme", "MiniMaxAI/MiniMax-M2.7")],
+            [
+                (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                for entry in result["bind"]
+            ],
+        )
+        self.assertEqual([], result["unresolved"])
+
+    def test_an_unverified_publisher_pair_still_vetoes_with_endpoint_proof(self):
+        # The #551 counterfactual: an unreviewed publisher pair of the same shape
+        # (south <-> southai) must still veto with zero binds onto the catalog
+        # model, even with an exact endpoint match and a nearest hint. Only the
+        # reviewed alias table may fold; endpoint equality alone never does.
+        state = {
+            "models": {
+                "south/quasar-7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderBeta",
+                            "upstream_id": "southai/Quasar-7",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("acme", unbound=[unbound("southai/Quasar-7", (1.0, 2.0), nearest="south/quasar-7")])],
+            state=state,
+        )
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "south/quasar-7"])
+        self.assertEqual("southai/quasar-7", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "southai/Quasar-7", "input": 1.0, "output": 2.0}],
+            state["models"]["south/quasar-7"]["bindings"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("south/quasar-7", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_a_verified_alias_without_exact_endpoint_proof_does_not_bind(self):
+        # The alias alone is not identity evidence: without a binding that spells
+        # the offered upstream exactly, neither the nearest hint nor the
+        # normalized-key path may fold the offer (#557 keeps #551's veto).
+        # Case 1: the catalog binds the catalog-prefix spelling, so the offer's
+        # normalized key matches but no endpoint proof exists.
+        state = {
+            "models": {
+                "minimax/minimax-m2.7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderBeta",
+                            "upstream_id": "minimax/MiniMax-M2.7",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [
+                listed(
+                    "acme",
+                    unbound=[unbound("MiniMaxAI/MiniMax-M2.7", (1.0, 2.0), nearest="minimax/minimax-m2.7")],
+                )
+            ],
+            state=state,
+        )
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "minimax/minimax-m2.7"])
+        self.assertEqual("new_model", result["bind"][0]["kind"])
+        self.assertEqual("minimaxai/minimax-m2.7", result["bind"][0]["model_id"])
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+
+        # Case 2: the alias binding exists, but the offer is a different endpoint
+        # (a variant suffix); only the nearest hint could bind it, and it must not.
+        variant_state = {
+            "models": {
+                "minimax/minimax-m2.7": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {
+                            "const": "ProviderBeta",
+                            "upstream_id": "MiniMaxAI/MiniMax-M2.7",
+                            "input": 1.0,
+                            "output": 2.0,
+                        }
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        variant = self.plan(
+            [
+                listed(
+                    "acme",
+                    unbound=[
+                        unbound("MiniMaxAI/MiniMax-M2.7-Pro", (1.0, 2.0), nearest="minimax/minimax-m2.7")
+                    ],
+                )
+            ],
+            state=variant_state,
+        )
+
+        self.assertEqual([], [entry for entry in variant["bind"] if entry["model_id"] == "minimax/minimax-m2.7"])
+        self.assertEqual("new_model", variant["bind"][0]["kind"])
+        self.assertEqual("minimaxai/minimax-m2.7-pro", variant["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "MiniMaxAI/MiniMax-M2.7", "input": 1.0, "output": 2.0}],
+            variant_state["models"]["minimax/minimax-m2.7"]["bindings"],
+        )
+
     def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
         state = empty_state()
         result = self.plan(

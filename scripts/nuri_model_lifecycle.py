@@ -354,8 +354,27 @@ def publisher_evidence(publisher: str, metadata: Dict[str, Any]) -> List[str]:
     return found
 
 
-def publisher_evidence_compatible(left: Sequence[str], right: Sequence[str]) -> bool:
-    return all(publishers_compatible(a, b) for a in left for b in right)
+# Reviewed publisher aliases (#557): catalog model-id prefix <-> upstream prefix
+# pairs verified against bindings in internal/router/catalog/catalog.go. An alias
+# relaxes the publisher veto only together with exact-endpoint proof for that
+# catalog model; alone it never binds, and unreviewed pairs keep the #551 veto.
+PUBLISHER_ALIASES = {
+    frozenset(pair)
+    for pair in (
+        ("minimax", "minimaxai"),  # minimax/minimax-m2.7 <-> MiniMaxAI/MiniMax-M2.7 (Together)
+        ("z-ai", "zai-org"),  # z-ai/glm-5.2 <-> zai-org/GLM-5.2 (Together)
+        ("xiaomi", "xiaomimimo"),  # xiaomi/mimo-v2.6-flash <-> XiaomiMiMo/MiMo-V2.6-Flash (DeepInfra)
+    )
+}
+
+
+def publisher_evidence_compatible(left: Sequence[str], right: Sequence[str], aliases: bool = False) -> bool:
+    return all(
+        publishers_compatible(a, b)
+        or (aliases and frozenset((a.lower(), b.lower())) in PUBLISHER_ALIASES)
+        for a in left
+        for b in right
+    )
 
 
 def endpoint_identity(raw: str, capabilities: Optional[set] = None) -> str:
@@ -1290,11 +1309,33 @@ def identity_target(
         if rejection not in rejected:
             rejected.append(rejection)
 
+    endpoints = {endpoint_identity(record["raw"], capabilities)}
+    bound_up = str(entry.get("bound_upstream_id") or "")
+    if bound_up:
+        endpoints.add(endpoint_identity(bound_up, capabilities))
+
+    def endpoint_proven(model_id: str) -> bool:
+        """Exact-endpoint proof: a catalog binding spells this offer's upstream."""
+        return any(
+            endpoint_identity(str(binding.get("upstream_id") or ""), capabilities) in endpoints
+            for binding in knowledge.get(model_id, {}).get("providers", {}).values()
+        )
+
+    def publisher_ok(model_id: str, endpoint_proof: bool) -> bool:
+        if publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
+            return True
+        # A reviewed publisher alias folds only with exact-endpoint proof (#557);
+        # the alias alone never binds, and unreviewed publishers still veto (#551).
+        return endpoint_proof and publisher_evidence_compatible(
+            record["publisher_evidence"], evidence(model_id), aliases=True
+        )
+
     nearest = str(entry.get("nearest_model_id") or "")
     if nearest:
         # A findings hint carries no proof of its own: the publisher veto applies
         # to it like any catalog candidate, so a conflicting nearest never binds.
-        if publisher_evidence_compatible(record["publisher_evidence"], evidence(nearest)):
+        # A reviewed alias counts only when an exact endpoint proves it too.
+        if publisher_ok(nearest, endpoint_proven(nearest)):
             add(nearest, "findings-nearest-model:%s" % nearest)
         else:
             reject_publisher(nearest)
@@ -1302,10 +1343,6 @@ def identity_target(
     if known:
         add(known[0], "findings-known-binding:%s:%s" % (provider, known[1]))
 
-    endpoints = {endpoint_identity(record["raw"], capabilities)}
-    bound_up = str(entry.get("bound_upstream_id") or "")
-    if bound_up:
-        endpoints.add(endpoint_identity(bound_up, capabilities))
     base = sorted(record.get("base_evidence") or [])
     # The strongest evidence: this provider already binds this exact upstream.
     exact = [
@@ -1394,8 +1431,9 @@ def identity_target(
                 continue
             if endpoint_identity(upstream, capabilities) in endpoints:
                 # An exact upstream spelling is not identity across publishers. Apply
-                # the same veto, and the same review reason, as the normalized-key path.
-                if not publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
+                # the same veto, and the same review reason, as the normalized-key path;
+                # only a reviewed alias with this endpoint proof may fold (#557).
+                if not publisher_ok(model_id, True):
                     reject_publisher(model_id)
                     continue
                 source = "catalog-binding-exact:%s:%s" % (provider_name, upstream)
@@ -1414,7 +1452,7 @@ def identity_target(
             reasons.append("normalized-key-suffix")
         if not reasons:
             continue
-        if not publisher_evidence_compatible(record["publisher_evidence"], evidence(model_id)):
+        if not publisher_ok(model_id, endpoint_proven(model_id)):
             reject_publisher(model_id)
             continue
         declared = target_constraints_cache.setdefault(
