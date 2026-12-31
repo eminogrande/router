@@ -35,6 +35,23 @@ func TestCanReusePinOnlyWhenPlannerDisabled(t *testing.T) {
 	assert.False(t, continuity.CanReusePin(pinned(), continuity.Turn{AuthoritativePerTurn: true}, continuity.Config{}))
 }
 
+// A rescue-born pin is a soft choice even when the planner is disabled: the
+// next Auto turn must re-run the scorer instead of reusing the fallback.
+func TestCanReusePinRechecksATemporaryRescuePin(t *testing.T) {
+	for _, reason := range []string{
+		"sibling_failover",
+		"early-stop-redo",
+		"cyber-refusal-retry",
+		"cyber-refusal-repin",
+		"policy_deadline_default_model",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			assert.False(t, continuity.CanReusePin(rescueSession(reason), continuity.Turn{}, continuity.Config{}))
+		})
+	}
+	assert.True(t, continuity.CanReusePin(pinned(), continuity.Turn{}, continuity.Config{}), "an ordinary pin still sticks")
+}
+
 func TestPlanIgnoresUnfoundPin(t *testing.T) {
 	session := router.SessionView{Pin: router.SessionPin{Model: "claude-sonnet-4-5", LastTurnEndedAt: time.Now()}}
 	got := continuity.Plan(session, router.Decision{Model: "claude-sonnet-4-5"}, continuity.PlanInputs{PinCacheCold: true}, planner.EVConfig{})
@@ -134,6 +151,24 @@ func TestPlanSwitchesOutOfATemporaryRescuePin(t *testing.T) {
 
 func TestPlanKeepsATemporaryRescuePinWhenTheFreshPickMatches(t *testing.T) {
 	got := continuity.Plan(rescueSession("sibling_failover"), router.Decision{Model: "claude-opus-4-7"}, continuity.PlanInputs{}, planner.EVConfig{})
+	assert.Equal(t, planner.OutcomeStay, got.Outcome)
+	assert.Equal(t, planner.ReasonSameModel, got.Reason)
+}
+
+// Same model, recovered endpoint: the scorer's fresh provider wins over the
+// rescue pin's provider, so a same-model rescue is not sticky either.
+func TestPlanSwitchesATemporaryRescuePinToTheRecoveredProvider(t *testing.T) {
+	got := continuity.Plan(rescueSession("sibling_failover"),
+		router.Decision{Provider: providers.ProviderOpenRouter, Model: "claude-opus-4-7"},
+		continuity.PlanInputs{}, planner.EVConfig{})
+	assert.Equal(t, planner.OutcomeSwitch, got.Outcome)
+	assert.Equal(t, planner.ReasonRescueRecovery, got.Reason)
+}
+
+func TestPlanKeepsATemporaryRescuePinOnTheSameProvider(t *testing.T) {
+	got := continuity.Plan(rescueSession("sibling_failover"),
+		router.Decision{Provider: providers.ProviderAnthropic, Model: "claude-opus-4-7"},
+		continuity.PlanInputs{}, planner.EVConfig{})
 	assert.Equal(t, planner.OutcomeStay, got.Outcome)
 	assert.Equal(t, planner.ReasonSameModel, got.Reason)
 }

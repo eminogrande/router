@@ -158,7 +158,8 @@ that the serving layer applies to non-HMM strategy decisions (`rl`,
 facts and flag values, and never perform I/O:
 
 - `ToolResultSticky`: keep the eligible pin on a tool-result turn.
-- `CanReusePin`: keep the eligible pin when the planner is disabled.
+- `CanReusePin`: keep the eligible pin when the planner is disabled, except a
+  pin whose reason is a temporary rescue — that one is rechecked by the scorer.
 - `Plan`: run the pure `planner.Decide` against the pin view; the EV planner
   still governs both switch directions.
 

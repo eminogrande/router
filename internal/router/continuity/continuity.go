@@ -25,7 +25,8 @@ func ToolResultSticky(session router.SessionView, turn Turn, cfg Config) bool {
 }
 
 func CanReusePin(session router.SessionView, turn Turn, cfg Config) bool {
-	return !turn.Escalated && !turn.AuthoritativePerTurn && !cfg.PlannerEnabled && session.Pin.Found
+	return !turn.Escalated && !turn.AuthoritativePerTurn && !cfg.PlannerEnabled && session.Pin.Found &&
+		!TemporaryRescueReason(session.Pin.Reason)
 }
 
 type PlanInputs struct {
@@ -46,7 +47,7 @@ func Plan(session router.SessionView, fresh router.Decision, in PlanInputs, cfg 
 			LastTurnEndedAt: session.Pin.LastTurnEndedAt,
 		}
 	}
-	if TemporaryRescue(pin) && fresh.Model != "" && fresh.Model != pin.Model {
+	if TemporaryRescue(pin) && freshNamesAnotherRoute(pin, fresh) {
 		return planner.Decision{Outcome: planner.OutcomeSwitch, Reason: planner.ReasonRescueRecovery}
 	}
 	return planner.Decide(planner.Inputs{
@@ -59,4 +60,14 @@ func Plan(session router.SessionView, fresh router.Decision, in PlanInputs, cfg 
 		AvailableModels:       in.AvailableModels,
 		PinCacheCold:          session.Pin.Found && in.PinCacheCold,
 	}, cfg)
+}
+
+func freshNamesAnotherRoute(pin sessionpin.Pin, fresh router.Decision) bool {
+	if fresh.Model == "" {
+		return false
+	}
+	if fresh.Model != pin.Model {
+		return true
+	}
+	return pin.Provider != "" && fresh.Provider != "" && fresh.Provider != pin.Provider
 }

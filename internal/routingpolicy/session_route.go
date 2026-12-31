@@ -39,9 +39,16 @@ func (t SessionTurn) Route(ctx context.Context, res *TurnRoute) (TurnRoute, erro
 	if continuity.CanReusePin(req.Session, turn, continuityCfg) {
 		return t.reusePin(ctx, res, "postgres"), nil
 	}
+	rescueRecheck := t.PinFound && !turn.Escalated && !turn.AuthoritativePerTurn &&
+		!t.Settings.PlannerEnabled && continuity.TemporaryRescue(t.Pin)
 
 	fresh, fellBack, err := t.score(ctx, res)
 	if err != nil {
+		if rescueRecheck {
+			observability.FromContext(ctx).Warn("rescue recovery recheck could not score; keeping the rescue pin",
+				"pin_model", t.Pin.Model, "pin_provider", t.Pin.Provider)
+			return t.reusePin(ctx, res, "postgres_rescue_scorer_unavailable"), nil
+		}
 		return *res, err
 	}
 	if fellBack {
