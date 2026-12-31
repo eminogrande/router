@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -49,6 +50,25 @@ models:
 """
 ALL_ENABLED = ["synth/alpha", "synth/beta", "synth/gamma"]
 REPORT_DATE = "2026-12-30"
+
+# #79: a refusal-only pool row is deliberately unreachable for ordinary
+# traffic, so the probe battery must not force it by name.
+REFUSAL_CONFIG_TEXT = """schema_version: nuri_live_pool_v1
+models:
+  synth/alpha:
+    enabled: true
+    provider: synth
+  synth/uncensored:
+    enabled: true
+    refusal_only: true
+    provider: synth
+  synth/off-uncensored:
+    enabled: false
+    refusal_only: true
+    provider: synth
+"""
+REFUSAL_ENABLED = ["synth/alpha", "synth/uncensored"]
+REFUSAL_ONLY = ["synth/uncensored"]
 
 
 # --- synthetic router --------------------------------------------------------
@@ -275,6 +295,44 @@ class EnabledModelsTest(unittest.TestCase):
             self.assertEqual(daily.enabled_models(""), [])
 
 
+class RefusalOnlyModelsTest(unittest.TestCase):
+    """#79: refusal-only rows are enabled but must never be forced by name."""
+
+    def test_yaml_and_fallback_agree(self):
+        self.assertEqual(daily.refusal_only_models(REFUSAL_CONFIG_TEXT), REFUSAL_ONLY)
+        with mock.patch.object(daily, "yaml", None):
+            self.assertEqual(daily.refusal_only_models(REFUSAL_CONFIG_TEXT), REFUSAL_ONLY)
+
+    def test_disabled_and_malformed_entries_are_ignored(self):
+        text = (
+            "models:\n"
+            "  synth/uncensored:\n    enabled: true\n    refusal_only: true\n"
+            "  synth/censored:\n    enabled: true\n    refusal_only: false\n"
+            "  synth/off:\n    enabled: false\n    refusal_only: true\n"
+            "  synth/string: not-a-dict\n"
+            "  synth/noflag:\n    enabled: true\n"
+        )
+        self.assertEqual(daily.refusal_only_models(text), ["synth/uncensored"])
+        with mock.patch.object(daily, "yaml", None):
+            self.assertEqual(daily.refusal_only_models(text), ["synth/uncensored"])
+
+    def test_empty_and_missing_config(self):
+        for text in ("", "models:\n"):
+            self.assertEqual(daily.refusal_only_models(text), [])
+            with mock.patch.object(daily, "yaml", None):
+                self.assertEqual(daily.refusal_only_models(text), [])
+
+    def test_pool_config_marks_every_abliterated_row_refusal_only(self):
+        # The shipped pool keeps its abliterated rows enabled; all of them are
+        # refusal-only, so the daily probe must skip all of them.
+        text = (REPO / "config/nuri-models.yaml").read_text(encoding="utf-8")
+        enabled = daily.enabled_models(text)
+        refusal = set(daily.refusal_only_models(text))
+        abliterated = {name for name in enabled if "abliterated" in name}
+        self.assertTrue(abliterated)  # the pool still ships them
+        self.assertEqual(abliterated, refusal)
+
+
 class CandidateTokensTest(unittest.TestCase):
     def test_order_dedup_and_sources(self):
         env = {
@@ -327,15 +385,31 @@ class LiveModelsTest(unittest.TestCase):
         for payload in ({}, {"models": []}, {"data": "nope"}, {"data": [1, 2]}):
             self.assertIsNone(daily.live_model_ids(payload))
 
-    def test_select_models_intersects_in_config_order(self):
-        candidates, not_offered = daily.select_models(ALL_ENABLED, ["synth/gamma", "synth/alpha", "auto"])
-        self.assertEqual(candidates, ["synth/alpha", "synth/gamma"])
+    def test_select_probe_targets_intersects_in_config_order(self):
+        targets, not_offered, refusal = daily.select_probe_targets(
+            ALL_ENABLED, set(), ["synth/gamma", "synth/alpha", "auto"]
+        )
+        self.assertEqual(targets, ["synth/alpha", "synth/gamma"])
         self.assertEqual(not_offered, ["synth/beta"])
+        self.assertEqual(refusal, [])
 
-    def test_select_models_without_listing_probes_everything(self):
-        candidates, not_offered = daily.select_models(ALL_ENABLED, None)
-        self.assertEqual(candidates, ALL_ENABLED)
+    def test_select_probe_targets_without_listing_probes_everything(self):
+        targets, not_offered, refusal = daily.select_probe_targets(ALL_ENABLED, set(), None)
+        self.assertEqual(targets, ALL_ENABLED)
         self.assertEqual(not_offered, [])
+        self.assertEqual(refusal, [])
+
+    def test_select_probe_targets_removes_refusal_only_from_every_partition(self):
+        # A refusal-only row is reported once, under its own reason, whether or
+        # not the live listing offers it.
+        for live in (["synth/alpha", "synth/beta", "synth/gamma"], ["synth/alpha"], None):
+            with self.subTest(live=live):
+                targets, not_offered, refusal = daily.select_probe_targets(
+                    ALL_ENABLED, {"synth/beta"}, live
+                )
+                self.assertEqual(refusal, ["synth/beta"])
+                self.assertNotIn("synth/beta", targets)
+                self.assertNotIn("synth/beta", not_offered)
 
 
 class P95Test(unittest.TestCase):
@@ -434,6 +508,26 @@ class BuildReportTest(unittest.TestCase):
         self.assertFalse(passed)
         self.assertFalse(report["gates"]["route_p95_within_limit"])
 
+    def test_refusal_only_rows_are_named_and_do_not_gate(self):
+        # #79: a refusal-only row is neither reachable evidence nor a failure.
+        rows = [
+            model_row("synth/alpha"),
+            model_row("synth/uncensored", status="skipped_refusal_only", reason="refusal_only", http=0, chars=0),
+        ]
+        report, markdown, passed = build(rows)
+        self.assertTrue(passed)
+        self.assertTrue(report["gates"]["models_reachable"])
+        self.assertTrue(report["gates"]["models_healthy"])
+        self.assertIn("synth/uncensored", markdown)
+        self.assertIn("refusal_only", markdown)
+        self.assertIn("Skipped refusal-only", markdown)
+
+    def test_only_refusal_only_rows_fail_the_reachable_gate(self):
+        rows = [model_row("synth/uncensored", status="skipped_refusal_only", reason="refusal_only", http=0, chars=0)]
+        report, _, passed = build(rows)
+        self.assertFalse(passed)
+        self.assertFalse(report["gates"]["models_reachable"])
+
     def test_not_offered_models_are_named_with_reason(self):
         rows = [
             model_row("synth/alpha"),
@@ -497,6 +591,72 @@ class DailyRunTest(unittest.TestCase):
             self.assertEqual(rows["synth/gamma"]["reason"], "not_in_v1_models")
             self.assertEqual(calls_of(server.state, "/v1/chat/completions", "synth/gamma"), [])
             self.assertIn("synth/gamma", read_summary(self.work))
+
+    def test_refusal_only_model_is_named_and_never_forced(self):
+        """#79: a refusal-only row is excluded from the forced probe battery.
+
+        The scorer drops abliterated rows from every turn without a refusal
+        signal, so a forced probe of one is refused rather than served. The run
+        must name the model, skip it and still pass.
+        """
+        config = write_config(self.dir, REFUSAL_CONFIG_TEXT)
+        with synthetic_router(
+            live_models=["auto", *REFUSAL_ENABLED],
+            model_behavior={"synth/uncensored": ("http", 503)},
+        ) as server:
+            code = run_daily(server, config, self.work)
+            self.assertEqual(code, 0)
+            report = read_report(self.work)
+            self.assertEqual(report["status"], "pass")
+            rows = {row["model"]: row for row in report["models"]}
+            self.assertEqual(rows["synth/alpha"]["status"], "reachable")
+            self.assertEqual(rows["synth/uncensored"]["status"], "skipped_refusal_only")
+            self.assertEqual(rows["synth/uncensored"]["reason"], "refusal_only")
+            # Never forced by name: the router would refuse it, and a refusal
+            # is not evidence that the pool is unhealthy.
+            self.assertEqual(calls_of(server.state, "/v1/chat/completions", "synth/uncensored"), [])
+            summary = read_summary(self.work)
+            self.assertIn("synth/uncensored", summary)
+            self.assertIn("refusal_only", summary)
+            self.assertIn("PASS", summary)
+
+    def test_disabled_refusal_only_model_stays_disabled(self):
+        config = write_config(
+            self.dir,
+            "models:\n"
+            "  synth/alpha:\n    enabled: true\n    provider: synth\n"
+            "  synth/off-uncensored:\n    enabled: false\n    refusal_only: true\n    provider: synth\n",
+        )
+        with synthetic_router(live_models=["auto", "synth/alpha", "synth/off-uncensored"]) as server:
+            code = run_daily(server, config, self.work)
+            self.assertEqual(code, 0)
+            report = read_report(self.work)
+            self.assertEqual([row["model"] for row in report["models"]], ["synth/alpha"])
+
+    def test_a_pool_of_only_refusal_only_models_fails_closed(self):
+        # Nothing was actually probed, so the run cannot claim the pool works.
+        config = write_config(
+            self.dir,
+            "models:\n  synth/uncensored:\n    enabled: true\n    refusal_only: true\n    provider: synth\n",
+        )
+        with synthetic_router(live_models=["auto", "synth/uncensored"]) as server:
+            code = run_daily(server, config, self.work)
+            self.assertEqual(code, 1)
+            report = read_report(self.work)
+            self.assertFalse(report["gates"]["models_reachable"])
+            self.assertEqual(calls_of(server.state, "/v1/chat/completions", "synth/uncensored"), [])
+
+    def test_refusal_only_reason_wins_over_absent_listing(self):
+        # A row that is both refusal-only and absent from /v1/models is named
+        # refusal_only: that is the config-level reason the battery excludes
+        # it, and it holds whatever the live listing says.
+        config = write_config(self.dir, REFUSAL_CONFIG_TEXT)
+        with synthetic_router(live_models=["auto", "synth/alpha"]) as server:
+            code = run_daily(server, config, self.work)
+            self.assertEqual(code, 0)
+            rows = {row["model"]: row for row in read_report(self.work)["models"]}
+            self.assertEqual(rows["synth/uncensored"]["status"], "skipped_refusal_only")
+            self.assertEqual(rows["synth/uncensored"]["reason"], "refusal_only")
 
     def test_server_without_models_endpoint_probes_config_models(self):
         with synthetic_router(models_code=404) as server:
@@ -690,6 +850,28 @@ class WorkflowWiringTest(unittest.TestCase):
         self.assertIn("path: ${{ runner.temp }}/nuri-daily", text)
         self.assertIn("cron: '0 6 * * *'", text)  # runs once a day
         self.assertIn("cancel-in-progress: false", text)
+
+    def test_workflow_p95_limit_clears_external_rtt(self):
+        """#79: the gate bounds a public-endpoint round trip, not local serving.
+
+        A 300 ms ceiling measured 20 curl round trips from a GitHub runner
+        through the public load balancer and failed on healthy runs (observed
+        p95 377-712 ms, one 503-only model on the slowest day). The gate only
+        has to catch a collapse, so it must sit above observed external RTT
+        while still bounding a regression.
+        """
+        text = DAILY_WORKFLOW.read_text(encoding="utf-8")
+        match = re.search(r"NURI_ROUTE_P95_LIMIT_MS:\s*'(\d+)'", text)
+        self.assertIsNotNone(match, "the workflow must pin the p95 limit explicitly")
+        limit = int(match.group(1))
+        self.assertGreaterEqual(limit, 2000)
+        self.assertLessEqual(limit, 5000)
+
+    def test_workflow_does_not_pin_the_script_default(self):
+        # The limit lives in the workflow env, so the script's own default
+        # cannot silently re-tighten the gate.
+        text = (REPO / "scripts/nuri_daily_test.py").read_text(encoding="utf-8")
+        self.assertIn('NURI_ROUTE_P95_LIMIT_MS", "2000"', text)
 
     def test_nuri_ci_runs_the_daily_test_suite(self):
         self.assertIn("scripts.test_nuri_daily_test", CI_WORKFLOW.read_text(encoding="utf-8"))
