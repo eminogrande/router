@@ -188,6 +188,28 @@ def unallowed_new_settings(compose: str, updater: str) -> set[str]:
     return server_settings(compose) - INITIAL_SERVER_SETTINGS - allowed
 
 
+def router_env_vars_read_by_go() -> set[str]:
+    """Every ``ROUTER_*`` environment variable name the Go binary reads.
+
+    The composition root (``cmd/router``), the sibling ``cmd/`` packages it
+    imports (such as ``cmd/sponsorconfig``) and everything under ``internal/``
+    read a setting through a string literal, whether directly (``config.GetOr``,
+    ``parseEnvInt``) or through the flag registry's ``EnvVar`` field. Generated
+    SQL code and test files never read one.
+    """
+    names: set[str] = set()
+    for source in (REPO / "cmd", REPO / "internal"):
+        for path in source.rglob("*.go"):
+            if "sqlc" in path.parts:
+                continue
+            if path.name.endswith("_test.go"):
+                continue
+            names.update(re.findall(r'"(ROUTER_[A-Z0-9_]+)"', path.read_text()))
+    if not names:
+        raise ValueError("no ROUTER_* environment variable found in the Go sources")
+    return names
+
+
 CHANGELOG = """# 402 Router changelog
 
 ## 402-v0.2.0 — 2026-12-20: Second fork release
@@ -314,9 +336,51 @@ class ComposeTests(unittest.TestCase):
             "deploy/nuri/release.py",
         )
 
+    def test_deployed_router_settings_are_env_vars_the_binary_reads(self) -> None:
+        # The release Compose file and the updater's NEW_SETTINGS allow-list name
+        # environment variables for the server container. A name the Go binary
+        # never reads is silently ignored in production: the setting it was
+        # meant to carry keeps its built-in default while the deployment believes
+        # it configured something. The router must read every deployed name.
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        updater = (REPO / "deploy/nuri/release.py").read_text()
+        read = router_env_vars_read_by_go()
+        self.assertIn("ROUTER_RATE_LIMIT_COOLDOWN_SECONDS", read)
+        for name in sorted(server_settings(compose) | release_settings(updater, "NEW_SETTINGS")):
+            if name.startswith("ROUTER_"):
+                with self.subTest(setting=name):
+                    self.assertIn(
+                        name, read,
+                        "the deploy Compose file or NEW_SETTINGS in deploy/nuri/release.py "
+                        "sets a name the router binary never reads; use the name the Go "
+                        "source reads or drop the setting",
+                    )
+
     def test_local_overrides_come_from_the_environment_file(self) -> None:
         compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
         self.assertIn("ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS: ${ROUTER_SSE_KEEPALIVE_INTERVAL_SECONDS:-}", compose)
+
+    def test_rate_limit_cooldown_keeps_the_router_default(self) -> None:
+        # Production has always run the router's built-in rate-limit cooldown: the
+        # deploy Compose file used to set 120 under a name the binary never read
+        # (#526). Correcting the name must not turn that never-effective value into
+        # the production default, so the Compose file declares the setting with
+        # no deploy-side default and the binary's value applies unless the
+        # environment file overrides it under the correct name. An empty value is
+        # "unset" to the router (parseEnvInt).
+        compose = (REPO / "deploy/nuri/docker-compose.prod.yml").read_text()
+        self.assertIn("ROUTER_RATE_LIMIT_COOLDOWN_SECONDS: ${ROUTER_RATE_LIMIT_COOLDOWN_SECONDS:-}", compose)
+        self.assertNotIn("ROUTER_PROVIDER_RATE_LIMIT_COOLDOWN_SECONDS", compose)
+        default = re.search(
+            r"DefaultRateLimitCooldownSeconds\s*=\s*(\d+)",
+            (REPO / "internal" / "dispatch" / "throttling.go").read_text(),
+        )
+        self.assertIsNotNone(default, "the router no longer declares DefaultRateLimitCooldownSeconds")
+        self.assertEqual(
+            default.group(1), "45",
+            "the router's built-in rate-limit cooldown changed; the release notes must "
+            "say so, because production runs this value",
+        )
 
     @unittest.skipUnless(shutil.which("docker"), "requires Docker Compose")
     def test_sponsor_settings_and_revision(self) -> None:
