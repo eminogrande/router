@@ -26,6 +26,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import yaml
@@ -49,11 +50,21 @@ from capability_table import (
     load_routing_prefs,
 )
 from scorer import (
+    COLLAPSE_CAP_MIN_POOL,
+    COLLAPSE_MIN_ROUTES,
+    COLLAPSE_SOFT_SHARE,
+    COLLAPSE_SOFT_SLOPE,
+    NEAR_TIE_MIN_SAMPLES,
+    NEAR_TIE_SPEED_RATIO,
     NuriScorer,
     _candidate_capability,
+    _cold_start_qualities,
+    _price_tie_candidates,
     _quality_price_bias,
     _reads_media,
+    _turn_quality,
     classify_task_domain,
+    policy_label,
     refusal_signal,
     score_candidates,
 )
@@ -315,6 +326,47 @@ def candidate_observations(
     return observations
 
 
+def ranking_qualities(
+    candidates: Sequence[Mapping[str, Any]],
+    table: Mapping[str, ModelCapability],
+    observations: Sequence[Any | None],
+    *,
+    difficulty: float,
+    domain: str,
+    features: Any,
+    routing: Any,
+    refusal_detected: bool,
+) -> tuple[list[bool], bool, bool, dict[int, float]]:
+    """The scorer's own capped ranking inputs, mirrored for the whole pool.
+
+    `score_candidates` ranks on the cold-start-capped quality plus the gated
+    speed bonus, so the audit must explain those same values rather than an
+    un-capped reconstruction. The prior anchors on the scorer-eligible
+    candidates, the pool the scorer ranks. Returns the per-candidate
+    cold-start flags, whether the prior is in force, whether the turn is
+    hard, and the capped quality of each eligible candidate by index.
+    """
+    profiles = [_candidate_capability(candidate, table) for candidate in candidates]
+    cold_start = [canonical not in table for _capability, canonical in profiles]
+    escalate = routing.escalation_enabled and features.consecutive_tool_errors >= routing.escalation_threshold
+    hard_turn = difficulty >= 0.70 or escalate
+    raw = [
+        _turn_quality(
+            difficulty, domain, capability,
+            hard_turn=hard_turn, routing=routing, refusal_detected=refusal_detected,
+        )
+        for capability, _canonical in profiles
+    ]
+    eligible = [i for i, observation in enumerate(observations) if observation is not None]
+    capped, prior = _cold_start_qualities(
+        [raw[i] for i in eligible],
+        [cold_start[i] for i in eligible],
+        conservative=escalate or policy_label(difficulty) in ("medium", "high"),
+        routing=routing,
+    )
+    return cold_start, prior, hard_turn, dict(zip(eligible, capped))
+
+
 def candidate_factors(
     candidate: Mapping[str, Any],
     table: Mapping[str, ModelCapability],
@@ -332,33 +384,35 @@ def candidate_factors(
     route_count: int,
     eligible_count: int,
     routing: Any,
+    cold_start: bool,
+    cold_start_prior: bool,
+    hard_turn: bool,
+    capped_quality: float | None,
 ) -> dict[str, Any]:
     capability, canonical = _candidate_capability(candidate, table)
     identity = capability.model
     selected = decision.selected_roster_id == identity and decision.provider == capability.provider
     share = float(route_share.get(canonical, route_share.get(identity, 0.0)))
-    escalate = routing.escalation_enabled and features.consecutive_tool_errors >= routing.escalation_threshold
-    hard_turn = difficulty >= 0.70 or escalate
     speed_bonus = (
         (1.0 - difficulty) * routing.speed_bonus_weight * capability.speed_score
-        if routing.speed_bonus_enabled and not hard_turn
+        if routing.speed_bonus_enabled and not hard_turn and not (cold_start_prior and cold_start)
         else 0.0
     )
-    dampened = routing.anti_collapse_enabled and route_count >= 10
+    dampened = routing.anti_collapse_enabled and route_count >= COLLAPSE_MIN_ROUTES
     collapse_penalty = 0.0
     if dampened:
-        collapse_penalty = 0.08 * max(0.0, share - 0.65)
-        if eligible_count >= 3:
+        collapse_penalty = COLLAPSE_SOFT_SLOPE * max(0.0, share - COLLAPSE_SOFT_SHARE)
+        if eligible_count >= COLLAPSE_CAP_MIN_POOL:
             collapse_penalty += routing.anti_collapse_penalty * max(0.0, share - 1.0 / eligible_count)
-    skill = capability.skills.get(domain)
-    learned_quality = skill if skill is not None else capability.capability
-    if hard_turn:
-        quality = 0.35 * learned_quality + 0.65 * capability.difficulty_center
-    elif difficulty < 0.45 and routing.speed_bonus_enabled:
-        quality = (1.0 - routing.speed_bonus_easy_quality) * learned_quality + routing.speed_bonus_easy_quality * capability.speed_score
-    else:
-        quality = 0.55 * learned_quality + 0.45 * max(0.0, 1.0 - abs(difficulty - capability.difficulty_center))
-    ranking_quality = quality + speed_bonus - collapse_penalty if observation is not None else None
+    quality = _turn_quality(
+        difficulty, domain, capability,
+        hard_turn=hard_turn, routing=routing, refusal_detected=refusal_detected,
+    )
+    ranking_quality = (
+        capped_quality + speed_bonus - collapse_penalty
+        if observation is not None and capped_quality is not None
+        else None
+    )
     names = {str(candidate.get(key) or "") for key in ("roster_id", "catalog_id", "upstream_id")}
     preferred = set(preferred_models)
     exclusion = None
@@ -387,6 +441,10 @@ def candidate_factors(
         "difficulty_fit": max(0.0, 1.0 - abs(difficulty - capability.difficulty_center)),
         "difficulty_center": capability.difficulty_center,
         "speed_score": capability.speed_score,
+        "measured_samples": capability.measured_samples,
+        "cold_start": cold_start,
+        "cold_start_prior": cold_start_prior,
+        "hard_turn": hard_turn,
         "coding_skill": capability.skills.get("coding"),
         "tools_skill": capability.skills.get("tools"),
         "speed_bonus": speed_bonus,
@@ -397,7 +455,7 @@ def candidate_factors(
         "cost_source": "scorer.score_candidates" if observation is not None else None,
         "near_tie_band": routing.near_tie_width if routing.near_tie_enabled else 0.0,
         "route_share_before": share,
-        "over_diversity_cap": dampened and eligible_count >= 3 and share > routing.anti_collapse_max_share,
+        "over_diversity_cap": dampened and eligible_count >= COLLAPSE_CAP_MIN_POOL and share > routing.anti_collapse_max_share,
         "pin": forced_model or "none",
         "pin_matched": bool(forced_model and (forced_model in names or forced_model == canonical)),
         "scorer_eligible": observation is not None,
@@ -415,9 +473,33 @@ def explain_candidates(factors: list[dict[str, Any]], features: Any, routing: An
     top_rank = max(row["ranking_quality"] for row in selectable)
     band = selected["near_tie_band"]
     near_ties = [row for row in selectable if row["ranking_quality"] >= top_rank - band - 1e-12]
+    # The same guarded tie set the scorer picks from (#534): a thin-sample or
+    # far slower candidate inside the band loses to the guard, not to price.
+    position = {id(row): i for i, row in enumerate(selectable)}
+    caps = [
+        SimpleNamespace(speed_score=row["speed_score"], measured_samples=row["measured_samples"])
+        for row in selectable
+    ]
+    tie_items = [
+        (0.0, 0.0, row["estimated_cost_usd"] or 0.0, position[id(row)], {}, caps[position[id(row)]], "")
+        for row in near_ties
+    ]
+    guarded = _price_tie_candidates(
+        tie_items,
+        cold_start=[row["cold_start"] for row in selectable],
+        ranking_quality=[row["ranking_quality"] for row in selectable],
+        hard_turn=selectable[0]["hard_turn"],
+        speed_bonus_enabled=routing.speed_bonus_enabled,
+    )
+    guarded_ids = {id(selectable[item[3]]) for item in guarded}
+    prior = selected["cold_start_prior"]
+    measured_selectable = [row for row in selectable if not row["cold_start"]]
+    # Mirror the scorer (scorer.py `selectable`): the escalation branch only
+    # needs a coding/tools skill among the candidates that can actually be
+    # chosen, so an over-cap row's skill must not switch the branch on.
     has_escalation_skill = any(
-        row["scorer_eligible"] and (row["coding_skill"] is not None or row["tools_skill"] is not None)
-        for row in factors
+        row["coding_skill"] is not None or row["tools_skill"] is not None
+        for row in selectable
     )
     if routing.escalation_enabled and features.consecutive_tool_errors >= routing.escalation_threshold and has_escalation_skill:
         branch = "escalation"
@@ -441,7 +523,7 @@ def explain_candidates(factors: list[dict[str, Any]], features: Any, routing: An
             else:
                 reason = (
                     f"selected: lowest cost ${row['estimated_cost_usd']:.8f} among "
-                    f"{len(near_ties)} candidate(s) in the {band:.3f} near-tie band; "
+                    f"{len(guarded)} candidate(s) in the {band:.3f} near-tie band; "
                     f"ranking quality {row['ranking_quality']:.6f}, top {top_rank:.6f}"
                 )
             row["selection_reason"] = reason
@@ -449,8 +531,12 @@ def explain_candidates(factors: list[dict[str, Any]], features: Any, routing: An
             row["outcome"] = "not_selected_due_to_pin"
             row["selection_reason"] = f"not selected: deterministic rule pinned {selected['catalog_id']}"
         elif branch == "media":
-            row["outcome"] = "not_selected_due_to_media_cost"
-            row["selection_reason"] = f"not selected: media policy chose ${selected['estimated_cost_usd']:.8f} over ${row['estimated_cost_usd']:.8f}"
+            if prior and row["cold_start"] and measured_selectable:
+                row["outcome"] = "not_selected_due_to_cold_start_prior"
+                row["selection_reason"] = "not selected: the cold-start prior kept this unmeasured newcomer behind the measured media candidates"
+            else:
+                row["outcome"] = "not_selected_due_to_media_cost"
+                row["selection_reason"] = f"not selected: media policy chose ${selected['estimated_cost_usd']:.8f} over ${row['estimated_cost_usd']:.8f}"
         elif branch == "escalation":
             row["outcome"] = "not_selected_due_to_escalation"
             row["selection_reason"] = "not selected: tool-error escalation chose another coding/tools skill"
@@ -458,11 +544,32 @@ def explain_candidates(factors: list[dict[str, Any]], features: Any, routing: An
             row["outcome"] = "excluded_by_diversity_cap"
             row["selection_reason"] = f"excluded from selection: route share {row['route_share_before']:.3f} exceeded the {routing.anti_collapse_max_share:.3f} diversity cap"
         elif row in near_ties:
-            row["outcome"] = "lost_near_tie_cost"
-            row["selection_reason"] = f"lost near-tie cost: ${row['estimated_cost_usd']:.8f} versus selected ${selected['estimated_cost_usd']:.8f}; ranking quality {row['ranking_quality']:.6f}"
+            if id(row) not in guarded_ids:
+                row["outcome"] = "lost_near_tie_guard"
+                samples = row["measured_samples"]
+                if samples is not None and samples < NEAR_TIE_MIN_SAMPLES:
+                    row["selection_reason"] = f"lost near-tie guard: only {samples} graded sample(s) (< {NEAR_TIE_MIN_SAMPLES}) back the quality estimate"
+                else:
+                    row["selection_reason"] = f"lost near-tie guard: measured speed {row['speed_score']:.3f} is below {NEAR_TIE_SPEED_RATIO:.3f} of the band's fastest measured peer"
+            elif selected["estimated_cost_usd"] < row["estimated_cost_usd"]:
+                row["outcome"] = "lost_near_tie_cost"
+                row["selection_reason"] = f"lost near-tie cost: ${row['estimated_cost_usd']:.8f} versus selected ${selected['estimated_cost_usd']:.8f}; ranking quality {row['ranking_quality']:.6f}"
+            else:
+                # Equal cost in the tie: the tie-break is ranking quality.
+                row["outcome"] = "lost_near_tie_ranking"
+                reason = (
+                    f"lost near-tie ranking: tied at cost ${row['estimated_cost_usd']:.8f}, "
+                    f"ranking quality {row['ranking_quality']:.6f} below selected {selected['ranking_quality']:.6f}"
+                )
+                if prior and row["cold_start"]:
+                    reason += "; the cold-start prior capped this unmeasured newcomer below the measured pool"
+                row["selection_reason"] = reason
         else:
             row["outcome"] = "lost_ranking"
-            row["selection_reason"] = f"lost ranking: quality {row['ranking_quality']:.6f} was {top_rank - row['ranking_quality']:.6f} below the top, outside the {band:.3f} near-tie band"
+            reason = f"lost ranking: quality {row['ranking_quality']:.6f} was {top_rank - row['ranking_quality']:.6f} below the top, outside the {band:.3f} near-tie band"
+            if prior and row["cold_start"]:
+                reason += "; the cold-start prior capped this unmeasured newcomer below the measured pool"
+            row["selection_reason"] = reason
 
 
 class AccountingLedger:
@@ -518,6 +625,11 @@ def replay(
         observations = candidate_observations(
             request, features, difficulty, reason, candidates, table, routing, stats
         )
+        cold_start, cold_start_prior, hard_turn, capped = ranking_qualities(
+            candidates, table, observations, difficulty=difficulty,
+            domain=decision.domain, features=features, routing=routing,
+            refusal_detected=refusal_signal(request),
+        )
         factors = [
             candidate_factors(
                 c,
@@ -535,9 +647,17 @@ def replay(
                 route_count=stats["route_count"],
                 eligible_count=sum(item is not None for item in observations),
                 routing=routing,
+                cold_start=cold_start[i],
+                cold_start_prior=cold_start_prior,
+                hard_turn=hard_turn,
+                capped_quality=capped.get(i),
             )
-            for c, observation in zip(candidates, observations)
+            for i, (c, observation) in enumerate(zip(candidates, observations))
         ]
+        # Explain on the shipped path, not only from tests (#534 review): every
+        # evaluated turn, baseline and sensitivity alike, leaves with a concrete
+        # outcome and selection_reason for each candidate.
+        explain_candidates(factors, features, routing)
         rows.append(
             {
                 "prompt_id": record["id"],
@@ -761,7 +881,18 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     ]
     for p in report["candidate_profiles"]:
         lines.append(f"| {p['catalog_id']} | {p['model_revision']} | {p['binding']['provider']} | {p['resolved_profile_key']} | {p['domain']} | {p['value']:.6f} | {p['value_state']} | {p['grade_count'] if p['grade_count'] is not None else 'unknown'} | {p['freshness']} |")
-    lines.extend(["", "## Baseline wins by domain", "", "| model | domains |", "|---|---|"])
+    lines.extend(["", "## Baseline wins by domain", ""])
+    lines.extend([
+        "Replayed on 2026-12-30 with #534 (conservative cold-start prior extended to the `medium` band,",
+        "plus measured-latency / sample-depth guards on price-only near-ties). The guards change no baseline",
+        "winner on this pool; the medium-band prior does. The pre-#534 replay is recorded in git history.",
+        "Per-turn `selection_reason` values mirror the scorer's capped ranking quality, cold-start prior and",
+        "guarded near-tie set: a prior-capped newcomer is explained as losing ranking, and a candidate the",
+        "sample-depth or measured-latency guard excludes from the price tie as losing to that guard.",
+        "",
+        "| model | domains |",
+        "|---|---|",
+    ])
     for model, domains in report["baseline"]["wins_by_domain"].items():
         lines.append(f"| {model} | `{json.dumps(domains, sort_keys=True)}` |")
     target = report["sensitivity"]["catalog_id"]
@@ -769,8 +900,11 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         "## In-memory sensitivity",
         "",
-        f"Target `{target}` baseline wins: `{json.dumps(report['sensitivity']['target_baseline_wins'], sort_keys=True)}`.",
-        f"With coding substituted as 1.0 only in memory: `{json.dumps(report['sensitivity']['target_override_wins'], sort_keys=True)}`.",
+        f"Target `{target}` baseline wins: `{json.dumps(report['sensitivity']['target_baseline_wins'], sort_keys=True)}` (was `{{\"reasoning\": 24}}` before #534).",
+        "The target has no pool row, and all 24 frozen reasoning turns sit at difficulty 0.425-0.43 (medium band), so the",
+        "extended cold-start prior caps the unmeasured revision below the measured pool rows on 22 of them.",
+        f"With coding substituted as 1.0 only in memory: `{json.dumps(report['sensitivity']['target_override_wins'], sort_keys=True)}` (unchanged: the target then",
+        "carries a measured value, so no cold-start prior applies).",
         f"Changed winners: {len(report['sensitivity']['changed_winners'])}. This is sensitivity, not a calibrated score.",
         "",
         "## Identity probes",

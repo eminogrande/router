@@ -388,7 +388,8 @@ The regressor predicts difficulty, not a live-model winner. `config/nuri-models.
 
 - `enabled` and `provider`;
 - catalog `tier`, `capability` and `difficulty_center`;
-- per-domain `skills` and `overall_win_rate`; and
+- per-domain `skills` and `overall_win_rate`, with the optional `measured_samples` count of graded answers behind
+  them (written by `bench/nuri/eval_model.py` when it calibrates the pool); and
 - input/output USD prices per million tokens.
 
 For a candidate with a measured domain skill, the quality estimate blends that skill with difficulty fit. The reported
@@ -403,14 +404,22 @@ these safeguards:
    candidate here. Pool discipline is Go's, see design boundary 2.
 3. Prefer the configured provider binding where it is available, preserving subscription-first operation.
 4. On easy turns, add the configured speed bonus (`routing.speed_bonus`).
-4a. On `high`-difficulty turns and tool-error escalations, an unmeasured newcomer beside measured candidates gets
-   the conservative cold-start prior: it ranks below the best measured candidate, outside the near-tie band, without
-   the speed bonus, and its reported utility is capped the same way, so cost or throughput cannot hand it a hard
-   turn until it has a measured row. It stays eligible and is never dropped (issue #513).
+4a. On `medium`- and `high`-difficulty turns and tool-error escalations, an unmeasured newcomer beside measured
+   candidates gets the conservative cold-start prior: it ranks below the best measured candidate, outside the
+   near-tie band, without the speed bonus, and its reported utility is capped the same way, so cost or throughput
+   cannot hand it such a turn until it has a measured row. It stays eligible and is never dropped, and a `low` turn
+   stays open to it (issues #513, #534).
 5. On repeated tool errors, favor measured coding/tool recovery skill when
    `routing.tool_error_escalation` is enabled.
 6. Find the best quality estimate, treat everything within `routing.near_tie_band.width` as a near tie, and choose the
-   cheapest near-tie.
+   cheapest near-tie. Price decides only among candidates that may claim a price-only tie (#534): a candidate whose
+   `measured_samples` is below the scorer's minimum, or whose measured relative speed (`speed_score`) is less than
+   half the fastest measured peer in the band — a measured p50 of more than twice that peer's — is set aside for
+   this tie, so a thin sample or a much slower model cannot win the tie on price alone. The latency guard applies
+   only where the scorer prices throughput (not on hard turns, which carry no speed bonus) and never demotes the
+   band's top-ranked candidate, which leads on quality rather than stealing a tie. Candidates from outside the band
+   are never pulled in, nobody is dropped from the scores, and if the guards would leave nothing to choose from the
+   unguarded band decides as before.
 
 Prices must describe the actual funding lane. A fixed subscription's effective accounting can differ from public PAYG
 prices, so operators should review configured numbers rather than treating them as live provider quotes.

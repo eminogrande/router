@@ -2155,6 +2155,14 @@ def measured_fields(
         if domain in skills:
             fields.append("  %s: %s" % (domain, number(skills[domain])))
     fields.append("  overall_win_rate: %s" % number(summary["overall_win_rate"]))
+    # #534: state how many graded answers back these skills, the same count
+    # eval_model.py --update-config writes. The actor measures without
+    # --update-config, so it reads the report summary's teaching-row count.
+    # An absent, malformed or zero count stays unwritten: the pool loader
+    # rejects anything but a plain integer >= 1, and no count means unknown.
+    samples = _nonnegative_int(summary.get("measured_samples"))
+    if samples is not None and samples > 0:
+        fields.append("measured_samples: %d" % samples)
     fields.append(
         "# Center %s: %s. Support easy=%d mid=%d hard=%d graded rows (%s). %s"
         % (

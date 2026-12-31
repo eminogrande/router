@@ -995,6 +995,24 @@ def _judge_failed(row: Mapping[str, Any]) -> bool:
     )
 
 
+def _teaches_config(row: Mapping[str, Any]) -> bool:
+    """Whether a row may teach the pool config (#421, #534).
+
+    Only explicit, complete evidence with healthy judges updates a skill:
+    a truncated answer, missing termination metadata, a legacy replay row
+    that never claimed completion or a row with a failed judge keeps its
+    measured score in the report but never updates a skill. The same
+    predicate counts the `measured_samples` a report summary states, so the
+    lifecycle actor and `--update-config` can never disagree on the count.
+    """
+    return (
+        row["model"] not in AUTO_MODELS
+        and _has_grade(row)
+        and claims_complete_answer(row)
+        and not _judge_failed(row)
+    )
+
+
 def summarize_results(
     results: Sequence[Mapping[str, Any]], models: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
@@ -1065,6 +1083,9 @@ def summarize_results(
             "errors": sum(bool(row.get("error")) for row in rows),
             "graded": len(graded),
             "ungraded": len(ungraded),
+            # #534: how many rows would actually teach the config, the exact
+            # count `--update-config` writes as `measured_samples`.
+            "measured_samples": sum(1 for row in rows if _teaches_config(row)),
             "incomplete_answers": incomplete,
             "missing_finish_metadata": missing_termination,
             "unclaimed_termination": unclaimed,
@@ -1233,16 +1254,9 @@ def update_config_skills(
 ) -> list[str]:
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row in results:
-        # #421: only explicit, complete evidence teaches the pool config. A
-        # truncated answer, missing termination metadata, a legacy replay
-        # row that never claimed completion or a row with a failed judge
-        # keeps its measured score in the report but never updates a skill.
-        if (
-            row["model"] not in AUTO_MODELS
-            and _has_grade(row)
-            and claims_complete_answer(row)
-            and not _judge_failed(row)
-        ):
+        # #421: only explicit, complete evidence teaches the pool config; the
+        # shared predicate also backs the report's `measured_samples` count.
+        if _teaches_config(row):
             grouped[str(row["model"])].append(row)
     updated = []
     for model, rows in grouped.items():
@@ -1259,6 +1273,9 @@ def update_config_skills(
         skills["overall_win_rate"] = overall
         raw["skills"] = skills
         raw["capability"] = overall
+        # #534: the pool row states how many graded answers back these skills,
+        # so the scorer can tell a thin sample from a solid one.
+        raw["measured_samples"] = len(rows)
         updated.append(model)
     return updated
 

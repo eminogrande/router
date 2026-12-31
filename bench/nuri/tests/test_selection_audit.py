@@ -2,6 +2,7 @@ import io
 import json
 import sys
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import selection_audit as audit
+from scorer import NEAR_TIE_MIN_SAMPLES, NEAR_TIE_SPEED_RATIO
 
 
 class SelectionAuditTest(unittest.TestCase):
@@ -26,8 +28,16 @@ class SelectionAuditTest(unittest.TestCase):
         self.assertEqual(len(baseline["decisions"]), 308)
         self.assertEqual([r["source"] for r in baseline["decisions"]].count("go_tasks"), 8)
         self.assertNotIn("coding", sensitivity["target_baseline_wins"])
-        self.assertEqual(sensitivity["target_baseline_wins"], {"reasoning": 24})
-        self.assertEqual(sensitivity["target_override_wins"]["coding"], 24)
+        # #534: the target is a catalog revision with no pool row, i.e. an
+        # unmeasured newcomer. All 24 frozen reasoning turns sit at difficulty
+        # 0.425-0.43 (medium band), so the extended cold-start prior caps it
+        # below the measured pool rows: 22 of its 24 baseline wins move to
+        # measured models. The near-tie guards change no baseline winner on
+        # this pool (no measured_samples and no >2x measured speed gap inside
+        # a band), and the sensitivity replay, where the target carries an
+        # in-memory measured value, keeps its counts.
+        self.assertEqual(sensitivity["target_baseline_wins"], {"reasoning": 2})
+        self.assertEqual(sensitivity["target_override_wins"], {"coding": 24, "reasoning": 24})
         self.assertFalse(sensitivity["automatic_score_write"])
 
     def test_identity_and_missing_profile_probes(self):
@@ -102,6 +112,167 @@ class SelectionAuditTest(unittest.TestCase):
         self.assertEqual(len(factors), 5)
         self.assertIn("ranking_quality", factors[0])
         self.assertIn("selection_reason", factors[0])
+
+    def test_shipped_report_explains_every_candidate(self):
+        # #534 review (ThinkPad): `explain_candidates` was only ever called
+        # from tests, so the shipped `--json` / Markdown report left every
+        # non-selected candidate as `pending_explanation` with an empty
+        # `selection_reason`, contradicting SELECTION_AUDIT.md. Drive the real
+        # `build_report()` / `replay()` path, not the helper directly.
+        outcomes = Counter(
+            row["outcome"]
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+        )
+        self.assertNotIn("pending_explanation", outcomes)
+        self.assertEqual(outcomes["selected"], len(self.report["baseline"]["decisions"]))
+        for decision in self.report["baseline"]["decisions"]:
+            for row in decision["candidates"]:
+                self.assertTrue(row["selection_reason"], (decision["prompt_id"], row["catalog_id"]))
+        # The #534 behavior the audit documents is now visible in the shipped
+        # output: the prior-capped newcomer loses ranking on the medium
+        # reasoning turns, naming the cold-start prior.
+        newcomers = [
+            row
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+            if row["cold_start"] and decision["domain"] == "reasoning" and row["outcome"] != "selected"
+        ]
+        self.assertEqual(22, len(newcomers))
+        for row in newcomers:
+            self.assertIn(row["outcome"], {"lost_ranking", "lost_near_tie_ranking"})
+            self.assertIn("cold-start prior", row["selection_reason"])
+        # A guarded near-tie loss carries the guard's concrete reason.
+        guarded = [
+            row
+            for decision in self.report["baseline"]["decisions"]
+            for row in decision["candidates"]
+            if row["outcome"] == "lost_near_tie_guard"
+        ]
+        for row in guarded:
+            self.assertRegex(row["selection_reason"], r"lost near-tie guard: .*(sample|speed)")
+
+    def test_medium_band_newcomer_loses_ranking_under_the_prior_not_a_price_tie(self):
+        # #534 review: on the medium reasoning turns the prior moves, the
+        # newcomer's ranking quality is capped below the measured pool, so it
+        # loses ranking — the audit must not reconstruct an un-capped top rank
+        # and label the loss "lost near-tie cost".
+        routing = audit.load_routing_prefs(audit.DEFAULT_CONFIG)
+        features = SimpleNamespace(has_images=False, consecutive_tool_errors=0)
+        moved = 0
+        for decision in self.report["baseline"]["decisions"]:
+            if decision["domain"] != "reasoning":
+                continue
+            factors = [dict(row) for row in decision["candidates"]]
+            newcomer = next(f for f in factors if f["cold_start"])
+            if newcomer["outcome"] == "selected":
+                continue
+            moved += 1
+            audit.explain_candidates(factors, features, routing)
+            self.assertIn(newcomer["outcome"], {"lost_ranking", "lost_near_tie_ranking"})
+            self.assertIn("cold-start prior", newcomer["selection_reason"])
+            self.assertNotIn("lost near-tie cost", newcomer["selection_reason"])
+            selectable = [
+                f for f in factors if f["scorer_eligible"] and not f["over_diversity_cap"]
+            ]
+            top = max(f["ranking_quality"] for f in selectable)
+            inside_band = newcomer["ranking_quality"] >= top - newcomer["near_tie_band"] - 1e-12
+            if inside_band:
+                # Capped at the prior floor: same cost as the winner, lower
+                # ranking quality — it loses the tie-break on ranking.
+                self.assertEqual("lost_near_tie_ranking", newcomer["outcome"])
+                self.assertIn("tied at cost", newcomer["selection_reason"])
+            else:
+                self.assertEqual("lost_ranking", newcomer["outcome"])
+                self.assertLess(newcomer["ranking_quality"], top - newcomer["near_tie_band"])
+            selected = next(f for f in factors if f["outcome"] == "selected")
+            self.assertIn(f"top {top:.6f}", selected["selection_reason"])
+        self.assertEqual(22, moved)
+
+    def test_guarded_near_tie_losses_name_the_guard(self):
+        # A candidate excluded from the price tie by the sample-depth or the
+        # measured-latency guard loses to the guard, not to a lower price.
+        routing = audit.load_routing_prefs(audit.DEFAULT_CONFIG)
+
+        def cap(model, *, skill, speed, price, samples):
+            return audit.ModelCapability(
+                model=model,
+                provider="openrouter",
+                tier="balanced",
+                capability=skill,
+                input_usd=price,
+                output_usd=price,
+                difficulty_center=0.5,
+                skills={domain: skill for domain in audit.SKILL_DOMAINS},
+                overall_win_rate=0.8,
+                speed_score=speed,
+                measured_samples=samples,
+            )
+
+        def offered(*models):
+            return [
+                {"roster_id": m, "catalog_id": m, "provider": "openrouter"}
+                for m in models
+            ]
+
+        def explain(table, candidates):
+            features = audit.extract_stage1({"estimated_input_tokens": 1000})
+            difficulty = 0.50
+            decision = audit.score_candidates(
+                difficulty, features, candidates, 0.5, table=table,
+                reason="synthetic", task_domain="coding",
+            )
+            stats = {"route_share": {}, "route_count": 0}
+            observations = audit.candidate_observations(
+                {}, features, difficulty, "synthetic", candidates, table, routing, stats
+            )
+            cold_start, prior, hard_turn, capped = audit.ranking_qualities(
+                candidates, table, observations, difficulty=difficulty,
+                domain=decision.domain, features=features, routing=routing,
+                refusal_detected=False,
+            )
+            factors = [
+                audit.candidate_factors(
+                    c, table, domain=decision.domain, difficulty=difficulty,
+                    decision=decision, observation=o, estimated_input_tokens=1000,
+                    features=features, refusal_detected=False, forced_model=None,
+                    preferred_models=[], route_share={}, route_count=0,
+                    eligible_count=sum(x is not None for x in observations),
+                    routing=routing, cold_start=cold_start[i], cold_start_prior=prior,
+                    hard_turn=hard_turn, capped_quality=capped[i],
+                )
+                for i, (c, o) in enumerate(zip(candidates, observations))
+            ]
+            audit.explain_candidates(factors, features, routing)
+            return {f["resolved_profile_key"]: f for f in factors}
+
+        fast = cap("measured/fast", skill=0.90, speed=0.95, price=5.0, samples=50)
+        thin = cap("measured/thin", skill=0.91, speed=0.95, price=0.5, samples=NEAR_TIE_MIN_SAMPLES - 1)
+        rows = explain(
+            {"measured/fast": fast, "measured/thin": thin},
+            offered("measured/thin", "measured/fast"),
+        )
+        self.assertLess(
+            abs(rows["measured/thin"]["ranking_quality"] - rows["measured/fast"]["ranking_quality"]),
+            routing.near_tie_width,
+        )
+        self.assertEqual("selected", rows["measured/fast"]["outcome"])
+        self.assertEqual("lost_near_tie_guard", rows["measured/thin"]["outcome"])
+        self.assertIn("sample", rows["measured/thin"]["selection_reason"])
+
+        sluggish = cap("measured/sluggish", skill=0.93, speed=0.40, price=0.5, samples=50)
+        self.assertLess(0.40, 0.95 * NEAR_TIE_SPEED_RATIO)
+        rows = explain(
+            {"measured/fast": fast, "measured/sluggish": sluggish},
+            offered("measured/sluggish", "measured/fast"),
+        )
+        self.assertLess(
+            abs(rows["measured/sluggish"]["ranking_quality"] - rows["measured/fast"]["ranking_quality"]),
+            routing.near_tie_width,
+        )
+        self.assertEqual("selected", rows["measured/fast"]["outcome"])
+        self.assertEqual("lost_near_tie_guard", rows["measured/sluggish"]["outcome"])
+        self.assertIn("speed", rows["measured/sluggish"]["selection_reason"])
 
     def test_last_route_availability_and_credential_boundary(self):
         provider = self.catalog["audit"]["binding_provider"]
