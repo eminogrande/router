@@ -79,18 +79,16 @@ func setDecisionHeaders(h http.Header, decision router.Decision) {
 	h.Set(requestcontext.HeaderRouterContextWindow, strconv.Itoa(candidates.ContextWindow(decision.Model, decision.Provider)))
 }
 
-func anthropicStreamSink(w http.ResponseWriter, keepaliveInterval time.Duration, footer func() string) (http.ResponseWriter, *streamCostWriter, func(), bool) {
+func anthropicStreamSink(w http.ResponseWriter, keepaliveInterval time.Duration, footer func() string) (http.ResponseWriter, *streamCostWriter, *sse.KeepaliveWriter) {
 	streamCost := newStreamCostWriter(w)
 	var sink http.ResponseWriter = streamCost
-	closeKeepalive := func() {}
-	keepaliveHeld := keepaliveInterval > 0
+	var keepalive *sse.KeepaliveWriter
 	if keepaliveInterval > 0 {
-		keepalive := sse.NewKeepaliveWriter(sink, ingress.AnthropicPingFrame, keepaliveInterval)
-		closeKeepalive = keepalive.Close
+		keepalive = sse.NewKeepaliveWriter(sink, ingress.AnthropicPingFrame, keepaliveInterval)
 		sink = keepalive
 	}
 	if text := footer(); text != "" {
 		sink = translate.NewAnthropicRoutingFooterWriter(sink, text)
 	}
-	return sink, streamCost, closeKeepalive, keepaliveHeld
+	return sink, streamCost, keepalive
 }

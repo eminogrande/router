@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/translate"
 )
 
@@ -29,6 +30,10 @@ func rescuePortsFor(ctx context.Context, s *Service, requestedModel string, deci
 		Render:      rescueRenderPort{s: s, ctx: ctx, requestedModel: requestedModel, decision: decision},
 		Dispatch:    fallbackFor(s).Dispatch,
 	}
+}
+
+func keepaliveHeldFor(keepalive *sse.KeepaliveWriter, prime *sse.PrimeWriter) bool {
+	return keepalive != nil && (keepalive.Armed() || prime.Pinging())
 }
 
 func autoRetryWindowFor(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked, keepalive bool) dispatch.AutoRetryWindow {

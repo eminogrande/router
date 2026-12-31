@@ -108,7 +108,7 @@ type messagesTurnDispatch struct {
 	finalProvider           string
 	proxyMs                 int64
 	prime                   *sse.PrimeWriter
-	keepalive               bool
+	keepalive               *sse.KeepaliveWriter
 }
 
 func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDispatch) (context.Context, error) {
@@ -126,11 +126,12 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 	}
 	clientSink := t.w
 	if t.env.Stream() && !t.agentShadowMode {
-		var closeKeepalive func()
-		clientSink, t.streamCost, closeKeepalive, t.keepalive = anthropicStreamSink(t.w, t.s.ingress.Keepalive, func() string {
+		clientSink, t.streamCost, t.keepalive = anthropicStreamSink(t.w, t.s.ingress.Keepalive, func() string {
 			return combineFirstRoutedFooter(t.firstRouted, t.s.feedbackFooter(ctx, requestcontext.ClientIdentityFrom(ctx).ClientApp, t.routeRes.TurnType, t.footerEchoed))
 		})
-		defer closeKeepalive()
+		if t.keepalive != nil {
+			defer t.keepalive.Close()
+		}
 	} else {
 		clientSink, t.firstRoutedDecorator = wrapFirstRoutedResponseSink(clientSink, translate.FormatAnthropic, t.env.Stream(), t.firstRouted, "")
 	}
@@ -325,7 +326,7 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 		CrossFormat: &t.crossFormat,
 	}
 	armAutoRecovery(ctx, t.s, t.rescue.RescueChain, t.agentShadowMode || t.routeRes.UserForced)
-	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.agentShadowMode || t.routeRes.UserForced, t.keepalive)
+	t.rescue.AutoRetry = autoRetryWindowFor(ctx, t.s, t.rescue.RescueChain, t.agentShadowMode || t.routeRes.UserForced, keepaliveHeldFor(t.keepalive, t.prime))
 	t.rescue.FlushErr = t.rescue.FlushErrAsAnthropic
 	t.rescue.ArmBaseline(ctx)
 	t.rescue.ArmSubscriptionRetry(ctx)

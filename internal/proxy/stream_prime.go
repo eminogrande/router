@@ -36,6 +36,12 @@ func startChatStreamPrime(w http.ResponseWriter, streaming bool, formats ingress
 	return startStreamPrime(w, streaming, ingress.OpenAIPingFrame, formats)
 }
 
+func noteResponsesStreamCommitted(rw *translate.ResponsesWriter, prime *sse.PrimeWriter) {
+	if rw != nil && prime.Primed() {
+		rw.MarkInnerStreamCommitted()
+	}
+}
+
 func noteStreamPrime(log *slog.Logger, prime *sse.PrimeWriter, formats ingress.Formats) {
 	if prime == nil || !prime.Primed() {
 		return

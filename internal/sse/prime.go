@@ -150,6 +150,15 @@ func (p *PrimeWriter) Flush() {
 	}
 }
 
+func (p *PrimeWriter) Pinging() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.started && !p.stopped && !p.wrote && p.interval > 0
+}
+
 func (p *PrimeWriter) Unwrap() http.ResponseWriter { return p.inner }
 
 func (p *PrimeWriter) loop() {

@@ -46,7 +46,7 @@ type chatResponsesPrelude struct {
 	preludeBuf          *preludeBuffer
 	sink                http.ResponseWriter
 	makeMarkerSink      func(notice translate.RouterNotice) (http.ResponseWriter, error)
-	closeKeepalive      func()
+	keepalive           *sse.KeepaliveWriter
 }
 
 func prepareChatResponsesPrelude(ctx context.Context, d chatResponsesPreludeDeps) (chatResponsesPrelude, error) {
@@ -113,16 +113,15 @@ func (p *chatResponsesPrelude) wrapResponsesKeepalive(d chatResponsesPreludeDeps
 		return
 	}
 	p.responsesWriter.WrapInner(func(inner http.ResponseWriter) http.ResponseWriter {
-		keepalive := sse.NewKeepaliveWriter(inner, ingress.OpenAIPingFrame, d.svc.ingress.Keepalive)
-		p.closeKeepalive = keepalive.Close
-		return keepalive
+		p.keepalive = sse.NewKeepaliveWriter(inner, ingress.OpenAIPingFrame, d.svc.ingress.Keepalive)
+		return p.keepalive
 	})
 }
 
 func (p *chatResponsesPrelude) closeResponsesKeepalive() {
-	if p.closeKeepalive != nil {
-		p.closeKeepalive()
-		p.closeKeepalive = nil
+	if p.keepalive != nil {
+		p.keepalive.Close()
+		p.keepalive = nil
 	}
 }
 

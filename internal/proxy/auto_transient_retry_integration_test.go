@@ -31,18 +31,20 @@ import (
 )
 
 type scriptedAutoProvider struct {
-	mu    sync.Mutex
-	calls int
-	steps []func(w http.ResponseWriter) error
-	last  func(w http.ResponseWriter) error
+	mu     sync.Mutex
+	calls  int
+	bodies [][]byte
+	steps  []func(w http.ResponseWriter) error
+	last   func(w http.ResponseWriter) error
 }
 
 func (p *scriptedAutoProvider) SupportsSubscriptions() bool { return true }
 
-func (p *scriptedAutoProvider) Proxy(_ context.Context, _ router.Decision, _ providers.PreparedRequest, w http.ResponseWriter, _ *http.Request) error {
+func (p *scriptedAutoProvider) Proxy(_ context.Context, _ router.Decision, prep providers.PreparedRequest, w http.ResponseWriter, _ *http.Request) error {
 	p.mu.Lock()
 	idx := p.calls
 	p.calls++
+	p.bodies = append(p.bodies, append([]byte(nil), prep.Body...))
 	var fn func(http.ResponseWriter) error
 	if idx < len(p.steps) {
 		fn = p.steps[idx]
@@ -64,6 +66,15 @@ func (p *scriptedAutoProvider) callCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls
+}
+
+func (p *scriptedAutoProvider) lastBody() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.bodies) == 0 {
+		return nil
+	}
+	return p.bodies[len(p.bodies)-1]
 }
 
 func failStep(err error) func(http.ResponseWriter) error {
@@ -647,6 +658,197 @@ func TestProxyAutoResponsesMarkerlessMultibindingPrimesKeepaliveBeforeAnswer(t *
 			"keepalives emitted during AutoRetry sleep must precede answer bytes")
 		assert.Equal(t, b.callCount()+1, a.callCount(), "both bindings fail once before the retried primary serves")
 		require.Len(t, h.repo.recordedDebits(), 1)
+	})
+}
+
+func slowFailStep(delay time.Duration, err error) func(http.ResponseWriter) error {
+	return func(http.ResponseWriter) error {
+		time.Sleep(delay)
+		return err
+	}
+}
+
+func assertOnlySSEFrames(t *testing.T, body string) {
+	t.Helper()
+	for _, line := range strings.Split(body, "\n") {
+		if line == "" || strings.HasPrefix(line, "event: ") || strings.HasPrefix(line, "data: ") || strings.HasPrefix(line, ": ") {
+			continue
+		}
+		t.Fatalf("raw non-SSE line after the stream started: %q", line)
+	}
+}
+
+// A keepalive writer only pings after a first write reaches it, so with priming
+// disabled and no emitted prelude the caller sees nothing until the answer.
+func TestProxyAutoRetryBudgetNeedsGuaranteedOrActivePings(t *testing.T) {
+	pool := newBackupScorer(t).choices[:2]
+	outageErr := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+	unprimed := ingress.New(500 * time.Millisecond)
+	if unprimed.PrimeDelay != 0 {
+		t.Fatal("fixture needs priming disabled")
+	}
+
+	assertSilentShortBudget := func(t *testing.T, elapsed time.Duration, body string) {
+		t.Helper()
+		assert.GreaterOrEqual(t, elapsed, dispatch.SilentAutoRetryBudget())
+		assert.Less(t, elapsed, dispatch.AutoRetryBudget(), "a turn that cannot ping must not be held for the stream budget")
+		assert.NotContains(t, body, ": keepalive")
+		assert.NotContains(t, body, "event: ping")
+	}
+
+	t.Run("chat_priming_disabled_is_silent", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		b := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, unprimed)
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "chat", router.ModelAutomaticAlias, true)
+			require.Error(t, err)
+			assertSilentShortBudget(t, time.Since(start), rec.Body.String())
+		})
+	})
+
+	t.Run("messages_priming_disabled_is_silent", func(t *testing.T) {
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		b := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{pool[0].Provider: a, pool[1].Provider: b}
+		keyed := map[string]struct{}{pool[0].Provider: {}, pool[1].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: pool}, clients, keyed, unprimed)
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "messages", router.ModelAutomaticAlias, true)
+			require.Error(t, err)
+			assertSilentShortBudget(t, time.Since(start), rec.Body.String())
+		})
+	})
+
+	t.Run("responses_markerless_multibinding_priming_disabled_is_silent", func(t *testing.T) {
+		decision := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		b := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{decision.Provider: a, providers.ProviderOpenRouter: b}
+		keyed := map[string]struct{}{decision.Provider: {}, providers.ProviderOpenRouter: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: []router.Decision{decision}}, clients, keyed, unprimed)
+		off := http.Header{"X-Weave-Routing-Marker": {"off"}}
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "responses", router.ModelAutomaticAlias, true, off)
+			require.Error(t, err)
+			assertSilentShortBudget(t, time.Since(start), rec.Body.String())
+		})
+	})
+
+	t.Run("responses_prelude_keeps_pings_active", func(t *testing.T) {
+		sole := pool[:1]
+		a := &scriptedAutoProvider{last: failStep(outageErr)}
+		clients := map[string]providers.Client{sole[0].Provider: a}
+		keyed := map[string]struct{}{sole[0].Provider: {}}
+		h := newAutoTransientHarness(t, fixedRosterScorer{choices: sole}, clients, keyed, unprimed)
+
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rec, err := callAutoSurface(h.ctx, h.svc, "responses", router.ModelAutomaticAlias, true)
+			require.Error(t, err)
+			elapsed := time.Since(start)
+			assert.GreaterOrEqual(t, elapsed, dispatch.AutoRetryBudget(), "the emitted prelude armed the keepalive, so the stream is held")
+			assert.Contains(t, rec.Body.String(), ": keepalive")
+		})
+	})
+}
+
+// A primed Responses stream already sent HTTP 200 and SSE keepalives, so an
+// exhausted retry window must end with created + failed instead of a silent
+// EOF, and must never append a raw JSON error to the stream.
+func TestProxyAutoResponsesPrimedExhaustionFinalizesCreatedFailedOnce(t *testing.T) {
+	err503 := &providers.UpstreamErrorResponse{Status: http.StatusServiceUnavailable}
+	const upstreamDelay = 300 * time.Millisecond
+	off := http.Header{"X-Weave-Routing-Marker": {"off"}}
+
+	newFormats := func(primed bool) ingress.Formats {
+		formats := ingress.New(500 * time.Millisecond)
+		if primed {
+			formats.PrimeDelay = 200 * time.Millisecond
+		}
+		return formats
+	}
+
+	t.Run("markerless_multibinding_translated", func(t *testing.T) {
+		decision := router.Decision{Model: "deepseek/deepseek-v4-pro", Provider: providers.ProviderFireworks}
+		for _, primed := range []bool{true, false} {
+			t.Run(map[bool]string{true: "primed", false: "unprimed"}[primed], func(t *testing.T) {
+				a := &scriptedAutoProvider{last: slowFailStep(upstreamDelay, err503)}
+				b := &scriptedAutoProvider{last: slowFailStep(upstreamDelay, err503)}
+				clients := map[string]providers.Client{decision.Provider: a, providers.ProviderOpenRouter: b}
+				keyed := map[string]struct{}{decision.Provider: {}, providers.ProviderOpenRouter: {}}
+				h := newAutoTransientHarness(t, fixedRosterScorer{choices: []router.Decision{decision}}, clients, keyed, newFormats(primed))
+
+				synctest.Test(t, func(t *testing.T) {
+					rec, err := callAutoSurface(h.ctx, h.svc, "responses", router.ModelAutomaticAlias, true, off)
+					require.Error(t, err)
+					assert.Empty(t, h.repo.recordedDebits())
+					body := rec.Body.String()
+					if !primed {
+						assert.Empty(t, body, "an unprimed request keeps its JSON error path")
+						cls, ok := proxy.ClassifyDispatchError(err)
+						require.True(t, ok)
+						assert.Equal(t, http.StatusServiceUnavailable, cls.Status)
+						return
+					}
+					assert.Equal(t, http.StatusOK, rec.Code)
+					assert.Contains(t, body, ": keepalive")
+					assert.Equal(t, 1, strings.Count(body, "event: response.created"))
+					assert.Equal(t, 1, strings.Count(body, "event: response.failed"))
+					assert.Less(t, strings.Index(body, "event: response.created"), strings.Index(body, "event: response.failed"))
+					assert.Contains(t, body, "All models are busy right now")
+					assertOnlySSEFrames(t, body)
+				})
+			})
+		}
+	})
+
+	t.Run("native_passthrough", func(t *testing.T) {
+		decision := router.Decision{Model: "gpt-5.6-luna", Provider: providers.ProviderOpenAI}
+		body := []byte(`{"model":"auto","stream":true,"input":"Explain a tree.","tools":[{"type":"image_generation"}]}`)
+		for _, primed := range []bool{true, false} {
+			t.Run(map[bool]string{true: "primed", false: "unprimed"}[primed], func(t *testing.T) {
+				a := &scriptedAutoProvider{last: slowFailStep(upstreamDelay, err503)}
+				clients := map[string]providers.Client{decision.Provider: a}
+				keyed := map[string]struct{}{decision.Provider: {}}
+				h := newAutoTransientHarness(t, fixedRosterScorer{choices: []router.Decision{decision}}, clients, keyed, newFormats(primed))
+				ctx := requestcontext.WithClientIdentity(h.ctx, requestcontext.ClientIdentity{ClientApp: requestcontext.ClientAppCodex})
+
+				synctest.Test(t, func(t *testing.T) {
+					rec := httptest.NewRecorder()
+					req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+					req.Header.Set("X-Weave-Routing-Marker", "off")
+					err := h.svc.ProxyOpenAIResponses(ctx, body, rec, req)
+					require.Error(t, err)
+					assert.Empty(t, h.repo.recordedDebits())
+					require.NotEmpty(t, a.lastBody())
+					assert.Contains(t, string(a.lastBody()), `"image_generation"`, "the upstream request must stay native, not a chat translation")
+					got := rec.Body.String()
+					if !primed {
+						assert.Empty(t, got, "an unprimed request keeps its JSON error path")
+						cls, ok := proxy.ClassifyDispatchError(err)
+						require.True(t, ok)
+						assert.Equal(t, http.StatusServiceUnavailable, cls.Status)
+						return
+					}
+					assert.Equal(t, http.StatusOK, rec.Code)
+					assert.Contains(t, got, ": keepalive")
+					assert.Equal(t, 1, strings.Count(got, "event: response.created"))
+					assert.Equal(t, 1, strings.Count(got, "event: response.failed"))
+					assert.Less(t, strings.Index(got, "event: response.created"), strings.Index(got, "event: response.failed"))
+					assert.Contains(t, got, "All models are busy right now")
+					assertOnlySSEFrames(t, got)
+				})
+			})
+		}
 	})
 }
 
