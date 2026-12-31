@@ -128,6 +128,7 @@ run_check() {
 }
 run_check go test ./...
 run_check "$pytest" -q sidecars/nuri-scorer/tests/
+run_check "${pytest%/*}/python" bench/nuri/maintenance.py
 run_check make arch-ratchet BASE="$upstream_ref"
 
 git diff --check

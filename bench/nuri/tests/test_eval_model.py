@@ -61,6 +61,9 @@ class EvalModelTests(unittest.TestCase):
             self.assertIn("anti_collapse", report)
             self.assertIn("promotion_proof", report)
             self.assertTrue(report["promotion_proof"]["all_enabled_evaluated"])
+            self.assertFalse(report["promotion_proof"]["promotion_passed"])
+            self.assertEqual(set(report["paired_quality"]), set(enabled))
+            self.assertEqual(sum(report["sample_domains"].values()), 6)
             self.assertNotIn("never-write-this-key", stdout.getvalue())
             calibrated = eval_model.load_config(config)
             for model in eval_model.enabled_models(calibrated):
@@ -96,7 +99,7 @@ class EvalModelTests(unittest.TestCase):
             content = '{"score": 0.8}' if payload["max_tokens"] == 512 else "answer"
             response = {
                 "model": model if model in ("auto", eval_model.AUTO_MODEL) else served,
-                "choices": [{"message": {"content": content}}],
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 3, "completion_tokens": 2},
             }
             return Response(response, served)
@@ -127,6 +130,7 @@ class EvalModelTests(unittest.TestCase):
                 self.assertNotIn("x-weave-force-model", headers)
             else:
                 self.assertEqual(headers.get("x-weave-force-model"), payload["model"])
+                self.assertEqual(headers.get("x-weave-model-passthrough"), "strict")
         self.assertEqual(
             eval_model.anti_collapse_check(results, config)["route_share"], {"a": 1.0}
         )
@@ -153,6 +157,98 @@ class EvalModelTests(unittest.TestCase):
             result = asyncio.run(evaluate())
         self.assertEqual(result["selected_model"], "b")
         self.assertIn("served b instead of requested a", result["error"])
+
+    def test_small_evaluations_cover_tools_without_losing_tier_balance(self):
+        prompts = eval_model.load_prompts(eval_model.DEFAULT_PROMPTS)
+        for limit in (12, 30, 60, 300):
+            sample = eval_model.evaluation_sample(prompts, limit)
+            self.assertEqual(len({p["id"] for p in sample}), limit)
+            self.assertEqual({eval_model.prompt_domain(p) for p in sample}, set(eval_model.DOMAINS))
+            self.assertEqual(Counter(p["expected_tier"] for p in sample),
+                             {"low": limit // 3, "medium": limit // 3, "high": limit // 3})
+            self.assertEqual(sample, eval_model.evaluation_sample(prompts, limit))
+        self.assertEqual(sample, eval_model.balanced_sample(prompts, 300))
+
+    def test_judge_identity_is_required_and_only_answer_time_counts(self):
+        clock = [0.0]
+
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            clock[0] += 1 if model == "a" else 10
+            body = {"choices": [{"message": {"content": '{"score": 0.8}'}, "finish_reason": "stop"}]}
+            if model == "judge-b":
+                return 200, {**body, **identity}, response_headers
+            return 200, body, {"X-Router-Model": model}
+
+        async def evaluate():
+            return await eval_model.evaluate_one(
+                self.prompt(), "a", {"models": {"a": self.entry(0.8, 1.0)}},
+                self.live_args(), "secret", asyncio.Semaphore(1),
+            )
+
+        for identity, response_headers, valid in (
+            ({"model": "judge-b"}, {}, True),
+            ({"model": "other"}, {}, False),
+            ({"model": "judge-b"}, {"x-router-model": "other"}, False),
+            ({}, {}, False),
+        ):
+            with self.subTest(identity=identity, headers=response_headers), patch.object(
+                eval_model, "post_json", side_effect=post
+            ), patch.object(eval_model.time, "perf_counter", side_effect=lambda: clock[0]):
+                result = asyncio.run(evaluate())
+                self.assertEqual(result["latency_ms"], 1000)
+                self.assertEqual(result["error"] is None, valid)
+                self.assertEqual(len(result["judge_scores"]), 3 if valid else 0)
+                if not valid:
+                    self.assertIn("judge-b", result["error"])
+                    config = {"models": {"a": self.entry(0.8, 1.0)}}
+                    self.assertEqual(eval_model.update_config_skills(config, [result]), [])
+
+    def test_invalid_panel_stops_before_requests(self):
+        for panel in (["a", "a", "b"], ["a", "b", "auto"], ["a", " ", "c"]):
+            with self.subTest(panel=panel), redirect_stderr(io.StringIO()), patch.object(
+                eval_model, "run_evaluation", side_effect=AssertionError("ran invalid panel")
+            ), self.assertRaises(SystemExit):
+                eval_model.main(["--all-enabled", "--dry-run", "--judge-models", *panel])
+
+    def test_prompt_ids_are_unique_as_recorded_before_evaluation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prompts = Path(directory) / "prompts.jsonl"
+            for ids in ((1, "1"), ("a", None), ("a", " ")):
+                rows = [dict(self.prompt(), expected_tier="low", id=value) for value in ids]
+                prompts.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with self.subTest(ids=ids), redirect_stderr(io.StringIO()), patch.object(
+                    eval_model, "run_evaluation", side_effect=AssertionError("accepted invalid IDs")
+                ), self.assertRaises(SystemExit):
+                    eval_model.main(["--all-enabled", "--dry-run", "--prompts", str(prompts)])
+
+    def test_paired_results_match_prompt_ids_and_separate_incomplete_grades(self):
+        def row(prompt, model, selected, score, error=None):
+            return dict(id=prompt, model=model, selected_model=selected, quality=score, error=error)
+
+        auto = eval_model.AUTO_MODEL
+        rows = [
+            row("p1", auto, "judge-a", 1.0), row("p2", auto, "b", 0.3),
+            row("p3", auto, "b", 0.5), row("p4", auto, "b", 0.0, "judge failed"),
+            row("p4", "a", "a", 0.6), row("p2", "a", "a", 0.4),
+            row("p1", "a", "a", 0.3), row("p3", "a", "a", 0.5),
+        ]
+        comparison = eval_model.paired_quality(rows, ["a"], self.live_args().judge_models)["a"]
+        self.assertEqual(comparison["auto_wins"], 1)
+        self.assertEqual(comparison["ties"], 1)
+        self.assertEqual(comparison["auto_losses"], 1)
+        self.assertEqual(comparison["ungraded_pairs"], 1)
+        self.assertEqual(comparison["judge_overlap_pairs"], 1)
+        self.assertAlmostEqual(comparison["mean_auto_minus_pinned"], 0.2)
+
+    def test_incomplete_measurement_cannot_claim_a_win(self):
+        summaries = {
+            eval_model.AUTO_MODEL: {"quality_cost_score": 0.8, "errors": 0},
+            "a": {"quality_cost_score": 0.1, "errors": 1},
+        }
+        proof = eval_model.promotion_proof(summaries, ["a"], {"collapse_warning": False})
+        self.assertFalse(proof["promotion_passed"])
+        self.assertFalse(proof["beats_every_single_model"])
 
     def test_run_evaluation_prints_progress_to_stderr(self):
         async def evaluate(prompt, model, config, args, api_key, semaphore):
@@ -321,7 +417,7 @@ class EvalModelTests(unittest.TestCase):
     def test_median_judge_score_parser_is_bounded(self):
         self.assertEqual(eval_model._judge_score('{"score": 0.75}'), 0.75)
         self.assertEqual(eval_model._judge_score("1.0"), 1.0)
-        for invalid in ("0.2 0.9", '{"score": 2}', "unscorable"):
+        for invalid in ("0.2 0.9", '{"score": 2}', "unscorable", '{"score": true}', 'score "score": 10'):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 eval_model._judge_score(invalid)
 
@@ -387,11 +483,12 @@ class TerminationEvidenceTests(unittest.TestCase):
     def run_live(self, answer, judges, config=None):
         calls = []
 
-        async def fake_post(semaphore, url, payload, api_key, timeout, request_headers=None):
+        async def fake_post(url, payload, api_key, timeout, request_headers=None):
             calls.append(payload)
+            identity = {"x-router-model": payload["model"]}
             if payload["max_tokens"] == 512:
-                return 200, judges[payload["model"]], {}
-            return 200, answer, {}
+                return 200, judges[payload["model"]], identity
+            return 200, answer, identity
 
         with patch.object(eval_model, "_post", new=fake_post):
             row = asyncio.run(

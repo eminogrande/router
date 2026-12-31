@@ -71,6 +71,7 @@ Index of Markdown documentation in the `router/` repo.
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-BINDING-COLLECT.md](NURI-BINDING-COLLECT.md) | Opt-in, bounded collector for per-binding probe evidence: offline preview, enforceable limits, exact provider and model attribution. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
+| [NURI-MAINTENANCE.md](NURI-MAINTENANCE.md) | Recurring measurement checklist, judge selection, calibration and paired task comparisons with upstream. |
 | [NURI-UPSTREAM-SYNC.md](NURI-UPSTREAM-SYNC.md) | Daily merge procedure from upstream `main`, fork-owned paths, shared files, conflict rules and fork releases. |
 | [NURI-CHANGES-vs-UPSTREAM.md](NURI-CHANGES-vs-UPSTREAM.md) | Inventory of fork changes against upstream, used during conflict review. |
 | [NURI-MODEL-COVERAGE.md](NURI-MODEL-COVERAGE.md) | Offline read-only discovery coverage report: command, report contract, outcomes, limits and upstream reuse (#375). |
