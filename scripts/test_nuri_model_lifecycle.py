@@ -73,6 +73,22 @@ def empty_state():
     return {"models": {}, "bindings": {}, "retired": {}}
 
 
+def binding(const, upstream, price=(1.0, 2.0)):
+    return {"const": const, "upstream_id": upstream, "input": price[0], "output": price[1]}
+
+
+def catalog(*models):
+    """Catalog models with their provider bindings: catalog(("maker/drift-8", binding(...), ...), ...)."""
+    return {
+        model_id: {"source": "SourceOpenSource", "hmm_target": True, "bindings": list(bindings)}
+        for model_id, *bindings in models
+    }
+
+
+def state_with(*models):
+    return {"models": catalog(*models), "bindings": {}, "retired": {}}
+
+
 class GeneratedFileTests(unittest.TestCase):
     def test_repository_file_parses_and_renders_to_itself(self):
         # The actor gofmts what it writes, and gofmt pads map keys of different
@@ -2381,6 +2397,182 @@ class DeterministicIdentityTests(unittest.TestCase):
         self.assertEqual([], result["unresolved"])
         self.assertEqual([], result["skipped"])
         self.assertEqual(2, len(state["models"]["z-ai/glm-5.2"]["bindings"]))
+
+    def test_a_known_binding_is_never_reused_for_a_different_resolved_target(self):
+        # #558: the known-key fallback handed a cluster the binding of whichever model
+        # owned its key, even when the cluster had resolved to a different target. The
+        # fold then named the target with another model's bound upstream and created no
+        # binding for either. A known binding belongs to its owner: a different resolved
+        # target gets its own binding, and every existing binding is left alone.
+        known = [{"model_id": "south/drift-8", "upstream_id": "south/drift-8"}]
+        state = state_with(
+            ("south/drift-8", binding("ProviderAcme", "south/drift-8")),
+            ("north/drift-8", binding("ProviderBeta", "north/drift-8")),
+        )
+
+        result = self.plan([listed("acme", known=known, unbound=[unbound("north/Drift-8", (1.0, 2.0))])], state=state)
+
+        self.assertEqual([], result["folded"])
+        self.assertEqual(
+            [("binding", "north/drift-8", "acme", "north/Drift-8")],
+            [
+                (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                for entry in result["bind"]
+            ],
+        )
+        self.assertEqual(
+            [binding("ProviderBeta", "north/drift-8"), binding("ProviderAcme", "north/Drift-8")],
+            state["models"]["north/drift-8"]["bindings"],
+        )
+        self.assertEqual(
+            [binding("ProviderAcme", "south/drift-8")],
+            state["models"]["south/drift-8"]["bindings"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("south/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+        # Control: an offer that resolves to the known binding's own model still folds
+        # through it; the guard is ownership, not a ban on the known-key fold.
+        control = self.plan(
+            [listed("acme", known=known, unbound=[unbound("south/Drift-8", (1.0, 2.0))])],
+            state=state_with(
+                ("south/drift-8", binding("ProviderAcme", "south/drift-8")),
+                ("north/drift-8", binding("ProviderBeta", "north/drift-8")),
+            ),
+        )
+        self.assertEqual([], control["bind"])
+        self.assertEqual(
+            [("south/drift-8", "acme", ["south/Drift-8"], "south/drift-8")],
+            [
+                (entry["model_id"], entry["provider"], entry["upstream_ids"], entry["bound_upstream_id"])
+                for entry in control["folded"]
+            ],
+        )
+        self.assertEqual([], control["unresolved"])
+
+    def test_a_conflicting_id_never_folds_with_its_group_onto_the_groups_target(self):
+        # #558: the fold veto looked at the first row of a provider group only. A bare
+        # id sorts first and declares no publisher, so a conflicting-publisher sibling
+        # rode along into the fold onto the known model, right next to the review note
+        # that had refused it. Each record must clear the gate for the target itself; a
+        # refused one keeps its own identity instead of joining the group's fold.
+        known = [{"model_id": "maker/drift-8", "upstream_id": "maker/drift-8"}]
+        models = (
+            ("maker/drift-8", binding("ProviderAcme", "maker/drift-8"), binding("ProviderBeta", "maker/drift-8", (0.5, 1.0))),
+        )
+        state = state_with(*models)
+
+        result = self.plan(
+            [
+                listed(
+                    "acme",
+                    known=known,
+                    unbound=[unbound("Drift-8", (1.0, 2.0)), unbound("makerai/Drift-8", (1.0, 2.0))],
+                )
+            ],
+            state=state,
+        )
+
+        self.assertEqual(
+            [("maker/drift-8", "acme", ["Drift-8"], "maker/drift-8")],
+            [
+                (entry["model_id"], entry["provider"], entry["upstream_ids"], entry["bound_upstream_id"])
+                for entry in result["folded"]
+            ],
+        )
+        self.assertEqual(
+            [("new_model", "makerai/drift-8", "acme", "makerai/Drift-8")],
+            [
+                (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                for entry in result["bind"]
+            ],
+        )
+        self.assertEqual(
+            [binding("ProviderAcme", "maker/drift-8"), binding("ProviderBeta", "maker/drift-8", (0.5, 1.0))],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        self.assertEqual(
+            [binding("ProviderAcme", "makerai/Drift-8")],
+            state["models"]["makerai/drift-8"]["bindings"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+        # Control: a group in which every id clears the gate still folds as one.
+        control = self.plan(
+            [
+                listed(
+                    "acme",
+                    known=known,
+                    unbound=[unbound("Drift-8", (1.0, 2.0)), unbound("hf:maker/drift-8", (1.0, 2.0))],
+                )
+            ],
+            state=state_with(*models),
+        )
+        self.assertEqual([], control["bind"])
+        self.assertEqual(
+            [("maker/drift-8", "acme", ["Drift-8", "hf:maker/drift-8"], "maker/drift-8")],
+            [
+                (entry["model_id"], entry["provider"], entry["upstream_ids"], entry["bound_upstream_id"])
+                for entry in control["folded"]
+            ],
+        )
+        self.assertEqual([], control["unresolved"])
+
+    def test_an_unpriced_conflicting_offer_never_inherits_the_refused_models_price(self):
+        # #558: keeping the conflicting offer on its own identity exposed the price
+        # inheritance path, which compares publisher-stripped families and so accepted
+        # the very model the conflict note had refused as a donor. A price must come
+        # from evidence the offer's publisher accepts; with no such donor the unpriced
+        # offer is left for a person, never priced from the refused model.
+        known = [{"model_id": "maker/drift-8", "upstream_id": "maker/drift-8"}]
+        models = (
+            ("maker/drift-8", binding("ProviderAcme", "maker/drift-8"), binding("ProviderBeta", "maker/drift-8", (0.5, 1.0))),
+            ("maker/known", binding("ProviderAcme", "maker/known"), binding("ProviderBeta", "maker/known", (0.5, 1.0))),
+        )
+        state = state_with(*models)
+
+        result = self.plan(
+            [listed("acme", known=known, unbound=[unbound("makerai/Drift-8", None)])],
+            state=state,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertIn(
+            {
+                "model": "makerai/drift-8",
+                "provider": "acme",
+                "reason": "no published price and no same-provider bound model to inherit one from",
+            },
+            result["skipped"],
+        )
+        self.assertNotIn("makerai/drift-8", state["models"])
+        self.assertEqual(
+            [binding("ProviderAcme", "maker/drift-8"), binding("ProviderBeta", "maker/drift-8", (0.5, 1.0))],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+        # Control: an unpriced offer whose publisher the catalog model accepts still
+        # inherits, from the same provider's binding only (never beta's cheaper one).
+        control = self.plan(
+            [listed("acme", unbound=[unbound("maker/known-1214", None)])],
+            state=state_with(*models),
+        )
+        self.assertEqual(1, len(control["bind"]))
+        entry = control["bind"][0]
+        self.assertEqual(("new_model", "maker/known-1214", "acme"), (entry["kind"], entry["model_id"], entry["provider"]))
+        self.assertEqual(
+            ("estimated", "maker/known", 1.0, 2.0),
+            (entry["price_source"], entry["estimated_from"], entry["input"], entry["output"]),
+        )
 
     def test_a_verified_alias_without_exact_endpoint_proof_does_not_bind(self):
         # The alias alone is not identity evidence: without a binding that spells

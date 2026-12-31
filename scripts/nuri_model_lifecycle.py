@@ -391,6 +391,52 @@ def publisher_gate(offer: Sequence[str], model: Sequence[str], endpoint_proof: b
     return endpoint_proof and publisher_evidence_compatible(offer, model, aliases=True)
 
 
+def model_publisher_evidence(model_id: str, knowledge: Dict[str, Any], capabilities: Optional[set] = None) -> List[str]:
+    """The publisher evidence a catalog model carries: its id prefix plus declared metadata."""
+    return publisher_evidence(model_publisher(model_id, capabilities), knowledge.get(model_id, {}).get("metadata", {}))
+
+
+def endpoint_proven(model_id: str, endpoints: set, knowledge: Dict[str, Any], capabilities: Optional[set] = None) -> bool:
+    """Exact-endpoint proof: a catalog binding of this model spells one of these endpoints."""
+    return any(
+        endpoint_identity(str(binding.get("upstream_id") or ""), capabilities) in endpoints
+        for binding in knowledge.get(model_id, {}).get("providers", {}).values()
+    )
+
+
+def offer_endpoints(record: Dict[str, Any], capabilities: Optional[set] = None) -> set:
+    """Every endpoint an offer claims: its advertised id and the upstream the findings say it is bound to."""
+    endpoints = {endpoint_identity(record["raw"], capabilities)}
+    bound_up = str(record["entry"].get("bound_upstream_id") or "")
+    if bound_up:
+        endpoints.add(endpoint_identity(bound_up, capabilities))
+    return endpoints
+
+
+def offer_accepts_model(record: Dict[str, Any], model_id: str, knowledge: Dict[str, Any], capabilities: Optional[set]) -> bool:
+    """Whether an offered record may take this catalog model's identity (#558).
+
+    The same question identity_target asks of every candidate, asked again wherever a
+    record is about to be carried onto a model it did not resolve to itself: joining a
+    cluster's fold, or inheriting its price. A bare id declares no publisher; an offer
+    spelling the model's own bound upstream on this provider makes no cross-publisher
+    claim; otherwise the shared publisher gate decides, alias only with endpoint proof.
+    """
+    offer = record["publisher_evidence"]
+    if not offer:
+        return True
+    model = model_publisher_evidence(model_id, knowledge, capabilities)
+    if publisher_evidence_compatible(offer, model):
+        return True
+    endpoints = offer_endpoints(record, capabilities)
+    bound_here = str(
+        (knowledge.get(model_id, {}).get("providers", {}).get(record["provider"]) or {}).get("upstream_id") or ""
+    )
+    if bound_here and endpoint_identity(bound_here, capabilities) in endpoints:
+        return True
+    return publisher_gate(offer, model, endpoint_proven(model_id, endpoints, knowledge, capabilities))
+
+
 def endpoint_identity(raw: str, capabilities: Optional[set] = None) -> str:
     """Publisher-preserving normalized upstream spelling for exact binding evidence."""
     base, kept = model_parts(raw, capabilities)
@@ -1790,6 +1836,7 @@ def plan(
 
     # Resolve a target per cluster; conflicting target evidence stays unresolved.
     resolved_clusters: List[Dict[str, Any]] = []
+    separated_clusters: List[Dict[str, Any]] = []
     for cluster in raw_clusters:
         targets: Dict[str, List[str]] = {}
         for record in cluster["records"]:
@@ -1834,12 +1881,37 @@ def plan(
                 target = ""
                 evidence = []
             else:
+                # A record whose publisher evidence the target refuses may not ride
+                # along with the target's fold (#558): identity_target recorded it
+                # "kept separate for review", and folding it, or binding it, onto the
+                # target would contradict that note exactly as the single-offer fold did.
+                # The subgroup split let it in because a bare sibling declares no
+                # publisher to conflict with. Such a record leaves as its own unresolved
+                # cluster and keeps its own identity, before the target's evidence is
+                # copied onto passengers.
+                kept, refused = [], []
+                for record in cluster["records"]:
+                    (kept if offer_accepts_model(record, target, knowledge, caps) else refused).append(record)
+                if refused:
+                    cluster["records"] = kept
+                    cluster["publishers"] = [item for record in kept for item in record["publisher_evidence"]]
+                    separated_clusters.append(
+                        {
+                            "key": cluster["key"],
+                            "records": refused,
+                            "publishers": [item for record in refused for item in record["publisher_evidence"]],
+                            "constraints": refused[0]["constraints"],
+                            "target": "",
+                            "evidence": [],
+                        }
+                    )
                 for record in cluster["records"]:
                     if not record["evidence"]:
                         record["evidence"] = list(evidence)
         cluster["target"] = target
         cluster["evidence"] = evidence
         resolved_clusters.append(cluster)
+    resolved_clusters.extend(separated_clusters)
 
     # Same explicit target from different spellings is one model cluster.
     merged_by_target: Dict[str, Dict[str, Any]] = {}
@@ -1956,7 +2028,12 @@ def plan(
             bound = next((row["entry"].get("bound_upstream_id") for row in rows if row["entry"].get("bound_upstream_id")), "")
             if not bound and target:
                 bound = (knowledge.get(target, {}).get("providers", {}).get(name) or {}).get("upstream_id", "")
-            if not bound and key in known_by_key:
+            # A known-key binding belongs to the model that owns it. A cluster that
+            # resolved to a different target must create that target's own binding
+            # (#558): reusing the binding folded the offer onto the target while
+            # naming another model's upstream, and created nothing. An unresolved
+            # cluster keeps the known owner as its fold anchor below.
+            if not bound and key in known_by_key and (not target or known_by_key[key][0] == target):
                 bound = known_by_key[key][1]
             # A fold through a known binding must clear the same publisher veto the
             # candidate paths apply: when the offer's publisher evidence conflicts
@@ -1974,25 +2051,17 @@ def plan(
                 (entry["model_id"] for entry in provider.get("known") or [] if entry["upstream_id"] == bound),
                 "",
             )
-            offered_endpoints = {
-                endpoint_identity(row["raw"], caps) for row in rows
-            } | {
-                endpoint_identity(str(row["entry"].get("bound_upstream_id") or ""), caps)
-                for row in rows if row["entry"].get("bound_upstream_id")
-            }
-            anchor_proven = any(
-                endpoint_identity(str(binding.get("upstream_id") or ""), caps) in offered_endpoints
-                for binding in knowledge.get(fold_anchor, {}).get("providers", {}).values()
-            )
+            offered = set()
+            for row in rows:
+                offered |= offer_endpoints(row, caps)
+            anchor_proven = endpoint_proven(fold_anchor, offered, knowledge, caps)
             fold_conflict = (
                 bool(fold_anchor)
                 and bool(rows[0]["publisher_evidence"])
                 and endpoint_identity(upstream, caps) != endpoint_identity(bound, caps)
                 and not publisher_gate(
                     rows[0]["publisher_evidence"],
-                    publisher_evidence(
-                        model_publisher(fold_anchor, caps), knowledge.get(fold_anchor, {}).get("metadata", {})
-                    ),
+                    model_publisher_evidence(fold_anchor, knowledge, caps),
                     anchor_proven,
                 )
             )
@@ -2063,7 +2132,16 @@ def plan(
                 )
                 price_source = "published"
             else:
-                inherited = inherited_price(knowledge, name, key, identities, known_before, vendors)
+                # A price may only come from a model the offer's own publisher evidence
+                # accepts (#558): the model a conflict note just refused is not a donor,
+                # even in the same identity family, so an unpriced conflicting offer is
+                # left for a person instead of persisting the refused model's price.
+                donors = {
+                    model
+                    for model in known_before
+                    if all(offer_accepts_model(row, model, knowledge, caps) for row in rows)
+                }
+                inherited = inherited_price(knowledge, name, key, identities, donors, vendors)
                 if inherited is None:
                     item = {
                         "model": target or model_id,
