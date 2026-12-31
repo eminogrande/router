@@ -350,7 +350,7 @@ func upstreamErrorText(err error) string {
 
 func TerminalErrorMessage(err error) string {
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
-		return allModelsBusyMessage
+		return allModelsBusyMessageFor(err)
 	}
 	var unservable *CompactionUnservableError
 	if errors.As(err, &unservable) {

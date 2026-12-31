@@ -214,7 +214,7 @@ func (s *Service) ProxyGeminiGenerateContent(ctx context.Context, body []byte, w
 				s.ingress.Gemini.WriteStreamError(w)
 				return
 			}
-			flushBufferedIfPresent(w, err)
+			flushBufferedIfPresent(w, nameUnconfiguredProvider(ctx, s, feats.Model, decision, err))
 		},
 		Purpose: routeRes.DispatchPurpose(inference.PurposeGeminiGenerateContent),
 		Origin:  dispatchOrigin(routeRes, decision),

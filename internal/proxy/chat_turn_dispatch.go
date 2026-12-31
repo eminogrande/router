@@ -265,7 +265,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	}
 	t.rescue = &dispatch.ChatRescue{
 		RescueChain: &dispatch.RescueChain{
-			RescuePorts: rescuePortsFor(t.s), Markers: rescueMarkers{t.s.strategyPorts, t.r.Header, announcementTurnFor(t.routeRes, t.replayedModel), t.s.credentials.UsageObserver, sessionLeftPlanOf(t.s)},
+			RescuePorts: rescuePortsFor(ctx, t.s, t.feats.Model, t.decision), Markers: rescueMarkers{t.s.strategyPorts, t.r.Header, announcementTurnFor(t.routeRes, t.replayedModel), t.s.credentials.UsageObserver, sessionLeftPlanOf(t.s)},
 			HTTPRequest:      t.r,
 			Log:              t.log,
 			Env:              t.env,
@@ -309,6 +309,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.rescue.SiblingRescue(ctx)
 	t.rescue.Finish(ctx)
 	t.decision, t.marker, t.proxyErr, t.effortServed = t.rescue.Decision, t.rescue.Marker, t.rescue.ProxyErr, t.rescue.EffortServed
+	t.proxyErr = nameUnconfiguredProvider(ctx, t.s, t.feats.Model, t.decision, t.proxyErr)
 	t.winnerIdx, t.finalProvider = t.rescue.WinnerIdx, t.rescue.FinalProvider
 	return ctx, nil
 }

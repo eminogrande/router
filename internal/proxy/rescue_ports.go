@@ -19,14 +19,14 @@ import (
 	"weave-os/router/internal/translate"
 )
 
-func rescuePortsFor(s *Service) dispatch.RescuePorts {
+func rescuePortsFor(ctx context.Context, s *Service, requestedModel string, decision router.Decision) dispatch.RescuePorts {
 	return dispatch.RescuePorts{
 		Credentials: rescueCredentialPort{s},
 		Routing:     rescueRoutingPort{s},
 		Funding:     rescueFundingPort{seatAdmissionOf(s)},
 		Attempts:    rescueAttemptPort{s},
 		Overflow:    rescueOverflowPort{s},
-		Render:      rescueRenderPort{},
+		Render:      rescueRenderPort{s: s, ctx: ctx, requestedModel: requestedModel, decision: decision},
 		Dispatch:    fallbackFor(s).Dispatch,
 	}
 }
@@ -281,14 +281,26 @@ func (rescueOverflowPort) AsCompactionUnservable(turnType turntype.TurnType, dec
 	return asCompactionUnservable(turnType, decision, err)
 }
 
-type rescueRenderPort struct{}
-
-func (rescueRenderPort) FlushOpenAIError(w http.ResponseWriter, err error) {
-	flushUpstreamErrorAsOpenAI(w, err)
+type rescueRenderPort struct {
+	s              *Service
+	ctx            context.Context
+	requestedModel string
+	decision       router.Decision
 }
 
-func (rescueRenderPort) EmitOpenAISSEError(w http.ResponseWriter, err error) error {
-	return emitOpenAISSEErrorEvent(w, err)
+func (p rescueRenderPort) annotate(err error) error {
+	if p.s == nil || p.ctx == nil {
+		return err
+	}
+	return nameUnconfiguredProvider(p.ctx, p.s, p.requestedModel, p.decision, err)
+}
+
+func (p rescueRenderPort) FlushOpenAIError(w http.ResponseWriter, err error) {
+	flushUpstreamErrorAsOpenAI(w, p.annotate(err))
+}
+
+func (p rescueRenderPort) EmitOpenAISSEError(w http.ResponseWriter, err error) error {
+	return emitOpenAISSEErrorEvent(w, p.annotate(err))
 }
 
 func (p rescueCredentialPort) RecordOwnClaudeLoginRejected(ctx context.Context, headers http.Header, err error) {
@@ -343,12 +355,12 @@ func (rescueOverflowPort) ClientRequestedModel(ctx context.Context, requested st
 	return clientRequestedModel(ctx, requested)
 }
 
-func (rescueRenderPort) FlushAnthropicError(w http.ResponseWriter, err error) {
-	flushUpstreamErrorAsAnthropic(w, err)
+func (p rescueRenderPort) FlushAnthropicError(w http.ResponseWriter, err error) {
+	flushUpstreamErrorAsAnthropic(w, p.annotate(err))
 }
 
-func (rescueRenderPort) EmitAnthropicSSEError(w http.ResponseWriter, err error) error {
-	return emitAnthropicSSEErrorEvent(w, err)
+func (p rescueRenderPort) EmitAnthropicSSEError(w http.ResponseWriter, err error) error {
+	return emitAnthropicSSEErrorEvent(w, p.annotate(err))
 }
 
 func (rescueRenderPort) LogUpstreamBody(log *slog.Logger, sessionKey [sessionpin.SessionKeyLen]byte, decision router.Decision, feats translate.RoutingFeatures, body []byte) {
