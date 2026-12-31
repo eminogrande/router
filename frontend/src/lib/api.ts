@@ -428,6 +428,21 @@ export interface RoutingDistributionResponse {
   points: RoutingDistributionPoint[];
 }
 
+export interface HealthServedProvider {
+  provider: string;
+  requests: number;
+}
+
+/**
+ * Answered user-facing requests attributed to the provider whose attempt
+ * actually served them. `sample_size` is the sum of `providers[].requests` and
+ * equals the user-request `answered` count for the same window.
+ */
+export interface HealthServedByProvider {
+  sample_size: number;
+  providers: HealthServedProvider[];
+}
+
 export interface HealthOutcomeBreakdown {
   recorded: number;
   answered: number;
@@ -490,6 +505,7 @@ export interface HealthOverview {
     unanswered: number;
     user_requests?: HealthOutcomeBreakdown;
     ancillary_operations?: HealthOutcomeBreakdown;
+    served_by_provider?: HealthServedByProvider | null;
   };
   checklist_command: string;
   steps: {

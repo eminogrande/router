@@ -212,3 +212,43 @@ UNION ALL
 SELECT kind, user_facing, served, rescued, cancelled, predispatch, dispatched_failed, failed_incomplete, error_class, row_count
 FROM telemetry_signature_counts
 ORDER BY kind, user_facing DESC, row_count DESC;
+
+-- The provider that actually served each user-facing request in a window, for
+-- the Health read model. One row per served request, keyed by
+-- (installation_id, request_id) so a retry, several operations of one request
+-- and two installations sharing a request_id never count more than once. The
+-- serving provider is the provider of the served attempt with the lowest
+-- attempt_index across the request's main-inference operations (the same
+-- operations the user-request outcome signatures read), so a rescue away from
+-- the first route counts against the provider that served, not the one tried
+-- first, not the policy-selected plan and not a configured provider. Ancillary
+-- operations never attribute a request. The counts sum to the user-request
+-- `served` signature count of the same [from_time, to_time) window.
+-- name: GetInferenceAttemptServedProviders :many
+WITH attempt_rows AS (
+    SELECT installation_id, request_id, operation_id, attempt_index, purpose, outcome, provider
+    FROM router.model_router_inference_attempts
+    WHERE (@all_installations::boolean OR installation_id = @installation_id::uuid)
+      AND created_at >= @from_time::timestamptz
+      AND created_at < @to_time::timestamptz
+),
+user_facing_operations AS (
+    SELECT installation_id, request_id, operation_id
+    FROM attempt_rows
+    GROUP BY installation_id, request_id, operation_id
+    HAVING BOOL_OR(purpose = ANY(@main_purposes::text[]))
+),
+served_requests AS (
+    SELECT DISTINCT ON (a.installation_id, a.request_id) a.provider
+    FROM attempt_rows a
+    JOIN user_facing_operations o
+      ON o.installation_id = a.installation_id
+     AND o.request_id = a.request_id
+     AND o.operation_id = a.operation_id
+    WHERE a.outcome = ANY(@served_outcomes::text[])
+    ORDER BY a.installation_id, a.request_id, a.attempt_index, a.operation_id
+)
+SELECT provider, COUNT(*)::bigint AS request_count
+FROM served_requests
+GROUP BY provider
+ORDER BY request_count DESC, provider;

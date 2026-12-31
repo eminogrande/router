@@ -93,16 +93,27 @@ type HealthOutcomeBreakdown struct {
 	Incomplete         int64 `json:"incomplete"`
 }
 
+type HealthServedProvider struct {
+	Provider string `json:"provider"`
+	Requests int64  `json:"requests"`
+}
+
+type HealthServedByProvider struct {
+	SampleSize int64                  `json:"sample_size"`
+	Providers  []HealthServedProvider `json:"providers"`
+}
+
 type HealthOutcomes struct {
-	Status              string                 `json:"status"`
-	From                string                 `json:"from"`
-	To                  string                 `json:"to"`
-	RecordedOperations  int64                  `json:"recorded_operations"`
-	Answered            int64                  `json:"answered"`
-	Rescued             int64                  `json:"rescued"`
-	Unanswered          int64                  `json:"unanswered"`
-	UserRequests        HealthOutcomeBreakdown `json:"user_requests"`
-	AncillaryOperations HealthOutcomeBreakdown `json:"ancillary_operations"`
+	Status              string                  `json:"status"`
+	From                string                  `json:"from"`
+	To                  string                  `json:"to"`
+	RecordedOperations  int64                   `json:"recorded_operations"`
+	Answered            int64                   `json:"answered"`
+	Rescued             int64                   `json:"rescued"`
+	Unanswered          int64                   `json:"unanswered"`
+	UserRequests        HealthOutcomeBreakdown  `json:"user_requests"`
+	AncillaryOperations HealthOutcomeBreakdown  `json:"ancillary_operations"`
+	ServedByProvider    *HealthServedByProvider `json:"served_by_provider,omitempty"`
 }
 
 type HealthStep struct {
@@ -251,6 +262,18 @@ func healthOutcomeBreakdown(value turnrecord.OutcomeBreakdown) HealthOutcomeBrea
 	}
 }
 
+func healthServedByProvider(served []turnrecord.ServedProvider) *HealthServedByProvider {
+	out := &HealthServedByProvider{Providers: []HealthServedProvider{}}
+	for _, entry := range served {
+		if entry.Requests <= 0 {
+			continue
+		}
+		out.Providers = append(out.Providers, HealthServedProvider{Provider: entry.Provider, Requests: entry.Requests})
+		out.SampleSize += entry.Requests
+	}
+	return out
+}
+
 func imageInputLabel(value catalog.ImageInput) string {
 	if value == catalog.ImageInputUnsupported {
 		return "unsupported"
@@ -374,5 +397,6 @@ func (h HealthOverviewHandler) outcomes(c *gin.Context, now time.Time) HealthOut
 	out.RecordedOperations, out.Answered, out.Rescued, out.Unanswered = result.Operations, result.Answered, result.Rescued, result.Unanswered
 	out.UserRequests = healthOutcomeBreakdown(result.UserRequests)
 	out.AncillaryOperations = healthOutcomeBreakdown(result.AncillaryOperations)
+	out.ServedByProvider = healthServedByProvider(result.ServedProviders)
 	return out
 }

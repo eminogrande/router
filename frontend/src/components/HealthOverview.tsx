@@ -18,10 +18,13 @@ import {
   formatUtc,
   healthProviders,
   healthSteps,
+  outcomesEvidenceLabel,
   outcomesLabel,
   providerCoverage,
   readinessLabel,
   recordedOperationsSummary,
+  servedByProvider,
+  servedProviderShareLabel,
   userRequestSummary,
   type HealthStatus,
 } from "./healthDisplay";
@@ -535,6 +538,85 @@ export function HealthOverviewPanel() {
   );
 }
 
+function ServedByProviderPanel({ data }: { data: HealthOverview }) {
+  const served = servedByProvider(data);
+  const statusLabel =
+    data.outcomes.status === "unavailable" ? outcomesEvidenceLabel("unavailable") : "Unknown";
+  return (
+    <section aria-labelledby="health-served-providers-title" className="flex flex-col gap-2">
+      <h4 id="health-served-providers-title" className="text-body">
+        Served by provider (24 h)
+      </h4>
+      <p className="text-caption text-wv-secondary">
+        Window {served.windowLabel}. One count per answered user-facing request, attributed to the
+        provider of the attempt that actually served it. A request rescued away from its first route
+        counts against the provider that served it, never against the policy-selected plan, the
+        first route tried or a configured provider. Requests with several attempts count once.
+      </p>
+      {served.status === "unknown" ? (
+        <p role="status" className="text-caption">
+          <Status
+            status={data.outcomes.status === "ok" ? "unknown" : data.outcomes.status}
+            label={statusLabel}
+          />
+          <span className="ml-2">
+            No provider attribution was read for this window. No zero counts are shown.
+          </span>
+        </p>
+      ) : served.status === "empty" ? (
+        <p className="text-caption">No served user requests in this window.</p>
+      ) : (
+        <>
+          <p className="text-caption text-wv-secondary">
+            {served.sampleSize} served user request{served.sampleSize === 1 ? "" : "s"} attributed
+            {served.unattributed != null && served.unattributed > 0
+              ? `, ${served.unattributed} answered user request${
+                  served.unattributed === 1 ? "" : "s"
+                } not attributed`
+              : ""}
+            .
+          </p>
+          <div className="overflow-x-auto">
+            <table aria-labelledby="health-served-providers-title" className="w-full text-left">
+              <thead className="text-caption text-wv-secondary">
+                <tr>
+                  <th scope="col" className="py-2 pr-3 font-normal">
+                    Provider
+                  </th>
+                  <th scope="col" className="px-3 py-2 font-normal">
+                    Served requests
+                  </th>
+                  <th scope="col" className="py-2 pl-3 font-normal">
+                    Share
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {served.providers.map(row => (
+                  <tr key={row.provider} className="border-t border-wv-subtle">
+                    <th scope="row" className="py-2 pr-3 font-mono text-caption font-normal">
+                      {row.provider}
+                    </th>
+                    <td className="px-3 py-2 text-caption">{row.requests}</td>
+                    <td className="py-2 pl-3 text-caption">{servedProviderShareLabel(row)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {served.status !== "unknown" && served.configuredWithoutServed.length > 0 ? (
+        <p className="text-caption text-wv-secondary">
+          Configured providers with no served request recorded in this window:{" "}
+          {served.configuredWithoutServed.join(", ")}. This is absence of evidence in this window,
+          not proof that a provider is unavailable.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function HealthBody({ data }: { data: HealthOverview }) {
   const outcomes = data.outcomes;
   const userRequests = outcomes.user_requests ?? null;
@@ -621,6 +703,8 @@ function HealthBody({ data }: { data: HealthOverview }) {
           </dd>
         </div>
       </dl>
+
+      <ServedByProviderPanel data={data} />
 
       <section aria-labelledby="health-steps-title">
         <h4 id="health-steps-title" className="text-body">

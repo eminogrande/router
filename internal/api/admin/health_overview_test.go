@@ -410,3 +410,73 @@ func TestHealthOverviewSeparatesUserRequestsFromAncillaryOperations(t *testing.T
 	assert.Contains(t, ancillary, "recorded")
 	assert.NotContains(t, string(response.raw["outcomes"]), "request-id")
 }
+
+func TestHealthOverviewAttributesAnsweredUserRequestsToTheServingProvider(t *testing.T) {
+	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	code, response := requestHealth(t, admin.HealthOverviewHandler{
+		Now: func() time.Time { return now },
+		Outcomes: healthOutcomeReaderFunc(func(context.Context, string, time.Time, time.Time) (turnrecord.ServingOutcomes, error) {
+			return turnrecord.ServingOutcomes{
+				Operations:   3,
+				Answered:     3,
+				UserRequests: turnrecord.OutcomeBreakdown{Recorded: 4, Answered: 3, Rescued: 1, ConfirmedExhausted: 1},
+				ServedProviders: []turnrecord.ServedProvider{
+					{Provider: "provider-b", Requests: 2},
+					{Provider: "provider-a", Requests: 1},
+					{Provider: "provider-c", Requests: 0},
+				},
+			}, nil
+		}),
+	})
+	require.Equal(t, http.StatusOK, code)
+	require.NotNil(t, response.Outcomes.ServedByProvider)
+	assert.EqualValues(t, 3, response.Outcomes.ServedByProvider.SampleSize)
+	assert.Equal(t, response.Outcomes.UserRequests.Answered, response.Outcomes.ServedByProvider.SampleSize)
+	assert.Equal(t, []admin.HealthServedProvider{
+		{Provider: "provider-b", Requests: 2},
+		{Provider: "provider-a", Requests: 1},
+	}, response.Outcomes.ServedByProvider.Providers)
+	assert.Equal(t, "2026-12-29T09:00:00Z", response.Outcomes.From)
+	assert.Equal(t, "2026-12-30T09:00:00Z", response.Outcomes.To)
+
+	served := mustObject(t, mustField(t, response.raw["outcomes"], "served_by_provider"))
+	assert.Contains(t, served, "sample_size")
+	assert.Contains(t, served, "providers")
+	assert.NotContains(t, string(mustField(t, response.raw["outcomes"], "served_by_provider")), "plan")
+	assert.NotContains(t, string(mustField(t, response.raw["outcomes"], "served_by_provider")), "requested")
+}
+
+func TestHealthOverviewServedByProviderIsEmptyNotUnknownOnZeroServedTraffic(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{
+		Outcomes: healthOutcomeReaderFunc(func(context.Context, string, time.Time, time.Time) (turnrecord.ServingOutcomes, error) {
+			return turnrecord.ServingOutcomes{}, nil
+		}),
+	})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "ok", response.Outcomes.Status)
+	require.NotNil(t, response.Outcomes.ServedByProvider)
+	assert.Zero(t, response.Outcomes.ServedByProvider.SampleSize)
+	assert.NotNil(t, response.Outcomes.ServedByProvider.Providers)
+	assert.Empty(t, response.Outcomes.ServedByProvider.Providers)
+	raw := mustField(t, response.raw["outcomes"], "served_by_provider")
+	assert.Contains(t, string(raw), `"providers":[]`)
+	assert.NotContains(t, string(raw), "null")
+}
+
+func TestHealthOverviewServedByProviderStandsOrFallsWithTheOutcomeRead(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{
+		Outcomes: healthOutcomeReaderFunc(func(context.Context, string, time.Time, time.Time) (turnrecord.ServingOutcomes, error) {
+			return turnrecord.ServingOutcomes{}, errors.New("private db detail")
+		}),
+	})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unavailable", response.Outcomes.Status)
+	assert.Nil(t, response.Outcomes.ServedByProvider)
+	assert.NotContains(t, string(response.raw["outcomes"]), "served_by_provider")
+	assert.NotContains(t, string(response.raw["outcomes"]), "private db detail")
+
+	code, unknown := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", unknown.Outcomes.Status)
+	assert.Nil(t, unknown.Outcomes.ServedByProvider)
+}

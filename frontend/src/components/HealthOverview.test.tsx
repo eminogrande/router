@@ -603,3 +603,125 @@ test("the page still explains that it is read-only and makes no provider call", 
     await screen.findByText(/Read-only and admin-only\. Observed service health is separate/),
   ).toBeVisible();
 });
+
+function withServedByProvider(served: HealthOverview["outcomes"]["served_by_provider"]) {
+  const data = overview();
+  data.outcomes = { ...data.outcomes, served_by_provider: served };
+  return data;
+}
+
+test("served by provider shows the actual serving provider, sample count and window", async () => {
+  mockLoads(
+    withServedByProvider({
+      sample_size: 3,
+      providers: [
+        { provider: "alpha", requests: 2 },
+        { provider: "beta", requests: 1 },
+      ],
+    }),
+  );
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(
+    within(section).getByText(/Window 2026-12-28 09:00 UTC to 2026-12-29 09:00 UTC/),
+  ).toBeVisible();
+  expect(within(section).getByText(/3 served user requests attributed/)).toBeVisible();
+  const table = within(section).getByRole("table");
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(rows.map(row => within(row).getByRole("rowheader").textContent)).toEqual([
+    "alpha",
+    "beta",
+  ]);
+  expect(within(rows[0]).getByText("2")).toBeVisible();
+  expect(within(rows[0]).getByText("67%")).toBeVisible();
+  expect(
+    within(section).getByText(/provider of the attempt that actually served it/),
+  ).toBeVisible();
+  expect(within(section).getByText(/never against the policy-selected plan/)).toBeVisible();
+  expect(
+    within(section).queryByText(/Configured providers with no served request/),
+  ).not.toBeInTheDocument();
+});
+
+test("served by provider separates configured providers that served nothing", async () => {
+  const data = withServedByProvider({
+    sample_size: 1,
+    providers: [{ provider: "alpha", requests: 1 }],
+  });
+  data.outcomes.user_requests = { ...data.outcomes.user_requests!, answered: 1 };
+  data.catalog.configured_providers = ["alpha", "beta"];
+  mockLoads(data);
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(
+    within(section).getByText(
+      /Configured providers with no served request recorded in this window: beta/,
+    ),
+  ).toBeVisible();
+  expect(within(section).getByText(/absence of evidence in this window/)).toBeVisible();
+});
+
+test("served by provider shows unattributed answered requests instead of hiding them", async () => {
+  mockLoads(
+    withServedByProvider({
+      sample_size: 2,
+      providers: [{ provider: "alpha", requests: 2 }],
+    }),
+  );
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(
+    within(section).getByText(
+      /2 served user requests attributed, 1 answered user request not attributed/,
+    ),
+  ).toBeVisible();
+});
+
+test("served by provider reads Unknown without an attribution, never zero", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(within(section).getByText("Unknown")).toBeVisible();
+  expect(within(section).queryByRole("table")).not.toBeInTheDocument();
+  expect(within(section).queryByText(/\d+ served user request/)).not.toBeInTheDocument();
+});
+
+test("served by provider reads Evidence unavailable when the outcome read failed", async () => {
+  const data = overview();
+  data.outcomes = {
+    ...data.outcomes,
+    status: "unavailable",
+    user_requests: {
+      recorded: 0,
+      answered: 0,
+      rescued: 0,
+      confirmed_exhausted: 0,
+      cancelled: 0,
+      predispatch_failed: 0,
+      incomplete: 0,
+    },
+  };
+  mockLoads(data);
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(within(section).getByText("Evidence unavailable")).toBeVisible();
+  expect(within(section).queryByRole("table")).not.toBeInTheDocument();
+  expect(within(section).queryByText(/0 served/)).not.toBeInTheDocument();
+});
+
+test("served by provider reports zero served traffic as empty, not a zero table", async () => {
+  const data = withServedByProvider({ sample_size: 0, providers: [] });
+  data.outcomes.user_requests = {
+    ...data.outcomes.user_requests!,
+    recorded: 0,
+    answered: 0,
+    rescued: 0,
+    confirmed_exhausted: 0,
+  };
+  mockLoads(data);
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: /Served by provider/ });
+  expect(within(section).getByText("No served user requests in this window.")).toBeVisible();
+  expect(within(section).queryByRole("table")).not.toBeInTheDocument();
+  expect(within(section).queryByText(/0 served/)).not.toBeInTheDocument();
+});
