@@ -434,22 +434,30 @@ def calibration_plan(
         )
     models = config.get("models") or {}
     per_model = len(tool_prompts)
-    answers = per_model * (len(targets) + 1)  # target routes plus the auto route
-    target_requests = per_model * len(targets)
-    auto_requests = per_model
+    routes_per_run = 2  # the target and the appended Auto route in each eval_model.py run
+    runs = len(targets)  # one eval_model.py invocation per target
+    target_requests = per_model * runs
+    auto_requests = per_model * runs  # eval_model.py appends the Auto route to every target run
+    answers = target_requests + auto_requests
     judge_requests = JUDGE_COUNT * answers
-    prompt_tokens = sum(eval_model._input_tokens(prompt) for prompt in tool_prompts) * (len(targets) + 1)
+    prompt_tokens = sum(eval_model._input_tokens(prompt) for prompt in tool_prompts) * routes_per_run * runs
     upper_bound = 0.0
     for target in targets:
         raw = models.get(target["model_id"]) or {}
         for prompt in tool_prompts:
             upper_bound += eval_model._cost(raw, eval_model._input_tokens(prompt), MAX_OUTPUT_TOKENS)
-    if per_model:
+    if per_model and runs:
         operator_action = (
-            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d for a target and re-run this check with --evaluation-report. "
+            "Separately authorize the spend, then run bench/nuri/eval_model.py --sample %s --limit %d once per target (%d run(s)) and re-run this check with --evaluation-report. "
+            "Each run appends the Auto route, so Auto answers, judge requests and tokens are counted once per target run. "
             "eval_model.py defaults to --limit %d; pass --limit %d so its %d tool prompt(s) match this budget. "
             "This budget sizes the tool-relevant answers only; binding proof belongs to the probe, not this check."
-        ) % (sample_mode, sample_limit, EVAL_MODEL_DEFAULT_LIMIT, sample_limit, per_model)
+        ) % (sample_mode, sample_limit, runs, EVAL_MODEL_DEFAULT_LIMIT, sample_limit, per_model)
+    elif per_model:
+        operator_action = (
+            "The pool has no enabled, non-refusal-only target, so no eval_model.py run is prescribed and this budget sizes nothing; "
+            "enable or add a target, then separately authorize the spend."
+        )
     else:
         operator_action = (
             "The %s sample at --limit %d contains no tools prompt, so this budget is empty and sizes nothing; "
@@ -484,7 +492,7 @@ def calibration_plan(
                 "retry_amplification": None,
                 "rate_limit_backoff": None,
             },
-            "note": "Upper bound for target routes only; judge and auto routes cost unknown. Retries are not in the evaluator, so retry amplification is unknown.",
+            "note": "target_upper_bound_usd prices the tool prompts on the target routes only; the non-tool target requests of the same runs are not priced. One eval_model.py run per target, each appending the Auto route. Judge and auto routes cost unknown. Retries are not in the evaluator, so retry amplification is unknown.",
         },
         "acceptance_criteria": [
             "one report grades at least %d distinct tools prompts for the exact model ID" % coverage.actor.MIN_SAMPLES,
@@ -649,7 +657,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         "## Calibration (dry run, not authorized)",
         "",
-        "%d targets, %d tool prompts each, %d answers, %d requests, target upper bound $%.6f. %s"
+        "%d targets, %d tool prompts each, %d answers, %d requests, tool-prompt target upper bound $%.6f. %s"
         % (
             len(plan["targets"]),
             plan["tool_prompts_per_model"],
@@ -663,8 +671,16 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+class _Parser(argparse.ArgumentParser):
+    """Argument errors exit 1 (the input or usage error code); ``--help`` keeps exit 0."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(1, "%s: error: %s\n" % (self.prog, message))
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _Parser(description=__doc__)
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
     parser.add_argument("--pool", action="append", default=None, metavar="LABEL=PATH", help="repeatable; first is the baseline (default checkout=config/nuri-models.yaml)")
     parser.add_argument("--evaluation-report", action="append", default=None, metavar="PATH", help="repeatable offline eval_model.py report")
@@ -693,9 +709,45 @@ def _pools(values: Optional[Sequence[str]]) -> list[tuple[str, Path]]:
     return pools
 
 
+def _same_file(left: Path, right: Path) -> bool:
+    if left.resolve() == right.resolve():
+        return True
+    return left.exists() and right.exists() and left.samefile(right)
+
+
+def _check_output_paths(
+    inputs: Sequence[Optional[Path]], outputs: Sequence[tuple[str, Optional[Path]]]
+) -> None:
+    """Refuse a report path that aliases an input or the other report (#468).
+
+    Resolved paths catch ``dir/../name`` aliases; ``Path.samefile`` catches
+    symlinks and hard links. Overwriting an earlier report at the same output
+    path stays allowed.
+    """
+    written: list[tuple[str, Path]] = []
+    for flag, out in outputs:
+        if out is None:
+            continue
+        for source in inputs:
+            if source is not None and _same_file(out, Path(source)):
+                raise ValueError(f"{flag} aliases an input file: {out}")
+        for other_flag, other in written:
+            if _same_file(out, other):
+                raise ValueError(f"{flag} aliases {other_flag}: {out}")
+        written.append((flag, out))
+
+
 def run(args: argparse.Namespace) -> int:
     pools = _pools(args.pool)
     limit = None if args.full else args.limit
+    inputs = [
+        args.prompts,
+        args.tasks,
+        args.submission,
+        *(args.evaluation_report or []),
+        *(path for _, path in pools),
+    ]
+    _check_output_paths(inputs, [("--json-out", args.json_out), ("--markdown-out", args.markdown_out)])
     report = build_report(
         args.prompts, pools, list(args.evaluation_report or []), args.tasks, args.submission, limit, args.sample
     )

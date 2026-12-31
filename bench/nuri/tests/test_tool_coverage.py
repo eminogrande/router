@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,7 @@ NURI_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = NURI_ROOT.parents[1]
 sys.path.insert(0, str(NURI_ROOT))
 
+import eval_model  # noqa: E402
 import latency  # noqa: E402
 import tool_coverage  # noqa: E402
 import nuri_model_coverage as coverage  # noqa: E402
@@ -580,14 +583,21 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(plan["spend_usd"], 0.0)
         per_model = plan["tool_prompts_per_model"]
         self.assertEqual(per_model, 3)
-        self.assertEqual(plan["budget"]["target_requests"], per_model * len(plan["targets"]))
-        self.assertEqual(plan["budget"]["auto_requests"], per_model)
-        self.assertEqual(plan["budget"]["judge_requests"], 3 * per_model * (len(plan["targets"]) + 1))
-        self.assertEqual(
-            plan["budget"]["total_requests"], per_model * (len(plan["targets"]) + 1) * 4
-        )
+        runs = len(plan["targets"])
+        self.assertEqual(plan["budget"]["target_requests"], per_model * runs)
+        self.assertEqual(plan["budget"]["auto_requests"], per_model * runs)
+        self.assertEqual(plan["budget"]["answers"], 2 * per_model * runs)
+        self.assertEqual(plan["budget"]["judge_requests"], 3 * 2 * per_model * runs)
+        self.assertEqual(plan["budget"]["total_requests"], 2 * per_model * runs * 4)
         tokens = plan["budget"]["tokens"]
         self.assertGreater(tokens["prompt_tokens"], 0)
+        prompts = {str(p["id"]): p for p in latency.load_prompts(HOLDOUT)}
+        tool_ids = report["sample"]["tool_prompt_ids"]
+        self.assertEqual(
+            tokens["prompt_tokens"],
+            sum(eval_model._input_tokens(prompts[i]) for i in tool_ids) * 2 * runs,
+        )
+        self.assertEqual(tokens["max_output_tokens_total"], 2 * per_model * runs * 1024)
         self.assertEqual(tokens["max_output_tokens_per_answer"], 1024)
         self.assertEqual(tokens["judge_max_output_tokens"], 512)
         unknown = plan["budget"]["unknown"]
@@ -605,8 +615,8 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertEqual(short["budget"]["sample_limit"], 12)
         self.assertEqual(default["budget"]["sample_limit"], 30)
         self.assertEqual(short["budget"]["sample_mode"], "coverage")
-        self.assertEqual(short["budget"]["auto_requests"], 3)
-        self.assertEqual(default["budget"]["auto_requests"], 7)
+        self.assertEqual(short["budget"]["auto_requests"], 3 * len(short["targets"]))
+        self.assertEqual(default["budget"]["auto_requests"], 7 * len(default["targets"]))
         self.assertIn("--sample coverage --limit 12", short["operator_action"])
         self.assertIn("--sample coverage --limit 30", default["operator_action"])
         self.assertIn("eval_model.py defaults to --limit 30", short["operator_action"])
@@ -626,6 +636,50 @@ class ToolCoverageTests(unittest.TestCase):
         self.assertIn("no_tool_prompt_in_sample", codes)
         markdown = tool_coverage.render_markdown(report)
         self.assertIn("no tools prompt", markdown)
+
+    def test_budget_counts_auto_once_per_prescribed_target_run(self):
+        pool = write_pool(
+            self.root / "pool.yaml", {MODEL: entry(), "synthetic/model-b": entry()}
+        )
+        prompts = write_prompts(self.root / "prompts.jsonl", four_domain_prompts())
+        report = self.build(prompts_path=prompts, pools=[("checkout", pool)], limit=12)
+        plan = report["calibration_plan"]
+        self.assertEqual(len(plan["targets"]), 2)
+        self.assertEqual(plan["tool_prompts_per_model"], 3)
+        budget = plan["budget"]
+        # One eval_model.py run per target; each run appends the Auto route.
+        self.assertEqual(budget["target_requests"], 6)
+        self.assertEqual(budget["auto_requests"], 6)
+        self.assertEqual(budget["answers"], 12)
+        self.assertEqual(budget["judge_requests"], 36)
+        self.assertEqual(budget["total_requests"], 48)
+        tool_prompts = [p for p in four_domain_prompts() if p["category"] == "tool_session"]
+        self.assertEqual(
+            budget["tokens"]["prompt_tokens"],
+            sum(eval_model._input_tokens(p) for p in tool_prompts) * 4,
+        )
+        self.assertEqual(budget["tokens"]["max_output_tokens_total"], 12 * 1024)
+        self.assertIn("Auto", plan["operator_action"])
+        self.assertIn("--sample coverage --limit 12", plan["operator_action"])
+
+    def test_budget_with_no_eligible_target_sizes_nothing(self):
+        pool = write_pool(
+            self.root / "pool.yaml",
+            {MODEL: entry(refusal_only=True), "synthetic/model-b": entry(enabled=False)},
+        )
+        report = self.build(pools=[("checkout", pool)], limit=12)
+        plan = report["calibration_plan"]
+        self.assertEqual(plan["targets"], [])
+        budget = plan["budget"]
+        self.assertEqual(budget["target_requests"], 0)
+        self.assertEqual(budget["auto_requests"], 0)
+        self.assertEqual(budget["answers"], 0)
+        self.assertEqual(budget["judge_requests"], 0)
+        self.assertEqual(budget["total_requests"], 0)
+        self.assertEqual(budget["tokens"]["prompt_tokens"], 0)
+        self.assertEqual(budget["tokens"]["max_output_tokens_total"], 0)
+        self.assertEqual(budget["target_upper_bound_usd"], 0.0)
+        self.assertIn("sizes nothing", plan["operator_action"])
 
     def test_calibration_plan_skips_disabled_and_refusal_only_entries(self):
         pool = write_pool(
@@ -684,6 +738,100 @@ class ToolCoverageTests(unittest.TestCase):
                 ]
             )
         self.assertEqual(code, 0)
+
+    # -- output paths and CLI exit codes -----------------------------------------
+
+    def alias_fixture(self):
+        """Inputs entirely inside the temp dir, so a bad write cannot touch the repo."""
+        pool = write_pool(self.root / "pool.yaml", {MODEL: entry()})
+        prompts = write_prompts(self.root / "prompts.jsonl", four_domain_prompts())
+        report_path = self.root / "report.json"
+        report_path.write_text(
+            json.dumps(graded_report(MODEL, ["too-0", "too-1", "too-2"])), encoding="utf-8"
+        )
+        submission = submission_with_claim(self.root / "submission.json", MODEL)
+        tasks = self.root / "tasks.json"
+        tasks.write_bytes(TASKS.read_bytes())
+        # The manifest resolves its fixtures relative to its own directory.
+        shutil.copytree(TASKS.parent / "fixtures", self.root / "fixtures", dirs_exist_ok=True)
+        base = [
+            "--prompts", str(prompts),
+            "--pool", "checkout=%s" % pool,
+            "--evaluation-report", str(report_path),
+            "--submission", str(submission),
+            "--tasks", str(tasks),
+            "--full",
+        ]
+        return base, [pool, prompts, report_path, submission, tasks]
+
+    def test_output_paths_must_not_alias_inputs_or_each_other(self):
+        for flag in ("--json-out", "--markdown-out"):
+            for index in range(5):
+                base, inputs = self.alias_fixture()
+                before = {path: sha256(path) for path in inputs}
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    code = tool_coverage.main(base + [flag, str(inputs[index])])
+                self.assertEqual(code, 1, (flag, inputs[index]))
+                for path, digest in before.items():
+                    self.assertEqual(sha256(path), digest, (flag, path))
+        base, inputs = self.alias_fixture()
+        out = self.root / "out.json"
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = tool_coverage.main(
+                base + ["--json-out", str(out), "--markdown-out", str(out)]
+            )
+        self.assertEqual(code, 1)
+        self.assertFalse(out.exists())
+        for path in inputs:
+            self.assertTrue(path.exists(), path)
+
+    def test_output_path_guards_catch_symlinks_hard_links_and_resolved_aliases(self):
+        base, inputs = self.alias_fixture()
+        pool, report_path = inputs[0], inputs[2]
+        before = {path: sha256(path) for path in inputs}
+        link = self.root / "link.yaml"
+        link.symlink_to(pool)
+        hard = self.root / "hard.json"
+        os.link(report_path, hard)
+        resolved = self.root / "sub" / ".." / "pool.yaml"
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            for target in (link, hard, resolved):
+                self.assertEqual(
+                    tool_coverage.main(base + ["--json-out", str(target)]), 1, target
+                )
+            self.assertEqual(
+                tool_coverage.main(base + ["--markdown-out", str(link)]), 1
+            )
+        for path, digest in before.items():
+            self.assertEqual(sha256(path), digest, path)
+
+    def test_reports_may_overwrite_an_earlier_report_at_the_same_output_path(self):
+        base, _ = self.alias_fixture()
+        out = self.root / "out.json"
+        out.write_text("stale report\n", encoding="utf-8")
+        markdown = self.root / "out.md"
+        markdown.write_text("stale markdown\n", encoding="utf-8")
+        code = tool_coverage.main(
+            base + ["--json-out", str(out), "--markdown-out", str(markdown)]
+        )
+        self.assertEqual(code, 0)  # this fixture is coverage complete
+        report = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema_version"], "nuri-tool-coverage-v1")
+        self.assertIn("# Nuri tool-skill coverage", markdown.read_text(encoding="utf-8"))
+
+    def test_argument_errors_exit_one_and_help_exits_zero(self):
+        for argv in (["--sample", "unsupported"], ["--limit", "not-an-int"], ["--nope"]):
+            with self.assertRaises(SystemExit) as caught:
+                tool_coverage.main(argv)
+            self.assertEqual(caught.exception.code, 1, argv)
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), self.assertRaises(SystemExit) as caught:
+            tool_coverage.main(["--help"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("--sample", stdout.getvalue())
 
     def test_real_pool_records_no_tools_skill_for_enabled_entries(self):
         report = self.build(limit=12)
