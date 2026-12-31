@@ -174,6 +174,17 @@ def load_config(path):
 #     for the tokens it recognizes and a positive measured tool skill); an
 #     unknown or malformed peer confirms nothing at all. With every entry
 #     undeclared (today's pool) no failing model can ever be auto-disabled.
+#     #577: no pool field or catalog fact is an authoritative class source today
+#     (`capability`/`skills` are quality; the catalog records only negative
+#     ImageInput/ToolUse facts). A class is declared by an explicit list on
+#     the entry, backed by evidence in the pool PR; see deploy/nuri/README.md.
+#     One exception, kept from #511: a positive `skills.tools` confirms `tools`
+#     only on an entry that already carries a valid list, so it extends a
+#     declaration and never replaces one (an undeclared entry with the same
+#     score confirms nothing). Because the score is a quality number, a pool PR
+#     that adds a list to an entry with a positive `skills.tools` must record
+#     tool evidence for that entry; otherwise the bench score alone stands in
+#     for verification. Pin both halves before touching `confirmed_classes`.
 CAPABILITY_CLASSES = ("text", "tools", "image")
 _IMAGE_CAPABILITY_TOKENS = {"image", "images", "vision", "multimodal", "omni", "video"}
 _TOOL_CAPABILITY_TOKENS = {"tool", "tools", "tooluse", "functioncalling", "functions"}
