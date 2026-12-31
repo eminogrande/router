@@ -1833,6 +1833,201 @@ class DeterministicIdentityTests(unittest.TestCase):
             state["models"]["south/quasar-7"]["bindings"],
         )
 
+    def test_an_exact_endpoint_match_from_an_unrelated_publisher_is_not_bound(self):
+        # A binding's upstream spelling can match the advertised id exactly while the
+        # catalog model belongs to another publisher. Endpoint equality alone is not
+        # identity evidence: the normalized-key path already vetoes this, and the
+        # cross-provider exact-endpoint path must not bind around that veto (#551).
+        state = {
+            "models": {
+                "maker/drift-8": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("makerai/Drift-8", (1.0, 2.0))])], state=state)
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "maker/drift-8"])
+        self.assertEqual("makerai/drift-8", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        # Both paths reject the same catalog model; the review names it once, not twice.
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_an_exact_endpoint_match_alone_records_the_publisher_rejection(self):
+        # Here the normalized keys differ, so the index path never sees this catalog
+        # model: only the exact-endpoint path can match it, and only it can report the
+        # publisher conflict it refuses.
+        state = {
+            "models": {},
+            "bindings": {
+                "maker/drift-8-pro": [
+                    {"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}
+                ]
+            },
+            "retired": {},
+        }
+
+        result = self.plan([listed("acme", unbound=[unbound("makerai/Drift-8", (1.0, 2.0))])], state=state)
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "maker/drift-8-pro"])
+        self.assertEqual("makerai/drift-8", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}],
+            state["bindings"]["maker/drift-8-pro"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertIn("maker/drift-8-pro", reviews[0]["reason"])
+            self.assertEqual("acme", reviews[0]["provider"])
+
+    def test_a_conflicting_nearest_model_hint_alone_is_not_bound(self):
+        # The discovery hint is a finding, not proof: a nearest catalog model whose
+        # publisher evidence conflicts must not bind, even when no other path can
+        # see it (#551).
+        state = {
+            "models": {
+                "maker/drift-8": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderBeta", "upstream_id": "maker/drift-8", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("acme", unbound=[unbound("makerai/Drift-8-Pro", (1.0, 2.0), nearest="maker/drift-8")])],
+            state=state,
+        )
+
+        self.assertEqual(
+            [("new_model", "makerai/drift-8-pro")],
+            [(entry["kind"], entry["model_id"]) for entry in result["bind"]],
+        )
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "maker/drift-8", "input": 1.0, "output": 2.0}],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_a_nearest_model_hint_does_not_bind_around_the_exact_endpoint_veto(self):
+        # The counterfactual: an unbound offer whose nearest hint is the very catalog
+        # model the exact-endpoint and normalized-key paths both veto. The hint must
+        # not survive as the only candidate and bind the offer onto the conflicting
+        # model while the review still says "kept separate for review" (#551).
+        state = {
+            "models": {
+                "maker/drift-8": {
+                    "source": "SourceOpenSource",
+                    "hmm_target": True,
+                    "bindings": [
+                        {"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}
+                    ],
+                }
+            },
+            "bindings": {},
+            "retired": {},
+        }
+
+        result = self.plan(
+            [listed("acme", unbound=[unbound("makerai/Drift-8", (1.0, 2.0), nearest="maker/drift-8")])],
+            state=state,
+        )
+
+        self.assertEqual([], [entry for entry in result["bind"] if entry["model_id"] == "maker/drift-8"])
+        self.assertEqual("makerai/drift-8", result["bind"][0]["model_id"])
+        self.assertEqual(
+            [{"const": "ProviderBeta", "upstream_id": "makerai/Drift-8", "input": 1.0, "output": 2.0}],
+            state["models"]["maker/drift-8"]["bindings"],
+        )
+        # All three paths refuse the same catalog model; the review names it once.
+        for key in ("unresolved", "skipped"):
+            reviews = [item for item in result[key] if "conflicts with catalog model" in item.get("reason", "")]
+            self.assertEqual(1, len(reviews), (key, result[key]))
+            self.assertEqual("maker/drift-8", reviews[0]["reason"].split("catalog model ")[1].split(";")[0])
+
+    def test_nearest_model_hints_with_agreeing_publisher_evidence_still_bind(self):
+        # The veto is publisher evidence, not a blanket rejection of the nearest hint:
+        # the exact catalog id and a declared metadata publisher keep binding (#551).
+        def state():
+            return {
+                "models": {
+                    "z-ai/glm-5.2": {
+                        "source": "SourceOpenSource",
+                        "hmm_target": True,
+                        "bindings": [
+                            {"const": "ProviderBeta", "upstream_id": "zai-org/GLM-5.2", "input": 1.4, "output": 4.4}
+                        ],
+                    }
+                },
+                "bindings": {},
+                "retired": {},
+            }
+
+        exact_state = state()
+        exact = self.plan(
+            [listed("acme", unbound=[unbound("z-ai/GLM-5.2", (1.4, 4.4), nearest="z-ai/glm-5.2")])],
+            state=exact_state,
+        )
+        self.assertEqual([], exact["unresolved"])
+        self.assertEqual(
+            [("binding", "z-ai/glm-5.2", "acme", "z-ai/GLM-5.2")],
+            [(entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"]) for entry in exact["bind"]],
+        )
+        self.assertEqual(
+            [
+                {"const": "ProviderBeta", "upstream_id": "zai-org/GLM-5.2", "input": 1.4, "output": 4.4},
+                {"const": "ProviderAcme", "upstream_id": "z-ai/GLM-5.2", "input": 1.4, "output": 4.4},
+            ],
+            exact_state["models"]["z-ai/glm-5.2"]["bindings"],
+        )
+
+        declared_state = state()
+        declared = self.plan(
+            [
+                listed(
+                    "acme",
+                    unbound=[unbound("GLM-5.2", (1.4, 4.4), nearest="z-ai/glm-5.2", publisher="z-ai")],
+                )
+            ],
+            state=declared_state,
+        )
+        self.assertEqual([], declared["unresolved"])
+        self.assertEqual(
+            [("binding", "z-ai/glm-5.2", "acme", "GLM-5.2")],
+            [
+                (entry["kind"], entry["model_id"], entry["provider"], entry["upstream_id"])
+                for entry in declared["bind"]
+            ],
+        )
+        self.assertEqual(
+            [
+                {"const": "ProviderBeta", "upstream_id": "zai-org/GLM-5.2", "input": 1.4, "output": 4.4},
+                {"const": "ProviderAcme", "upstream_id": "GLM-5.2", "input": 1.4, "output": 4.4},
+            ],
+            declared_state["models"]["z-ai/glm-5.2"]["bindings"],
+        )
+
     def test_same_name_from_unrelated_publishers_stays_separate_and_visible(self):
         state = empty_state()
         result = self.plan(
