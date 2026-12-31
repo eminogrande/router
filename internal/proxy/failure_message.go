@@ -352,6 +352,10 @@ func TerminalErrorMessage(err error) string {
 	if errors.Is(err, dispatch.ErrAllCandidatesFailed) {
 		return allModelsBusyMessageFor(err)
 	}
+	var unconfigured *unconfiguredProviderError
+	if errors.As(err, &unconfigured) {
+		return unconfiguredProviderMessage(unconfigured.model, unconfigured.providers)
+	}
 	var unservable *CompactionUnservableError
 	if errors.As(err, &unservable) {
 		return compactionUnservableClass.Message

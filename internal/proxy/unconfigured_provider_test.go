@@ -174,3 +174,96 @@ func TestProxyMessages_ConfiguredProviderFailureStaysBusy(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "All models are busy right now", "a configured provider that failed keeps the busy wording")
 	assert.NotContains(t, rec.Body.String(), "unconfigured")
 }
+
+// routerKeyAuthedCtx marks the caller as router-key-authenticated the way the
+// auth middleware does, so the surface provider is not enrolled as a
+// passthrough lane and a provider without a deployment key never enters the
+// translation-eligible set.
+func routerKeyAuthedCtx(t *testing.T) context.Context {
+	t.Helper()
+	return context.WithValue(t.Context(), requestcontext.InstallationIDContextKey{}, "11111111-1111-1111-1111-111111111111")
+}
+
+// TestProxyMessages_RouterKeyAuthedUnconfiguredSurfaceProviderNamesProvider:
+// a router-key-authenticated, non-forced request for a model whose provider
+// has no credential is refused at attempt build time as not
+// translation-eligible. That refusal must carry the unconfigured-provider
+// diagnostic, while staying an unclassified error (handler keeps its status)
+// and never becoming an all-candidates-failed capacity signal.
+func TestProxyMessages_RouterKeyAuthedUnconfiguredSurfaceProviderNamesProvider(t *testing.T) {
+	svc := unconfiguredProviderService(t, unconfiguredAnthropicModel, providers.ProviderAnthropic,
+		failingProviderUpstream(t).URL,
+		map[string]struct{}{providers.ProviderAnthropic: {}})
+
+	for _, stream := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		ctx := routerKeyAuthedCtx(t)
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", strings.NewReader(""))
+		body := []byte(`{"model":"` + unconfiguredAnthropicModel + `","stream":` + map[bool]string{false: "false", true: "true"}[stream] + `,"messages":[{"role":"user","content":"hi"}]}`)
+
+		err := svc.ProxyMessages(ctx, body, rec, req)
+
+		require.Error(t, err)
+		require.ErrorContains(t, err, "not translation-eligible", "the eligibility rejection stays the cause")
+		require.NotErrorIs(t, err, dispatch.ErrAllCandidatesFailed, "a pre-dispatch refusal is not an exhausted rescue walk")
+		msg := proxy.TerminalErrorMessage(err)
+		assert.Contains(t, msg, "Anthropic", "the terminal message names the unconfigured provider")
+		assert.Contains(t, msg, "no credential configured")
+		assert.NotContains(t, msg, "Upstream call failed")
+		_, classified := proxy.ClassifyDispatchError(err)
+		assert.False(t, classified, "the error class is unchanged: no capacity_exhausted, no federation class")
+	}
+}
+
+// TestProxyChatCompletions_RouterKeyAuthedUnconfiguredSurfaceProviderNamesProvider
+// pins the same diagnostic on the Chat Completions dispatch path.
+func TestProxyChatCompletions_RouterKeyAuthedUnconfiguredSurfaceProviderNamesProvider(t *testing.T) {
+	svc := unconfiguredProviderService(t, unconfiguredOpenAIModel, providers.ProviderOpenAI,
+		failingProviderUpstream(t).URL,
+		map[string]struct{}{providers.ProviderOpenAI: {}})
+	rec := httptest.NewRecorder()
+	ctx := routerKeyAuthedCtx(t)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	body := []byte(`{"model":"` + unconfiguredOpenAIModel + `","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
+
+	err := svc.ProxyOpenAIChatCompletion(ctx, body, rec, req)
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not translation-eligible")
+	require.NotErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	assert.Contains(t, proxy.TerminalErrorMessage(err), "OpenAI")
+	_, classified := proxy.ClassifyDispatchError(err)
+	assert.False(t, classified)
+}
+
+// TestProxyMessages_RouterKeyAuthedConfiguredButExcludedProviderKeepsEligibilityError:
+// control. The provider has a deployment key but the installation excludes it
+// by policy, so it is genuinely ineligible rather than unconfigured. The
+// rejection must keep its plain eligibility error and must not be relabelled
+// as a missing credential.
+func TestProxyMessages_RouterKeyAuthedConfiguredButExcludedProviderKeepsEligibilityError(t *testing.T) {
+	upstream := failingProviderUpstream(t)
+	clients := map[string]providers.Client{providers.ProviderAnthropic: anthropic.NewClient("test-key", upstream.URL)}
+	svc := proxy.WithDeps(
+		proxy.WithStrategyPorts(proxy.NewService(
+			&fakeRouter{decision: router.Decision{Provider: providers.ProviderAnthropic, Model: unconfiguredAnthropicModel}},
+			dispatch.NewClients(clients), nil, nil, false, providers.ProviderAnthropic, "claude-haiku-4-5", nil), hmm.ServingPorts()),
+		proxy.Deps{
+			DeploymentKeyedProviders: map[string]struct{}{providers.ProviderAnthropic: {}},
+			Credentials:              &credentials.Brokerage{},
+		}).WithRetrySleep(noRetrySleep)
+	rec := httptest.NewRecorder()
+	ctx := context.WithValue(routerKeyAuthedCtx(t), requestcontext.InstallationExcludedProvidersContextKey{}, []string{providers.ProviderAnthropic})
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", strings.NewReader(""))
+	body := []byte(`{"model":"` + unconfiguredAnthropicModel + `","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
+
+	err := svc.ProxyMessages(ctx, body, rec, req)
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not translation-eligible")
+	require.NotErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+	assert.NotContains(t, err.Error(), "no credential configured", "a configured provider excluded by policy is not reported as unconfigured")
+	assert.Equal(t, "Upstream call failed.", proxy.TerminalErrorMessage(err), "the terminal message stays the unclassified default")
+	_, classified := proxy.ClassifyDispatchError(err)
+	assert.False(t, classified)
+}

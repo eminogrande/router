@@ -28,8 +28,12 @@ func (c *providerAttemptCache) accepts(provider string) bool {
 	return c.allowed == nil || ok
 }
 
-func translationEligibilityError(provider string) error {
-	return fmt.Errorf("provider %s is not translation-eligible for this request", provider)
+type translationEligibilityError struct {
+	provider string
+}
+
+func (e *translationEligibilityError) Error() string {
+	return fmt.Sprintf("provider %s is not translation-eligible for this request", e.provider)
 }
 
 func (c *providerAttemptCache) resolve(
@@ -39,7 +43,7 @@ func (c *providerAttemptCache) resolve(
 	entry, ok := c.entries[d.Provider]
 	if !ok {
 		if !c.accepts(d.Provider) {
-			return nil, translationEligibilityError(d.Provider)
+			return nil, &translationEligibilityError{provider: d.Provider}
 		}
 		prevCF := *c.crossFormat
 		*c.crossFormat = false
@@ -105,7 +109,7 @@ func wrapAnthropicTierAttempt(
 		return func(actx context.Context, d router.Decision, p dispatch.Upstream) error {
 			if providers.FamilyFor(d.Provider) == providers.FamilyAnthropic {
 				if !cache.accepts(d.Provider) {
-					return translationEligibilityError(d.Provider)
+					return &translationEligibilityError{provider: d.Provider}
 				}
 				*crossFormat = false
 				cache.activeProvider = d.Provider
