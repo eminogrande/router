@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -342,4 +343,40 @@ func TestInternalModelDiscoveryHandler_NeverEchoesUpstreamDetail(t *testing.T) {
 	require.Len(t, response.Providers, 1)
 	assert.Equal(t, admin.ModelDiscoveryStatusFailed, response.Providers[0].Status)
 	assert.Equal(t, "other", response.Providers[0].ErrorClass)
+}
+
+// Issue #571: a 403 from a pinned per-API listing reaches the discovery report
+// with its allowlisted machine code and nothing else from the upstream body.
+func TestInternalModelDiscoveryHandler_PublishesAllowlistedUpstreamCodeOnly(t *testing.T) {
+	engine := modelDiscoveryEngine(
+		upstreamModelsProxyService(map[string]providers.Client{
+			providers.ProviderCodeFastPAYGOpenAI: &modelEntryListingClient{err: providers.NewModelListStatusErrorFromReader(http.StatusForbidden,
+				strings.NewReader(`{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","message":"private note sk-live-abcdef","details":{"payg_excluded":true}}}`))},
+			providers.ProviderCodeFastPAYGAnthropic: &modelEntryListingClient{err: providers.NewModelListStatusErrorFromReader(http.StatusForbidden,
+				strings.NewReader(`{"error":{"code":"acct-48151623-ORG","message":"private"}}`))},
+		}),
+		[]string{providers.ProviderCodeFastPAYGOpenAI, providers.ProviderCodeFastPAYGAnthropic},
+	)
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/internal/v1/model-discovery", nil))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.NotContains(t, body, "sk-live")
+	assert.NotContains(t, body, "acct-48151623")
+	assert.NotContains(t, body, "private")
+	var response admin.ModelDiscoveryResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Len(t, response.Providers, 2)
+	for _, provider := range response.Providers {
+		assert.Equal(t, admin.ModelDiscoveryStatusFailed, provider.Status, provider.Provider)
+		assert.Equal(t, "upstream_status", provider.ErrorClass, provider.Provider)
+		assert.Equal(t, http.StatusForbidden, provider.StatusCode, provider.Provider)
+	}
+	// The handler lists providers in sorted name order: anthropic, then openai.
+	assert.Empty(t, response.Providers[0].UpstreamCode, "an unknown code is dropped, never echoed")
+	assert.Equal(t, "no_active_package", response.Providers[1].UpstreamCode)
+	assert.Contains(t, body, `"upstream_code":"no_active_package"`)
+	assert.NotContains(t, body, `"upstream_code":""`)
 }

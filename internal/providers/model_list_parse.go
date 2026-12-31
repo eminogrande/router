@@ -3,6 +3,7 @@ package providers
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -19,9 +20,30 @@ const (
 	ModelListFailureUpstreamStatus ModelListFailureCategory = "upstream_status"
 )
 
+const MaxModelListErrorBytes = 8 * 1024
+
+var modelListUpstreamCodes = map[string]struct{}{
+	"api_key_required":            {},
+	"invalid_api_key":             {},
+	"api_key_not_found":           {},
+	"turnstile_required":          {},
+	"forbidden":                   {},
+	"permission_error":            {},
+	"authentication_error":        {},
+	"not_found_error":             {},
+	"no_active_package":           {},
+	"package_not_active":          {},
+	"insufficient_wallet_balance": {},
+	"insufficient_credits":        {},
+	"insufficient_quota":          {},
+	"model_not_included":          {},
+	"model_access_denied":         {},
+}
+
 type ModelListHTTPStatusError struct {
-	Status   int
-	Category ModelListFailureCategory
+	Status       int
+	Category     ModelListFailureCategory
+	UpstreamCode string
 }
 
 func (e *ModelListHTTPStatusError) Error() string {
@@ -31,6 +53,42 @@ func (e *ModelListHTTPStatusError) Error() string {
 func NewModelListStatusError(status int) error {
 	return &ModelListHTTPStatusError{Status: status, Category: ModelListFailureUpstreamStatus}
 }
+
+func NewModelListStatusErrorFromReader(status int, body io.Reader) error {
+	return &ModelListHTTPStatusError{
+		Status:       status,
+		Category:     ModelListFailureUpstreamStatus,
+		UpstreamCode: ModelListUpstreamCode(body),
+	}
+}
+
+func ModelListUpstreamCode(body io.Reader) string {
+	if body == nil {
+		return ""
+	}
+	limited := io.LimitReader(body, MaxModelListErrorBytes)
+	capped, err := io.ReadAll(limited)
+	if err != nil && len(capped) == 0 {
+		return ""
+	}
+	root := jsonpath.ParseBytes(capped)
+	if !root.IsObject() {
+		return ""
+	}
+	for _, path := range []string{"error.code", "error.type", "error.details.error_code"} {
+		raw := strings.TrimSpace(root.Get(path).Str)
+		if raw == "" || len(raw) > maxModelListUpstreamCodeLen {
+			continue
+		}
+		code := strings.ToLower(raw)
+		if _, ok := modelListUpstreamCodes[code]; ok {
+			return code
+		}
+	}
+	return ""
+}
+
+const maxModelListUpstreamCodeLen = 64
 
 func ParseModelIDs(body []byte) ([]string, error) {
 	entries, err := ParseModelEntries(body)

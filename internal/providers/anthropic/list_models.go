@@ -69,14 +69,17 @@ func (c *Client) ListModels(ctx context.Context) ([]string, error) {
 			}
 			return nil, providers.ErrModelDiscoveryTransport
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
-		_ = resp.Body.Close()
 		if !c.fixedEndpoint && resp.StatusCode == http.StatusNotFound && page == 0 {
+			_ = resp.Body.Close()
 			return c.listGatewayModels(ctx, baseURL)
 		}
 		if resp.StatusCode >= 400 {
-			return nil, providers.NewModelListStatusError(resp.StatusCode)
+			listErr := providers.NewModelListStatusErrorFromReader(resp.StatusCode, resp.Body)
+			_ = resp.Body.Close()
+			return nil, listErr
 		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, providers.ErrModelDiscoveryTransport
 		}
@@ -140,10 +143,10 @@ func (c *Client) getGatewayModels(ctx context.Context, baseURL string, withEntit
 		return nil, 0, providers.ErrModelDiscoveryTransport
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
 	if resp.StatusCode >= 400 {
-		return nil, resp.StatusCode, providers.NewModelListStatusError(resp.StatusCode)
+		return nil, resp.StatusCode, providers.NewModelListStatusErrorFromReader(resp.StatusCode, resp.Body)
 	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes))
 	if err != nil {
 		return nil, resp.StatusCode, providers.ErrModelDiscoveryTransport
 	}

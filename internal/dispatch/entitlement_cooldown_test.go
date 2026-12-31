@@ -5,11 +5,13 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/observability"
@@ -119,4 +121,22 @@ func TestEntitlementCooldownConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// Issue #571: a failed model listing on a provider's surface is a discovery
+// outcome, not a served attempt. It never enters the entitlement cooldown, so
+// the provider keeps its place in later turns.
+func TestEntitlementCooldown_IgnoresModelListingFailures(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	cooldown := dispatch.NewEntitlementCooldown(func() time.Time { return now }, 5*time.Minute)
+	ctx := t.Context()
+
+	listingErr := providers.NewModelListStatusErrorFromReader(http.StatusForbidden,
+		strings.NewReader(`{"success":false,"error":{"code":"NO_ACTIVE_PACKAGE","details":{"payg_excluded":true}}}`))
+	require.False(t, providers.IsUpstreamEntitlementBlocked(listingErr), "a listing status error is not an entitlement refusal")
+
+	cooldown.RecordOutcome(ctx, dispatch.EntitlementBinding{Provider: providers.ProviderCodeFastPAYGOpenAI, DeploymentPrincipal: "principal-key-1"}, false, listingErr)
+	cooldown.RecordOutcome(ctx, dispatch.EntitlementBinding{Provider: providers.ProviderCodeFastPAYGAnthropic, DeploymentPrincipal: "principal-key-1"}, false, listingErr)
+	assert.False(t, cooldown.HasEntryForProvider(providers.ProviderCodeFastPAYGOpenAI))
+	assert.False(t, cooldown.HasEntryForProvider(providers.ProviderCodeFastPAYGAnthropic))
 }

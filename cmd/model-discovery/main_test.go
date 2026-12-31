@@ -523,3 +523,50 @@ func TestFiledIssuesCarryTheModelDiscoveryLabel(t *testing.T) {
 		assert.Equal(t, []any{"model-discovery"}, labels)
 	}
 }
+
+// Issue #571: a 403 on a pinned per-API listing reaches the findings file and
+// the report with its allowlisted machine code only, so an operator can tell an
+// entitlement refusal from a listing method the surface does not serve.
+func TestFailedListingCarriesAllowlistedUpstreamCodeIntoFindingsAndReport(t *testing.T) {
+	router := routerStub(t, admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
+		{Provider: providers.ProviderCodeFastPAYGOpenAI, Status: admin.ModelDiscoveryStatusFailed, ErrorClass: "upstream_status", StatusCode: http.StatusForbidden, UpstreamCode: "no_active_package"},
+		{Provider: providers.ProviderCodeFastPAYGAnthropic, Status: admin.ModelDiscoveryStatusFailed, ErrorClass: "upstream_status", StatusCode: http.StatusForbidden, UpstreamCode: "forbidden"},
+	}}, nil)
+	path := filepath.Join(t.TempDir(), "findings.json")
+	var report bytes.Buffer
+
+	// A failed listing is still reported as a failure exit; the message carries
+	// the allowlisted code and nothing else from the upstream body.
+	err := discover(context.Background(), options{
+		out:       "-",
+		jsonPath:  path,
+		routerURL: router.URL,
+		repo:      "",
+		getenv:    envLookup(map[string]string{internalTokenEnv: "router-token"}),
+	}, &report, &bytes.Buffer{})
+	require.EqualError(t, err, "provider listing failed: codefast_payg_anthropic: upstream_status, status 403, upstream code forbidden; codefast_payg_openai: upstream_status, status 403, upstream code no_active_package")
+
+	payload, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var document findingsDocument
+	require.NoError(t, json.Unmarshal(payload, &document))
+	require.Len(t, document.Providers, 2)
+	assert.Equal(t, "failed", document.Providers[0].Status)
+	assert.Equal(t, "upstream_status", document.Providers[0].ErrorClass)
+	// Findings keep the router's sorted provider order: anthropic, then openai.
+	assert.Equal(t, http.StatusForbidden, document.Providers[0].StatusCode)
+	assert.Equal(t, "forbidden", document.Providers[0].UpstreamCode)
+	assert.Equal(t, http.StatusForbidden, document.Providers[1].StatusCode)
+	assert.Equal(t, "no_active_package", document.Providers[1].UpstreamCode)
+	assert.Contains(t, report.String(), "Listing failed: upstream_status, status 403, upstream code no_active_package")
+	assert.Contains(t, report.String(), "Listing failed: upstream_status, status 403, upstream code forbidden")
+	assert.NotContains(t, report.String(), "upstream code \n")
+}
+
+func TestFailedListingWithoutACodeOmitsTheField(t *testing.T) {
+	results, err := providerResults(admin.ModelDiscoveryResponse{Providers: []admin.ModelDiscoveryProvider{
+		{Provider: "minimax", Status: admin.ModelDiscoveryStatusFailed, ErrorClass: "upstream_status", StatusCode: http.StatusUnauthorized},
+	}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "upstream_status, status 401", results[0].detail)
+}

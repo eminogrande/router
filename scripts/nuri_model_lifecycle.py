@@ -1223,6 +1223,7 @@ def normalize_findings_document(document: Dict[str, Any]) -> Tuple[Dict[str, Any
                 "status": status,
                 "error_class": provider.get("error_class", ""),
                 "status_code": provider.get("status_code", 0),
+                "upstream_code": str(provider.get("upstream_code") or ""),
                 "known": [],
                 "unbound": [],
                 "dropped": [],

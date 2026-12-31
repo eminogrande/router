@@ -67,12 +67,13 @@ func (o outcome) String() string {
 }
 
 type providerResult struct {
-	name       string
-	outcome    outcome
-	detail     string
-	errorClass string
-	statusCode int
-	findings   modeldiscovery.Findings
+	name         string
+	outcome      outcome
+	detail       string
+	errorClass   string
+	statusCode   int
+	upstreamCode string
+	findings     modeldiscovery.Findings
 }
 
 func main() {
@@ -255,7 +256,7 @@ func providerResults(response admin.ModelDiscoveryResponse, requested []string) 
 }
 
 func newProviderResult(provider admin.ModelDiscoveryProvider) providerResult {
-	result := providerResult{name: provider.Provider, outcome: outcomeFailed, detail: describe(provider), errorClass: provider.ErrorClass, statusCode: provider.StatusCode}
+	result := providerResult{name: provider.Provider, outcome: outcomeFailed, detail: describe(provider), errorClass: provider.ErrorClass, statusCode: provider.StatusCode, upstreamCode: provider.UpstreamCode}
 	switch provider.Status {
 	case admin.ModelDiscoveryStatusListed:
 		result.outcome = outcomeListed
@@ -283,6 +284,9 @@ func describe(provider admin.ModelDiscoveryProvider) string {
 	}
 	if provider.StatusCode != 0 {
 		parts = append(parts, fmt.Sprintf("status %d", provider.StatusCode))
+	}
+	if provider.UpstreamCode != "" {
+		parts = append(parts, "upstream code "+provider.UpstreamCode)
 	}
 	if len(parts) == 0 {
 		return "no detail"
