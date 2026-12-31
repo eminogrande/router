@@ -497,3 +497,16 @@ func TestOverloadStormKeepsAtMostOrgConfirmationsFailuresPerOrg(t *testing.T) {
 	failures := r.circuits[circuitKey(weaveOrg, overloadedModel, false)].orgFailures[cortexOrg]
 	assert.Len(t, failures, 2)
 }
+
+// The fixed deployment defaults must recover a provider that returned after a
+// short blip promptly: a half-open probe is offered shortly after the circuit
+// opens, not only after a long flat wait, while the probe discipline (one
+// claim, one 15-minute lease) stays intact to keep a herd of probes out.
+func TestDefaultsRecoverPromptlyWhileKeepingProbeDiscipline(t *testing.T) {
+	cfg := Defaults()
+	assert.LessOrEqual(t, cfg.RecoveryBase, 10*time.Second,
+		"recovery base must be short enough to probe a returning provider promptly")
+	assert.GreaterOrEqual(t, cfg.RecoveryCap, 30*time.Second,
+		"recovery cap must still bound repeated failed probes")
+	assert.Equal(t, probeLease, 15*time.Minute, "the probe lease still covers a long streamed turn")
+}

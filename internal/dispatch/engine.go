@@ -15,6 +15,8 @@ type Clock interface {
 	Now() time.Time
 }
 
+const defaultGatewayLacksModelTTL = 5 * time.Minute
+
 type Engine struct {
 	clients               *Clients
 	executor              *Executor
@@ -25,10 +27,34 @@ type Engine struct {
 	gatewayCaps           GatewayCapabilities
 	unservedGatewayModels sync.Map
 	retrySleep            func(context.Context, time.Duration) error
+	gatewayLackNow        func() time.Time
+	gatewayLackTTL        time.Duration
 }
 
 func NewEngine(clients *Clients) *Engine {
 	return &Engine{clients: clients}
+}
+
+func (e *Engine) gatewayLackClockFunc() func() time.Time {
+	if e.gatewayLackNow != nil {
+		return e.gatewayLackNow
+	}
+	return time.Now
+}
+
+func (e *Engine) gatewayLackTTLDuration() time.Duration {
+	if e.gatewayLackTTL > 0 {
+		return e.gatewayLackTTL
+	}
+	return defaultGatewayLacksModelTTL
+}
+
+func (e *Engine) SetGatewayLacksModelClock(now func() time.Time) {
+	e.gatewayLackNow = now
+}
+
+func (e *Engine) SetGatewayLacksModelTTL(ttl time.Duration) {
+	e.gatewayLackTTL = ttl
 }
 
 func (e *Engine) Clients() *Clients {
@@ -109,12 +135,30 @@ func (e *Engine) GatewayLacksModel(key string) bool {
 	if key == "" {
 		return false
 	}
-	_, ok := e.unservedGatewayModels.Load(key)
-	return ok
+	v, ok := e.unservedGatewayModels.Load(key)
+	if !ok {
+		return false
+	}
+	until, stamped := v.(time.Time)
+	if !stamped || !e.gatewayLackClockFunc()().Before(until) {
+		e.unservedGatewayModels.Delete(key)
+		return false
+	}
+	return true
 }
 
 func (e *Engine) RememberGatewayLacksModel(key string) {
-	e.unservedGatewayModels.Store(key, struct{}{})
+	if key == "" {
+		return
+	}
+	e.unservedGatewayModels.Store(key, e.gatewayLackClockFunc()().Add(e.gatewayLackTTLDuration()))
+}
+
+func (e *Engine) ForgetGatewayLacksModel(key string) {
+	if key == "" {
+		return
+	}
+	e.unservedGatewayModels.Delete(key)
 }
 
 func (e *Engine) SetRetrySleep(sleep func(context.Context, time.Duration) error) {

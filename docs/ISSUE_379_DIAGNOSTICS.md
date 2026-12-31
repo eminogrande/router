@@ -66,10 +66,11 @@ the new funding test adds the adjacent no-cross-provider-funding boundary.
    behavior is per-turn rescue and a soft rescue pin (continuity planner
    enabled); the raw provider wording is hidden in these paths, but the router
    still attempts the credit-blocked route on the first turn.
-3. **`ROUTER_TRANSIENT_RATE_LIMIT` default is off.** Without the flag,
-   `Retry-After` is ignored for same-binding retry and a sole route waits the
-   default 250 ms backoff instead of the header. Enabling the flag is the
-   operator action; this PR does not change defaults.
+3. **`ROUTER_TRANSIENT_RATE_LIMIT` default was off at the time of this PR.**
+   Without the flag, `Retry-After` is ignored for same-binding retry and a sole
+   route waits the default 250 ms backoff instead of the header. Enabling the
+   flag was the operator action; that PR did not change defaults. The default
+   is `true` since #549 (`cmd/router/main.go`, `transientRateLimitFromEnv`).
 4. **#394 catalog/provider changes** are separate; no catalog entry is removed
    in these tests. **#400** owns image routing and is not covered here.
 
