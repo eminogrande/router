@@ -26,6 +26,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the probe suite's YAML reader
+        run: python3 -m pip install --disable-pip-version-check 'pyyaml==6.0.5'
       - name: Test release guards and serving configuration
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
