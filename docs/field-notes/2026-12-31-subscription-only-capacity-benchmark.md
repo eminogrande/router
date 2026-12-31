@@ -1,20 +1,21 @@
 Created: 2026-12-31
-Last edited: 2026-12-31
+Last edited: 2027-01-01
 
 # Field note: a subscription-only capacity benchmark needs the funding guard, not credits off
 
 Observations dated 2026-12-31. Scope is the sanitized operator capacity report of
-that day (direct calls to the pinned Unlimited path on 402-v0.3.49, plus passive
-router telemetry) and a read-only verification of the current trunk guard code
-at `2588f8598`. Nothing was deployed, no credential was created, no live inference
-was run by this check, and no router default changed.
+that day: a direct-provider harness outside the router called the pinned Unlimited
+path, and router telemetry from 402-v0.3.49 was read passively. It also covers a
+read-only verification of the trunk guard code at `2588f8598`. Nothing was
+deployed, no credential was created, no live inference was run by this check, and
+no router default changed.
 
 ## Summary
 
-Two Unlimited accounts give two independent rate budgets. The prior direct waves
-measured **10 concurrent long turns in aggregate (5 per key) with zero 429** and
-**44.6 completed requests per minute in aggregate** on short work, while a single
-key refused at concurrency 4 on short work. Those are *provider* numbers. The
+Two Unlimited accounts give two independent rate budgets. The prior direct-provider
+harness waves measured **10 concurrent long turns in aggregate (5 per key) with zero
+429** and **44.6 completed requests per minute in aggregate** on short work, while a
+single key refused at concurrency 4 on short work. Those are *provider* numbers. The
 router's own capacity was never driven, and zero overage is still unverified.
 
 For a router-routed benchmark the enforceable no-paid-rescue lever is the
@@ -26,14 +27,15 @@ which refuses every metered, PAYG and unknown-price endpoint at every hop.
 
 ## What the prior run measured (provider capacity, not router capacity)
 
-Conditions: direct calls to the pinned package-only Unlimited path
+Conditions: a direct-provider harness outside the router called the pinned
+package-only Unlimited path
 (`https://api.codefast.app/core/packages/unlimited/v1`), non-streaming,
 temperature 0, public synthetic tasks, from the deployment host in a quiet
-window. Waves ran 25–162 s. An abort monitor stopped a wave on router-side 429s
-or on its own 5xx. Both accounts were ramped simultaneously in the joint waves.
-No request touched a metered path.
+window. Waves ran 25–162 s. An abort monitor stopped a wave on 429s or on its
+own 5xx. Both accounts were ramped simultaneously in the joint waves. No request
+touched a metered path.
 
-| Wave | Shape | Offered per key | 200 | 429 | Completed RPM (aggregate) | In flight (per key / aggregate) |
+| Wave | Shape | Offered per key | 200 | 429 | Completed RPM (joint waves: aggregate; ramps: per key) | In flight (per key / aggregate) |
 | --- | --- | --- | --- | --- | --- | --- |
 | A (joint, short mix) | 137 s | 15 RPM | 62 | 0 | 26.7 | max 3–4 / 6 |
 | B (joint, short mix) | 137 s | 25 RPM | 102 | 0 | **44.6** | max 4 / 8 |
@@ -65,8 +67,8 @@ daily or weekly request or token quota; rate limits of 5 concurrent requests,
 
 | Layer | Status | Why |
 | --- | --- | --- |
-| Direct provider capacity | measured, dated | the waves above |
-| Router-routed capacity | **not measured** | the waves were direct provider calls; router behaviour was read passively from telemetry, never driven |
+| Direct provider capacity | measured, dated | the direct-provider harness waves above |
+| Router-routed capacity | **not measured** | the waves were direct-provider harness calls outside the router; router behaviour was read passively from telemetry, never driven |
 | Zero overage | **UNVERIFIED** | the account usage endpoints answer 401 to an API key; confirming no balance change needs a dashboard credential the run did not hold |
 | Sustained saturation recovery | **UNVERIFIED** | only ordinary-traffic recovery was observed |
 
@@ -157,10 +159,10 @@ composition rule:
 PATH=$HOME/sdk/go/bin:$PATH go test ./internal/proxy/ -run 'WorkerStrictTwoGroups' -count=1 -v
 ```
 
-Checked on 2026-12-31 against trunk `2588f8598`: all four tests pass. The wider
-guard regressions (`internal/proxy` `WorkerStrict*`, `internal/dispatch`
-`WorkerIncludedOnly*`, `internal/credentials` `AuthorizeFunding_*`,
-`internal/server/middleware` `FlagOverridesHeader_*`) and
+Checked locally on 2027-01-01 against the guard at trunk `2588f8598`: all five tests
+pass. The wider guard regressions (`internal/proxy` `WorkerStrict*`,
+`internal/dispatch` `WorkerIncludedOnly*`, `internal/credentials`
+`AuthorizeFunding_*`, `internal/server/middleware` `FlagOverridesHeader_*`) and
 `go test ./internal/architecture/` also pass. No credentials, no network and no
 database are used.
 
