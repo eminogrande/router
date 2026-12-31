@@ -149,13 +149,14 @@ remains open.
   capability class; if so, report instead of disabling. **Implemented** in the
   probe stage, as two fail-closed rules:
   - the failing model's own classes come from its own `capabilities` (or
-    `input_capabilities`) list plus a positive measured `skills.tools` (never
-    from a model ID); an entry that declares nothing or a token the pool cannot
-    classify is unknown and serves every class.
+    `input_capabilities`) list only (never from a model ID or a quality score
+    such as `skills.tools`); an entry that declares nothing or a token the pool
+    cannot classify is unknown and serves every class.
   - only an enabled peer with a well-formed declaration counts as a confirmed
     replacement for a class; a well-formed declaration always covers `text`,
-    and a positive measured `skills.tools` adds `tools` on top. Unknown or
-    malformed peers cover nothing (not even `text`).
+    and only a `tools` token on it adds `tools` (#583: a positive
+    `skills.tools` adds nothing). Unknown or malformed peers cover nothing
+    (not even `text`).
   An entry with a well-formed declaration gets per-class protection from that
   rule; on today's undeclared pool every failing model is kept with
   `kept_last_route: ["image", "text", "tools"]` and no model is ever
