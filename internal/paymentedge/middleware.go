@@ -7,9 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+
+	"weave-os/router/internal/observability"
 )
 
 const (
@@ -54,9 +57,13 @@ type Config struct {
 	Journal               *PostgresJournal
 	TokenStore            TokenStore
 	InternalRouterKey     string
+	verifiedKeys          *verifiedKeyCache
 }
 
 func Middleware(cfg Config) gin.HandlerFunc {
+	if cfg.verifiedKeys == nil {
+		cfg.verifiedKeys = newVerifiedKeyCache(verifiedKeyTTL, verifiedKeyCapacity, time.Now)
+	}
 	return func(c *gin.Context) {
 		if !cfg.Enabled || !protectedPath(c.Request.URL.Path) {
 			c.Next()
@@ -88,16 +95,31 @@ func serveNuriToken(c *gin.Context, cfg Config, token string) {
 		writeUnauthorized(c)
 		return
 	}
-	if _, err := cfg.TokenStore.Authenticate(c.Request.Context(), token); err != nil {
-		if errors.Is(err, ErrInvalidToken) {
-			writeUnauthorized(c)
-		} else {
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "token_store_unavailable"})
-		}
+	record, err := cfg.TokenStore.Authenticate(c.Request.Context(), token)
+	if err == nil {
+		cfg.verifiedKeys.remember(token, record)
+		injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
+		c.Next()
+		return
+	}
+	if errors.Is(err, ErrInvalidToken) {
+		cfg.verifiedKeys.forget(token)
+		writeUnauthorized(c)
+		return
+	}
+	observability.FromGin(c).Warn("Nuri token store unavailable; falling back to a remembered key", "err", err)
+	if _, ok := cfg.verifiedKeys.lookup(token); !ok {
+		writePaymentEdgeBusy(c)
 		return
 	}
 	injectInternalRouterKey(c.Request, token, cfg.InternalRouterKey)
 	c.Next()
+}
+
+func writePaymentEdgeBusy(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Retry-After", "1")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "service_unavailable"})
 }
 
 func serveVerifiedPayment(c *gin.Context, cfg Config) bool {

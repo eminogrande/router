@@ -70,6 +70,14 @@ The admin-only list never returns proofs, receipts, balances or prompts.
 
 ## Other payment paths
 
+A verified `nuri_sk_*` key is remembered for a short bounded window (`verified_keys.go`), so a
+momentary token-store outage serves that key instead of stopping a turn a model could still
+answer. Only a key the store already verified positively is reused: an unknown, malformed or
+revoked key never enters the cache, a record the reachable store marks revoked is forgotten at
+once, and with no remembered key the caller gets a generic 503 `service_unavailable`, never the
+internal store reason. Authentication and its request-count increment stay one PostgreSQL
+update; a fallback-served request records no increment rather than a second or invented one.
+
 x402 HTTP requests use the journal. L402 HTTP requests with `PayAIVerifier` verify the credential, claim the
 macaroon's payment hash once as a paid row in `router.x402_payments`, and reject a repeated payment hash
 before forwarding. The preimage and macaroon are never stored. A missing or unavailable journal fails closed
