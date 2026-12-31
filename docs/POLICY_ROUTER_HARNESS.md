@@ -145,6 +145,7 @@ structured candidate list. Candidate bindings are authoritative.
       "catalog_id": "gpt-5.5",
       "provider": "openai",
       "upstream_id": "gpt-5.5",
+      "endpoint_plan": "metered",
       "preference_rank": 0,
       "input_usd_per_1m": 5.0,
       "output_usd_per_1m": 30.0,
@@ -165,7 +166,9 @@ structured candidate list. Candidate bindings are authoritative.
 }
 ```
 
-Return the offered `roster_id`. `selected_provider` may be omitted; if present,
+Return the offered `roster_id`. `endpoint_plan` is Go's typed funding plan for the binding
+(`included_subscription`, `metered` or `unknown`); a policy must not re-derive it from prices or provider names.
+`selected_provider` may be omitted; if present,
 it must exactly match the candidate binding. The generic `policy_route_key`
 holds any policy-internal arm, bucket, cluster, or mode. During migration,
 `routing_bucket` is accepted as an alias.

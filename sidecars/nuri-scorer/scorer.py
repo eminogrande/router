@@ -580,6 +580,26 @@ def _reads_media(candidate: Mapping[str, Any]) -> bool:
     return capabilities.get("supports_images") is not False
 
 
+# Go owns the included/metered classification (`EndpointPlanForBinding`); the
+# scorer only reads the fact. A missing or empty plan means "not included", so
+# candidates from an older Go build keep their previous tie-break behavior.
+_INCLUDED_SUBSCRIPTION_PLAN = "included_subscription"
+
+
+def _endpoint_plan(candidate: Mapping[str, Any]) -> str:
+    return str(candidate.get("endpoint_plan") or "")
+
+
+def _demotes_included_subscription(
+    candidate: Mapping[str, Any], endpoint: Mapping[str, Any]
+) -> bool:
+    """True when an equal-cost swap would trade an included arm for a metered peer."""
+    return (
+        _endpoint_plan(candidate) == _INCLUDED_SUBSCRIPTION_PLAN
+        and _endpoint_plan(endpoint) != _INCLUDED_SUBSCRIPTION_PLAN
+    )
+
+
 def normalize_candidates(
     candidates: Sequence[Mapping[str, Any]] | None,
     candidate_models: Sequence[str] | None = None,
@@ -918,6 +938,7 @@ def score_candidates(
                 and peer.model == capability.model
                 and peer.provider == configured.provider
                 and cost == estimated_cost
+                and not _demotes_included_subscription(candidate, endpoint)
             ):
                 candidate, capability = endpoint, peer
                 break
