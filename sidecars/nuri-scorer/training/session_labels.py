@@ -25,6 +25,7 @@ import re
 import statistics
 import sys
 import tempfile
+import threading
 import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
@@ -33,12 +34,22 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 TRAINING_DIR = pathlib.Path(__file__).resolve().parent
 if str(TRAINING_DIR) not in sys.path:
     sys.path.insert(0, str(TRAINING_DIR))
-from collect_labels import Embedder, append_rows, existing_row_ids, psql, row_digest  # noqa: E402
+from collect_labels import (  # noqa: E402
+    DEFAULT_MIN_VALID_JUDGES,
+    JUDGE_MODELS,
+    MIN_VALID_JUDGES_CHOICES,
+    Embedder,
+    append_rows,
+    existing_row_ids,
+    judge_unavailable,
+    psql,
+    row_digest,
+    validate_judge_models,
+)
 
 SOURCE_ROUTER = "router_session"
 SOURCE_PI = "pi_session"
 SESSION_SOURCES = frozenset({SOURCE_ROUTER, SOURCE_PI})
-JUDGE_MODELS = ("moonshotai/kimi-k3.1", "minimax/minimax-m4", "deepseek/deepseek-v4.1-flash")
 JUDGE_CADENCE_DAYS = 7
 DEFAULT_SAMPLE = 12
 DEFAULT_MIN_AGE_MINUTES = 30
@@ -553,9 +564,22 @@ def judge_score(text: str) -> float:
     return score
 
 
-def judge_session(args: argparse.Namespace, token: str, candidate: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    scores = []
-    for model in JUDGE_MODELS:
+def judge_session(
+    args: argparse.Namespace,
+    token: str,
+    candidate: Mapping[str, Any],
+    panel: Sequence[str],
+    min_valid: int,
+    unavailable: Dict[str, str],
+    unavailable_lock: threading.Lock,
+) -> Optional[Dict[str, Any]]:
+    scores: List[float] = []
+    models: List[str] = []
+    for model in panel:
+        with unavailable_lock:
+            skipped = model in unavailable
+        if skipped:
+            continue
         body = {"model": model, "max_tokens": 64, "messages": [{"role": "user", "content": judge_instruction(candidate)}]}
         request = urllib.request.Request(
             args.base_url.rstrip("/") + "/v1/chat/completions",
@@ -568,12 +592,20 @@ def judge_session(args: argparse.Namespace, token: str, candidate: Mapping[str, 
             choices = payload.get("choices") or []
             message = (choices[0].get("message") or {}) if choices else {}
             scores.append(judge_score(str(message.get("content") or "")))
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
-            return None
-    if len(scores) != 3:
+        except Exception as exc:  # noqa: BLE001 - one failed judge never discards the other scores
+            # An unavailable provider/model (401/402/403/502/503/504 or a network
+            # failure) is skipped for the rest of the run; an invalid score is a
+            # per-response failure and the judge stays callable. Shared with
+            # collect_labels.judge_unavailable (issue #87, PR #512).
+            if judge_unavailable(exc):
+                with unavailable_lock:
+                    unavailable.setdefault(model, "unavailable")
+            continue
+        models.append(model)
+    if len(scores) < min_valid:
         return None
     quality = float(statistics.median(scores))
-    return {"judge_models": list(JUDGE_MODELS), "judge_scores": scores, "judge_quality": quality}
+    return {"judge_models": models, "judge_scores": scores, "judge_quality": quality}
 
 
 def weekly_judge(args: argparse.Namespace, candidates: Sequence[Dict[str, Any]], state: Dict[str, Any]) -> int:
@@ -582,10 +614,29 @@ def weekly_judge(args: argparse.Namespace, candidates: Sequence[Dict[str, Any]],
     due = args.force_judge or last is None or now() - last >= timedelta(days=JUDGE_CADENCE_DAYS)
     if not due or not token or not candidates:
         return 0
+    # Fail closed here too, not only at the CLI: a programmatic caller must not
+    # be able to count the same judge twice or let an alias judge a session.
+    try:
+        panel = validate_judge_models(getattr(args, "judge_models", None) or list(JUDGE_MODELS))
+    except ValueError as exc:
+        raise SystemExit("fail closed: %s" % exc) from None
+    min_valid = int(getattr(args, "min_valid_judges", DEFAULT_MIN_VALID_JUDGES))
+    if not 2 <= min_valid <= len(panel):
+        raise SystemExit("fail closed: --min-valid-judges must be between 2 and the number of judge models")
     sample = sorted(candidates, key=lambda item: str(item.get("row_id")))[:args.sample]
+    # A judge whose provider/model is unavailable is skipped for the rest of the
+    # run instead of being called (and timing out) once per session. The skip is
+    # per run only: the next weekly run re-probes it.
+    unavailable_lock = threading.Lock()
+    unavailable: Dict[str, str] = {}
     judged = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.judge_concurrency) as pool:
-        verdicts = list(pool.map(lambda item: judge_session(args, token, item), sample))
+        verdicts = list(
+            pool.map(
+                lambda item: judge_session(args, token, item, panel, min_valid, unavailable, unavailable_lock),
+                sample,
+            )
+        )
     for candidate, verdict in zip(sample, verdicts):
         if verdict:
             candidate.update(verdict)
@@ -593,6 +644,8 @@ def weekly_judge(args: argparse.Namespace, candidates: Sequence[Dict[str, Any]],
             candidate["difficulty_basis"] = "1_minus_median_open_model_quality"
             judged += 1
     state["judge_last_run"] = now().isoformat()
+    # Sorted model IDs only: never a credential, prompt or provider error body.
+    state["unavailable_judges"] = sorted(unavailable)
     return judged
 
 
@@ -743,6 +796,15 @@ def main() -> int:
     parser.add_argument("--turn-limit", type=int, default=50_000)
     parser.add_argument("--min-age-minutes", type=int, default=DEFAULT_MIN_AGE_MINUTES)
     parser.add_argument("--sample", type=int, default=DEFAULT_SAMPLE)
+    parser.add_argument("--judge-models", default=",".join(JUDGE_MODELS))
+    parser.add_argument(
+        "--min-valid-judges",
+        type=int,
+        choices=MIN_VALID_JUDGES_CHOICES,
+        default=DEFAULT_MIN_VALID_JUDGES,
+        help="valid judge scores required before a session gets a quality label (default: %d)"
+        % DEFAULT_MIN_VALID_JUDGES,
+    )
     parser.add_argument("--judge-timeout", type=int, default=120)
     parser.add_argument("--judge-concurrency", type=int, default=2)
     parser.add_argument("--base-url", default=os.environ.get("NURI_BASE_URL", "http://127.0.0.1:8080"))
@@ -753,6 +815,14 @@ def main() -> int:
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    try:
+        args.judge_models = validate_judge_models(args.judge_models.split(","))
+    except ValueError as exc:
+        parser.error(str(exc))
+    if len(args.judge_models) != 3:
+        parser.error("exactly three --judge-models are required for a median")
+    if args.min_valid_judges > len(args.judge_models):
+        parser.error("--min-valid-judges cannot exceed the number of judge models")
     root = pathlib.Path(args.root)
     labelled = root / "training/labelled"
     args.capture_dir = pathlib.Path(args.capture_dir) if args.capture_dir else root / "training/captured"
@@ -823,6 +893,7 @@ def main() -> int:
     summary = {
         "new": written, "judged": judged, "sessions": len(rows),
         "counts": {f"{source}:{outcome}": count for (source, outcome), count in sorted(totals.items())},
+        "unavailable_judges": state.get("unavailable_judges", []),
         "dry_run": bool(args.dry_run),
     }
     print(json.dumps(summary, sort_keys=True))
