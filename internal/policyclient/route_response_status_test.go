@@ -56,3 +56,53 @@ func TestRouteAnswerCarriesTheSidecarStatus(t *testing.T) {
 		})
 	}
 }
+
+// TestRouteTruncatedRejectionCarriesTheSidecarStatus covers the truncated
+// body of a non-OK answer: the sidecar rejected the request and its body was
+// cut short. The received status is the scorer's answer, so it has to survive
+// the read failure and stay visible after the retries are exhausted.
+func TestRouteTruncatedRejectionCarriesTheSidecarStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "128")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"no eligible candidates`))
+	}))
+	defer server.Close()
+
+	_, err := New(server.URL, server.Client(), 0).Decide(context.Background(), policy.Query{
+		SchemaVersion: policy.SchemaVersionV4,
+		Strategy:      router.StrategyHMM,
+		PromptText:    "classify only",
+	})
+
+	require.Error(t, err)
+	var statusErr *PolicyStatusError
+	require.ErrorAs(t, err, &statusErr)
+	assert.Equal(t, http.StatusBadRequest, statusErr.Status)
+	_, answered := statusErr.SidecarStatus()
+	assert.True(t, answered, "a truncated rejection still answers with its status")
+	assert.Contains(t, err.Error(), "read policy route response", "the read failure stays part of the evidence")
+}
+
+// TestRouteTruncatedSuccessKeepsTheReadFailure is the other half of the rule:
+// an incomplete 200 is a broken answer, never a rejection. Without a status
+// the failure stays a transport failure, which is what a scorer outage is.
+func TestRouteTruncatedSuccessKeepsTheReadFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "128")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"schema_version":"policy_router_v1"`))
+	}))
+	defer server.Close()
+
+	_, err := New(server.URL, server.Client(), 0).Decide(context.Background(), policy.Query{
+		SchemaVersion: policy.SchemaVersionV4,
+		Strategy:      router.StrategyHMM,
+		PromptText:    "classify only",
+	})
+
+	require.Error(t, err)
+	var statusErr *PolicyStatusError
+	assert.NotErrorAs(t, err, &statusErr, "an incomplete answer is not a rejection")
+	assert.Contains(t, err.Error(), "read policy route response")
+}

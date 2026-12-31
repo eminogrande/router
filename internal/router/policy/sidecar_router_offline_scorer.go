@@ -32,18 +32,29 @@ func (r *SidecarRouter) decideFailure(ctx context.Context, req router.Request, s
 }
 
 func isScorerOutage(ctx context.Context, req router.Request, err error) bool {
-	if ctx.Err() != nil || IsPolicyRejection(err) || errors.Is(err, ErrClassifierWarming) {
-		return false
-	}
-	var answered SidecarStatusError
-	if errors.As(err, &answered) {
-		return false
-	}
-	var protocol SidecarProtocolError
-	if errors.As(err, &protocol) {
+	if ctx.Err() != nil || isScorerAnswer(err) {
 		return false
 	}
 	return !scorerOwnsTurn(ctx, req)
+}
+
+func isScorerAnswer(err error) bool {
+	if IsPolicyRejection(err) || errors.Is(err, ErrClassifierWarming) {
+		return true
+	}
+	var answered SidecarStatusError
+	if errors.As(err, &answered) {
+		return true
+	}
+	var protocol SidecarProtocolError
+	return errors.As(err, &protocol)
+}
+
+func keepScorerAnswer(earlier, failure error) error {
+	if !isScorerAnswer(earlier) {
+		return failure
+	}
+	return fmt.Errorf("%w (earlier scorer answer: %w)", failure, earlier)
 }
 
 func scorerOwnsTurn(ctx context.Context, req router.Request) bool {

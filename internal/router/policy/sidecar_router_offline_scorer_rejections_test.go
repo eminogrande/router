@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"syscall"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/policyclient"
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/policy"
 )
@@ -108,6 +110,81 @@ func TestSidecarRouterStillRescuesSoleCandidateOnRealTransportOutage(t *testing.
 	decision, err := adapter.Route(quietContext(), soleCandidateScorerRequest())
 	require.NoError(t, err)
 	assert.Equal(t, soleCandidateModel, decision.Model)
+	assert.Equal(t, policy.OfflineScorerSoleCandidateReason, decision.Reason)
+}
+
+// TestSidecarRouterDoesNotRescueOnTruncatedRejection covers the truncated
+// body of a rejection: the sidecar answered 400 and its body was cut short.
+// The status is the scorer's answer, so it must survive the read failure and
+// keep the sole candidate from being served behind the scorer's back.
+func TestSidecarRouterDoesNotRescueOnTruncatedRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "128")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"no eligible candidates`))
+	}))
+	defer server.Close()
+
+	adapter := newSoleCandidateScorerRouter(t, server.URL, false)
+	decision, err := adapter.Route(quietContext(), soleCandidateScorerRequest())
+	require.Error(t, err)
+	assert.Empty(t, decision.Model)
+	assert.NotEqual(t, policy.OfflineScorerSoleCandidateReason, decision.Reason)
+}
+
+// TestSidecarRouterDoesNotRescueAfterARejectionAndATransportFailure covers
+// the relaxed automatic-exclusion retry: the first call rejected the strict
+// singleton and the relaxed retry then hit a transport failure. The earlier
+// rejection must not be discarded by the later failure, so the rejected
+// candidate is not served.
+func TestSidecarRouterDoesNotRescueAfterARejectionAndATransportFailure(t *testing.T) {
+	sidecar, decider := newAutomaticExclusionSidecar(t,
+		[]string{automaticallyWithdrawnModel, "gpt-4.1-mini", sidecarRejectedModel},
+		set(providers.ProviderAnthropic, providers.ProviderOpenAI, providers.ProviderAllModels),
+		func(query policy.Query) (policy.Result, error) {
+			if len(query.Candidates) == 1 {
+				return policy.Result{}, errSidecarRejectsRemainingCandidates
+			}
+			return policy.Result{}, fmt.Errorf("policy sidecar retries exhausted: %w", syscall.ECONNREFUSED)
+		},
+	)
+
+	decision, err := sidecar.Route(quietContext(), router.Request{
+		Candidates: router.Candidates{
+			AutomaticExcludedModels: set(automaticallyWithdrawnModel, "gpt-4.1-mini"),
+		},
+	})
+
+	require.Error(t, err)
+	assert.Empty(t, decision.Model, "the candidate the sidecar rejected is never served")
+	assert.NotEqual(t, policy.OfflineScorerSoleCandidateReason, decision.Reason)
+	require.Len(t, decider.queries, 2, "the relaxed retry was attempted")
+	var statusErr *policyclient.PolicyStatusError
+	require.ErrorAs(t, err, &statusErr, "the earlier rejection stays part of the evidence")
+	assert.Equal(t, 400, statusErr.Status)
+}
+
+// TestSidecarRouterRescuesSoleCandidateWhenTheRelaxedRetryFailsInTransport
+// keeps the #168 rescue alive: a scorer that is simply unreachable is still
+// an outage, even when the relaxed automatic-exclusion retry fails with it.
+func TestSidecarRouterRescuesSoleCandidateWhenTheRelaxedRetryFailsInTransport(t *testing.T) {
+	sidecar, decider := newAutomaticExclusionSidecar(t,
+		[]string{automaticallyWithdrawnModel, "gpt-4.1-mini", sidecarRejectedModel},
+		set(providers.ProviderAnthropic, providers.ProviderOpenAI, providers.ProviderAllModels),
+		func(policy.Query) (policy.Result, error) {
+			return policy.Result{}, fmt.Errorf("policy sidecar retries exhausted: %w", syscall.ECONNREFUSED)
+		},
+	)
+
+	decision, err := sidecar.Route(quietContext(), router.Request{
+		Candidates: router.Candidates{
+			AutomaticExcludedModels: set(automaticallyWithdrawnModel, "gpt-4.1-mini"),
+		},
+	})
+
+	require.NoError(t, err, "an unreachable scorer is still an outage")
+	require.Len(t, decider.queries, 2)
+	assert.Equal(t, sidecarRejectedModel, decision.Model)
 	assert.Equal(t, policy.OfflineScorerSoleCandidateReason, decision.Reason)
 }
 

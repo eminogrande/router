@@ -28,3 +28,7 @@ func policyStatusError(status int, payload []byte) error {
 	_ = json.Unmarshal(payload, &parsed)
 	return &PolicyStatusError{Status: status, Message: parsed.Error}
 }
+
+func readFailureWithStatus(status int, payload []byte, readFailure error) error {
+	return fmt.Errorf("%w: %w", policyStatusError(status, payload), readFailure)
+}

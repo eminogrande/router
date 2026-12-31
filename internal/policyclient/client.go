@@ -962,7 +962,11 @@ func (c *Client) doPolicyAttempt(
 	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return 0, nil, false, c.attemptError(ctx, attemptCtx, attempt, fmt.Errorf("read policy route response: %w", readErr))
+		readFailure := c.attemptError(ctx, attemptCtx, attempt, fmt.Errorf("read policy route response: %w", readErr))
+		if resp.StatusCode != http.StatusOK {
+			return 0, nil, false, readFailureWithStatus(resp.StatusCode, payload, readFailure)
+		}
+		return 0, nil, false, readFailure
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		var failure struct {
