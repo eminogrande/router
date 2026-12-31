@@ -1032,6 +1032,59 @@ class ProbeCycleTests(unittest.TestCase):
                     helper.last_route_classes(shipped, name), ["image", "text", "tools"]
                 )
 
+    def test_declared_list_plus_tool_score_confirms_tools_but_undeclared_score_does_not(self) -> None:
+        # #511 exception, documented for #577: a positive `skills.tools` confirms
+        # `tools` only on an entry that already carries a valid list, so it
+        # extends a declaration and never replaces one. Both halves are pinned
+        # with the guard's own helpers, then the consequence is run end to end:
+        # such a peer frees the last route declared for tools, while the same
+        # score on an undeclared peer leaves it protected.
+        helper = HELPERS_NS
+        scored = {"skills": {"tools": 0.4}}
+        self.assertEqual(
+            helper.confirmed_classes({"capabilities": ["text"], **scored}), {"text", "tools"}
+        )
+        self.assertEqual(helper.confirmed_classes(scored), set())
+        self.assertEqual(
+            helper.confirmed_classes({"capabilities": "text, tools", **scored}), set()
+        )
+        self.assertEqual(
+            helper.confirmed_classes({"capabilities": ["text"], "skills": {"tools": 0.0}}),
+            {"text"},
+        )
+
+        tool_model = pool_entry("alpha_gateway", capabilities=["text", "tools"])
+        scored_peer = pool_entry("beta_forge", capabilities=["text"], **scored)
+        self.assertEqual(
+            na_last_route_classes({"models": {"tool-model": tool_model, "peer": scored_peer}}, "tool-model"),
+            [],
+        )
+        # Same score, no list: the peer is unknown and confirms nothing, so the
+        # model is last for both of its declared classes, text and tools.
+        del scored_peer["capabilities"]
+        self.assertEqual(
+            na_last_route_classes({"models": {"tool-model": tool_model, "peer": scored_peer}}, "tool-model"),
+            ["text", "tools"],
+        )
+
+        # End to end: with the declared scored peer the last declared tools
+        # route is no longer last and disables on round 3, with no tool probe
+        # transcript anywhere in the fixture.
+        self.set_pool({
+            "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
+            "peer": pool_entry("beta_forge", capabilities=["text"], skills={"tools": 0.4}),
+        })
+        self.set_state()
+        scenario = {"models": {
+            "tool-model": routed(binding("alpha_gateway/tools-1", 503)),
+            "peer": routed(binding("beta_forge/text-1", 200)),
+        }}
+        for round_number in (1, 2, 3):
+            trace = self.run_round(scenario)
+            self.assertEqual(trace["config"]["models"]["tool-model"]["enabled"], round_number < 3)
+            self.assertNotIn("kept_last_route", trace["state"]["models"]["tool-model"])
+        self.assertIn("disabled: tool-model", trace["pool_line"])
+
     def test_last_tool_capable_route_is_not_disabled_by_a_text_probe(self) -> None:
         self.set_pool({
             "tool-model": pool_entry("alpha_gateway", capabilities=["text", "tools"]),
