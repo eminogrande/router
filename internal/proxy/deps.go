@@ -136,7 +136,12 @@ func applyDispatchConfig(s *Service, cfg dispatch.Config) {
 	s.rescueConfig = cfg.Rescue
 	s.rescueConfig.CyberRefusalFallbackModel = fallbackModel
 	s.armDemotion = cfg.ArmDemotion
+	entitlement := s.throttling.Entitlement
+	if cfg.Throttling.Entitlement != nil {
+		entitlement = cfg.Throttling.Entitlement
+	}
 	s.throttling = cfg.Throttling
+	s.throttling.Entitlement = entitlement
 	s.engine.SetExecutor(cfg.Executor)
 	s.engine.SetPlans(cfg.Plans)
 	s.engine.SetDeployment(cfg.Deployment)

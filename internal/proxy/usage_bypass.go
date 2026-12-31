@@ -281,7 +281,7 @@ func (s *Service) bypassToAnthropic(
 	spans.FinishInferenceSpan(inferenceSpan, decision, decision.Provider, 0, proxyErr)
 	ctx = spans.RestoreParentSpan(ctx, inferenceParentCtx)
 	var upstreamErr *providers.UpstreamErrorResponse
-	recordSubscriptionModelOutcome(s, ctx, decision.Provider, decision.Model, proxyErr)
+	observeBypassOutcome(ctx, s, decision, p, preludeBuf.Committed(), proxyErr)
 	if proxyErr != nil {
 		preludeBuf.Discard()
 	}

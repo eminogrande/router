@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
@@ -118,6 +119,33 @@ func (t *autoRoutes) authorizedSibling(ctx context.Context, d router.Decision) b
 }
 
 func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struct{}, available map[string]string) ([]router.Decision, bool) {
+	var headers http.Header
+	if t.HTTPRequest != nil {
+		headers = t.HTTPRequest.Header
+	}
+	if len(available) > 1 {
+		subset := make(map[string]struct{}, len(available))
+		for provider := range available {
+			subset[provider] = struct{}{}
+		}
+		if cooling := coolingEntitlementProviders(ctx, t.s, headers, subset, ""); len(cooling) > 0 && len(cooling) < len(available) {
+			uncooled := make(map[string]string, len(available))
+			for provider, keyID := range available {
+				if _, isCooling := cooling[provider]; !isCooling {
+					uncooled[provider] = keyID
+				}
+			}
+			if len(uncooled) > 0 {
+				if decisions, empty := t.remainingRoutesFor(ctx, tried, uncooled, false); len(decisions) > 0 || ctx.Err() != nil {
+					return decisions, empty
+				}
+			}
+		}
+	}
+	return t.remainingRoutesFor(ctx, tried, available, true)
+}
+
+func (t *autoRoutes) remainingRoutesFor(ctx context.Context, tried map[string]struct{}, available map[string]string, logEmpty bool) ([]router.Decision, bool) {
 	req := *t.Request
 	req.EnabledProviders = maps.Clone(req.EnabledProviders)
 	maps.DeleteFunc(req.EnabledProviders, func(provider string, _ struct{}) bool {
@@ -125,7 +153,9 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 		return !ok
 	})
 	if len(req.EnabledProviders) == 0 {
-		t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_provider")
+		if logEmpty {
+			t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_provider")
+		}
 		return nil, true
 	}
 	excluded := candidates.MergeExcludedModels(customToolExcludedModels(ctx), t.s.rescueExcludedModels(ctx))
@@ -165,7 +195,9 @@ func (t *autoRoutes) remainingRoutes(ctx context.Context, tried map[string]struc
 		t.Log.Info("Auto skipped unavailable route", "model", next.Model, "provider", next.Provider, "reason", "no_compatible_binding")
 		delete(eligible, next.Model)
 	}
-	t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_model")
+	if logEmpty {
+		t.Log.Info("Auto recovery pool empty", "saved_keys", t.Auto.SavedKeys, "reason", "no_eligible_model")
+	}
 	return nil, true
 }
 

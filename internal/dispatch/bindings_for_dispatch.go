@@ -20,14 +20,35 @@ type BindingRequest struct {
 	ForceModel               bool
 	PreferredProvider        string
 	PlanProviders            map[string]struct{}
+	Cooling                  map[string]struct{}
 	WorkerIncludedOnly       bool
 }
 
 func OrderedBindings(req BindingRequest) []catalog.ProviderBinding {
 	if !req.WorkerIncludedOnly {
-		return orderedBindings(req)
+		return demoteCoolingBindings(orderedBindings(req), req.Cooling)
 	}
-	return IncludedOnlyBindings(req.Decision.Model, workerIncludedBindings(req))
+	return demoteCoolingBindings(IncludedOnlyBindings(req.Decision.Model, workerIncludedBindings(req)), req.Cooling)
+}
+
+func demoteCoolingBindings(bindings []catalog.ProviderBinding, cooling map[string]struct{}) []catalog.ProviderBinding {
+	if len(cooling) == 0 || len(bindings) < 2 {
+		return bindings
+	}
+	ordered := slices.Clone(bindings)
+	slices.SortStableFunc(ordered, func(a, b catalog.ProviderBinding) int {
+		_, aCool := cooling[a.Provider]
+		_, bCool := cooling[b.Provider]
+		switch {
+		case aCool == bCool:
+			return 0
+		case aCool:
+			return 1
+		default:
+			return -1
+		}
+	})
+	return ordered
 }
 
 func workerIncludedBindings(req BindingRequest) []catalog.ProviderBinding {

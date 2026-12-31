@@ -54,7 +54,7 @@ func (s *Service) routeCompaction(
 	}
 	decision, strikes, ok := session.decision(ctx, target.SessionKey, res.PinRole, req)
 	req = strikes.apply(req)
-	req.EnabledProviders = automaticFundedProviders(ctx, s, req, reqHeaders, forceModelFound)
+	req.EnabledProviders, _ = withoutEntitlementCooldownProviders(ctx, s, req, reqHeaders, forceModelFound, automaticFundedProviders(ctx, s, req, reqHeaders, forceModelFound))
 	if _, funded := req.EnabledProviders[decision.Provider]; ok && (req.EnabledProviders == nil || funded) {
 		scoreReq := req
 		scoreReq.Session.PolicyTurnContext = buildPolicyTurnContext(req, res, sessionpin.Pin{}, sessionpin.Pin{}, s.clock.Now())
