@@ -204,6 +204,210 @@ class EvalModelTests(unittest.TestCase):
                     config = {"models": {"a": self.entry(0.8, 1.0)}}
                     self.assertEqual(eval_model.update_config_skills(config, [result]), [])
 
+    def test_substituted_judge_invalidates_panel_without_penalizing_inference(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            served = "other" if model == "judge-b" else model
+            body = {"choices": [{"message": {"content": '{"score": 0.9}'}, "finish_reason": "stop"}]}
+            return 200, body, {"X-Router-Model": served}
+
+        args = self.live_args()
+        args.min_valid_judges = 2
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        with patch.object(eval_model, "post_json", side_effect=post):
+            row = asyncio.run(eval_model.evaluate_one(
+                self.prompt(), "a", config, args, None, asyncio.Semaphore(1)
+            ))
+        self.assertIn("judge-b", row["error"])
+        self.assertIsNone(row["quality"])
+        self.assertEqual(eval_model.update_config_skills(config, [row]), [])
+        summary = eval_model.summarize_results([row], ["a"])["a"]
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertEqual(summary["errors"], 1)
+        self.assertIsNone(summary["mean_quality"])
+        self.assertEqual([f["model"] for f in row["judge_failures"]], ["judge-b"])
+
+    def test_judge_exception_text_is_not_in_the_report(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            if model == "judge-a":
+                raise eval_model.RequestError("synthetic-private-diagnostic", 503)
+            body = {"choices": [{"message": {"content": '{"score": 0.9}'}, "finish_reason": "stop"}]}
+            return 200, body, {"X-Router-Model": model}
+
+        with patch.object(eval_model, "post_json", side_effect=post):
+            row = asyncio.run(eval_model.evaluate_one(
+                self.prompt(), "a", {}, self.live_args(), None, asyncio.Semaphore(1)
+            ))
+        self.assertNotIn("synthetic-private-diagnostic", json.dumps(row))
+        self.assertEqual(row["judge_failures"][0]["model"], "judge-a")
+
+    def test_one_failed_judge_keeps_valid_scores_when_minimum_allows(self):
+        scores = {"judge-a": 0.4, "judge-b": 0.6, "judge-c": 0.8}
+
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            if model == "a":
+                return 200, {
+                    "model": "a",
+                    "choices": [{"message": {"content": "answer"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                }, {"X-Router-Model": "a"}
+            if model == self.failing_judge:
+                raise eval_model.RequestError("judge unavailable", 503)
+            return 200, {
+                "choices": [
+                    {
+                        "message": {"content": json.dumps({"score": scores[model]})},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }, {"X-Router-Model": model}
+
+        for failing in ("judge-a", "judge-b", "judge-c"):
+            with self.subTest(failing=failing):
+                self.failing_judge = failing
+                args = self.live_args()
+                args.min_valid_judges = 2
+                with patch.object(eval_model, "post_json", side_effect=post):
+                    result = asyncio.run(
+                        eval_model.evaluate_one(
+                            self.prompt(), "a", {"models": {"a": self.entry(0.8, 1.0)}},
+                            args, "secret", asyncio.Semaphore(1),
+                        )
+                    )
+                remaining = [value for model, value in scores.items() if model != failing]
+                self.assertIsNone(result["error"])
+                self.assertEqual(result["status"], 200)
+                self.assertTrue(result["graded"])
+                self.assertEqual(result["quality"], statistics.median(remaining))
+                self.assertEqual(sorted(result["judge_scores"]), sorted(remaining))
+                self.assertEqual(
+                    [failure["model"] for failure in result["judge_failures"]], [failing]
+                )
+
+    def test_judge_outage_below_minimum_is_ungraded_not_zero_or_error(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            if model == "a":
+                return 200, {
+                    "model": "a",
+                    "choices": [{"message": {"content": "answer"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                }, {"X-Router-Model": "a"}
+            if model == "judge-b":
+                raise eval_model.RequestError("judge unavailable", 503)
+            return 200, {
+                "choices": [{"message": {"content": '{"score": 0.8}'}, "finish_reason": "stop"}]
+            }, {"X-Router-Model": model}
+
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        # An explicit minimum of three: one failed judge leaves the row ungraded.
+        args = self.live_args()
+        args.min_valid_judges = 3
+        with patch.object(eval_model, "post_json", side_effect=post):
+            result = asyncio.run(
+                eval_model.evaluate_one(
+                    self.prompt(), "a", config, args, "secret", asyncio.Semaphore(1)
+                )
+            )
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["status"], 200)
+        self.assertFalse(result["graded"])
+        self.assertIsNone(result["quality"])
+        self.assertEqual(len(result["judge_scores"]), 2)
+        self.assertEqual(
+            [failure["model"] for failure in result["judge_failures"]], ["judge-b"]
+        )
+        summary = eval_model.summarize_results([result], ["a"])["a"]
+        self.assertEqual(summary["succeeded"], 1)
+        self.assertEqual(summary["errors"], 0)
+        self.assertEqual(summary["graded"], 0)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertIsNone(summary["mean_quality"])
+        self.assertIsNone(summary["overall_win_rate"])
+        self.assertIsNone(summary["quality_cost_score"])
+        self.assertEqual(eval_model.update_config_skills(config, [result]), [])
+        self.assertEqual(config["models"]["a"], self.entry(0.8, 1.0))
+
+    def test_no_valid_judges_preserves_outcome_and_guards_promotion(self):
+        def post(url, payload, api_key, timeout, headers):
+            model = payload["model"]
+            if model == "a":
+                return 200, {
+                    "model": "a",
+                    "choices": [{"message": {"content": "answer"}}],
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                }, {"X-Router-Model": "a"}
+            raise eval_model.RequestError("judge unavailable", 503)
+
+        config = {"models": {"a": self.entry(0.8, 1.0)}}
+        with patch.object(eval_model, "post_json", side_effect=post):
+            result = asyncio.run(
+                eval_model.evaluate_one(
+                    self.prompt(), "a", config, self.live_args(), "secret", asyncio.Semaphore(1)
+                )
+            )
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["status"], 200)
+        self.assertIsNone(result["quality"])
+        self.assertEqual(result["judge_scores"], [])
+        self.assertEqual(eval_model.update_config_skills(config, [result]), [])
+        self.assertEqual(config["models"]["a"], self.entry(0.8, 1.0))
+        summaries = eval_model.summarize_results([result], ["a"])
+        summaries[eval_model.AUTO_MODEL] = dict(summaries["a"], quality_cost_score=0.5)
+        proof = eval_model.promotion_proof(summaries, ["a"], {"collapse_warning": False})
+        self.assertFalse(proof["promotion_passed"])
+        self.assertFalse(proof["beats_every_single_model"])
+
+    def test_ungraded_rows_do_not_dilute_graded_quality(self):
+        rows = [
+            {"model": "a", "domain": "coding", "quality": 0.8, "error": None,
+             "cost_usd": 0.1, "latency_ms": 1.0},
+            {"model": "a", "domain": "coding", "quality": None, "error": None,
+             "cost_usd": 0.1, "latency_ms": 1.0},
+            {"model": "a", "domain": "coding", "quality": 0.0, "error": "upstream failed",
+             "latency_ms": 1.0},
+        ]
+        summary = eval_model.summarize_results(rows, ["a"])["a"]
+        self.assertEqual(summary["graded"], 1)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertEqual(summary["errors"], 1)
+        self.assertEqual(summary["succeeded"], 2)
+        self.assertAlmostEqual(summary["mean_quality"], 0.4)
+        self.assertEqual(summary["skill_win_rates"], {"coding": 0.8})
+
+    def test_min_valid_judges_configuration_is_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "models.yaml"
+            shutil.copyfile(REPO_ROOT / "config" / "nuri-models.yaml", config)
+            for value in ("0", "1", "4"):
+                with self.subTest(value=value), redirect_stderr(io.StringIO()), patch.object(
+                    eval_model, "run_evaluation", side_effect=AssertionError("ran invalid minimum")
+                ), self.assertRaises(SystemExit):
+                    eval_model.main(
+                        ["--all-enabled", "--dry-run", "--min-valid-judges", value]
+                    )
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                result = eval_model.main(
+                    ["--all-enabled", "--dry-run", "--limit", "3", "--min-valid-judges", "2"]
+                )
+            self.assertEqual(result, 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["min_valid_judges"], 2)
+            payload = eval_model.load_config(config)
+            payload["judge_min_valid"] = 2
+            eval_model.write_config(config, payload)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                result = eval_model.main(
+                    ["--all-enabled", "--dry-run", "--limit", "3", "--config", str(config)]
+                )
+            self.assertEqual(result, 0)
+            self.assertEqual(json.loads(stdout.getvalue())["min_valid_judges"], 2)
+
     def test_invalid_panel_stops_before_requests(self):
         for panel in (["a", "a", "b"], ["a", "b", "auto"], ["a", " ", "c"]):
             with self.subTest(panel=panel), redirect_stderr(io.StringIO()), patch.object(
@@ -601,7 +805,10 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertEqual(summary["graded"], 1)
         self.assertEqual(summary["ungraded"], 0)
 
-    def test_missing_quorum_abstains_and_stays_in_the_denominator(self):
+    def test_missing_quorum_abstains_and_is_excluded_from_the_mean(self):
+        # #206 supersedes #421's "stays in the denominator": an ungraded answer
+        # is neither poor quality nor credit. It stays visible in `ungraded`
+        # and blocks promotion, but it never lowers the mean.
         judges = self.judges()
         judges["judge-a"] = self.completion("", "length")
         judges["judge-b"] = self.completion("", "length")
@@ -617,8 +824,8 @@ class TerminationEvidenceTests(unittest.TestCase):
         self.assertEqual(summary["graded"], 0)
         self.assertEqual(summary["ungraded"], 1)
         self.assertEqual(summary["judge_failures"], 2)
-        self.assertEqual(summary["mean_quality"], 0.0)  # visible in the denominator
-        self.assertEqual(summary["overall_win_rate"], 0.0)
+        self.assertIsNone(summary["mean_quality"])  # no grade: no mean, not a zero
+        self.assertIsNone(summary["overall_win_rate"])
         self.assertEqual(eval_model.update_config_skills(self.config(), [row]), [])
         proof = self.proof(summary)
         self.assertFalse(proof["complete_evidence"])
