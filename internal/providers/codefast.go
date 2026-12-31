@@ -42,6 +42,14 @@ func CodeFastBillingPool(provider string) string {
 	return codeFastRoutes[provider].pool
 }
 
+func CodeFastUnlimitedAccount(provider string) (string, bool) {
+	route, ok := codeFastRoutes[provider]
+	if !ok || route.pool != CodeFastPoolUnlimited {
+		return "", false
+	}
+	return route.keyEnvVar, true
+}
+
 func IsCodeFastBillingProvider(provider string) bool {
 	_, ok := codeFastRoutes[provider]
 	return ok
