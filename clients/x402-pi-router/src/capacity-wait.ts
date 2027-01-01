@@ -440,6 +440,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	let active: ActiveWait | undefined;
 	let lastResponse: CapacityHeaderSignal = NO_HEADER_SIGNAL;
 	let resumeScheduled = false;
+	let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const append = (entry: CapacityWaitEntry) => pi.appendEntry(CAPACITY_WAIT_ENTRY_TYPE, entry);
 
@@ -729,7 +730,8 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 		// Honor the saved retry floor: a quick reopen must not retry earlier than
 		// the router's hint allowed.
 		const resumeDelayMs = Math.max(0, Math.min(MAX_TIMER_MS, nextAttemptAt - now()));
-		setTimeout(() => {
+		resumeTimer = setTimeout(() => {
+			resumeTimer = undefined;
 			resumeScheduled = false;
 			// A new turn replaced the restored wait: do not start an unasked turn.
 			if (!active || active.waitId !== wait.waitId) return;
@@ -738,5 +740,15 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 				{ triggerTurn: true },
 			);
 		}, resumeDelayMs);
+	});
+
+	// The session is being replaced: a pending restored continuation must never
+	// fire into the next session.
+	pi.on("session_shutdown", () => {
+		if (resumeTimer !== undefined) {
+			clearTimeout(resumeTimer);
+			resumeTimer = undefined;
+		}
+		resumeScheduled = false;
 	});
 }
