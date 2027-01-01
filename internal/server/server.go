@@ -108,6 +108,7 @@ type Features struct {
 	ContentCaptureMode            capture.Mode
 	TelemetryQueries              turnrecord.Queries
 	ServingOutcomes               turnrecord.ServingOutcomeReader
+	DebugCalls                    turnrecord.DebugCallsReader
 	RefreshChecklist              catalog.RefreshChecklistReader
 	ProviderAccounts              *provideraccounts.Service
 	PaidWallets                   admin.PaidWalletReader
@@ -299,6 +300,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 
 		mgmt := engine.Group("/admin/v1", middleware.WithTimeout(adminTimeout), middleware.WithAdminOnly(authSvc))
 		registerHealthOverview(mgmt, authSvc, readinessChecker, features)
+		mgmt.GET("/debug/calls", admin.DebugCallsHandler(features.DebugCalls, time.Now))
 		mgmt.GET("/keys", admin.ListAPIKeysHandler(authSvc))
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))
 		mgmt.POST("/keys/:id/rotate", admin.RotateAPIKeyHandler(authSvc))
