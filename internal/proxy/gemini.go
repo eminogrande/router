@@ -158,12 +158,7 @@ func (s *Service) ProxyGeminiGenerateContent(ctx context.Context, body []byte, w
 		return err
 	}
 
-	opts := translate.EmitOptions{
-		TargetModel:        decision.Model,
-		TargetProvider:     decision.Provider,
-		Capabilities:       router.Lookup(decision.Model),
-		IncludeStreamUsage: s.usageRequired(),
-	}
+	opts := geminiEmitOptions(ctx, s, env, decision, feats, routeRes)
 	effortServed := s.resolveEffort(ctx, decision, opts.Capabilities, routeRes.EscalateEffort)
 	effortServed.Apply(&opts)
 	ctx = credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
@@ -243,4 +238,14 @@ func (s *Service) ProxyGeminiGenerateContent(ctx context.Context, body []byte, w
 		proxyStart: proxyStart, extractor: extractor, contentCap: contentCap, preludeBuf: preludeBuf, primaryDecision: primaryDecision,
 		proxyErr: proxyErr, primaryFailureErr: primaryFailureErr, proxyMs: proxyMs, primaryProvider: primaryProvider, finalProvider: finalProvider,
 	})
+}
+
+func geminiEmitOptions(ctx context.Context, s *Service, env *translate.RequestEnvelope, decision router.Decision, feats translate.RoutingFeatures, routeRes routingpolicy.TurnRoute) translate.EmitOptions {
+	return translate.EmitOptions{
+		TargetModel:        decision.Model,
+		TargetProvider:     decision.Provider,
+		Capabilities:       router.Lookup(decision.Model),
+		IncludeStreamUsage: s.usageRequired(),
+		ReplyGuidance:      replyGuidance(ctx, s.ingress, env, feats.Model, routeRes.TurnType),
+	}
 }

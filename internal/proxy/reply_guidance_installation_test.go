@@ -42,9 +42,10 @@ func (r *replyGuidanceInstallationRepo) UpdateBoolFlagOverride(_ context.Context
 
 func TestReplyGuidanceInstallationToggleAffectsEveryAutoSurface(t *testing.T) {
 	surfaceFormats := map[string]translate.Format{
-		"anthropic messages": translate.FormatAnthropic,
-		"openai chat":        translate.FormatOpenAI,
-		"openai responses":   translate.FormatOpenAIResponses,
+		"anthropic messages":      translate.FormatAnthropic,
+		"openai chat":             translate.FormatOpenAI,
+		"openai responses":        translate.FormatOpenAIResponses,
+		"gemini generate content": translate.FormatGemini,
 	}
 	admin := &auth.Installation{ID: "admin-installation", ExternalID: auth.AdminInstallationExternalID}
 	other := &auth.Installation{

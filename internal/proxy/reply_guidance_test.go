@@ -13,6 +13,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/billing"
+	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/providers"
@@ -28,6 +29,8 @@ const (
 	guidanceMessagesBody  = `{"model":"auto","stream":true,"system":"You are Claude Code.","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"Read","description":"r","input_schema":{"type":"object"}}],"tool_choice":{"type":"auto"},"max_tokens":256}`
 	guidanceChatBody      = `{"model":"auto","stream":true,"messages":[{"role":"system","content":"You are Codex."},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"read","parameters":{"type":"object"}}}]}`
 	guidanceResponsesBody = `{"model":"auto","stream":true,"instructions":"You are Codex.","input":[{"type":"message","role":"user","content":"hi"}]}`
+	// The inbound Gemini surface carries its system text in systemInstruction.parts.
+	guidanceGeminiBody = `{"model":"auto","stream":false,"systemInstruction":{"parts":[{"text":"You are a coding agent."}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"read","description":"r","parameters":{"type":"object"}}]}]}`
 )
 
 func guidanceBools(keys ...flags.Key) map[flags.Key]bool {
@@ -87,6 +90,20 @@ func guidanceSurfaces() []guidanceSurface {
 			require.Len(t, provider.proxyBodies, 1)
 			return provider.proxyBodies[0], routerStub
 		}},
+		{"gemini generate content", func(t *testing.T, ctx context.Context, body []byte) ([]byte, *fakeRouter) {
+			t.Helper()
+			provider := &fakeProvider{proxyResponse: func(w http.ResponseWriter) {
+				_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}`))
+			}}
+			routerStub := &fakeRouter{decision: router.Decision{Provider: providers.ProviderGoogle, Model: "gemini-2.5-pro", Reason: "test"}}
+			svc := proxy.WithStrategyPorts(proxy.NewService(routerStub, dispatch.NewClients(map[string]providers.Client{providers.ProviderGoogle: provider}), nil, nil, false, providers.ProviderGoogle, "gemini-2.5-flash", nil), hmm.ServingPorts()).WithRetrySleep(noRetrySleep)
+			ctx = context.WithValue(ctx, credentials.ManagedSubscriptionEnrollmentUnavailableContextKey{}, true)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1beta/models/auto:generateContent", nil)
+			require.NoError(t, svc.ProxyGeminiGenerateContent(ctx, body, rec, req))
+			require.Len(t, provider.proxyBodies, 1)
+			return provider.proxyBodies[0], routerStub
+		}},
 	}
 }
 
@@ -96,6 +113,8 @@ func guidanceSurfaceBody(name string) string {
 		return guidanceChatBody
 	case "openai responses":
 		return guidanceResponsesBody
+	case "gemini generate content":
+		return guidanceGeminiBody
 	default:
 		return guidanceMessagesBody
 	}
@@ -161,9 +180,10 @@ func TestReplyGuidance_NonAutoModelIsUntouched(t *testing.T) {
 		body  string
 		count int
 	}{
-		"anthropic messages": {strings.Replace(guidanceMessagesBody, `"model":"auto"`, `"model":"claude-opus-4-8"`, 1), 1},
-		"openai chat":        {strings.Replace(guidanceChatBody, `"model":"auto"`, `"model":"deepseek/deepseek-v4-flash"`, 1), 1},
-		"openai responses":   {strings.Replace(guidanceResponsesBody, `"model":"auto"`, `"model":"gpt-5.6-luna"`, 1), 1},
+		"anthropic messages":      {strings.Replace(guidanceMessagesBody, `"model":"auto"`, `"model":"claude-opus-4-8"`, 1), 1},
+		"openai chat":             {strings.Replace(guidanceChatBody, `"model":"auto"`, `"model":"deepseek/deepseek-v4-flash"`, 1), 1},
+		"openai responses":        {strings.Replace(guidanceResponsesBody, `"model":"auto"`, `"model":"gpt-5.6-luna"`, 1), 1},
+		"gemini generate content": {strings.Replace(guidanceGeminiBody, `"model":"auto"`, `"model":"gemini-2.5-pro"`, 1), 1},
 	}
 	for _, surface := range guidanceSurfaces() {
 		t.Run(surface.name, func(t *testing.T) {
@@ -180,8 +200,9 @@ func TestReplyGuidance_NonAutoModelIsUntouched(t *testing.T) {
 
 func TestReplyGuidance_StrictOutputFormatIsNotGuided(t *testing.T) {
 	cases := map[string]string{
-		"openai chat":      `{"model":"auto","stream":true,"response_format":{"type":"json_schema","json_schema":{"name":"out","strict":true,"schema":{"type":"object"}}},"messages":[{"role":"user","content":"hi"}]}`,
-		"openai responses": `{"model":"auto","stream":true,"text":{"format":{"type":"json_schema","name":"out","strict":true,"schema":{"type":"object"}}},"input":"hi"}`,
+		"openai chat":             `{"model":"auto","stream":true,"response_format":{"type":"json_schema","json_schema":{"name":"out","strict":true,"schema":{"type":"object"}}},"messages":[{"role":"user","content":"hi"}]}`,
+		"openai responses":        `{"model":"auto","stream":true,"text":{"format":{"type":"json_schema","name":"out","strict":true,"schema":{"type":"object"}}},"input":"hi"}`,
+		"gemini generate content": `{"model":"auto","stream":false,"generationConfig":{"responseMimeType":"application/json","responseSchema":{"type":"object"}},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
 	}
 	for _, surface := range guidanceSurfaces() {
 		strict, ok := cases[surface.name]
@@ -251,6 +272,9 @@ func TestReplyGuidance_PreservesToolsRoutingInputAndRequestBytes(t *testing.T) {
 				assert.Equal(t, "256", gjson.GetBytes(out, "max_tokens").Raw)
 			case "openai chat":
 				assert.JSONEq(t, string(gjson.GetBytes(body, "tools").Raw), gjson.GetBytes(out, "tools").Raw)
+			case "gemini generate content":
+				assert.JSONEq(t, string(gjson.GetBytes(body, "tools").Raw), gjson.GetBytes(out, "tools").Raw, "tool declarations survive guidance")
+				assert.JSONEq(t, string(gjson.GetBytes(body, "contents").Raw), gjson.GetBytes(out, "contents").Raw, "the conversation turns survive guidance")
 			}
 		})
 	}
