@@ -14,7 +14,37 @@ export interface HealthStepView {
   nextAction: string;
   /** Relative in-repo runbook path for this step; empty when absent. */
   runbookUrl: string;
+  /** False when the report is too old to vouch for this step's evidence. */
+  verified: boolean;
+  /** Why the step's evidence is unverified; empty when it is verified. */
+  note: string;
 }
+
+/**
+ * How fresh the checklist report is: `fresh` inside the report's own
+ * freshness window, `stale` outside it, `unknown` when the age cannot be
+ * judged at all (no report, unreadable, future or invalid timestamp).
+ */
+export type ChecklistFreshness = "fresh" | "stale" | "unknown";
+
+export interface ChecklistFreshnessView {
+  status: ChecklistFreshness;
+  /** The report's age in hours; null when the age cannot be judged. */
+  ageHours: number | null;
+  /** The freshness window in hours the report declares. */
+  maxAgeHours: number;
+  /** The report's own timestamp, as the response carries it. */
+  asOf: string;
+  /** Why the report is not fresh evidence; empty when it is fresh. */
+  reason: string;
+}
+
+/**
+ * The documented default freshness window of the refresh checklist
+ * (`--max-age-hours`, default 24 in `docs/NURI-REFRESH-CHECKLIST.md`). A
+ * report that names no window is judged against this one.
+ */
+export const CHECKLIST_DEFAULT_MAX_AGE_HOURS = 24;
 
 const CHECKLIST_STATES = ["pass", "review", "failed", "missing", "stale"];
 
@@ -39,6 +69,10 @@ function statusForState(state: string): HealthStatus {
 }
 
 export function healthSteps(overview: HealthOverview): HealthStepView[] {
+  const freshness = checklistFreshness(overview);
+  const reportRead = (overview.refresh_checklist?.status ?? "") === "ok";
+  // A pass claim from a report that is not fresh is unverified, never observed.
+  const trustworthy = reportRead && freshness.status === "fresh";
   return list(overview.steps).map(step => {
     const reported = typeof step.state === "string" ? step.state : "";
     const known = CHECKLIST_STATES.includes(reported);
@@ -46,8 +80,12 @@ export function healthSteps(overview: HealthOverview): HealthStepView[] {
     // A state word this build does not know is never trusted, even when the
     // response also says observed. Only a response without any state (an older
     // build) falls back to its own status.
-    const status =
+    let status =
       reported !== "" ? (known ? statusForState(state) : "unknown") : trustedStatus(step.status);
+    // A pass claim from a report that was read but is not fresh is unverified,
+    // never observed. Without any report an older build's status still stands.
+    if (reportRead && !trustworthy && status === "observed") status = "unknown";
+
     return {
       id: step.id,
       label: step.label,
@@ -57,8 +95,107 @@ export function healthSteps(overview: HealthOverview): HealthStepView[] {
       ageHours: typeof step.age_hours === "number" ? step.age_hours : null,
       nextAction: step.next_action ?? "",
       runbookUrl: step.runbook_url ?? "",
+      verified: trustworthy,
+      note: reportRead && !trustworthy ? freshness.reason : "",
     };
   });
+}
+
+/**
+ * The report's own freshness window. A report that names none is judged
+ * against the documented default of the refresh checklist.
+ */
+function checklistMaxAgeHours(overview: HealthOverview): number {
+  const declared = overview.refresh_checklist?.max_age_hours;
+  if (typeof declared === "number" && Number.isFinite(declared) && declared > 0) {
+    return declared;
+  }
+  return CHECKLIST_DEFAULT_MAX_AGE_HOURS;
+}
+
+/** The report's own timestamp, falling back to the catalog snapshot time. */
+function checklistTimestamp(overview: HealthOverview): string {
+  const asOf = overview.refresh_checklist?.as_of;
+  if (typeof asOf === "string" && asOf.trim() !== "") return asOf.trim();
+  const snapshot = overview.snapshot_time;
+  if (typeof snapshot === "string" && snapshot.trim() !== "" && snapshot.trim() !== "unknown") {
+    return snapshot.trim();
+  }
+  return "";
+}
+
+function parseTimestamp(value: string): number | null {
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * How fresh the checklist report is. The report's own timestamp, the catalog
+ * snapshot time and the documented freshness window decide it; a future or
+ * invalid time is unknown, never fresh.
+ */
+export function checklistFreshness(overview: HealthOverview): ChecklistFreshnessView {
+  const checklist = overview.refresh_checklist;
+  const maxAgeHours = checklistMaxAgeHours(overview);
+  const asOf = checklistTimestamp(overview);
+  if (!checklist || checklist.status !== "ok") {
+    return {
+      status: "unknown",
+      ageHours: null,
+      maxAgeHours,
+      asOf,
+      reason: "no checklist report was read",
+    };
+  }
+  const now = parseTimestamp(overview.generated_at ?? "");
+  if (now === null) {
+    return {
+      status: "unknown",
+      ageHours: null,
+      maxAgeHours,
+      asOf,
+      reason: "the response carries no readable time to judge the report against",
+    };
+  }
+  if (asOf === "") {
+    return {
+      status: "unknown",
+      ageHours: null,
+      maxAgeHours,
+      asOf,
+      reason: "the report carries no timestamp, so its age cannot be judged",
+    };
+  }
+  const at = parseTimestamp(asOf);
+  if (at === null) {
+    return {
+      status: "unknown",
+      ageHours: null,
+      maxAgeHours,
+      asOf,
+      reason: "the report time is unreadable, so its age cannot be judged",
+    };
+  }
+  const ageHours = (now - at) / 3_600_000;
+  if (ageHours < 0) {
+    return {
+      status: "unknown",
+      ageHours: null,
+      maxAgeHours,
+      asOf,
+      reason: "the report time is in the future, so its age cannot be judged",
+    };
+  }
+  if (ageHours > maxAgeHours) {
+    return {
+      status: "stale",
+      ageHours,
+      maxAgeHours,
+      asOf,
+      reason: `the report is ${Math.round(ageHours)} h old, older than the ${maxAgeHours} h freshness policy`,
+    };
+  }
+  return { status: "fresh", ageHours, maxAgeHours, asOf, reason: "" };
 }
 
 export function refreshChecklistLabel(overview: HealthOverview): string {
@@ -68,7 +205,18 @@ export function refreshChecklistLabel(overview: HealthOverview): string {
   const overall = CHECKLIST_STATES.includes(checklist.overall ?? "")
     ? (checklist.overall as string)
     : "unknown";
-  return `Checklist report of ${checklist.as_of || "unknown time"}: overall ${overall}`;
+  const at = checklist.as_of && checklist.as_of.trim() !== "" ? checklist.as_of : "unknown time";
+  const freshness = checklistFreshness(overview);
+  // An unknown overall word claims nothing, so it needs no freshness note.
+  if (freshness.status === "fresh" || overall === "unknown") {
+    return `Checklist report of ${at}: overall ${overall}`;
+  }
+  // A pass is the only verdict that promises readiness, so only a pass is
+  // demoted. A failure or a review keeps its word and stays visible.
+  if (overall === "pass") {
+    return `Checklist report of ${at}: overall unverified (reported pass; ${freshness.reason})`;
+  }
+  return `Checklist report of ${at}: overall ${overall} (unverified: ${freshness.reason})`;
 }
 
 export function readinessLabel(status: string): string {

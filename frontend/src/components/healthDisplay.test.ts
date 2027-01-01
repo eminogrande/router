@@ -2,6 +2,7 @@ import type { HealthOverview } from "@/lib/api";
 
 import {
   ancillaryOperationsSummary,
+  checklistFreshness,
   endpointsLabel,
   filterHealthModels,
   healthProviders,
@@ -462,7 +463,7 @@ test("checklist steps show the report's own state and never treat missing or sta
   const report = overview({
     refresh_checklist: {
       status: "ok",
-      as_of: "2026-12-30T08:00:00Z",
+      as_of: "2026-12-29T08:00:00Z",
       max_age_hours: 24,
       overall: "review",
     },
@@ -493,7 +494,7 @@ test("checklist steps show the report's own state and never treat missing or sta
   expect(healthSteps(report)[1].reason).toBe("unpriced");
   expect(healthSteps(report)[4].ageHours).toBeNull();
   expect(refreshChecklistLabel(report)).toBe(
-    "Checklist report of 2026-12-30T08:00:00Z: overall review",
+    "Checklist report of 2026-12-29T08:00:00Z: overall review",
   );
 });
 
@@ -527,4 +528,122 @@ test("each checklist step carries its in-repo runbook path, empty when absent", 
   const steps = healthSteps(report);
   expect(steps[0].runbookUrl).toBe("docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers");
   expect(steps[1].runbookUrl).toBe("");
+});
+
+/** A checklist report whose own timestamp is `asOf`; steps carry the report's words. */
+function reportOverview(asOf: string, maxAgeHours?: number, overall = "pass") {
+  return overview({
+    refresh_checklist: {
+      status: "ok",
+      as_of: asOf,
+      max_age_hours: maxAgeHours,
+      overall,
+    },
+    steps: [
+      { id: "discover", label: "Discovery", status: "observed", state: "pass", age_hours: 1 },
+      {
+        id: "reconcile",
+        label: "Reconcile",
+        status: "failed",
+        state: "failed",
+        reason: "draft PR",
+      },
+    ],
+  });
+}
+
+test("a fresh checklist report keeps its overall verdict and its observed steps", () => {
+  const report = reportOverview("2026-12-29T08:00:00Z", 24, "pass");
+  const freshness = checklistFreshness(report);
+  expect(freshness.status).toBe("fresh");
+  expect(freshness.ageHours).toBeCloseTo(1);
+  expect(refreshChecklistLabel(report)).toBe(
+    "Checklist report of 2026-12-29T08:00:00Z: overall pass",
+  );
+  const steps = healthSteps(report);
+  expect(steps[0].status).toBe("observed");
+  expect(steps[0].verified).toBe(true);
+  expect(steps[1].status).toBe("failed");
+  expect(steps[1].verified).toBe(true);
+});
+
+test("a three-week-old report is stale: its overall pass and its pass steps read unverified", () => {
+  const report = reportOverview("2026-12-08T08:00:00Z", 24, "pass");
+  const freshness = checklistFreshness(report);
+  expect(freshness.status).toBe("stale");
+  expect(freshness.ageHours).toBeCloseTo(505);
+  // The summary keeps the report's word and its time, but never claims a pass.
+  const label = refreshChecklistLabel(report);
+  expect(label).not.toContain("overall pass");
+  expect(label).toContain("overall unverified");
+  expect(label).toContain("2026-12-08T08:00:00Z");
+  expect(label).toContain("505");
+  const steps = healthSteps(report);
+  // A pass claim from a stale report is never observed.
+  expect(steps[0].status).toBe("unknown");
+  expect(steps[0].verified).toBe(false);
+  expect(steps[0].state).toBe("pass");
+  expect(steps[0].note).toContain("505");
+  // A failure is historical information and stays visible as a failure.
+  expect(steps[1].status).toBe("failed");
+  expect(steps[1].verified).toBe(false);
+  expect(steps[1].reason).toBe("draft PR");
+});
+
+test("a stale report that failed keeps its failure in the summary", () => {
+  const report = reportOverview("2026-12-08T08:00:00Z", 24, "failed");
+  const label = refreshChecklistLabel(report);
+  expect(label).toContain("failed");
+  expect(label).toContain("unverified");
+});
+
+test("the report's own freshness window decides staleness", () => {
+  const wide = reportOverview("2026-12-27T08:00:00Z", 72, "pass");
+  expect(checklistFreshness(wide).status).toBe("fresh");
+  expect(refreshChecklistLabel(wide)).toBe(
+    "Checklist report of 2026-12-27T08:00:00Z: overall pass",
+  );
+  const narrow = reportOverview("2026-12-27T08:00:00Z", 1, "pass");
+  expect(checklistFreshness(narrow).status).toBe("stale");
+});
+
+test("a future report time is unknown, never fresh", () => {
+  const report = reportOverview("2026-12-30T08:00:00Z", 24, "pass");
+  const freshness = checklistFreshness(report);
+  expect(freshness.status).toBe("unknown");
+  expect(freshness.ageHours).toBeNull();
+  const label = refreshChecklistLabel(report);
+  expect(label).not.toContain("overall pass");
+  expect(label).toContain("overall unverified");
+  expect(label).toContain("future");
+  expect(healthSteps(report)[0].status).toBe("unknown");
+  expect(healthSteps(report)[0].verified).toBe(false);
+});
+
+test("an unreadable report time is unknown, never fresh", () => {
+  const report = reportOverview("not-a-time", 24, "pass");
+  const freshness = checklistFreshness(report);
+  expect(freshness.status).toBe("unknown");
+  expect(freshness.ageHours).toBeNull();
+  const label = refreshChecklistLabel(report);
+  expect(label).not.toContain("overall pass");
+  expect(label).toContain("overall unverified");
+  expect(healthSteps(report)[0].status).toBe("unknown");
+  expect(healthSteps(report)[0].verified).toBe(false);
+});
+
+test("a report without a timestamp is unknown, never fresh", () => {
+  const report = reportOverview("", 24, "pass");
+  expect(checklistFreshness(report).status).toBe("unknown");
+  const label = refreshChecklistLabel(report);
+  expect(label).not.toContain("overall pass");
+  expect(label).toContain("overall unverified");
+  expect(healthSteps(report)[0].verified).toBe(false);
+});
+
+test("an unreadable or absent report is not freshness evidence", () => {
+  expect(checklistFreshness(overview()).status).toBe("unknown");
+  expect(
+    checklistFreshness(overview({ refresh_checklist: { status: "unavailable" } })).status,
+  ).toBe("unknown");
 });
