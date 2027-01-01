@@ -118,35 +118,59 @@ func (s *thinkTagSplitter) Drain() []thinkSegment {
 		if text == "" {
 			return nil
 		}
-		// The partial opening tag was committed as literal content, so a later
-		// completion of the tag must stay content as well.
-		s.state = thPassthrough
 		return []thinkSegment{{kind: segText, text: text}}
 	case thInsideThink:
 		if s.tail.Len() == 0 {
 			return nil
 		}
-		// The held-back tail may still complete </think> with the next text
-		// part. Emit only the part that cannot, keep the rest for that part,
-		// and let Flush release it if the stream ends first.
-		tail := s.tail.String()
-		keep := partialCloseTagSuffixLen(tail)
-		emit := tail[:len(tail)-keep]
+		text := s.tail.String()
 		s.tail.Reset()
-		s.tail.WriteString(tail[len(tail)-keep:])
-		if emit == "" {
-			return nil
-		}
-		return []thinkSegment{{kind: segThinking, text: emit}}
+		return []thinkSegment{{kind: segThinking, text: text}}
 	case thPassthrough:
 		return nil
 	}
 	return nil
 }
 
-// partialCloseTagSuffixLen returns the length of the longest suffix of text
-// that is a proper prefix of the closing tag, or 0 when no such suffix exists.
-func partialCloseTagSuffixLen(text string) int {
+func (s *thinkTagSplitter) DrainHoldingPartialClose() []thinkSegment {
+	switch s.state {
+	case thScanningOpen:
+		return s.drainScanningOpenCommittingPassthrough()
+	case thInsideThink:
+		return s.drainInsideThinkHoldingPartialClose()
+	case thPassthrough:
+		return nil
+	}
+	return nil
+}
+
+func (s *thinkTagSplitter) drainScanningOpenCommittingPassthrough() []thinkSegment {
+	text := s.lead.String() + s.accum.String()
+	s.lead.Reset()
+	s.accum.Reset()
+	if text == "" {
+		return nil
+	}
+	s.state = thPassthrough
+	return []thinkSegment{{kind: segText, text: text}}
+}
+
+func (s *thinkTagSplitter) drainInsideThinkHoldingPartialClose() []thinkSegment {
+	if s.tail.Len() == 0 {
+		return nil
+	}
+	tail := s.tail.String()
+	keep := longestPartialCloseTagSuffixLen(tail)
+	emit := tail[:len(tail)-keep]
+	s.tail.Reset()
+	s.tail.WriteString(tail[len(tail)-keep:])
+	if emit == "" {
+		return nil
+	}
+	return []thinkSegment{{kind: segThinking, text: emit}}
+}
+
+func longestPartialCloseTagSuffixLen(text string) int {
 	for k := min(len(text), len(thinkCloseTag)-1); k > 0; k-- {
 		if strings.HasPrefix(thinkCloseTag, text[len(text)-k:]) {
 			return k

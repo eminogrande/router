@@ -13,7 +13,7 @@ func drainAndFeed(s *thinkTagSplitter, deltas ...string) []thinkSegment {
 	for i, d := range deltas {
 		raw = append(raw, s.Feed(d)...)
 		if i < len(deltas)-1 {
-			raw = append(raw, s.Drain()...)
+			raw = append(raw, s.DrainHoldingPartialClose()...)
 		}
 	}
 	raw = append(raw, s.Flush()...)
@@ -71,7 +71,7 @@ func TestThinkTagDrainInsideThinkMatchesNoDrain(t *testing.T) {
 
 func TestThinkTagDrainInsideThinkStillEmitsHeldReasoningBeforeToolCall(t *testing.T) {
 	var s thinkTagSplitter
-	segs := append(s.Feed("<think>need a shell"), s.Drain()...)
+	segs := append(s.Feed("<think>need a shell"), s.DrainHoldingPartialClose()...)
 	splitByKind(segs)
 
 	thinking, text := splitByKind(segs)
@@ -84,7 +84,7 @@ func TestThinkTagDrainInsideThinkStillEmitsHeldReasoningBeforeToolCall(t *testin
 
 func TestThinkTagDrainInsideThinkFlushesHeldTailAtEnd(t *testing.T) {
 	var s thinkTagSplitter
-	segs := append(s.Feed("<think>plan</thi"), s.Drain()...)
+	segs := append(s.Feed("<think>plan</thi"), s.DrainHoldingPartialClose()...)
 	thinking, _ := splitByKind(segs)
 	assert.Equal(t, "plan", thinking)
 
@@ -95,8 +95,42 @@ func TestThinkTagDrainInsideThinkFlushesHeldTailAtEnd(t *testing.T) {
 
 func TestThinkTagDrainScanningEmptyKeepsScanning(t *testing.T) {
 	var s thinkTagSplitter
-	assert.Empty(t, s.Drain())
+	assert.Empty(t, s.DrainHoldingPartialClose())
 	thinking, text := splitByKind(s.collect("<think>x</think>answer"))
+	assert.Equal(t, "x", thinking)
+	assert.Equal(t, "answer", text)
+}
+
+func TestLongestPartialCloseTagSuffixLen(t *testing.T) {
+	assert.Equal(t, 0, longestPartialCloseTagSuffixLen(""))
+	assert.Equal(t, 0, longestPartialCloseTagSuffixLen("plan"))
+	assert.Equal(t, 5, longestPartialCloseTagSuffixLen("</thi"))
+	assert.Equal(t, 2, longestPartialCloseTagSuffixLen("</"))
+	assert.Equal(t, 5, longestPartialCloseTagSuffixLen("plan</thi"))
+	assert.Equal(t, 0, longestPartialCloseTagSuffixLen("</think>"))
+	assert.Equal(t, 7, longestPartialCloseTagSuffixLen("x</think"))
+}
+
+func TestThinkTagDrainReleasesFullHeldTail(t *testing.T) {
+	var s thinkTagSplitter
+	segs := append(s.Feed("<think>plan</thi"), s.Drain()...)
+	thinking, text := splitByKind(segs)
+	assert.Equal(t, "plan</thi", thinking)
+	assert.Empty(t, text)
+	assert.Empty(t, s.Drain())
+	assert.Empty(t, s.Flush())
+}
+
+func TestThinkTagDrainKeepsScanningAfterPartialOpen(t *testing.T) {
+	var s thinkTagSplitter
+	segs := s.Feed("<thi")
+	segs = append(segs, s.Drain()...)
+	_, text := splitByKind(segs)
+	assert.Equal(t, "<thi", text)
+	assert.Equal(t, thScanningOpen, s.state)
+
+	segs = s.Feed("<think>x</think>answer")
+	thinking, text := splitByKind(segs)
 	assert.Equal(t, "x", thinking)
 	assert.Equal(t, "answer", text)
 }
@@ -104,6 +138,6 @@ func TestThinkTagDrainScanningEmptyKeepsScanning(t *testing.T) {
 func TestThinkTagDrainPassthroughIsEmpty(t *testing.T) {
 	var s thinkTagSplitter
 	s.Feed("plain prose")
-	assert.Empty(t, s.Drain())
-	assert.Equal(t, s.state, thPassthrough)
+	assert.Empty(t, s.DrainHoldingPartialClose())
+	assert.Equal(t, thPassthrough, s.state)
 }

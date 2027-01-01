@@ -36,6 +36,7 @@ type GeminiToOpenAISSETranslator struct {
 	toolSourceIndex int
 	pendingSig      string
 	thinkSplitter   thinkTagSplitter
+	ownsThinkSplit  bool
 
 	usageSink UsageSink
 
@@ -45,16 +46,22 @@ type GeminiToOpenAISSETranslator struct {
 func NewGeminiToOpenAISSETranslator(w http.ResponseWriter, model string, sink UsageSink) *GeminiToOpenAISSETranslator {
 	flusher, _ := w.(http.Flusher)
 	return &GeminiToOpenAISSETranslator{
-		inner:      w,
-		flusher:    flusher,
-		bw:         bufio.NewWriterSize(w, 8192),
-		model:      model,
-		chatID:     generateChatCmplID(),
-		created:    time.Now().Unix(),
-		usageSink:  sink,
-		lifecycle:  NewStreamLifecycle(),
-		toolLedger: NewToolCallLedger(),
+		inner:          w,
+		flusher:        flusher,
+		bw:             bufio.NewWriterSize(w, 8192),
+		model:          model,
+		chatID:         generateChatCmplID(),
+		created:        time.Now().Unix(),
+		usageSink:      sink,
+		lifecycle:      NewStreamLifecycle(),
+		toolLedger:     NewToolCallLedger(),
+		ownsThinkSplit: true,
 	}
+}
+
+func (t *GeminiToOpenAISSETranslator) WithLeadingThinkSplit(owned bool) *GeminiToOpenAISSETranslator {
+	t.ownsThinkSplit = owned
+	return t
 }
 
 func (t *GeminiToOpenAISSETranslator) ArmOutputProgress(mark func()) (armed bool) {
@@ -141,7 +148,7 @@ func (t *GeminiToOpenAISSETranslator) Finalize() error {
 
 	recordOutputLimit(t.usageSink, jsonpath.GetBytes(body, "candidates.0.finishReason").Str == "MAX_TOKENS")
 
-	translated, err := geminiToOpenAIResponse(body, t.model, t.UsageFacts())
+	translated, err := geminiToOpenAIResponse(body, t.model, t.UsageFacts(), t.ownsThinkSplit)
 	if err != nil {
 		t.inner.Header().Set("Content-Type", "application/json")
 		t.inner.WriteHeader(http.StatusBadGateway)
@@ -268,15 +275,24 @@ func (t *GeminiToOpenAISSETranslator) finishEvent(finishReason string, facts usa
 }
 
 func (t *GeminiToOpenAISSETranslator) feedTextDelta(text string) error {
+	if !t.ownsThinkSplit {
+		return t.emitTextDelta(text)
+	}
 	return feedThink(&t.thinkSplitter, text, t.emitReasoningDelta, t.emitTextDelta)
 }
 
 func (t *GeminiToOpenAISSETranslator) flushThinkSplitter() error {
+	if !t.ownsThinkSplit {
+		return nil
+	}
 	return flushThink(&t.thinkSplitter, t.emitReasoningDelta, t.emitTextDelta)
 }
 
 func (t *GeminiToOpenAISSETranslator) drainThinkSplitter() error {
-	return drainThink(&t.thinkSplitter, t.emitReasoningDelta, t.emitTextDelta)
+	if !t.ownsThinkSplit {
+		return nil
+	}
+	return drainThinkHoldingPartialClose(&t.thinkSplitter, t.emitReasoningDelta, t.emitTextDelta)
 }
 
 func (t *GeminiToOpenAISSETranslator) emitTextDelta(text string) error {
