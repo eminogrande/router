@@ -240,7 +240,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		inboundSpiralReasons: preRoute.inboundSpiralReasons, inboundSpiralComputed: preRoute.inboundSpiralComputed, req: req, routeRes: routeRes, routeMs: routeMs,
 		decision: decision, tt: tt, stickyHit: stickyHit, pinAgeSec: pinAgeSec, reqPricing: reqPricing, actPricing: actPricing, effortServed: effortServed,
 		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, agentShadowMode: agentShadowMode, responseBuffer: responseBuffer,
-		overflowEstimate: overflowEstimate, outputReserve: outputReserve,
+		overflowEstimate: overflowEstimate, outputReserve: outputReserve, toolCallRequired: parsed.Envelope.RequiresToolCall(),
 		escalationCapture: &escalationCapture,
 	})
 	return err

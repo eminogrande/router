@@ -71,6 +71,7 @@ type messagesTurnDispatch struct {
 	responseBuffer         *responseCostBuffer
 	overflowEstimate       int
 	outputReserve          int
+	toolCallRequired       bool
 	escalationCapture      **capture.Writer
 
 	bindings                []catalog.ProviderBinding
@@ -289,13 +290,16 @@ func (t *messagesTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context)
 		return ctx, attemptBuildErr
 	}
 
+	rescueTurn := rescueTurnOf(t.routeRes)
+	rescueTurn.ToolCallRequired = t.toolCallRequired
+
 	t.rescue = &dispatch.MessagesRescue{
 		RescueChain: &dispatch.RescueChain{
 			RescuePorts: rescuePortsFor(ctx, t.s, t.feats.Model, t.decision), Markers: rescueMarkers{t.s.strategyPorts, t.r.Header, t.routeRes, t.s.credentials.UsageObserver, sessionLeftPlanOf(t.s)},
 			HTTPRequest:      t.r,
 			Log:              t.log,
 			Env:              t.env,
-			RouteRes:         rescueTurnOf(t.routeRes),
+			RouteRes:         rescueTurn,
 			Request:          &t.req,
 			Opts:             t.opts,
 			ContentSink:      t.contentSink,
