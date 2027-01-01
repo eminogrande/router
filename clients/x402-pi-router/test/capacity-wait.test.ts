@@ -642,3 +642,20 @@ test("a new turn before the saved deadline cancels the restored continuation", a
 	await new Promise((resolve) => setTimeout(resolve, 120));
 	assert.equal(h.sent.length, 0, "a replaced wait must not start an unasked turn");
 });
+
+test("session shutdown cancels a pending restored continuation", async () => {
+	const now = Date.now();
+	const branch: SessionEntry[] = [
+		{
+			type: "custom",
+			customType: CAPACITY_WAIT_ENTRY_TYPE,
+			data: { version: 1, waitId: "wait-1", state: "waiting", attempt: 1, startedAt: now, updatedAt: now, expiresAt: now + 60_000, nextAttemptAt: now + 60 },
+		},
+	] as unknown as SessionEntry[];
+	const context = contextFactory(branch, { mode: "tui" });
+	const h = harness({ now: () => Date.now() });
+	h.emit("session_start", { type: "session_start", reason: "resume" }, context.ctx);
+	h.emit("session_shutdown", { type: "session_shutdown", reason: "new" }, context.ctx);
+	await new Promise((resolve) => setTimeout(resolve, 140));
+	assert.equal(h.sent.length, 0, "a pending continuation must not fire into a replaced session");
+});
