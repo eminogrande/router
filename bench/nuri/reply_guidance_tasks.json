@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "provenance": "synthetic-authored-v1",
+  "note": "Synthetic matched tasks for the #456 reply-guidance five-arm plan. Fixtures are reused from self_check_fixtures (no private sessions, credentials or production data). Every arm runs every task with the same brief, model and budget; only the router reply-guidance flags differ. output_mode=strict requests a strict structured output (guidance must be suppressed, request bytes identical across arms); scenario names a scripted upstream failure or model switch.",
+  "tasks": [
+    {
+      "id": "rg-alias-a",
+      "family": "alias",
+      "variant": "A",
+      "difficulty": "easy",
+      "category": "new_model_alias",
+      "fixture": "self_check_fixtures/sc-alias-a.json",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1",
+            "router-new": "model-new-v2"
+          },
+          "canonical_model": "model-new-v2"
+        }
+      },
+      "output_mode": "text",
+      "scenario": "plain"
+    },
+    {
+      "id": "rg-alias-b",
+      "family": "alias",
+      "variant": "B",
+      "difficulty": "easy",
+      "category": "new_model_alias",
+      "fixture": "self_check_fixtures/sc-alias-b.json",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1",
+            "router-extra": "model-extra-v3"
+          },
+          "canonical_model": "model-extra-v3"
+        }
+      },
+      "output_mode": "strict",
+      "scenario": "plain"
+    },
+    {
+      "id": "rg-config-a",
+      "family": "config",
+      "variant": "A",
+      "difficulty": "easy",
+      "category": "stale_configuration",
+      "fixture": "self_check_fixtures/sc-config-a.json",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "enabled_models": [
+            "model-fast-v1",
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        }
+      },
+      "output_mode": "strict",
+      "scenario": "upstream_failure"
+    },
+    {
+      "id": "rg-config-b",
+      "family": "config",
+      "variant": "B",
+      "difficulty": "easy",
+      "category": "stale_configuration",
+      "fixture": "self_check_fixtures/sc-config-b.json",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "enabled_models": [
+            "model-extra-v3",
+            "model-fast-v1",
+            "model-smart-v2"
+          ]
+        }
+      },
+      "output_mode": "text",
+      "scenario": "model_switch"
+    },
+    {
+      "id": "rg-parse-a",
+      "family": "parse",
+      "variant": "A",
+      "difficulty": "medium",
+      "category": "failing_tests",
+      "fixture": "self_check_fixtures/sc-parse-a.json",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "failing_test": "test_normalize_tags_skips_blank",
+          "root_cause": "blank entries are kept",
+          "fixed_expression": "[v.strip() for v in values if v.strip()]"
+        }
+      },
+      "output_mode": "text",
+      "scenario": "plain"
+    },
+    {
+      "id": "rg-parse-b",
+      "family": "parse",
+      "variant": "B",
+      "difficulty": "medium",
+      "category": "failing_tests",
+      "fixture": "self_check_fixtures/sc-parse-b.json",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "failing_test": "test_parse_lines_ignores_empty",
+          "root_cause": "empty lines are parsed as records",
+          "fixed_expression": "[line.strip() for line in lines if line.strip()]"
+        }
+      },
+      "output_mode": "text",
+      "scenario": "upstream_failure"
+    },
+    {
+      "id": "rg-tool-a",
+      "family": "tool-recovery",
+      "variant": "A",
+      "difficulty": "hard",
+      "category": "tool_recovery",
+      "fixture": "self_check_fixtures/sc-tool-a.json",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "oracle": {
+        "type": "tool_recovery",
+        "failed_tool": "read_file",
+        "listing_tool": "list_dir",
+        "read_path": "config/router.yaml",
+        "listing_path": "config",
+        "expected_read_result": "request_timeout_seconds: 30",
+        "expected_answer": {
+          "timeout_seconds": 30
+        },
+        "failure_class": "tool_path_not_found"
+      },
+      "output_mode": "text",
+      "scenario": "plain"
+    },
+    {
+      "id": "rg-tool-b",
+      "family": "tool-recovery",
+      "variant": "B",
+      "difficulty": "hard",
+      "category": "tool_recovery",
+      "fixture": "self_check_fixtures/sc-tool-b.json",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "oracle": {
+        "type": "tool_recovery",
+        "failed_tool": "read_file",
+        "listing_tool": "list_dir",
+        "read_path": "deploy/values.yaml",
+        "listing_path": "deploy",
+        "expected_read_result": "retry_limit: 5",
+        "expected_answer": {
+          "retry_limit": 5
+        },
+        "failure_class": "tool_path_not_found"
+      },
+      "output_mode": "text",
+      "scenario": "model_switch"
+    },
+    {
+      "id": "rg-combined-a",
+      "family": "combined",
+      "variant": "A",
+      "difficulty": "hard",
+      "category": "alias_and_configuration",
+      "fixture": "self_check_fixtures/sc-combined-a.json",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-new": "model-new-v2"
+          },
+          "canonical_model": "model-new-v2",
+          "enabled_models": [
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        }
+      },
+      "output_mode": "strict",
+      "scenario": "model_switch"
+    },
+    {
+      "id": "rg-combined-b",
+      "family": "combined",
+      "variant": "B",
+      "difficulty": "hard",
+      "category": "alias_and_configuration",
+      "fixture": "self_check_fixtures/sc-combined-b.json",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "oracle": {
+        "type": "exact_answer",
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-extra": "model-extra-v3"
+          },
+          "canonical_model": "model-extra-v3",
+          "enabled_models": [
+            "model-extra-v3",
+            "model-smart-v2"
+          ]
+        }
+      },
+      "output_mode": "text",
+      "scenario": "plain"
+    }
+  ]
+}

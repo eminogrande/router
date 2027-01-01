@@ -19,6 +19,50 @@ func replyGuidanceFragments() []string {
 	}
 }
 
+func TestReplyGuidance_FragmentsCarryPreservationGuardrails(t *testing.T) {
+	// Each flag is independent, so every fragment must carry the whole
+	// preservation guardrail on its own: any subset can be the only guidance a
+	// request receives.
+	concepts := map[string][]string{
+		"requested language":         {"requested language"},
+		"complete answers":           {"complete answer"},
+		"explicit task requirements": {"explicit task requirement"},
+		"tool calls":                 {"tool call"},
+		"safety":                     {"safety"},
+	}
+	fragments := map[string]string{
+		"action_first":    translate.ReplyGuidanceActionFirst,
+		"terse":           translate.ReplyGuidanceTerse,
+		"minimal_changes": translate.ReplyGuidanceMinimalChanges,
+		"combined":        strings.Join(replyGuidanceFragments(), "\n\n"),
+	}
+	for name, fragment := range fragments {
+		lowered := strings.ToLower(fragment)
+		for concept, markers := range concepts {
+			found := false
+			for _, marker := range markers {
+				if strings.Contains(lowered, marker) {
+					found = true
+					break
+				}
+			}
+			assert.True(t, found, "%s fragment must explicitly preserve %s", name, concept)
+		}
+	}
+	// The guardrail is one sentence, not a second prompt.
+	for name, fragment := range replyGuidanceFragmentNames() {
+		assert.LessOrEqual(t, len(strings.Fields(fragment)), 80, "%s fragment stays short", name)
+	}
+}
+
+func replyGuidanceFragmentNames() map[string]string {
+	return map[string]string{
+		"action_first":    translate.ReplyGuidanceActionFirst,
+		"terse":           translate.ReplyGuidanceTerse,
+		"minimal_changes": translate.ReplyGuidanceMinimalChanges,
+	}
+}
+
 func TestAppendReplyGuidance_OffLeavesEveryFormatByteIdentical(t *testing.T) {
 	bodies := map[translate.Format]string{
 		translate.FormatAnthropic:       `{"model":"claude-opus-5","system":"You are Claude Code.","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"Read","description":"r","input_schema":{"type":"object"}}],"max_tokens":256}`,

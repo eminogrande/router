@@ -8,10 +8,12 @@ import (
 	"weave-os/router/internal/jsonpath"
 )
 
+const replyGuidancePreserve = "Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+
 const (
-	ReplyGuidanceActionFirst    = "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement."
-	ReplyGuidanceTerse          = "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim."
-	ReplyGuidanceMinimalChanges = "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact."
+	ReplyGuidanceActionFirst    = "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. " + replyGuidancePreserve
+	ReplyGuidanceTerse          = "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. " + replyGuidancePreserve
+	ReplyGuidanceMinimalChanges = "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. " + replyGuidancePreserve
 )
 
 func AppendReplyGuidance(body []byte, format Format, fragments []string) ([]byte, error) {
