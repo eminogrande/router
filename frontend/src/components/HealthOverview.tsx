@@ -710,6 +710,17 @@ function HealthBody({ data }: { data: HealthOverview }) {
             <Evidence at={data.release.last_policy_refresh ?? ""} />
           </dd>
           <dd className="text-wv-secondary">
+            catalog snapshot:{" "}
+            {data.snapshot_time && data.snapshot_time !== "unknown" ? (
+              <time dateTime={data.snapshot_time}>{formatUtc(data.snapshot_time)}</time>
+            ) : (
+              "unknown"
+            )}
+          </dd>
+          <dd className="text-wv-secondary">
+            pool revision: {data.release.pool_revision || "unknown"}
+          </dd>
+          <dd className="text-wv-secondary">
             saved endpoints: <Status status={data.endpoints.status} label={endpointsLabel(data)} />
           </dd>
         </div>
@@ -748,6 +759,11 @@ function HealthBody({ data }: { data: HealthOverview }) {
               ) : null}
               {step.nextAction ? (
                 <div className="mt-1 text-wv-secondary">Next: {step.nextAction}</div>
+              ) : null}
+              {step.runbookUrl ? (
+                <div className="mt-1 text-wv-secondary">
+                  Runbook source: <span className="font-mono">{step.runbookUrl}</span>
+                </div>
               ) : null}
             </li>
           ))}

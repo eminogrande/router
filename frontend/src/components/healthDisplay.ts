@@ -12,6 +12,8 @@ export interface HealthStepView {
   reason: string;
   ageHours: number | null;
   nextAction: string;
+  /** Relative in-repo runbook path for this step; empty when absent. */
+  runbookUrl: string;
 }
 
 const CHECKLIST_STATES = ["pass", "review", "failed", "missing", "stale"];
@@ -54,6 +56,7 @@ export function healthSteps(overview: HealthOverview): HealthStepView[] {
       reason: step.reason ?? "",
       ageHours: typeof step.age_hours === "number" ? step.age_hours : null,
       nextAction: step.next_action ?? "",
+      runbookUrl: step.runbook_url ?? "",
     };
   });
 }

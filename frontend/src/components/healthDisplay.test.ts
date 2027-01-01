@@ -486,3 +486,20 @@ test("the checklist label never claims a report that was not read", () => {
     ),
   ).toBe("Checklist report of unknown time: overall unknown");
 });
+
+test("each checklist step carries its in-repo runbook path, empty when absent", () => {
+  const report = overview({
+    steps: [
+      {
+        id: "discover",
+        label: "Discovery",
+        status: "unknown",
+        runbook_url: "docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers",
+      },
+      { id: "publish", label: "Publish", status: "unknown" },
+    ],
+  });
+  const steps = healthSteps(report);
+  expect(steps[0].runbookUrl).toBe("docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers");
+  expect(steps[1].runbookUrl).toBe("");
+});

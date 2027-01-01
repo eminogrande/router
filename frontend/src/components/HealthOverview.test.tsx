@@ -793,3 +793,54 @@ test("served by provider reports zero served traffic as empty, not a zero table"
   expect(within(section).queryByRole("table")).not.toBeInTheDocument();
   expect(within(section).queryByText(/0 served/)).not.toBeInTheDocument();
 });
+
+test("shows the catalog snapshot time from the checklist as_of, not the request time", async () => {
+  const base = overview();
+  mockLoads({
+    ...base,
+    snapshot_time: "2026-12-30T06:00:00Z",
+    release: { ...base.release, pool_revision: "unknown" },
+    refresh_checklist: {
+      status: "ok",
+      as_of: "2026-12-30T06:00:00Z",
+      max_age_hours: 24,
+      overall: "pass",
+    },
+  });
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  expect(screen.getByText(/catalog snapshot/)).toBeVisible();
+  expect(screen.getByText("2026-12-30 06:00 UTC")).toBeVisible();
+  expect(screen.getByText(/pool revision: unknown/)).toBeVisible();
+});
+
+test("snapshot time and pool revision read unknown without checklist evidence", async () => {
+  mockLoads();
+  render(<HealthOverviewPanel />);
+  await screen.findByText("Ready");
+  expect(screen.getByText(/catalog snapshot: unknown/)).toBeVisible();
+  expect(screen.getByText(/pool revision: unknown/)).toBeVisible();
+});
+
+test("each refresh step shows its in-repo runbook path as non-navigable source text", async () => {
+  const base = overview();
+  mockLoads({
+    ...base,
+    steps: base.steps.map(step => ({
+      ...step,
+      runbook_url: "docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers",
+    })),
+  });
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(within(checklist).queryAllByRole("link")).toHaveLength(0);
+  const paths = within(checklist).getAllByText(
+    "docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers",
+  );
+  expect(paths).toHaveLength(base.steps.length);
+  for (const path of paths) {
+    expect(path).toBeVisible();
+    expect(path.getAttribute("href")).toBeNull();
+  }
+  expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
+});

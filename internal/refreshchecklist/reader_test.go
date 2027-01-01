@@ -88,3 +88,29 @@ func TestReadRefreshChecklistDropsUnknownOverallAndHonorsContext(t *testing.T) {
 	_, _, err = NewFileReader(writeReport(t, sampleReport)).ReadRefreshChecklist(ctx)
 	assert.Error(t, err)
 }
+
+// A report that names one step twice with contradictory states is not evidence
+// for either state: the step is dropped so the Health view keeps it unknown,
+// never the first (possibly passing) word.
+func TestReadRefreshChecklistContradictoryStepStaysUnknown(t *testing.T) {
+	body := `{
+	  "schema_version": "nuri-refresh-checklist-v1",
+	  "as_of": "2026-12-30T08:00:00Z",
+	  "max_age_hours": 24,
+	  "overall": "pass",
+	  "steps": [
+	    {"step": "discover", "state": "pass", "age_hours": 1},
+	    {"step": "discover", "state": "failed", "reason": "probe refused"},
+	    {"step": "normalize", "state": "review", "reason": "2 unpriced offers"}
+	  ]
+	}`
+	report, found, err := NewFileReader(writeReport(t, body)).ReadRefreshChecklist(context.Background())
+	require.NoError(t, err)
+	assert.True(t, found)
+	for _, step := range report.Steps {
+		assert.NotEqual(t, "discover", step.ID, "a contradictory step is dropped, never read as pass")
+	}
+	require.Len(t, report.Steps, 1)
+	assert.Equal(t, "normalize", report.Steps[0].ID)
+	assert.Equal(t, "review", report.Steps[0].State)
+}

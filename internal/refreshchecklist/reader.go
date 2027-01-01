@@ -83,11 +83,28 @@ func parseReport(body []byte) (catalog.RefreshChecklist, bool, error) {
 	if _, ok := overalls[raw.Overall]; ok {
 		out.Overall = raw.Overall
 	}
+	statesByID := map[string]string{}
+	contradictory := map[string]struct{}{}
 	for _, step := range raw.Steps {
 		if _, ok := states[step.State]; !ok {
 			continue
 		}
 		if step.Step == "" {
+			continue
+		}
+		if prior, seen := statesByID[step.Step]; seen && prior != step.State {
+			contradictory[step.Step] = struct{}{}
+		}
+		statesByID[step.Step] = step.State
+	}
+	for _, step := range raw.Steps {
+		if _, ok := states[step.State]; !ok {
+			continue
+		}
+		if step.Step == "" {
+			continue
+		}
+		if _, bad := contradictory[step.Step]; bad {
 			continue
 		}
 		entry := catalog.RefreshChecklistStep{ID: step.Step, State: step.State, AgeHours: step.AgeHours}
