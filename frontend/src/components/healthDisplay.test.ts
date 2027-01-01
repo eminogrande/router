@@ -487,7 +487,7 @@ test("the checklist label never claims a report that was not read", () => {
   ).toBe("Checklist report of unknown time: overall unknown");
 });
 
-test("each checklist step carries its in-repo runbook link, empty when absent", () => {
+test("each checklist step carries its in-repo runbook path, empty when absent", () => {
   const report = overview({
     steps: [
       {

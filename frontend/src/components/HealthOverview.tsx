@@ -761,13 +761,8 @@ function HealthBody({ data }: { data: HealthOverview }) {
                 <div className="mt-1 text-wv-secondary">Next: {step.nextAction}</div>
               ) : null}
               {step.runbookUrl ? (
-                <div className="mt-1">
-                  <a
-                    href={step.runbookUrl}
-                    className="text-wv-secondary underline underline-offset-2 hover:text-wv-primary"
-                  >
-                    Runbook
-                  </a>
+                <div className="mt-1 text-wv-secondary">
+                  Runbook source: <span className="font-mono">{step.runbookUrl}</span>
                 </div>
               ) : null}
             </li>

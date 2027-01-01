@@ -822,7 +822,7 @@ test("snapshot time and pool revision read unknown without checklist evidence", 
   expect(screen.getByText(/pool revision: unknown/)).toBeVisible();
 });
 
-test("each refresh step links to the in-repo runbook and still offers no command", async () => {
+test("each refresh step shows its in-repo runbook path as non-navigable source text", async () => {
   const base = overview();
   mockLoads({
     ...base,
@@ -833,11 +833,14 @@ test("each refresh step links to the in-repo runbook and still offers no command
   });
   render(<HealthOverviewPanel />);
   const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
-  const links = within(checklist).getAllByRole("link", { name: "Runbook" });
-  expect(links).toHaveLength(base.steps.length);
-  for (const link of links) {
-    expect(link.getAttribute("href")).toContain("docs/");
-    expect(link.getAttribute("href")).not.toContain("scripts/");
+  expect(within(checklist).queryAllByRole("link")).toHaveLength(0);
+  const paths = within(checklist).getAllByText(
+    "docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers",
+  );
+  expect(paths).toHaveLength(base.steps.length);
+  for (const path of paths) {
+    expect(path).toBeVisible();
+    expect(path.getAttribute("href")).toBeNull();
   }
   expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
 });
