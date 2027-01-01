@@ -77,6 +77,7 @@ func autoImageChatBody(t *testing.T) []byte {
 }
 
 func autoImageMessagesBody(t *testing.T) []byte {
+	t.Helper()
 	return []byte(`{"model":"auto","stream":false,"max_tokens":64,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` +
 		base64.StdEncoding.EncodeToString(autoImageSyntheticPNG(t, autoImagePalette[0].rgb)) +
 		`"}},{"type":"text","text":"` + autoImagePrompt + `"}]}],"tools":[{"name":"report_color","description":"Report the observed colour","input_schema":{"type":"object","properties":{"color":{"type":"string"}},"required":["color"]}}]}`)
@@ -261,14 +262,9 @@ func autoImageDataURLs(body []byte) []string {
 // text-only route first so the turn starts on a route that refuses the image.
 type autoImageRouter struct {
 	choices []router.Decision
-	mu      sync.Mutex
-	calls   int
 }
 
 func (r *autoImageRouter) Route(_ context.Context, req router.Request) (router.Decision, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls++
 	for _, choice := range r.choices {
 		if _, enabled := req.EnabledProviders[choice.Provider]; !enabled {
 			continue
@@ -291,13 +287,7 @@ func (r *autoImageRouter) Route(_ context.Context, req router.Request) (router.D
 	return router.Decision{}, policy.ErrNoRoutableModels
 }
 
-func (r *autoImageRouter) callCount() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.calls
-}
-
-func autoImageHarness(t *testing.T, primary, vision *autoImageFake) (*autoTransientHarness, *autoImageRouter) {
+func autoImageHarness(t *testing.T, primary, vision *autoImageFake) *autoTransientHarness {
 	t.Helper()
 	textOnly := router.Decision{Provider: providers.ProviderFireworks, Model: "z-ai/glm-5.1"}
 	visionDecision := router.Decision{Provider: providers.ProviderOpenRouter, Model: "xiaomi/mimo-v2.6-pro"}
@@ -307,7 +297,7 @@ func autoImageHarness(t *testing.T, primary, vision *autoImageFake) (*autoTransi
 	}
 	keyed := map[string]struct{}{textOnly.Provider: {}, visionDecision.Provider: {}}
 	scorer := &autoImageRouter{choices: []router.Decision{textOnly, visionDecision}}
-	return newAutoTransientHarness(t, scorer, clients, keyed, ingress.New(0)), scorer
+	return newAutoTransientHarness(t, scorer, clients, keyed, ingress.New(0))
 }
 
 func autoImageCall(t *testing.T, h *autoTransientHarness, surface string, stream bool, ctx context.Context) (*httptest.ResponseRecorder, error) {
@@ -362,7 +352,7 @@ func TestProxyAutoImageRetryServesVisionRouteWithIntactImage(t *testing.T) {
 			t.Run(surface+map[bool]string{false: "/json", true: "/stream"}[stream], func(t *testing.T) {
 				primary := &autoImageFake{visionModels: nil}
 				vision := &autoImageFake{visionModels: []string{"xiaomi/mimo-v2.6-pro"}}
-				h, _ := autoImageHarness(t, primary, vision)
+				h := autoImageHarness(t, primary, vision)
 
 				rec, err := autoImageCall(t, h, surface, stream, h.ctx)
 				require.NoError(t, err)
@@ -403,7 +393,7 @@ func TestProxyAutoImageRetryNeverReplaysAfterCommittedOutput(t *testing.T) {
 		t.Run(surface, func(t *testing.T) {
 			primary := &autoImageFake{partial: true, answer: "The square is teal.", visionModels: []string{"z-ai/glm-5.1"}}
 			vision := &autoImageFake{}
-			h, _ := autoImageHarness(t, primary, vision)
+			h := autoImageHarness(t, primary, vision)
 
 			rec, _ := autoImageCall(t, h, surface, true, h.ctx)
 			assert.Positive(t, rec.Body.Len(), "the partial answer reached the caller before the break")
@@ -426,11 +416,10 @@ func TestProxyAutoImageRetryAllRoutesUnavailableNeverInventsAnswer(t *testing.T)
 		t.Run(surface, func(t *testing.T) {
 			primary := &autoImageFake{}
 			vision := &autoImageFake{visionModels: []string{"xiaomi/mimo-v2.6-pro"}, unavailable: true}
-			h, _ := autoImageHarness(t, primary, vision)
+			h := autoImageHarness(t, primary, vision)
 
 			rec, err := autoImageCallBounded(t, h, surface, true, h.ctx, 20*time.Second)
-			require.Error(t, err)
-			assert.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
+			require.ErrorIs(t, err, dispatch.ErrAllCandidatesFailed)
 			for _, entry := range autoImagePalette {
 				assert.NotContains(t, rec.Body.String(), entry.name,
 					"a refused image turn must not answer with a colour nobody observed")
@@ -449,7 +438,7 @@ func TestProxyAutoImageRetryStopsAtCancellation(t *testing.T) {
 		t.Run(surface, func(t *testing.T) {
 			primary := &autoImageFake{}
 			vision := &autoImageFake{visionModels: []string{"xiaomi/mimo-v2.6-pro"}}
-			h, _ := autoImageHarness(t, primary, vision)
+			h := autoImageHarness(t, primary, vision)
 			ctx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			primary.cancel = cancel
