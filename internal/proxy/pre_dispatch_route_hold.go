@@ -52,6 +52,7 @@ func holdPreDispatchRoute(ctx context.Context, s *Service, prime *sse.PrimeWrite
 			case <-timer.C:
 			}
 		}
+		res.ReleaseCooldownProbes()
 		res, err = route()
 	}
 	return res, err

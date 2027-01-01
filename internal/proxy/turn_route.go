@@ -40,6 +40,7 @@ func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logg
 		canHoldAutoTurn(ctx, turn.Request, rescueTurnOf(routeRes), routeRes.Decision, false) {
 		prime = turn.StreamPrime()
 		if prime != nil {
+			routeRes.ReleaseCooldownProbes()
 			routeRes, err = holdPreDispatchRoute(ctx, s, prime, func() (routingpolicy.TurnRoute, error) { return route(routeCtx) })
 		}
 	}
