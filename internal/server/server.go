@@ -24,7 +24,6 @@ import (
 	"weave-os/router/internal/policyclient"
 	"weave-os/router/internal/policyregistry"
 	"weave-os/router/internal/provideraccounts"
-	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/escalation/floor"
@@ -187,25 +186,6 @@ func (f Features) defaultStrategy() router.Strategy {
 		return router.DefaultStrategy
 	}
 	return f.DefaultStrategy
-}
-
-func registerValidate(adminAuthed *gin.RouterGroup, authSvc *auth.Service, billingSvc *billing.Service, features Features) {
-	adminAuthed.GET("/validate", admin.ValidateHandler)
-	for surface, routePath := range map[string]string{
-		"messages":  requestcontext.RoutePathMessages,
-		"responses": requestcontext.RoutePathResponses,
-		"chat":      requestcontext.RoutePathChatCompletions,
-	} {
-		var fundingCheck []gin.HandlerFunc
-		if features.SubscriberAllowance != nil {
-			fundingCheck = append(fundingCheck, middleware.WithCallerSubscriber(authSvc), middleware.WithSubscriberAllowance(features.SubscriberAllowance, middleware.CoverageForRoute(routePath, features.SubscriptionCoverage)))
-		}
-		if billingSvc != nil {
-			funding := middleware.FundingForRoute(routePath, features.CustomerFunding)
-			fundingCheck = append(fundingCheck, middleware.WithBalanceCheck(billingSvc, billing.MinBalanceMicros, funding), middleware.RequireFundingWhenCreditsDenied(funding))
-		}
-		adminAuthed.GET("/validate/funding/"+surface, append(fundingCheck, admin.FundingDryRunPassedHandler)...)
-	}
 }
 
 func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Services, hmmModels admin.HMMRosterSource, mode DeploymentMode, billingSvc *billing.Service, readinessChecker admin.HealthChecker, hmmRosterSources map[router.Strategy]policy.RosterSource, analyticsSvc *analytics.Service, features Features) {
