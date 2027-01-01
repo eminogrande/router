@@ -403,8 +403,6 @@ type EmitOverrides struct {
 	StripOutputConfigFormat bool
 
 	ClampEffortXhighTo string
-
-	DowngradeForcedToolChoice bool
 }
 
 func (e *RequestEnvelope) emitSameFormat(ov EmitOverrides) ([]byte, error) {
@@ -672,8 +670,6 @@ func resolveAnthropicOverrides(body []byte, opts EmitOptions) EmitOverrides {
 	if StripsThinkingHistory(opts) {
 		ov.StripThinkingBlocks = true
 	}
-
-	ov.DowngradeForcedToolChoice = opts.Capabilities.Supports(router.CapAutoToolChoiceOnly)
 
 	ov.StripUnsignedThinkingBlocks = true
 	ov.StripForeignSignedThinkingBlocks = true
