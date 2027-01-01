@@ -68,6 +68,7 @@ Index of Markdown documentation in the `router/` repo.
 | [HEALTH_TAB.md](HEALTH_TAB.md) | Admin-only read-only dashboard Health page: release, readiness, recorded operation outcomes, status cards, the Auto distribution and single-model collapse gauge, catalog folding counts, reliability anomalies, and the eight checklist steps (commands not rendered). |
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [MAINTENANCE-PREFLIGHT.md](MAINTENANCE-PREFLIGHT.md) | Offline read-only preflight for maintenance credentials and report freshness, split vs legacy jobs, and operator recovery. |
+| [AUTO_WEEKLY_CHECKLIST.md](AUTO_WEEKLY_CHECKLIST.md) | Single weekly checklist of core 402 Auto checks that still need a person: discovery/lifecycle review, catalog/scoring evidence refresh, incremental release/live verification, with automated targets, exact manual inspections and the drop rule (#584). |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-BINDING-COLLECT.md](NURI-BINDING-COLLECT.md) | Opt-in, bounded collector for per-binding probe evidence: offline preview, enforceable limits, exact provider and model attribution. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |
