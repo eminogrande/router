@@ -92,15 +92,17 @@ LSP timing and result-limit knobs are documented in `src/config.ts`.
 ## Durable capacity waiting
 
 When every authorized route refuses, the router answers `503` and says whether
-waiting can help (`docs/ENDPOINTS.md`, "Capacity signal"). Pi's own retries
-ignore that signal, so with `X402_CAPACITY_WAIT=1` this extension takes over
-the pacing. It is off by default.
+waiting can help (`docs/ENDPOINTS.md`, "Capacity signal"). Capacity is
+classified from the in-band `capacity_exhausted` code only; response headers
+supply the `Retry-After` wait hint, `x-request-id`, and `x-should-retry: false`.
+Pi's own retries ignore that signal, so with `X402_CAPACITY_WAIT=1` this
+extension takes over the pacing. It is off by default.
 
 | Router outcome | What the session does |
 | --- | --- |
 | `capacity_exhausted` (`Retry-After`, no `x-should-retry`) | The turn stays open. An internal `x402_capacity_wait` tool waits and retries the same turn: the router hint is the floor, the delay grows exponentially with jitter up to `X402_CAPACITY_WAIT_MAX_DELAY_MS`, and every attempt is recorded. |
 | `upstream_outcome_unknown` (`x-should-retry: false`) | Nothing is repeated. The turn ends with the reconciliation message, because the upstream may already have done the work. |
-| permanent refusal (no capacity code) | Nothing is waited on. The turn ends without Pi's fast retries. |
+| permanent refusal (no capacity code, even with `Retry-After`) | Nothing is waited on. The turn ends without Pi's fast retries. |
 
 What the user sees:
 

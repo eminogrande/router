@@ -270,6 +270,23 @@ test("a permanent refusal is not waited on", async () => {
 	});
 });
 
+test("a 503 with Retry-After but no capacity code is not waited on", async () => {
+	await withRouter(
+		[
+			{ status: 503, headers: { "retry-after": "1" }, body: PERMANENT_BODY },
+			{ status: 200 },
+		],
+		async (session, attempts, waits) => {
+			await session.prompt("Say hello");
+			assert.equal(attempts.length, 1, "a non-capacity 503 must not be retried");
+			assert.deepEqual(waits, []);
+			assert.equal(lastAssistant(session).stopReason, "error");
+			assert.match(lastAssistant(session).errorMessage ?? "", /waiting cannot help/);
+			assert.equal(waitEntries(session).length, 0);
+		},
+	);
+});
+
 test("stopping the turn cancels the wait immediately", async () => {
 	await withRouter(
 		[{ status: 503, headers: { "retry-after": "10" }, body: CAPACITY_BODY }],

@@ -139,39 +139,41 @@ function toolResultMessage(id: string, text = "ok") {
 	return { role: "toolResult", toolCallId: id, toolName: CAPACITY_WAIT_TOOL_NAME, content: [{ type: "text", text }], isError: false, timestamp: 1 };
 }
 
-test("classifies the router capacity signal from headers", () => {
+test("reads only the wait hint and no-retry flag from headers", () => {
 	const now = 1_000;
 	assert.deepEqual(classifyCapacityHeaders(503, { "retry-after": "10", "x-request-id": "req-1" }, now), {
-		kind: "capacity",
+		status503: true,
+		shouldNotRetry: false,
 		retryAfterSeconds: 10,
 		requestId: "req-1",
-		source: "headers",
 	});
 	assert.deepEqual(classifyCapacityHeaders(503, { "Retry-After": "1", "X-Request-Id": "req-2" }, now), {
-		kind: "capacity",
+		status503: true,
+		shouldNotRetry: false,
 		retryAfterSeconds: 1,
 		requestId: "req-2",
-		source: "headers",
 	});
-	assert.deepEqual(classifyCapacityHeaders(503, { "x-should-retry": "false" }, now), { kind: "ambiguous", source: "headers" });
-	assert.deepEqual(classifyCapacityHeaders(503, { "retry-after": "10", "x-should-retry": "false" }, now), { kind: "ambiguous", source: "headers" });
-	assert.deepEqual(classifyCapacityHeaders(503, {}, now), { kind: "permanent", source: "headers" });
-	assert.deepEqual(classifyCapacityHeaders(200, {}, now), { kind: "none" });
-	assert.deepEqual(classifyCapacityHeaders(429, { "retry-after": "5" }, now), { kind: "none" });
-	assert.deepEqual(classifyCapacityHeaders(503, { "retry-after": "not-a-date" }, now), { kind: "permanent", source: "headers" });
+	assert.deepEqual(classifyCapacityHeaders(503, { "x-should-retry": "false" }, now), {
+		status503: true,
+		shouldNotRetry: true,
+	});
+	assert.deepEqual(classifyCapacityHeaders(503, { "retry-after": "10", "x-should-retry": "false" }, now), {
+		status503: true,
+		shouldNotRetry: true,
+		retryAfterSeconds: 10,
+	});
+	assert.deepEqual(classifyCapacityHeaders(503, {}, now), { status503: true, shouldNotRetry: false });
+	assert.deepEqual(classifyCapacityHeaders(200, {}, now), { status503: false, shouldNotRetry: false });
+	assert.deepEqual(classifyCapacityHeaders(429, { "retry-after": "5" }, now), { status503: false, shouldNotRetry: false });
+	assert.deepEqual(classifyCapacityHeaders(503, { "retry-after": "not-a-date" }, now), { status503: true, shouldNotRetry: false });
 });
-
-function retryAfterOf(outcome: ReturnType<typeof classifyCapacityHeaders>): number | undefined {
-	return outcome.kind === "capacity" ? outcome.retryAfterSeconds : undefined;
-}
 
 test("reads an HTTP-date Retry-After and clamps the hint", () => {
 	const now = Date.parse("2027-01-01T00:00:00Z");
 	const dated = classifyCapacityHeaders(503, { "retry-after": "Fri, 01 Jan 2027 00:00:30 GMT" }, now);
-	assert.equal(dated.kind, "capacity");
-	assert.equal(retryAfterOf(dated), 30);
-	assert.equal(retryAfterOf(classifyCapacityHeaders(503, { "retry-after": "0" }, now)), 1);
-	assert.equal(retryAfterOf(classifyCapacityHeaders(503, { "retry-after": "99999999" }, now)), 86_400);
+	assert.equal(dated.retryAfterSeconds, 30);
+	assert.equal(classifyCapacityHeaders(503, { "retry-after": "0" }, now).retryAfterSeconds, 1);
+	assert.equal(classifyCapacityHeaders(503, { "retry-after": "99999999" }, now).retryAfterSeconds, 86_400);
 });
 
 test("classifies a primed stream from the in-band error code", () => {
@@ -274,6 +276,32 @@ test("holds a safe capacity refusal in the same turn instead of failing it", () 
 		assert.equal(h.entries.at(-1)?.state, "resolved");
 		assert.equal(h.context.statuses.at(-1), undefined);
 	});
+});
+
+test("uses Retry-After as the wait hint for a capacity body code", () => {
+	const h = harness({ now: () => 0 });
+	h.emit("after_provider_response", {
+		type: "after_provider_response",
+		status: 503,
+		headers: { "retry-after": "25", "x-request-id": "req-hint" },
+	});
+	const rewritten = h.emit("message_end", { type: "message_end", message: assistantError() }) as { message: any };
+	assert.equal(rewritten.message.content[0].arguments.retryAfterSeconds, 25);
+	assert.equal(rewritten.message.content[0].arguments.requestId, "req-hint");
+});
+
+test("does not wait on a 503 with Retry-After but no capacity_exhausted code", () => {
+	const h = harness({ now: () => 1_000 });
+
+	h.emit("after_provider_response", { type: "after_provider_response", status: 503, headers: { "retry-after": "1" } });
+	const rewritten = h.emit("message_end", {
+		type: "message_end",
+		message: assistantError('503 {"type":"error","error":{"type":"api_error","message":"Router unavailable: no routing policy could serve this request."}}'),
+	}) as { message: any };
+	assert.equal(rewritten.message.stopReason, "error");
+	assert.match(rewritten.message.errorMessage, /waiting cannot help/);
+	assert.equal(rewritten.message.content.length, 0);
+	assert.equal(h.entries.length, 0, "a non-capacity 503 must not start a capacity wait");
 });
 
 test("never repeats an ambiguous outcome and never waits on a permanent refusal", () => {

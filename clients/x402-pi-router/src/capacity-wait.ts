@@ -3,20 +3,22 @@
  * Durable waiting while 402 Router reports a temporary capacity outage (#572).
  *
  * The router answers `503` when every authorized route refused, and says in
- * headers and in the error body whether waiting can help
- * (`docs/ENDPOINTS.md`, "Capacity signal"):
+ * the error body whether waiting can help (`docs/ENDPOINTS.md`, "Capacity
+ * signal"). Response headers carry only the wait hint (`Retry-After`,
+ * `x-request-id`) and `x-should-retry: false` for an ambiguous outcome:
  *
  * - `capacity_exhausted` — nothing was accepted upstream, nothing was charged:
  *   `Retry-After: 10`, no `x-should-retry`. Waiting and retrying is safe.
  * - `upstream_outcome_unknown` — an attempt died in a way that does not prove
  *   refusal: no `Retry-After`, `x-should-retry: false`. The upstream may have
  *   done the work, so this turn must never be repeated automatically.
- * - no capacity code — every route refused permanently: waiting cannot help.
+ * - no capacity code — every route refused permanently: waiting cannot help,
+ *   even when the response carries `Retry-After`.
  *
  * Pi's own retries ignore all three signals (the Anthropic SDK retries `503`
  * on its own schedule), so an opted-in session takes over:
  *
- * 1. `after_provider_response` reads the status and headers of each response.
+ * 1. `after_provider_response` reads the status, headers and wait hint of each response.
  * 2. `message_end` replaces the failed assistant message. For a safe capacity
  *    refusal it becomes a call to the internal `x402_capacity_wait` tool, which
  *    keeps the same turn open (a stable provider turn, visible in the
@@ -87,6 +89,15 @@ export type CapacityOutcome =
 	| { kind: "ambiguous"; requestId?: string; source: "headers" | "body" }
 	| { kind: "permanent"; requestId?: string; source: "headers" | "body" }
 	| { kind: "none" };
+
+export interface CapacityHeaderSignal {
+	status503: boolean;
+	shouldNotRetry: boolean;
+	retryAfterSeconds?: number;
+	requestId?: string;
+}
+
+const NO_HEADER_SIGNAL: CapacityHeaderSignal = { status503: false, shouldNotRetry: false };
 
 export interface CapacityWaitConfig {
 	enabled: boolean;
@@ -159,22 +170,27 @@ export function parseRetryAfterSeconds(value: string | undefined, nowMs: number)
 	return clampRetryAfter((at - nowMs) / 1000);
 }
 
-/** Classify a router response from its status and headers. */
+/**
+ * Read the router's response headers without deciding capacity.
+ * A 503 proves nothing until the body's capacity code is read: Retry-After is
+ * only the wait hint, x-should-retry:false marks an ambiguous outcome, and
+ * x-request-id is recorded on whichever outcome the body produces.
+ */
 export function classifyCapacityHeaders(
 	status: number,
 	headers: Record<string, string> | undefined,
 	nowMs: number,
-): CapacityOutcome {
-	if (status !== 503) return { kind: "none" };
+): CapacityHeaderSignal {
+	if (status !== 503) return NO_HEADER_SIGNAL;
 	const requestId = cleanText(headerValue(headers, "x-request-id"), 120);
-	if (headerValue(headers, "x-should-retry")?.toLowerCase() === "false") {
-		return { kind: "ambiguous", source: "headers", ...(requestId ? { requestId } : {}) };
-	}
+	const shouldNotRetry = headerValue(headers, "x-should-retry")?.toLowerCase() === "false";
 	const retryAfterSeconds = parseRetryAfterSeconds(headerValue(headers, "retry-after"), nowMs);
-	if (retryAfterSeconds !== undefined) {
-		return { kind: "capacity", retryAfterSeconds, source: "headers", ...(requestId ? { requestId } : {}) };
-	}
-	return { kind: "permanent", source: "headers", ...(requestId ? { requestId } : {}) };
+	return {
+		status503: true,
+		shouldNotRetry,
+		...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+		...(requestId ? { requestId } : {}),
+	};
 }
 
 /**
@@ -197,9 +213,27 @@ export function classifyCapacityErrorText(errorMessage: string | undefined): Cap
 	return { kind: "none" };
 }
 
-function mergeOutcomes(headers: CapacityOutcome, body: CapacityOutcome): CapacityOutcome {
-	if (headers.kind !== "none") return headers;
-	return body;
+function mergeOutcomes(headers: CapacityHeaderSignal, body: CapacityOutcome): CapacityOutcome {
+	const requestId = headers.requestId ?? (body.kind !== "none" ? body.requestId : undefined);
+	if (headers.shouldNotRetry) {
+		return { kind: "ambiguous", source: "headers", ...(requestId ? { requestId } : {}) };
+	}
+	if (body.kind === "ambiguous") {
+		return { kind: "ambiguous", source: "body", ...(requestId ? { requestId } : {}) };
+	}
+	if (body.kind === "capacity") {
+		return {
+			kind: "capacity",
+			retryAfterSeconds: headers.retryAfterSeconds ?? body.retryAfterSeconds,
+			source: "body",
+			...(requestId ? { requestId } : {}),
+		};
+	}
+	if (body.kind === "permanent") return { ...body, ...(requestId ? { requestId } : {}) };
+	if (headers.status503) {
+		return { kind: "permanent", source: "headers", ...(requestId ? { requestId } : {}) };
+	}
+	return { kind: "none" };
 }
 
 function numEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -404,7 +438,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	const sleep = deps.sleep ?? defaultSleep;
 
 	let active: ActiveWait | undefined;
-	let lastResponse: CapacityOutcome = { kind: "none" };
+	let lastResponse: CapacityHeaderSignal = NO_HEADER_SIGNAL;
 	let resumeScheduled = false;
 
 	const append = (entry: CapacityWaitEntry) => pi.appendEntry(CAPACITY_WAIT_ENTRY_TYPE, entry);
@@ -563,7 +597,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	pi.on("after_provider_response", (event, ctx) => {
 		lastResponse = ctx.model?.provider === PROVIDER_NAME
 			? classifyCapacityHeaders(event.status, event.headers, now())
-			: { kind: "none" };
+			: NO_HEADER_SIGNAL;
 	});
 
 	pi.on("message_end", (event, ctx): MessageEndEventResult | undefined => {
@@ -575,7 +609,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 
 		const provider = message.provider ?? ctx.model?.provider;
 		if (message.stopReason !== "error") {
-			lastResponse = { kind: "none" };
+			lastResponse = NO_HEADER_SIGNAL;
 			if (active && provider === PROVIDER_NAME) finishWait(active, "resolved", ctx);
 			return undefined;
 		}
@@ -583,7 +617,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 		const outcome = provider === PROVIDER_NAME
 			? mergeOutcomes(lastResponse, classifyCapacityErrorText(message.errorMessage))
 			: ({ kind: "none" } as CapacityOutcome);
-		lastResponse = { kind: "none" };
+		lastResponse = NO_HEADER_SIGNAL;
 
 		// A refusal that already carried output may have done upstream work: never repeat it.
 		if (outcome.kind === "capacity" && hasCommittedContent(message)) return replaced(AMBIGUOUS_MESSAGE);
@@ -626,7 +660,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	// A new run is a new pending turn; a wait that already ended does not carry into it.
 	// Our own continuation resumes the interrupted wait instead of replacing it.
 	pi.on("before_agent_start", (event) => {
-		lastResponse = { kind: "none" };
+		lastResponse = NO_HEADER_SIGNAL;
 		const resumesWait =
 			event.messageType === "custom" && event.message?.customType === CAPACITY_CONTINUATION_ENTRY_TYPE;
 		if (!resumesWait) active = undefined;
@@ -639,7 +673,7 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		lastResponse = { kind: "none" };
+		lastResponse = NO_HEADER_SIGNAL;
 		const latest = latestCapacityWaitEntry(ctx.sessionManager.getBranch());
 		if (!latest || (latest.state !== "waiting" && latest.state !== "retrying")) {
 			active = undefined;
