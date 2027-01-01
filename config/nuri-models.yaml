@@ -68,9 +68,8 @@ models:
   # Closed source since 2027-01-01: first-party weights are unpublished
   # (catalog open_weights_evidence.go). Go's Max boundary keeps it out of the
   # open-only pool. It stays enabled because Go still offers it on unrestricted
-  # turns and two deterministic scorer paths name it: the Stage-1 greeting rule
-  # and the deadline fallback (`REASON_FALLBACK`). Disabling the row would make
-  # the scorer drop a route Go offered (#663).
+  # turns. Disabling the row would make the scorer drop a route Go offered
+  # (#663).
   minimax/minimax-m4:
     enabled: true
     provider: minimax
