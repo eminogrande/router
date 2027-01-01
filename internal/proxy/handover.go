@@ -389,9 +389,16 @@ func buildSummaryRequestBody(env *translate.RequestEnvelope, target inference.Ta
 	if err != nil {
 		return providers.PreparedRequest{}, "", fmt.Errorf("set stream: %w", err)
 	}
-	body, err = jsonpath.SetBytes(body, "max_tokens", maxTokens)
+	limitField := "max_tokens"
+	if summaryChatProtocol(target.Provider) && jsonpath.GetBytes(body, "max_completion_tokens").Exists() {
+		limitField = "max_completion_tokens"
+	}
+	body, err = jsonpath.SetBytes(body, limitField, maxTokens)
 	if err != nil {
-		return providers.PreparedRequest{}, "", fmt.Errorf("set max_tokens: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("set %s: %w", limitField, err)
+	}
+	if limitField != "max_tokens" {
+		body, _ = jsonpath.DeleteBytes(body, "max_tokens")
 	}
 
 	body, err = appendUserInstruction(body, instruction)

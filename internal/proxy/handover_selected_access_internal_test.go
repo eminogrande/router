@@ -188,8 +188,36 @@ func TestHandoverSummaryChatProtocolUsesChatFormat(t *testing.T) {
 	assert.False(t, gjson.GetBytes(prep.Body, "system").Exists(), "chat requests must not carry a top-level system prompt")
 	assert.Equal(t, "system", gjson.GetBytes(prep.Body, "messages.0.role").String())
 	assert.Equal(t, "gpt-5.5", gjson.GetBytes(prep.Body, "model").String())
-	assert.Equal(t, int64(800), gjson.GetBytes(prep.Body, "max_tokens").Int())
+	assert.Equal(t, int64(800), gjson.GetBytes(prep.Body, "max_completion_tokens").Int())
+	assert.False(t, gjson.GetBytes(prep.Body, "max_tokens").Exists(), "max_tokens must not shadow the reasoning limit field")
 	assert.NotContains(t, string(prep.Body), "thinking")
+}
+
+func TestHandoverSummaryChatReasoningTargetSpendsBudgetOnItsLimitField(t *testing.T) {
+	target := inference.Target{Provider: providers.ProviderOpenAI, CatalogID: "gpt-5.5", UpstreamID: "gpt-5.5"}
+	tests := []struct {
+		name  string
+		parse func([]byte) (*translate.RequestEnvelope, error)
+		body  string
+	}{
+		{name: "anthropic without limit", parse: translate.ParseAnthropic, body: `{"model":"claude-opus-4-7","messages":[{"role":"user","content":"Step 1?"}]}`},
+		{name: "openai max_tokens", parse: translate.ParseOpenAI, body: `{"model":"gpt-5.5","max_tokens":4096,"messages":[{"role":"user","content":"Step 1?"}]}`},
+		{name: "openai max_completion_tokens", parse: translate.ParseOpenAI, body: `{"model":"gpt-5.5","max_completion_tokens":4096,"messages":[{"role":"user","content":"Step 1?"}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env, err := tt.parse([]byte(tt.body))
+			require.NoError(t, err)
+
+			prep, _, err := buildSummaryRequestBody(env, target, handoverInstruction, 800)
+			require.NoError(t, err)
+
+			assert.Equal(t, int64(800), gjson.GetBytes(prep.Body, "max_completion_tokens").Int(),
+				"the summary budget must land on the field the reasoning target honors")
+			assert.False(t, gjson.GetBytes(prep.Body, "max_tokens").Exists(),
+				"the unused sibling limit must be absent")
+		})
+	}
 }
 
 func TestHandoverSummaryChatResponseProducesSummary(t *testing.T) {
