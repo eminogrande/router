@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,13 +166,50 @@ func TestProxyOpenAIResponses_RequiredToolChoice_OptionalToolTurnKeepsText(t *te
 	assert.Equal(t, requiredToolServedModel, debits[0].RouterModel)
 }
 
+// requiredResponsesNonStreamHold bounds how long the staged non-streaming
+// upstream waits for a client write before releasing its terminal fragment.
+// A buffered writer never writes during the hold, so this is the test's floor.
+const requiredResponsesNonStreamHold = 2 * time.Second
+
+// responsesWriteBoundary is the client's side of the wire for the
+// non-streaming proof. chatClientBoundary only signals a needle match, which a
+// buffered reply can never produce before the upstream ends, so this wrapper
+// signals the first client write of any kind. The staged upstream uses that
+// signal to release its terminal fragment early only when the router has
+// already leaked a byte.
+type responsesWriteBoundary struct {
+	*chatClientBoundary
+	wrote chan struct{}
+	once  sync.Once
+}
+
+func newResponsesWriteBoundary(upstreamDone *atomic.Bool) *responsesWriteBoundary {
+	return &responsesWriteBoundary{
+		chatClientBoundary: newChatClientBoundary("", nil, upstreamDone),
+		wrote:              make(chan struct{}),
+	}
+}
+
+func (w *responsesWriteBoundary) Write(p []byte) (int, error) {
+	n, err := w.chatClientBoundary.Write(p)
+	w.once.Do(func() { close(w.wrote) })
+	return n, err
+}
+
 // The one Responses pre-output hold that does exist is the non-streaming
 // buffer: the whole reply is translated before any client byte. It still has no
 // required-tool rescue hook, so the tool-less reply is delivered as-is.
+//
+// The upstream is staged like the streaming proofs: the first fragment is
+// flushed, and the terminal fragment is withheld until the client records a
+// write or the bounded hold expires. A buffered writer produces no client write
+// during the hold, so the turn only completes after the terminal fragment is
+// released and upstreamDone is set; an eager writer's byte lands while
+// upstreamDone is still false and fails writesBeforeUpstreamDone.
 func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButNotRescued(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var upstreamDone atomic.Bool
-	boundary := newChatClientBoundary("", nil, &upstreamDone)
+	boundary := newResponsesWriteBoundary(&upstreamDone)
 	f.served = func(w http.ResponseWriter) {
 		full := anthropicSSE(requiredToolServedModel, []string{textBlock(requiredToolChatText)}, "end_turn")
 		cut := strings.Index(full, "event: message_delta")
@@ -179,6 +217,13 @@ func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButN
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, full[:cut])
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-boundary.wrote:
+		case <-time.After(requiredResponsesNonStreamHold):
+		}
 		_, _ = io.WriteString(w, full[cut:])
 		upstreamDone.Store(true)
 	}
