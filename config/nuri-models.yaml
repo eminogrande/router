@@ -374,10 +374,13 @@ models:
     capability: 0.67
     difficulty_center: 0.38
     speed_score: 0.80
+    # Domain skills are priors bounded by the entry's only measured aggregate
+    # (overall_win_rate); nothing on this deployment has been graded. Replace
+    # with graded values once eval_model.py --update-config has run on it.
     skills:
-      coding: 1.0
+      coding: 0.67
       reasoning: 0.0
-      general: 1.0
+      general: 0.67
       overall_win_rate: 0.67
     input_usd: 0.08
     output_usd: 0.4
