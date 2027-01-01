@@ -167,7 +167,7 @@ func TestProxyOpenAIResponses_RequiredToolChoice_OptionalToolTurnKeepsText(t *te
 }
 
 // requiredResponsesNonStreamHold bounds how long the staged non-streaming
-// upstream waits for a client write before releasing its terminal fragment.
+// upstream waits for a client write before releasing its withheld tail.
 // A buffered writer never writes during the hold, so this is the test's floor.
 const requiredResponsesNonStreamHold = 2 * time.Second
 
@@ -175,9 +175,10 @@ const requiredResponsesNonStreamHold = 2 * time.Second
 // non-streaming proof. chatClientBoundary only signals a needle match, which a
 // buffered reply can never produce before the upstream ends, so this wrapper
 // signals the first client write of any kind. The staged upstream uses that
-// signal to release its terminal fragment early only when the router has
-// already leaked a byte. The wrapper also keeps the first write that landed
-// while the upstream was still open, so the test can pin what leaked first.
+// signal to release its withheld tail early only if the router has already put
+// a byte on the client wire; a buffered writer never does, so the bounded hold
+// expires instead. The wrapper also keeps the first write that landed while the
+// upstream was still open, so the test can pin that there was none.
 type responsesWriteBoundary struct {
 	*chatClientBoundary
 	upstreamDone *atomic.Bool
@@ -217,27 +218,33 @@ func (w *responsesWriteBoundary) firstEarlyWrite() string {
 	return w.firstEarly
 }
 
-// The non-streaming Responses surface has no required-tool rescue hook, so the
-// tool-less reply is delivered as-is. It is not fully buffered either: against
-// an Anthropic SSE upstream the Responses writer already puts lifecycle frames
-// on the client wire while the upstream is still open, so the reply is not
-// translated before the first client byte.
+// The one Responses pre-output hold that does exist is the non-streaming
+// buffer: the whole reply is translated before any client byte. It still has no
+// required-tool rescue hook, so the tool-less reply is delivered as-is.
 //
-// The upstream is staged like the streaming proofs: the first fragment is
-// flushed, and the terminal fragment is withheld until the client records a
-// write or the bounded hold expires. The router's early lifecycle writes
-// release that hold at once, so writesBeforeUpstreamDone() is positive and the
-// first early write is the response.created prelude. A fully buffered writer
-// would leave no early write and would fail this pin.
-func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingLeaksLifecycleFramesAndIsNotRescued(t *testing.T) {
+// The upstream honors the request it receives. The router asks for
+// "stream":false, so f.served answers with Content-Type application/json and a
+// single Anthropic message body, never the SSE a streaming upstream would send.
+// SSE is what makes the Responses writer emit lifecycle frames, so replying SSE
+// here would pin a shape no conforming upstream can produce for this request.
+//
+// The staging is the same as the streaming proofs': the head of the message body
+// is flushed, and the tail (stop_reason/usage) is withheld until the client
+// records a write or the bounded hold expires. A buffered writer writes nothing
+// during the hold, so the hold expires, no byte lands early, and the client
+// receives one JSON response object. A writer that leaked a byte would release
+// the hold early and fail this pin.
+func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButNotRescued(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var upstreamDone atomic.Bool
 	boundary := newResponsesWriteBoundary(&upstreamDone)
 	f.served = func(w http.ResponseWriter) {
-		full := anthropicSSE(requiredToolServedModel, []string{textBlock(requiredToolChatText)}, "end_turn")
-		cut := strings.Index(full, "event: message_delta")
+		full := `{"id":"msg_1","type":"message","role":"assistant","model":"` + requiredToolServedModel +
+			`","content":[{"type":"text","text":"` + requiredToolChatText + `"}],` +
+			`"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":250}}`
+		cut := strings.Index(full, `"stop_reason"`)
 		require.Positive(t, cut)
-		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, full[:cut])
 		if flusher, ok := w.(http.Flusher); ok {
@@ -254,17 +261,22 @@ func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingLeaksLifecycleFrame
 	body := strings.Replace(requiredResponsesBody, `"stream":true`, `"stream":false`, 1)
 	require.NoError(t, serveRequiredResponses(t, f, body, boundary))
 
-	assert.Zero(t, f.siblingCalls(), "the non-streaming reply has no required-tool rescue hook either")
+	servedBody := f.bodyTo(requiredToolServedModel)
+	require.NotNil(t, servedBody)
+	assert.False(t, gjson.GetBytes(servedBody, "stream").Bool(),
+		"the router asks the upstream for a non-streaming reply, and the fixture answers that request")
+	assert.Zero(t, f.siblingCalls(), "the buffered non-streaming reply has no required-tool rescue hook either")
 	assert.Positive(t, boundary.writeCount(), "the reply does reach the client")
-	assert.Positive(t, boundary.writesBeforeUpstreamDone(),
-		"the router writes to the client before the upstream finishes, so the reply is not buffered")
-	assert.Contains(t, boundary.firstEarlyWrite(), "event: response.created",
-		"the first early client write is a Responses lifecycle frame")
-	assert.NotContains(t, boundary.firstEarlyWrite(), requiredToolChatText,
-		"the leaked lifecycle frame carries no reply text")
+	assert.Equal(t, int32(0), boundary.writesBeforeUpstreamDone(),
+		"the whole reply is buffered before the first client byte")
+	assert.Empty(t, boundary.firstEarlyWrite(), "no lifecycle frame reaches the client while the upstream is open")
+	assert.False(t, strings.HasPrefix(boundary.bodyString(), "event:"), "the buffered reply is JSON, not SSE")
+	assert.Contains(t, boundary.bodyString(), `"object":"response"`)
+	assert.Contains(t, boundary.bodyString(), `"status":"completed"`)
 	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
+	assert.NotContains(t, boundary.bodyString(), `"type":"function_call"`)
 	assert.Contains(t, boundary.header.Get("Content-Type"), "application/json")
 	debits := f.repo.recordedDebits()
-	require.Len(t, debits, 1)
+	require.Len(t, debits, 1, "one served turn settles exactly once")
 	assert.Equal(t, requiredToolServedModel, debits[0].RouterModel)
 }
