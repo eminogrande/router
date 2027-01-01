@@ -50,10 +50,10 @@ const optionalToolChatBody = `{"model":"claude-sonnet-5-6","stream":true,"max_to
 "tool_choice":"auto",
 "messages":[{"role":"user","content":"list the files in the repo"}]}`
 
-// chatClientBoundary is the client's side of the wire. It records every write,
-// snapshots the first one that carries the tool-less text, and signals the
-// upstream so a test can order "the client has the text" against "the upstream
-// wrote its terminal frame".
+// chatClientBoundary is the client's side of the wire. It records every write
+// and signals the upstream once the client has the needle text, so a test can
+// order "the client has the text" against "the upstream wrote its terminal
+// frame".
 type chatClientBoundary struct {
 	mu                 sync.Mutex
 	header             http.Header
@@ -62,20 +62,16 @@ type chatClientBoundary struct {
 	needle             string
 	signal             chan struct{}
 	once               sync.Once
-	snapshot           string
-	textBeforeTerminal bool
-	terminalWritten    *atomic.Bool
 	upstreamDone       *atomic.Bool
 	beforeUpstreamDone int32
 }
 
-func newChatClientBoundary(needle string, terminalWritten, upstreamDone *atomic.Bool) *chatClientBoundary {
+func newChatClientBoundary(needle string, upstreamDone *atomic.Bool) *chatClientBoundary {
 	return &chatClientBoundary{
-		header:          make(http.Header),
-		signal:          make(chan struct{}),
-		needle:          needle,
-		terminalWritten: terminalWritten,
-		upstreamDone:    upstreamDone,
+		header:       make(http.Header),
+		signal:       make(chan struct{}),
+		needle:       needle,
+		upstreamDone: upstreamDone,
 	}
 }
 
@@ -91,9 +87,7 @@ func (w *chatClientBoundary) Write(p []byte) (int, error) {
 		w.beforeUpstreamDone++
 	}
 	n, err := w.body.Write(p)
-	if w.needle != "" && w.snapshot == "" && strings.Contains(w.body.String(), w.needle) {
-		w.snapshot = w.body.String()
-		w.textBeforeTerminal = w.terminalWritten == nil || !w.terminalWritten.Load()
+	if w.needle != "" && strings.Contains(w.body.String(), w.needle) {
 		w.once.Do(func() { close(w.signal) })
 	}
 	return n, err
@@ -105,12 +99,6 @@ func (w *chatClientBoundary) bodyString() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.body.String()
-}
-
-func (w *chatClientBoundary) firstTextSnapshot() (string, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.snapshot, w.textBeforeTerminal
 }
 
 func (w *chatClientBoundary) writeCount() int {
@@ -235,7 +223,7 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) 
 func TestProxyOpenAIChatCompletion_RequiredToolChoice_ToollessTextIsWithheldBeforeTerminal(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 
 	released := make(chan bool, 1)
 	f.served = func(w http.ResponseWriter) {
@@ -279,7 +267,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	const nativeModel = slowPrimaryModel
 	var terminalWritten, upstreamDone atomic.Bool
 	var calls int32
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 	released := make(chan bool, 1)
 
 	delta := `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"` + nativeModel +
@@ -339,7 +327,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 func TestProxyMessages_RequiredToolChoice_PreOutputHoldWithholdsTheToollessText(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 
 	released := make(chan bool, 1)
 	f.served = func(w http.ResponseWriter) {
@@ -405,7 +393,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_OptionalToolTurnKeepsText(
 func TestProxyOpenAIChatCompletion_RequiredToolChoice_NonStreamingReplyIsBufferedButNotRescued(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var upstreamDone atomic.Bool
-	boundary := newChatClientBoundary("", nil, &upstreamDone)
+	boundary := newChatClientBoundary("", &upstreamDone)
 	f.served = func(w http.ResponseWriter) {
 		full := anthropicSSE(requiredToolServedModel, []string{textBlock(requiredToolChatText)}, "end_turn")
 		cut := strings.Index(full, "event: message_delta")

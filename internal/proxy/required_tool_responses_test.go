@@ -87,7 +87,7 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereResponsesDelivers(t *testin
 func TestProxyOpenAIResponses_RequiredToolChoice_ToollessTextIsWithheldBeforeTerminal(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 
 	released := make(chan bool, 1)
 	f.served = func(w http.ResponseWriter) {
@@ -188,7 +188,7 @@ type responsesWriteBoundary struct {
 
 func newResponsesWriteBoundary(upstreamDone *atomic.Bool) *responsesWriteBoundary {
 	return &responsesWriteBoundary{
-		chatClientBoundary: newChatClientBoundary("", nil, upstreamDone),
+		chatClientBoundary: newChatClientBoundary("", upstreamDone),
 		upstreamDone:       upstreamDone,
 		wrote:              make(chan struct{}),
 	}
