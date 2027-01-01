@@ -62,7 +62,9 @@ func (s *forceControlPinStore) Upsert(ctx context.Context, p sessionpin.Pin) err
 }
 
 // UpdateUsage applies usage to a force-model history row with the store's
-// replace-if-unchanged rule, so a repeated callback is superseded.
+// replace-if-unchanged rule, so a repeated callback is superseded. Like the
+// SQL (last_usage_decided_at < usage_decided_at), a stamp equal to the applied
+// one is refused, not just an older one.
 func (s *forceControlPinStore) UpdateUsage(ctx context.Context, key [sessionpin.SessionKeyLen]byte, role string, usage sessionpin.Usage) error {
 	if !isForceControlRole(role) {
 		return s.fakePinStore.UpdateUsage(ctx, key, role, usage)
@@ -78,7 +80,7 @@ func (s *forceControlPinStore) UpdateUsage(ctx context.Context, key [sessionpin.
 	}
 	controlKey := forceControlKey(key, role)
 	if !usage.RouteDecidedAt.IsZero() {
-		if applied, ok := s.usageDecidedAt[controlKey]; ok && usage.RouteDecidedAt.Before(applied) {
+		if applied, ok := s.usageDecidedAt[controlKey]; ok && !usage.RouteDecidedAt.After(applied) {
 			return sessionpin.ErrUsageSuperseded
 		}
 		if s.usageDecidedAt == nil {
@@ -334,4 +336,29 @@ func TestRouteDecision_ForceModelOutsideRequestAllowedModelsIsNotServed(t *testi
 	headers.Set(requestcontext.ForceModelHeader, "claude-opus-5-5")
 	_, err = svc.RouteAnthropicRequest(restrictedCtx, []byte(routeForceFollowUp), headers)
 	require.ErrorIs(t, err, proxy.ErrForcedModelExcluded, "a header force outside x-weave-allowed-models is refused")
+}
+
+// The in-memory force-history store mirrors the SQL decision guard
+// (last_usage_decided_at < usage_decided_at): a stamped write is applied only
+// when its decision stamp is strictly newer than the applied one, so a
+// same-decision retry with an equal stamp is superseded rather than applied.
+func TestForceControlPinStore_RefusesAStampEqualToTheAppliedDecision(t *testing.T) {
+	store := &forceControlPinStore{fakePinStore: newFakePinStore(), control: map[string]sessionpin.Pin{}}
+	var key [sessionpin.SessionKeyLen]byte
+	copy(key[:], uuid.New().String())
+	role := "default_force_hist"
+	require.NoError(t, store.Upsert(context.Background(), sessionpin.Pin{SessionKey: key, Role: role}))
+	decidedAt := time.Now().UTC().Truncate(time.Microsecond)
+	write := func(inputTokens int) error {
+		return store.UpdateUsage(context.Background(), key, role, sessionpin.Usage{
+			Strategy: router.StrategyHMMEmbedding, EndedAt: decidedAt.Add(time.Minute), ServedModel: "claude-opus-5-5",
+			ServedProvider: providers.ProviderAnthropic, InputTokens: inputTokens, RouteDecidedAt: decidedAt,
+		})
+	}
+
+	require.NoError(t, write(11))
+	require.ErrorIs(t, write(24), sessionpin.ErrUsageSuperseded, "a stamp equal to the applied decision is a retry, not a newer report")
+	row, found := store.forceHistoryRow()
+	require.True(t, found)
+	assert.Equal(t, 11, row.LastInputTokens)
 }

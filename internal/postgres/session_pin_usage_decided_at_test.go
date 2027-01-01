@@ -15,6 +15,7 @@ import (
 	"weave-os/router/internal/router/candidates"
 	"weave-os/router/internal/router/hmm/pinstate"
 	"weave-os/router/internal/router/sessionpin"
+	"weave-os/router/internal/routingpolicy"
 )
 
 // decidedUsageFixture prepares one session pin row and a report helper whose
@@ -244,4 +245,163 @@ func TestSessionPinRepo_UpdateUsageAppliesAReportsOwnTurnAfterItsUnstampedWriteb
 	assert.Equal(t, 24, got.LastInputTokens)
 	assert.Equal(t, 9, got.LastOutputTokens)
 	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(15*time.Second)), "the report's arrival advances the turn end")
+}
+
+// A report whose apply failed writes nothing, so the decision marker stays
+// NULL and the released route decision is retried after its lease. If the next
+// turn's served writeback lands before that retry, the retry is a first
+// delivery of an older decision rather than a repeat of an applied one: the
+// marker alone cannot refuse it, and admitting it overwrites the newer turn's
+// snapshot (and re-attaches its cap) until that turn's own report arrives.
+// The forced-history row owns both writers, so the order is pinned on it:
+//
+//	+1s  T1 decided (route_decisions row, decided_at=+1s)
+//	+10s T1 report arrives stamped +1s; its apply fails and writes nothing,
+//	     the lease is released and the marker stays NULL
+//	+11s T2 decided (route_decisions row, decided_at=+11s)
+//	+20s T2 served-turn writeback (unstamped) applies
+//	+30s T1 lease retry arrives stamped +1s, after T2's writeback
+//	+40s T2's own report arrives stamped +11s
+func TestSessionPinRepo_UpdateUsageRejectsALateFirstDeliveryAfterAFailedApply(t *testing.T) {
+	repo, key, ctx, base := decidedUsageFixture(t)
+	pool := testPool(t)
+	forceRole := routingpolicy.ForceModelHistoryRole(sessionpin.DefaultRole)
+	var installationID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, "SELECT installation_id FROM router.session_pins WHERE session_key = $1 AND role = $2",
+		key[:], sessionpin.DefaultRole).Scan(&installationID))
+	require.NoError(t, repo.Upsert(ctx, sessionpin.Pin{
+		SessionKey: key, Role: forceRole, InstallationID: installationID, Strategy: router.StrategyHMMEmbedding, PinnedUntil: time.Now().Add(time.Hour),
+	}))
+	var routeIDs []uuid.UUID
+	t.Cleanup(func() {
+		for _, routeID := range routeIDs {
+			_, _ = pool.Exec(context.Background(), "DELETE FROM router.route_decisions WHERE route_id = $1", routeID)
+		}
+	})
+	decision := func(decidedAt time.Time, model string) sessionpin.RouteDecision {
+		d := sessionpin.RouteDecision{
+			RouteID: uuid.New(), InstallationID: uuid.New(), SessionKey: key, PinRole: sessionpin.DefaultRole,
+			Target: sessionpin.RouteDecisionForceHistory, Strategy: router.StrategyHMMEmbedding,
+			DecidedModel: model, DecidedProvider: providers.ProviderAnthropic, DecidedAt: decidedAt,
+		}
+		require.NoError(t, repo.InsertRouteDecision(ctx, d, time.Hour))
+		routeIDs = append(routeIDs, d.RouteID)
+		return d
+	}
+	first, second := decision(base.Add(time.Second), "model-a"), decision(base.Add(11*time.Second), "model-b")
+	write := func(decidedAt time.Time, stamped bool, endedAt time.Time, model string, inputTokens, outputTokens int, outputLimit bool) error {
+		usage := sessionpin.Usage{
+			Strategy: router.StrategyHMMEmbedding, EndedAt: endedAt, ServedModel: model, ServedProvider: providers.ProviderAnthropic,
+			InputTokens: inputTokens, OutputTokens: outputTokens, OutputLimitReached: outputLimit,
+		}
+		if stamped {
+			usage.RouteDecidedAt = decidedAt
+		}
+		return repo.UpdateUsage(ctx, key, forceRole, usage)
+	}
+	read := func() sessionpin.Pin {
+		got, found, err := repo.Get(ctx, key, forceRole)
+		require.NoError(t, err)
+		require.True(t, found)
+		return got
+	}
+	marker := func() time.Time {
+		var at time.Time
+		require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(last_usage_decided_at, 'epoch') FROM router.session_pins
+			WHERE session_key = $1 AND role = $2`, key[:], forceRole).Scan(&at))
+		return at.UTC()
+	}
+
+	// +10s: T1's report claims the decision, its apply fails and writes nothing,
+	// so the claim is released for the retry and the marker is still NULL.
+	_, found, err := repo.ConsumeRouteDecision(ctx, first.RouteID, first.InstallationID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NoError(t, repo.ReleaseRouteDecision(ctx, first.RouteID, first.InstallationID))
+	assert.True(t, read().LastTurnEndedAt.IsZero(), "the failed apply must leave the row untouched")
+
+	// +20s: T2's served-turn writeback is unstamped and replaces the snapshot.
+	require.NoError(t, write(time.Time{}, false, base.Add(20*time.Second), "model-b", 24, 9, false))
+	got := read()
+	assert.Equal(t, "model-b", got.LastServedModel)
+	assert.Equal(t, 24, got.LastInputTokens)
+	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(20*time.Second)))
+	assert.Equal(t, time.Unix(0, 0).UTC(), marker(), "an unstamped writeback never moves the decision marker")
+
+	// +30s: T1's lease retry is a first delivery of an older decision that
+	// arrives after T2's writeback. It must be refused without touching the row.
+	retried, found, err := repo.ConsumeRouteDecision(ctx, first.RouteID, first.InstallationID)
+	require.NoError(t, err)
+	require.True(t, found, "the released decision is claimable by its retry")
+	require.True(t, retried.DecidedAt.Equal(first.DecidedAt))
+	err = write(retried.DecidedAt, true, base.Add(30*time.Second), "model-a", 11, 0, true)
+	require.ErrorIs(t, err, sessionpin.ErrUsageSuperseded, "a late first delivery for an older decision must not overwrite a newer served turn")
+	got = read()
+	assert.Equal(t, "model-b", got.LastServedModel, "the newer turn's served model must survive the late delivery")
+	assert.Equal(t, 24, got.LastInputTokens)
+	assert.Equal(t, 9, got.LastOutputTokens)
+	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(20*time.Second)))
+	assert.True(t, got.LastOutputLimitAt.IsZero(), "the older decision's cap must not be re-attached")
+	assert.Equal(t, time.Unix(0, 0).UTC(), marker())
+
+	// +40s: T2's own report is the newest decision and still applies after its
+	// own unstamped writeback, even though a newer decision was never made.
+	require.NoError(t, write(second.DecidedAt, true, base.Add(40*time.Second), "model-b", 24, 9, false))
+	got = read()
+	assert.Equal(t, 24, got.LastInputTokens)
+	assert.Equal(t, 9, got.LastOutputTokens)
+	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(40*time.Second)), "the report's arrival advances the turn end")
+	assert.True(t, marker().Equal(second.DecidedAt))
+}
+
+// A newer decision that exists but whose turn has not closed yet (no writeback
+// has landed after it) does not make the current turn's own report stale: a
+// report is only refused when the newer decision's turn was already served.
+func TestSessionPinRepo_UpdateUsageAppliesAReportsOwnTurnWhenANewerDecisionIsStillInFlight(t *testing.T) {
+	repo, key, ctx, base := decidedUsageFixture(t)
+	pool := testPool(t)
+	forceRole := routingpolicy.ForceModelHistoryRole(sessionpin.DefaultRole)
+	var installationID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, "SELECT installation_id FROM router.session_pins WHERE session_key = $1 AND role = $2",
+		key[:], sessionpin.DefaultRole).Scan(&installationID))
+	require.NoError(t, repo.Upsert(ctx, sessionpin.Pin{
+		SessionKey: key, Role: forceRole, InstallationID: installationID, Strategy: router.StrategyHMMEmbedding, PinnedUntil: time.Now().Add(time.Hour),
+	}))
+	decidedAt, inFlight := base.Add(time.Second), base.Add(21*time.Second)
+	var routeIDs []uuid.UUID
+	t.Cleanup(func() {
+		for _, routeID := range routeIDs {
+			_, _ = pool.Exec(context.Background(), "DELETE FROM router.route_decisions WHERE route_id = $1", routeID)
+		}
+	})
+	for _, d := range []sessionpin.RouteDecision{
+		{RouteID: uuid.New(), InstallationID: uuid.New(), SessionKey: key, PinRole: sessionpin.DefaultRole,
+			Target: sessionpin.RouteDecisionForceHistory, Strategy: router.StrategyHMMEmbedding,
+			DecidedModel: "model-b", DecidedProvider: providers.ProviderAnthropic, DecidedAt: decidedAt},
+		{RouteID: uuid.New(), InstallationID: uuid.New(), SessionKey: key, PinRole: sessionpin.DefaultRole,
+			Target: sessionpin.RouteDecisionForceHistory, Strategy: router.StrategyHMMEmbedding,
+			DecidedModel: "model-c", DecidedProvider: providers.ProviderAnthropic, DecidedAt: inFlight},
+	} {
+		require.NoError(t, repo.InsertRouteDecision(ctx, d, time.Hour))
+		routeIDs = append(routeIDs, d.RouteID)
+	}
+
+	require.NoError(t, repo.UpdateUsage(ctx, key, forceRole, sessionpin.Usage{
+		Strategy: router.StrategyHMMEmbedding, EndedAt: base.Add(20 * time.Second), ServedModel: "model-b", ServedProvider: providers.ProviderAnthropic,
+		InputTokens: 24, OutputTokens: 9,
+	}))
+	require.NoError(t, repo.UpdateUsage(ctx, key, forceRole, sessionpin.Usage{
+		Strategy: router.StrategyHMMEmbedding, EndedAt: base.Add(25 * time.Second), ServedModel: "model-b", ServedProvider: providers.ProviderAnthropic,
+		InputTokens: 24, OutputTokens: 9, RouteDecidedAt: decidedAt,
+	}))
+
+	got, found, err := repo.Get(ctx, key, forceRole)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, 24, got.LastInputTokens)
+	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(25*time.Second)))
+	var marker time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COALESCE(last_usage_decided_at, 'epoch') FROM router.session_pins
+		WHERE session_key = $1 AND role = $2`, key[:], forceRole).Scan(&marker))
+	assert.True(t, marker.UTC().Equal(decidedAt))
 }

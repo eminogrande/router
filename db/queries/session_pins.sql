@@ -240,6 +240,15 @@ WHERE NOT @insert_only::boolean;
 -- ended time that would satisfy any arrival-time re-check and would overwrite
 -- the newer turn. The unstamped writeback never moves the marker, so that
 -- turn's own later stamped report still applies as strictly newer.
+-- A first delivery of an older decision is refused too once the turn of a
+-- newer decision has already been served: a report whose apply failed writes nothing
+-- (marker still NULL) and its released lease retry can land after the newer
+-- turn's unstamped writeback. Such a retry is not ordered by the marker, so
+-- the guard asks the route_decisions rows for a strictly newer forced
+-- decision whose turn ended before this row's last_turn_ended_at, which is
+-- exactly the newer decision whose served writeback is on the row. A decision
+-- that is merely newer but still in flight does not match, and the unstamped
+-- writeback itself is never refused, so a turn's own report still applies.
 -- When that decision alone introduced a switch (prior_served_model differs from
 -- the decided model and session_ever_switched is false) and the report names the
 -- prior model, the switch never happened and the latch is cleared.
@@ -340,6 +349,18 @@ WHERE session_key = @session_key::bytea
     sqlc.narg(usage_decided_at)::timestamptz IS NULL
     OR last_usage_decided_at IS NULL
     OR last_usage_decided_at < sqlc.narg(usage_decided_at)::timestamptz
+  )
+  AND (
+    sqlc.narg(usage_decided_at)::timestamptz IS NULL
+    OR NOT EXISTS (
+      SELECT 1
+      FROM router.route_decisions rd
+      WHERE rd.session_key = @session_key::bytea
+        AND rd.history_target = 'force_history'
+        AND rd.pin_role || '_force_hist' = @role::varchar
+        AND rd.decided_at > sqlc.narg(usage_decided_at)::timestamptz
+        AND rd.decided_at < last_turn_ended_at
+    )
   );
 
 -- Replaces the thread's tokenizer calibration (observations and measured
