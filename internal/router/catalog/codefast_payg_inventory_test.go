@@ -43,7 +43,6 @@ func TestCodeFastPAYGOpenModelsStayBound(t *testing.T) {
 	for id, upstream := range map[string]string{
 		"moonshotai/kimi-k3.1":         "kimi-k3.1-pro",
 		"deepseek/deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
-		"qwen/qwen4-max":               "qwen4-max",
 	} {
 		binding, ok := catalog.BindingFor(id, providers.ProviderCodeFastPAYGOpenAI)
 		require.True(t, ok, "verified open-model PAYG stays bound: %s", id)
@@ -59,7 +58,11 @@ func TestCodeFastUnlimitedBindingsSurviveForBothAccounts(t *testing.T) {
 	for _, id := range roster {
 		model, ok := catalog.ByID(id)
 		require.True(t, ok, id)
-		require.Equal(t, catalog.SourceOpenSource, model.Source, id)
+		// The roster is operator-approved by ID and is not the open pool: a model
+		// whose weights are unpublished (qwen/qwen4-max) may stay here while the
+		// open-pool gate in open_weights_evidence_test.go keeps it out of Max and
+		// verified included funding.
+		require.NotEqual(t, catalog.SourceUnknown, model.Source, id)
 		for _, provider := range []string{
 			providers.ProviderCodeFastUnlimitedOpenAI,
 			providers.ProviderCodeFastUnlimitedAnthropic,
