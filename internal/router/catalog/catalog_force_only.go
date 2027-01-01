@@ -19,10 +19,6 @@ var forceOnlyModels = []Model{
 		{Provider: providers.ProviderOpenRouter,
 			Price: Pricing{InputUSDPer1M: 0.15, OutputUSDPer1M: 0.50, CacheReadMultiplier: 0.03 / 0.15}},
 	}},
-	{ID: "qwen/qwen4-max", Source: SourceClosedSource, ForceModelOnly: true, ContextWindow: 1_000_000, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
-		{Provider: providers.ProviderDeepInfra, UpstreamID: "Qwen/Qwen4-Max",
-			Price: Pricing{InputUSDPer1M: 1.413, OutputUSDPer1M: 4.240, CacheReadMultiplier: 0.071 / 1.413}},
-	}},
 	{ID: "qwen/qwen3.7-max", Source: SourceClosedSource, ForceModelOnly: true, ContextWindow: 256_000, MaxOutputTokens: 131_072, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "Qwen/Qwen3.7-Max", Price: Pricing{
 			InputUSDPer1M: 2.500, OutputUSDPer1M: 7.500, CacheReadMultiplier: 0.20,
@@ -33,10 +29,6 @@ var forceOnlyModels = []Model{
 	{ID: "qwen/qwen3.8-27b", Source: SourceOpenSource, ForceModelOnly: true, ContextWindow: 262_144, MaxOutputTokens: 65_536, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "Qwen/Qwen3.8-27B",
 			Price: Pricing{InputUSDPer1M: 0.200, OutputUSDPer1M: 2.500, CacheReadMultiplier: 0.25}},
-	}},
-	{ID: "minimax/minimax-m4", Source: SourceClosedSource, ForceModelOnly: true, ContextWindow: 1_000_000, MaxOutputTokens: 262_144, Providers: []ProviderBinding{
-		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M4",
-			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100, CacheReadMultiplier: 0.05 / 0.800}},
 	}},
 	{ID: "deepseek/deepseek-v4-flash-0731", Source: SourceOpenSource, ForceModelOnly: true, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, ImageInput: ImageInputUnsupported, Providers: []ProviderBinding{
 		{Provider: providers.ProviderDeepInfra, UpstreamID: "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -72,7 +64,6 @@ func activeForceOnlyModels() []Model {
 			servedElsewhere[model.ID] = struct{}{}
 		}
 	}
-	servedElsewhere["minimax/minimax-m4"] = struct{}{}
 	kept := forceOnlyModels[:0]
 	for _, model := range forceOnlyModels {
 		if _, dup := servedElsewhere[model.ID]; !dup {
