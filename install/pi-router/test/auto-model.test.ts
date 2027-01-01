@@ -88,6 +88,18 @@ test("the weave provider offers only the Weave Router entry", () => {
 	assert.deepEqual(WEAVE_MODELS.map((model) => [model.id, model.name]), [[WEAVE_AUTO_MODEL_ID, "Weave Router"]]);
 });
 
+// pi replaces every image block with "(image omitted: model does not support
+// images)" unless the advertised entry lists "image" in `input`. Auto then never
+// sees a media turn, so the router's has_images media path cannot fire. The
+// router decides which image-capable model serves; the client must only keep
+// advertising that Auto accepts images. (router #640)
+test("Auto advertises image input so pi sends the image instead of a placeholder", () => {
+	const auto = WEAVE_MODELS.find((model) => model.id === WEAVE_AUTO_MODEL_ID);
+	assert.ok(auto, "the weave provider must still offer Auto");
+	assert.ok(auto.input.includes("image"), "Auto must accept images");
+	assert.ok(auto.input.includes("text"), "Auto must still accept text");
+});
+
 test("an auto request carries the wire model and other requests are untouched", async () => {
 	const extension = harness();
 	const rewritten = await extension.emit("before_provider_request", { payload: { model: WEAVE_AUTO_MODEL_ID, max_tokens: 1 } }, context(autoModel, os.tmpdir()));

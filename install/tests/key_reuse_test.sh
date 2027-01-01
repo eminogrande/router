@@ -497,6 +497,14 @@ check_target_reuse pi       --pi       ".pi/models.json"    pi_key
 check "pi: key file matches the config copy" \
   "$(tr -d '[:space:]' <"$work/pi-dir/.pi/.weave_router_key" 2>/dev/null)" "rk_pi_second"
 
+# pi replaces every image block with an omission placeholder unless the written
+# Auto entry lists "image", which would hide every media turn from the router's
+# has_images path. The generated models.json is a client advertisement, so it has
+# to keep saying Auto accepts images. (router #640)
+check "pi: written Auto entry advertises image input" \
+  "$(jq -c '.providers.weave.models[] | select(.id == "auto") | .input' "$work/pi-dir/.pi/models.json" 2>/dev/null)" \
+  '["text","image"]'
+
 # ---------- update must not retarget a custom endpoint ----------
 #
 # Claude Code already carried its endpoint across an update; the other three

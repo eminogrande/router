@@ -13,6 +13,32 @@ The router reuses the typed catalog facts already used by routing and dispatch:
 
 No model or provider name is hardcoded in serving code.
 
+## The client must send the image first
+
+Every rule below only runs on an image the router actually receives. A client that
+advertises Auto as text-only replaces the image with a placeholder before the
+request leaves the machine, so `has_images` is false and no media routing happens.
+Pi does this per model entry: it keeps image blocks only when the entry's `input`
+lists `"image"`, and otherwise emits `(image omitted: model does not support images)`.
+
+Auto therefore advertises `["text", "image"]` in every place this repository
+writes or documents a client model entry:
+
+- `clients/x402-pi-router/src/config.ts` (`X402_MODELS`) and
+  `install/pi-router/src/config.ts` (`WEAVE_MODELS`) — the entries the extensions
+  register per process.
+- `install/install.sh` (`write_pi_models_config`) and `install/npm/windows.js`
+  (`installPi`) — the generated `models.json`.
+- The OpenCode and Copilot entries carry the same capability as
+  `attachment: true` / `modalities.input`.
+- `docs/CHORES.md` — the chores agent's own `models.json`.
+
+`/v1/models` lists model IDs only and carries no modality field, so it cannot
+contradict these entries. Each declaration above has a regression test; a
+hand-written provider entry in a live `models.json` is outside this repository and
+has to be corrected on that machine. Explicitly pinned text-only models keep their
+placeholder: only Auto promises to route an image.
+
 ## Normal selection vs. the rescue walk
 
 Two different paths make image decisions on a turn:
