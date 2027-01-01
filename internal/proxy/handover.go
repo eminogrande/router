@@ -360,7 +360,7 @@ func extractAnthropicUsage(body []byte) handover.Usage {
 }
 
 func buildSummaryRequestBody(env *translate.RequestEnvelope, target inference.Target, instruction string, maxTokens int) (providers.PreparedRequest, string, error) {
-	opts := translate.EmitOptions{TargetModel: target.CatalogID, TargetProvider: target.Provider}
+	opts := translate.EmitOptions{TargetModel: target.CatalogID, TargetProvider: target.Provider, Capabilities: router.Lookup(target.CatalogID)}
 	var prep providers.PreparedRequest
 	var err error
 	path := "/v1/messages"
