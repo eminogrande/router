@@ -33,6 +33,12 @@ func goldenAnthropicBody(stream bool) string {
 	return fmt.Sprintf(`{"model":"claude-sonnet-4-5","max_tokens":4096,"stream":%t,"messages":[{"role":"user","content":"Say hi"}]}`, stream)
 }
 
+// goldenAnthropicToolBody asks for a tool call so a cut stream leaves the
+// caller holding an unfinished tool block.
+const goldenAnthropicToolBody = `{"model":"claude-sonnet-4-5","max_tokens":4096,"stream":true,` +
+	`"messages":[{"role":"user","content":"read src/a"}],` +
+	`"tools":[{"name":"read_file","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}}]}`
+
 func goldenOpenAIBody(stream bool) string {
 	return fmt.Sprintf(`{"model":"gpt-5","stream":%t,"messages":[{"role":"user","content":"Say hi"}]}`, stream)
 }
