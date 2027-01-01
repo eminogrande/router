@@ -6,6 +6,7 @@ import time
 import httpx
 
 from artifacts import load_artifact
+from capability_table import DEFAULT_MODEL
 from scorer import REASON_FALLBACK, REASON_STAGE2, NuriScorer
 
 
@@ -17,7 +18,7 @@ def request() -> dict[str, object]:
         "latest_user_text": "Analyse this non-trivial concurrency bug in detail.",
         "estimated_input_tokens": 100,
         "candidates": [
-            {"roster_id": "minimax/minimax-m4", "provider": "openrouter"},
+            {"roster_id": DEFAULT_MODEL, "provider": "openrouter"},
             {"roster_id": "z-ai/glm-5.4", "provider": "openrouter"},
         ],
     }
@@ -46,7 +47,7 @@ def test_slow_embedder_uses_feature_only_xgboost() -> None:
     assert outcome.route_ms < 240
     assert outcome.embedder_status == "unavailable"
     assert outcome.decision.reason == REASON_STAGE2
-    assert outcome.decision.model in {"minimax/minimax-m4", "z-ai/glm-5.4"}
+    assert outcome.decision.model in {DEFAULT_MODEL, "z-ai/glm-5.4"}
 
 
 def test_slow_regressor_is_cut_off_and_falls_back() -> None:
@@ -68,7 +69,8 @@ def test_slow_regressor_is_cut_off_and_falls_back() -> None:
     elapsed, outcome = asyncio.run(scenario())
     assert elapsed < 0.050
     assert outcome.decision.reason == REASON_FALLBACK
-    assert outcome.decision.model == "minimax/minimax-m4"
+    # The fallback forces the configured default while Go offers it (#662).
+    assert outcome.decision.model == DEFAULT_MODEL
 
 
 def test_malformed_embedding_uses_feature_only_xgboost() -> None:

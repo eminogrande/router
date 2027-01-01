@@ -27,7 +27,7 @@ ROUTER_POLICY_SIDECARS='{"nuri":"http://nuri-scorer:8090"}'
 | `NURI_ARTIFACT_VERSION` | `v0.3.0` | Boot-loaded version |
 | `NURI_CAPABILITY_TABLE` | built-in pool | Refreshable JSON or YAML table |
 
-The embedder accepts `{"text":"..."}` and returns `{"embedding":[...512 values...]}`. Embedder failure or timeout uses zeroed embeddings plus Stage 1 features. Regressor failure or deadline expiry uses the deterministic MiniMax-M4 fallback. If Go supplies candidates, every response selects only that set; a rule targeting an absent model degrades to the best eligible utility.
+The embedder accepts `{"text":"..."}` and returns `{"embedding":[...512 values...]}`. Embedder failure or timeout uses zeroed embeddings plus Stage 1 features. Regressor failure or deadline expiry uses the deterministic fallback, which forces `capability_table.DEFAULT_MODEL` (`minimax/minimax-m3.1-flash`). If Go supplies candidates, every response selects only that set; a rule targeting an absent model degrades to the best eligible utility. Both deterministic targets (`stage1.GREETING_MODEL` and `DEFAULT_MODEL`) must therefore stay in the open-only pool: `internal/router/catalog/scorer_deterministic_targets_test.go` pins each to a `SourceOpenSource` catalog row with published-weight evidence, so a model that leaves the pool (#662) cannot remain a target.
 
 ## Candidate set rule
 

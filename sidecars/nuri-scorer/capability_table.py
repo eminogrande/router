@@ -10,7 +10,11 @@ from typing import Any, Mapping
 
 import yaml
 
-DEFAULT_MODEL = "minimax/minimax-m4"
+# The deterministic fallback's forced target. Like the Stage-1 rule targets it
+# must be a model the open-only product offers, or an XGBoost failure silently
+# degrades to the best eligible utility (#662). It matches Go's prod Compose
+# ROUTER_POLICY_DEADLINE_DEFAULT_MODEL after #664.
+DEFAULT_MODEL = "minimax/minimax-m3.1-flash"
 SKILL_DOMAINS = ("coding", "reasoning", "tools", "general")
 
 
@@ -70,6 +74,10 @@ class CapabilityTable(dict[str, ModelCapability]):
 
 _DEFAULTS = (
     ModelCapability("minimax/minimax-m4", "openrouter", "fast/balanced", 0.62, 0.80, 3.10, 0.20, speed_score=0.55),
+    # The deterministic targets (stage1.GREETING_MODEL, DEFAULT_MODEL) must be
+    # servable from the built-in table too, or they degrade on a bare local run
+    # (#662).
+    ModelCapability("minimax/minimax-m3.1-flash", "minimax", "high", 0.62, 0.15, 0.60, 0.20),
     ModelCapability("moonshotai/kimi-k3.1", "openrouter", "frontier/hard", 0.92, 2.00, 10.00, 0.85, speed_score=0.45),
     ModelCapability("z-ai/glm-5.4", "openrouter", "balanced/coding", 0.78, 1.00, 3.20, 0.55),
     ModelCapability("deepseek/deepseek-v4.1-flash", "openrouter", "fast", 0.58, 0.10, 0.50, 0.15, speed_score=0.95),

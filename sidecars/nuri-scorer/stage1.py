@@ -7,7 +7,13 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 ESCALATION_MODEL = "moonshotai/kimi-k3.1"
-GREETING_MODEL = "minimax/minimax-m4"
+# The greeting target must be a model the open-only product offers: Go filters
+# candidates before this rule runs, and a rule naming an absent model degrades
+# to the best eligible utility. minimax/minimax-m3.1-flash is open-source with
+# published weights, carries a native MiniMax binding and is the cheapest
+# measured MiniMax row in config/nuri-models.yaml. minimax/minimax-m4 left the
+# open pool when its first-party weights stayed unpublished (#662, #664).
+GREETING_MODEL = "minimax/minimax-m3.1-flash"
 
 NUMERIC_FEATURE_NAMES = (
     "estimated_input_tokens",
