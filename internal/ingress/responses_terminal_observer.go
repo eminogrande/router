@@ -55,6 +55,14 @@ func (o *ResponsesTerminalObserver) ArmOutputProgress(mark func()) (armed bool) 
 	return arm.ArmOutputProgress(mark)
 }
 
+func (o *ResponsesTerminalObserver) ArmReasoningProgress(mark func()) (armed bool) {
+	arm, ok := o.inner.(interface{ ArmReasoningProgress(func()) bool })
+	if !ok {
+		return false
+	}
+	return arm.ArmReasoningProgress(mark)
+}
+
 func (o *ResponsesTerminalObserver) scan(p []byte) {
 	o.buf.Write(p)
 	for {

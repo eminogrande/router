@@ -77,6 +77,17 @@ func (u *UsageExtractor) ArmOutputProgress(mark func()) bool {
 	return arm.ArmOutputProgress(mark)
 }
 
+func (u *UsageExtractor) ArmReasoningProgress(mark func()) bool {
+	if u == nil || u.inner == nil {
+		return false
+	}
+	arm, ok := u.inner.(interface{ ArmReasoningProgress(func()) bool })
+	if !ok {
+		return false
+	}
+	return arm.ArmReasoningProgress(mark)
+}
+
 func (u *UsageExtractor) RecordProviderUsage(facts usage.Facts) {
 	if u != nil {
 		u.extractor.RecordProviderUsage(facts)

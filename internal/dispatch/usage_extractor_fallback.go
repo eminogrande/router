@@ -46,3 +46,11 @@ func (w *fallbackUsageResponseWriter) ArmOutputProgress(mark func()) bool {
 	}
 	return arm.ArmOutputProgress(mark)
 }
+
+func (w *fallbackUsageResponseWriter) ArmReasoningProgress(mark func()) bool {
+	arm, ok := w.inner.(interface{ ArmReasoningProgress(func()) bool })
+	if !ok {
+		return false
+	}
+	return arm.ArmReasoningProgress(mark)
+}
