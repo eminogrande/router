@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -510,23 +511,56 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("skip_providers", result["skipped"][0]["reason"])
 
     def test_a_curated_provider_is_reported_and_never_bound_or_retired(self):
-        curated = actor.CURATED_PROVIDERS[0]
-        result = self.plan(
-            [
-                listed(
-                    curated,
-                    unbound=[unbound("Vendor-New", (1.0, 2.0))],
-                    dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])],
-                )
-            ],
-            confirmation=[
-                listed(curated, dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])])
-            ],
-        )
+        curated = "codefast_payg_openai"
+        with mock.patch.object(actor, "CURATED_PROVIDERS", (curated,)):
+            result = self.plan(
+                [
+                    listed(
+                        curated,
+                        unbound=[unbound("Vendor-New", (1.0, 2.0))],
+                        dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])],
+                    )
+                ],
+                confirmation=[
+                    listed(curated, dropped=[dropped("vendor/known", "Vendor-Known", others=["openrouter"])])
+                ],
+            )
 
         self.assertEqual([], result["bind"])
         self.assertEqual([], result["retire"])
         self.assertIn("curated_providers", result["skipped"][0]["reason"])
+
+    def test_the_retired_proprietary_payg_provider_is_not_curated(self):
+        # #625 removed the proprietary CodeFast PAYG route from the fork, so the
+        # lifecycle actor must not follow or report its listings.
+        self.assertNotIn("codefast_payg_anthropic", actor.CURATED_PROVIDERS)
+        self.assertIn("codefast_payg_anthropic", actor.SKIP_PROVIDERS)
+
+    def test_a_refresh_cannot_rebind_the_retired_proprietary_payg_provider(self):
+        # A refresh over a findings file that still names the retired route must
+        # bind nothing for it: the lifecycle policy never follows the route, so
+        # the actor skips the provider instead of writing a binding row.
+        root = Path(actor.__file__).resolve().parent.parent
+        constants = actor.provider_constants(root)
+
+        result = actor.plan(
+            findings([listed("codefast_payg_anthropic", unbound=[unbound("Vendor-New", (1.0, 2.0))])]),
+            None,
+            empty_state(),
+            self.pool,
+            constants,
+            None,
+        )
+
+        self.assertEqual([], result["bind"])
+        self.assertEqual([], result["offer"])
+        self.assertEqual([], result["retire"])
+        skipped = [entry["provider"] for entry in result["skipped"]]
+        self.assertIn("codefast_payg_anthropic", skipped)
+        self.assertIn(
+            "skip_providers",
+            next(entry["reason"] for entry in result["skipped"] if entry["provider"] == "codefast_payg_anthropic"),
+        )
 
 
 class FoldingTests(unittest.TestCase):

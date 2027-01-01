@@ -61,41 +61,6 @@ func codeFastUnlimitedBindings(upstream string) []ProviderBinding {
 	}
 }
 
-var codeFastPAYGClaudeModels = map[string]struct{}{
-	"claude-fable-5": {}, "claude-fable-5-2": {},
-	"claude-opus-4-6": {}, "claude-opus-4-7": {}, "claude-opus-4-8": {},
-	"claude-opus-5": {}, "claude-opus-5-5": {},
-	"claude-sonnet-4-6": {}, "claude-sonnet-5": {}, "claude-sonnet-5-5": {},
-	"claude-haiku-4-5": {}, "claude-haiku-5-5": {},
-}
-
-func withCodeFastPAYGClaudeBindings(models []Model) []Model {
-	for i := range models {
-		if _, ok := codeFastPAYGClaudeModels[models[i].ID]; !ok {
-			continue
-		}
-		for _, binding := range models[i].Providers {
-			if binding.Provider != providers.ProviderAnthropic {
-				continue
-			}
-			payg := ProviderBinding{
-				Provider: providers.ProviderCodeFastPAYGAnthropic, UpstreamID: models[i].ID,
-				ForceModelOnly: true, Price: binding.Price,
-			}
-			insertAt := len(models[i].Providers)
-			for j, candidate := range models[i].Providers {
-				if candidate.SubscriptionOverflowOnly {
-					insertAt = j
-					break
-				}
-			}
-			models[i].Providers = slices.Insert(models[i].Providers, insertAt, payg)
-			break
-		}
-	}
-	return models
-}
-
 func codeFastPAYGOpenAIBinding(upstream string, price Pricing) ProviderBinding {
 	return ProviderBinding{
 		Provider: providers.ProviderCodeFastPAYGOpenAI, UpstreamID: upstream,

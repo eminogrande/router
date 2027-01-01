@@ -117,7 +117,6 @@ func registerCodeFastBillingProviders(
 		{providers.ProviderCodeFastUnlimitedOpenAI2, "CodeFast unlimited OpenAI (second key)", providers.FamilyOpenAICompat},
 		{providers.ProviderCodeFastUnlimitedAnthropic2, "CodeFast unlimited Anthropic (second key)", providers.FamilyAnthropic},
 		{providers.ProviderCodeFastPAYGOpenAI, "CodeFast PAYG OpenAI (explicit model only)", providers.FamilyOpenAICompat},
-		{providers.ProviderCodeFastPAYGAnthropic, "CodeFast PAYG Anthropic (quarantined)", providers.FamilyAnthropic},
 	} {
 		baseURL := providers.CodeFastBaseURL(route.provider)
 		if err := providers.ValidateCodeFastBaseURL(route.provider, baseURL); err != nil {
