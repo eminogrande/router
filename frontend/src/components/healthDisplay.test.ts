@@ -435,10 +435,21 @@ test("served-by-provider treats a sample whose rows do not add up as unknown", (
 
 test("checklist steps show the report's own state and never treat missing or stale as observed", () => {
   const report = overview({
-    refresh_checklist: { status: "ok", as_of: "2026-12-30T08:00:00Z", max_age_hours: 24, overall: "review" },
+    refresh_checklist: {
+      status: "ok",
+      as_of: "2026-12-30T08:00:00Z",
+      max_age_hours: 24,
+      overall: "review",
+    },
     steps: [
       { id: "discover", label: "Discovery", status: "observed", state: "pass", age_hours: 2.5 },
-      { id: "normalize", label: "Normalize", status: "unknown", state: "review", reason: "unpriced" },
+      {
+        id: "normalize",
+        label: "Normalize",
+        status: "unknown",
+        state: "review",
+        reason: "unpriced",
+      },
       { id: "probe", label: "Probe", status: "unknown", state: "missing" },
       { id: "benchmark", label: "Benchmark", status: "unknown", state: "stale" },
       { id: "publish", label: "Publish", status: "unknown" },
@@ -470,6 +481,8 @@ test("the checklist label never claims a report that was not read", () => {
     "Checklist report unreadable",
   );
   expect(
-    refreshChecklistLabel(overview({ refresh_checklist: { status: "ok", as_of: "", overall: "future-word" } })),
+    refreshChecklistLabel(
+      overview({ refresh_checklist: { status: "ok", as_of: "", overall: "future-word" } }),
+    ),
   ).toBe("Checklist report of unknown time: overall unknown");
 });

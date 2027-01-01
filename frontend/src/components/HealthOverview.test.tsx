@@ -298,7 +298,13 @@ test("a checklist report shows the report's own state, blocker and evidence age 
         state: "review",
         reason: "2 unpriced offers need review",
       },
-      { id: "reconcile", label: "Reconcile", status: "failed", state: "failed", reason: "draft PR" },
+      {
+        id: "reconcile",
+        label: "Reconcile",
+        status: "failed",
+        state: "failed",
+        reason: "draft PR",
+      },
       { id: "publish", label: "Publish", status: "unknown", state: "missing" },
       { id: "probe", label: "Probe", status: "unknown", state: "stale" },
       { id: "benchmark", label: "Benchmark", status: "unknown" },
@@ -306,7 +312,9 @@ test("a checklist report shows the report's own state, blocker and evidence age 
   });
   render(<HealthOverviewPanel />);
   const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
-  expect(screen.getByText(/Checklist report of 2026-12-30T08:00:00Z: overall review/)).toBeVisible();
+  expect(
+    screen.getByText(/Checklist report of 2026-12-30T08:00:00Z: overall review/),
+  ).toBeVisible();
   const rows = within(checklist).getAllByRole("listitem");
   expect(rows).toHaveLength(6);
   expect(within(rows[0]).getByText("Pass")).toBeVisible();

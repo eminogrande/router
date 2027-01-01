@@ -44,7 +44,8 @@ export function healthSteps(overview: HealthOverview): HealthStepView[] {
     // A state word this build does not know is never trusted, even when the
     // response also says observed. Only a response without any state (an older
     // build) falls back to its own status.
-    const status = reported !== "" ? (known ? statusForState(state) : "unknown") : trustedStatus(step.status);
+    const status =
+      reported !== "" ? (known ? statusForState(state) : "unknown") : trustedStatus(step.status);
     return {
       id: step.id,
       label: step.label,
