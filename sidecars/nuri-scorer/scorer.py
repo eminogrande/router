@@ -96,6 +96,15 @@ NEAR_TIE_MIN_SAMPLES = 5
 # guess. Go sends the real length in `routing_knobs.expected_output_tokens`.
 DEFAULT_ESTIMATED_OUTPUT_TOKENS = 512
 
+# A CapReasoning candidate spends output tokens on hidden reasoning before it
+# emits a visible answer; the provider bills those tokens at the output rate.
+# Every reasoning candidate is priced with this reserve. When the caller's own
+# max_tokens ceiling cannot hold the reserve plus the expected answer, the
+# route yields selection to compatible ones: an exhausted reasoning budget
+# ends as a length finish with no visible content. Only Go's candidate
+# capability flag marks reasoning; no model id is named here.
+REASONING_RESERVE_TOKENS = 1024
+
 # Capability variants are distinct models after #352: a ``:vision`` sibling of a
 # measured ``:text`` base is a separate candidate with its own price and its own
 # (still unmeasured) profile. The shared identity contract lives in
@@ -572,6 +581,33 @@ def _price_tie_candidates(
     return solid or list(near_ties)
 
 
+def _usable_max_tokens(value: Any) -> int | None:
+    """Return a caller output cap, or None when there is no usable cap.
+
+    Only a plain positive integer is a cap. A bool is an integer in Python
+    but never a token count, and a missing, zero, negative or malformed value
+    means the caller expressed no ceiling, so no route is demoted.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _requested_max_tokens(request: Mapping[str, Any]) -> int | None:
+    """The caller's own output cap, when Go supplied a usable positive one."""
+    knobs = request.get("routing_knobs")
+    value = knobs.get("max_tokens") if isinstance(knobs, Mapping) else None
+    return _usable_max_tokens(value)
+
+
+def _supports_reasoning(candidate: Mapping[str, Any]) -> bool:
+    """Go flags a CapReasoning candidate; an older Go build omits the fact."""
+    capabilities = candidate.get("capabilities")
+    if not isinstance(capabilities, Mapping):
+        return False
+    return capabilities.get("supports_reasoning") is True
+
+
 def _reads_media(candidate: Mapping[str, Any]) -> bool:
     """A candidate Go flags text-only cannot read images, audio or documents."""
     capabilities = candidate.get("capabilities")
@@ -679,6 +715,7 @@ def score_candidates(
     refusal_detected: bool = False,
     routing: RoutingPrefs | None = None,
     expected_output_tokens: int = DEFAULT_ESTIMATED_OUTPUT_TOKENS,
+    max_tokens: int | None = None,
 ) -> ScoreDecision:
     """Rank by difficulty-fit skill and speed, then save cost inside near-ties.
 
@@ -691,6 +728,12 @@ def score_candidates(
     `expected_output_tokens` is the output length Go expects for this turn; the
     cost estimate uses it, and a turn Go cannot size keeps the documented
     fallback instead of being priced as free.
+
+    `max_tokens` is the caller's own output ceiling. A reasoning candidate is
+    priced with `REASONING_RESERVE_TOKENS` of hidden output, and when the
+    ceiling cannot hold that reserve plus the expected answer it yields
+    selection to compatible routes rather than ending on an empty length
+    finish. A missing or unusable ceiling never demotes a route.
 
     Candidate set rule: the scorer ranks exactly what Go offers and adds
     nothing. It does not restrict ranking to the pool table. Go owns pool
@@ -711,6 +754,7 @@ def score_candidates(
     routing = routing or DEFAULT_ROUTING_PREFS
     table = table or default_capability_table()
     output_tokens = _usable_output_tokens(expected_output_tokens)
+    budget = _usable_max_tokens(max_tokens)
     normalized = normalize_candidates(candidates, table=table)
     if isinstance(table, CapabilityTable) and table.disabled:
         configured_ids = table.keys() | table.disabled
@@ -771,6 +815,7 @@ def score_candidates(
     scores: dict[str, float] = {}
     ranking_quality: list[float] = []
     over_cap: list[bool] = []
+    starved: list[bool] = []
     pool_wide = len(normalized) >= COLLAPSE_CAP_MIN_POOL
     fair_share = 1.0 / len(normalized) if pool_wide else 0.0
     utilities: list[_Utility] = []
@@ -808,9 +853,13 @@ def score_candidates(
     for index, (capability, canonical, candidate) in enumerate(profiles):
         identity = capability.model
         quality = qualities[index]
+        reasoning = _supports_reasoning(candidate)
+        candidate_output_tokens = (
+            output_tokens + REASONING_RESERVE_TOKENS if reasoning else output_tokens
+        )
         estimated_cost = (
             stage1.estimated_input_tokens * capability.input_usd
-            + output_tokens * capability.output_usd
+            + candidate_output_tokens * capability.output_usd
         ) / 1_000_000
         cost = min(1.0, math.log1p(estimated_cost * 1000) / math.log1p(25))
         speed_bonus = (
@@ -839,6 +888,11 @@ def score_candidates(
                 )
         over_cap.append(
             dampened and pool_wide and share > routing.anti_collapse_max_share
+        )
+        starved.append(
+            reasoning
+            and budget is not None
+            and budget < output_tokens + REASONING_RESERVE_TOKENS
         )
         utility = min(
             1.0,
@@ -871,6 +925,12 @@ def score_candidates(
         under_cap = [item for item in utilities if not over_cap[item[3]]]
         if under_cap:
             selectable = under_cap
+    if any(starved):
+        # A starved reasoning route stays scored and still serves when every
+        # offered route is starved; it only yields to a compatible one.
+        compatible = [item for item in selectable if not starved[item[3]]]
+        if compatible:
+            selectable = compatible
 
     chosen = None
     if escalate and any(
@@ -1112,6 +1172,7 @@ class NuriScorer:
             refusal_detected=refusal_signal(request),
             routing=self.routing,
             expected_output_tokens=_expected_output_tokens(request),
+            max_tokens=_requested_max_tokens(request),
         )
 
     def _fallback(

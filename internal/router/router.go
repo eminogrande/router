@@ -61,6 +61,7 @@ type Overrides struct {
 	SpeedWeight          *float64
 	OutputCostRatio      *float64
 	ExpectedOutputTokens *int
+	RequestedMaxTokens   int
 	PerModelVerbosity    *bool
 	ForceEffort          string
 }

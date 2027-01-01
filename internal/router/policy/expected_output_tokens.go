@@ -25,5 +25,6 @@ func routingKnobsWithExpectedOutputTokens(req router.Request) *router.Overrides 
 	}
 	estimate := ExpectedOutputTokens(req.RoutingKnobs, req.Session.PolicyTurnContext, req.RequestedMaxTokens)
 	knobs.ExpectedOutputTokens = &estimate
+	knobs.RequestedMaxTokens = req.RequestedMaxTokens
 	return &knobs
 }
