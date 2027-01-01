@@ -233,10 +233,13 @@ WHERE NOT @insert_only::boolean;
 -- holds that exact decision (turn end and served model), atomically.
 -- A non-NULL usage_decided_at orders the write on the decision clock: a report
 -- for a decision newer than the last applied one always applies, whatever its
--- arrival time. A report repeating the applied decision is a retry: it applies
--- only while no newer turn has arrived by last_turn_ended_at, so a late retry
--- cannot clobber a newer served turn's unstamped writeback (which does not move
--- the marker, so that turn's own later report still applies as strictly newer).
+-- arrival time. A report repeating the applied decision is a retry and never
+-- applies: production stamps EndedAt from the server clock at write time
+-- (both the /v1/route/usage report and the served turn's own writeback), so a
+-- retry that arrives after a newer turn's writeback always carries a later
+-- ended time that would satisfy any arrival-time re-check and would overwrite
+-- the newer turn. The unstamped writeback never moves the marker, so that
+-- turn's own later stamped report still applies as strictly newer.
 -- When that decision alone introduced a switch (prior_served_model differs from
 -- the decided model and session_ever_switched is false) and the report names the
 -- prior model, the switch never happened and the latch is cleared.
@@ -337,8 +340,6 @@ WHERE session_key = @session_key::bytea
     sqlc.narg(usage_decided_at)::timestamptz IS NULL
     OR last_usage_decided_at IS NULL
     OR last_usage_decided_at < sqlc.narg(usage_decided_at)::timestamptz
-    OR (last_usage_decided_at = sqlc.narg(usage_decided_at)::timestamptz
-      AND (last_turn_ended_at IS NULL OR @last_turn_ended_at::timestamptz >= last_turn_ended_at))
   );
 
 -- Replaces the thread's tokenizer calibration (observations and measured

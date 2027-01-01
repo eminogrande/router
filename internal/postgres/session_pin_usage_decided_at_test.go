@@ -159,8 +159,8 @@ func TestSessionPinRepo_UpsertWithANewStrategyClearsTheDecidedMarker(t *testing.
 //
 //	+1s  T1 decided            +10s T1 report arrives (stamped, hit the cap)
 //	+11s T2 decided            +20s T2 served-turn writeback (unstamped, no cap)
-//	                           +15s T1 report retried, arrival-stamped before T2 ended
-//	                           +30s T2 report arrives (stamped)
+//	                           +30s T1 report retried, arrival-stamped after T2's writeback
+//	                           +40s T2 report arrives (stamped)
 func TestSessionPinRepo_UpdateUsageRejectsALateRetryOverANewerUnstampedTurn(t *testing.T) {
 	repo, key, ctx, base := decidedUsageFixture(t)
 	pool := testPool(t)
@@ -207,16 +207,19 @@ func TestSessionPinRepo_UpdateUsageRejectsALateRetryOverANewerUnstampedTurn(t *t
 	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(20 * time.Second), limitAt: epoch, decidedAt: base.Add(time.Second)}, read(),
 		"the unstamped writeback advances the turn end and clears the cap but leaves the decision marker alone")
 
-	// +15s < +20s: a retry of T1's report repeats the applied decision but arrived
-	// before T2 ended, so it is stale and must be rejected without touching the row.
-	err := write(base.Add(time.Second), true, base.Add(15*time.Second), "model-a", 11, 0, true)
+	// +30s: a retry of T1's report repeats the applied decision and arrives after
+	// T2's unstamped writeback. In production both writers stamp EndedAt from the
+	// server clock at write time, so a retry that lands behind a newer writeback
+	// always carries a later ended time; it must still be rejected without
+	// touching the row.
+	err := write(base.Add(time.Second), true, base.Add(30*time.Second), "model-a", 11, 0, true)
 	require.ErrorIs(t, err, sessionpin.ErrUsageSuperseded)
 	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(20 * time.Second), limitAt: epoch, decidedAt: base.Add(time.Second)}, read(),
 		"a late retry must not restore the older counts or re-attach the older cap")
 
-	// +30s: T2's own report is strictly newer on the decision clock and applies.
-	require.NoError(t, write(base.Add(11*time.Second), true, base.Add(30*time.Second), "model-b", 24, 9, false))
-	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(30 * time.Second), limitAt: epoch, decidedAt: base.Add(11 * time.Second)}, read())
+	// +40s: T2's own report is strictly newer on the decision clock and applies.
+	require.NoError(t, write(base.Add(11*time.Second), true, base.Add(40*time.Second), "model-b", 24, 9, false))
+	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(40 * time.Second), limitAt: epoch, decidedAt: base.Add(11 * time.Second)}, read())
 }
 
 // The normal forced-turn order: the served turn's unstamped writeback lands at
