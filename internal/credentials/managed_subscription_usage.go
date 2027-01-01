@@ -38,6 +38,76 @@ type ManagedSubscriptionUsage struct {
 	ClaudeEnterpriseCapRefused   bool
 }
 
+type ManagedSubscriptionServedSnapshot struct {
+	GoogleSignInRetryServedPaid  bool
+	GoogleSignInRetryCredentials *requestcontext.Credentials
+	Served                       bool
+	CredentialSource             string
+	OverageInUse                 bool
+	SubscriptionAccountID        string
+	SubscriptionOwnerID          string
+	SubscriptionTier             auth.SubscriptionTier
+	Finished                     bool
+	WinningCredentials           *requestcontext.Credentials
+}
+
+func (u *ManagedSubscriptionUsage) ClearServed() {
+	if u == nil {
+		return
+	}
+	u.Served = false
+	u.CredentialSource = ""
+	u.OverageInUse = false
+	u.SubscriptionAccountID = ""
+	u.SubscriptionOwnerID = ""
+	u.SubscriptionTier = ""
+}
+
+func (u *ManagedSubscriptionUsage) SaveServed() ManagedSubscriptionServedSnapshot {
+	if u == nil {
+		return ManagedSubscriptionServedSnapshot{}
+	}
+	return ManagedSubscriptionServedSnapshot{
+		GoogleSignInRetryServedPaid:  u.GoogleSignInRetryServedPaid,
+		GoogleSignInRetryCredentials: u.GoogleSignInRetryCredentials,
+		Served:                       u.Served,
+		CredentialSource:             u.CredentialSource,
+		OverageInUse:                 u.OverageInUse,
+		SubscriptionAccountID:        u.SubscriptionAccountID,
+		SubscriptionOwnerID:          u.SubscriptionOwnerID,
+		SubscriptionTier:             u.SubscriptionTier,
+		Finished:                     u.Finished,
+		WinningCredentials:           u.WinningCredentials,
+	}
+}
+
+func (u *ManagedSubscriptionUsage) ResetServed() {
+	if u == nil {
+		return
+	}
+	u.ClearServed()
+	u.GoogleSignInRetryServedPaid = false
+	u.GoogleSignInRetryCredentials = nil
+	u.Finished = false
+	u.WinningCredentials = nil
+}
+
+func (u *ManagedSubscriptionUsage) RestoreServed(snap ManagedSubscriptionServedSnapshot) {
+	if u == nil {
+		return
+	}
+	u.GoogleSignInRetryServedPaid = snap.GoogleSignInRetryServedPaid
+	u.GoogleSignInRetryCredentials = snap.GoogleSignInRetryCredentials
+	u.Served = snap.Served
+	u.CredentialSource = snap.CredentialSource
+	u.OverageInUse = snap.OverageInUse
+	u.SubscriptionAccountID = snap.SubscriptionAccountID
+	u.SubscriptionOwnerID = snap.SubscriptionOwnerID
+	u.SubscriptionTier = snap.SubscriptionTier
+	u.Finished = snap.Finished
+	u.WinningCredentials = snap.WinningCredentials
+}
+
 func WithManagedSubscriptionUsage(ctx context.Context) context.Context {
 	if existing, _ := ctx.Value(ManagedSubscriptionUsageContextKey{}).(*ManagedSubscriptionUsage); existing != nil {
 		return ctx
