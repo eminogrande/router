@@ -43,6 +43,7 @@ type StreamTerminalObserver struct {
 	released        bool
 	hasOutput       bool
 	requireToolCall bool
+	holdOverflow    bool
 	wellFormed      bool
 	deliveryErr     error
 
@@ -94,6 +95,9 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 	if !o.released {
 		if o.chatErr != nil {
 			return 0, o.chatErr
+		}
+		if o.holdOverflow || o.holdsRequiredTool() {
+			return len(p), nil
 		}
 		if !o.hasOutput && o.withheld.Len() <= streamOutputGateCap {
 			return len(p), nil
@@ -198,6 +202,9 @@ func (o *StreamTerminalObserver) finalizeNonStream() (streamErr, deliveryErr err
 func (o *StreamTerminalObserver) releaseAtEOF() (streamErr, deliveryErr error) {
 	if o.chatErr != nil {
 		return o.chatErr, nil
+	}
+	if o.holdOverflow {
+		return ErrRequiredToolHoldOverflow, nil
 	}
 	stateErr := o.state.Err()
 	if o.released {

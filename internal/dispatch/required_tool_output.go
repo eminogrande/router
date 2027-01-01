@@ -7,10 +7,24 @@ import (
 	"weave-os/router/internal/providers"
 )
 
-var ErrRequiredToolOmitted = fmt.Errorf("required tool call omitted: %w", providers.ErrUpstreamEmptyCompletion)
+var (
+	ErrRequiredToolOmitted      = fmt.Errorf("required tool call omitted: %w", providers.ErrUpstreamEmptyCompletion)
+	ErrRequiredToolHoldOverflow = fmt.Errorf("required tool hold exceeded the withhold cap: %w", ErrRequiredToolOmitted)
+)
 
 func (o *StreamTerminalObserver) RequireToolCall() {
 	o.requireToolCall = true
+}
+
+func (o *StreamTerminalObserver) holdsRequiredTool() bool {
+	if !o.requireToolCall || o.hasOutput {
+		return false
+	}
+	if o.withheld.Len() > streamOutputGateCap {
+		o.holdOverflow = true
+		o.withheld.Reset()
+	}
+	return true
 }
 
 func (o *StreamTerminalObserver) eventHasUsableOutput(eventType string, payload []byte) bool {

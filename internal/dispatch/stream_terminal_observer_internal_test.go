@@ -248,3 +248,46 @@ func TestStreamTerminalObserverPropagatesTailWriteFailure(t *testing.T) {
 		})
 	}
 }
+
+// A required-tool stream must never flush unvalidated tool-less text to the
+// client, not even when the withheld reply outgrows the withhold cap. Past the
+// cap the turn fails as a bounded, retryable omission so rescue replaces it.
+func TestStreamTerminalObserverRequiredToolTextPastCapFailsBounded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	oversized := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("x", streamOutputGateCap+1) + `"}}]}` + "\n\n"
+	_, err := io.WriteString(observer, oversized)
+	require.NoError(t, err)
+	observer.Flush()
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "the withhold cap must not flush unvalidated tool-less text")
+	err = observer.Finalize()
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err), "the bounded overflow error must stay retryable for rescue")
+	assert.Empty(t, rec.Body.String())
+}
+
+// Once the withheld reply overflowed the cap, the buffered stream is
+// incomplete, so a tool call that arrives afterwards must not release a
+// truncated buffer to the client. The turn still fails bounded and retryable.
+func TestStreamTerminalObserverRequiredToolOverflowNeverReleasesTruncatedBuffer(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	oversized := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("y", streamOutputGateCap+1) + `"}}]}` + "\n\n"
+	_, err := io.WriteString(observer, oversized)
+	require.NoError(t, err)
+	tool := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+	_, err = io.WriteString(observer, tool)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "a truncated withheld buffer is never flushed, even after a late tool call")
+	err = observer.Finalize()
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err))
+	assert.Empty(t, rec.Body.String())
+}

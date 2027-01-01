@@ -10,7 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"weave-os/router/internal/billing"
+	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/flags"
+	"weave-os/router/internal/providers"
+	"weave-os/router/internal/providers/openai"
+	"weave-os/router/internal/proxy"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/hmm"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -276,4 +284,109 @@ func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButN
 	debits := f.repo.recordedDebits()
 	require.Len(t, debits, 1, "one served turn settles exactly once")
 	assert.Equal(t, requiredToolServedModel, debits[0].RouterModel)
+}
+
+// The native Responses surface (OpenAI passthrough) streams straight through
+// ingress.ResponsesTerminalObserver, which has no required-tool hold. A
+// required-tool native Responses reply must hold tool-less text the same way
+// Chat does and fail over when the required tool never appears.
+const requiredNativeResponsesBody = `{"model":"gpt-5.6-luna","stream":true,
+"tools":[{"type":"function","name":"Bash","description":"run","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}],
+"tool_choice":"required","input":"list the files in the repo"}`
+
+func nativeResponsesSSEFrame(eventType, payload string) string {
+	return "event: " + eventType + "\ndata: " + payload + "\n\n"
+}
+
+func nativeRequiredResponsesToollessHead(model string) []string {
+	return []string{
+		nativeResponsesSSEFrame("response.created", `{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","status":"in_progress","model":"`+model+`"}}`),
+		nativeResponsesSSEFrame("response.output_item.added", `{"type":"response.output_item.added","sequence_number":1,"item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}`),
+		nativeResponsesSSEFrame("response.output_text.delta", `{"type":"response.output_text.delta","sequence_number":2,"delta":"`+requiredToolChatText+`"}`),
+	}
+}
+
+func nativeRequiredResponsesToollessTail(model string) string {
+	return nativeResponsesSSEFrame("response.completed", `{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","status":"completed","model":"`+model+`","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"`+requiredToolChatText+`"}]}]}}`)
+}
+
+func nativeRequiredResponsesToolFrames(model string) []string {
+	return []string{
+		nativeResponsesSSEFrame("response.created", `{"type":"response.created","sequence_number":0,"response":{"id":"resp_2","status":"in_progress","model":"`+model+`"}}`),
+		nativeResponsesSSEFrame("response.output_item.added", `{"type":"response.output_item.added","sequence_number":1,"item":{"id":"fc_1","type":"function_call","status":"in_progress","name":"Bash","call_id":"call_native","arguments":""}}`),
+		nativeResponsesSSEFrame("response.output_item.done", `{"type":"response.output_item.done","sequence_number":2,"item":{"id":"fc_1","type":"function_call","status":"completed","name":"Bash","call_id":"call_native","arguments":"{\"command\":\"ls\"}"}}`),
+		nativeResponsesSSEFrame("response.completed", `{"type":"response.completed","sequence_number":3,"response":{"id":"resp_2","status":"completed","model":"`+model+`","output":[{"type":"function_call","id":"fc_1","status":"completed","name":"Bash","call_id":"call_native","arguments":"{\"command\":\"ls\"}"}]}}`),
+	}
+}
+
+func TestProxyOpenAIResponses_RequiredToolChoice_NativeToollessTextIsWithheldAndRescued(t *testing.T) {
+	const luna = "gpt-5.6-luna"
+	const terra = "gpt-5.6-terra"
+	var lunaHits, terraHits atomic.Int32
+	var upstreamDone atomic.Bool
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
+	released := make(chan bool, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		model := gjson.GetBytes(body, "model").String()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if model == terra {
+			terraHits.Add(1)
+			for _, frame := range nativeRequiredResponsesToolFrames(terra) {
+				_, _ = io.WriteString(w, frame)
+			}
+			return
+		}
+		lunaHits.Add(1)
+		for _, frame := range nativeRequiredResponsesToollessHead(luna) {
+			_, _ = io.WriteString(w, frame)
+		}
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-boundary.signal:
+			released <- true
+		case <-time.After(500 * time.Millisecond):
+			released <- false
+		}
+		_, _ = io.WriteString(w, nativeRequiredResponsesToollessTail(luna))
+		upstreamDone.Store(true)
+	}))
+	t.Cleanup(upstream.Close)
+
+	decision := router.Decision{
+		Provider: providers.ProviderOpenAI,
+		Model:    luna,
+		Metadata: &router.RoutingMetadata{
+			PolicyGroup:        "cluster-native",
+			CandidateModels:    []string{luna, terra},
+			CandidateProviders: map[string]string{luna: providers.ProviderOpenAI, terra: providers.ProviderOpenAI},
+		},
+	}
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: decision},
+		dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenAI: openai.NewClient("test-openai-key", upstream.URL)}),
+		nil, newFakePinStore(), false, providers.ProviderOpenAI, luna, newCaptureTelemetry()), hmm.ServingPorts()),
+		proxy.Deps{Telemetry: proxy.TelemetryDeps{Billing: billing.NewService(repo)}}).
+		WithDeploymentKeyedProviders(map[string]struct{}{providers.ProviderOpenAI: {}}).
+		WithRetrySleep(noRetrySleep).
+		WithEarlyStopRedo(flags.EarlyStopRedoOn)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", strings.NewReader(""))
+	req.Header.Set("X-App", "pi")
+	require.NoError(t, svc.ProxyOpenAIResponses(requiredToolChatCtx(), []byte(requiredNativeResponsesBody), boundary, req))
+
+	assert.False(t, <-released, "the native Responses required-tool hold withholds the tool-less text")
+	assert.Equal(t, int32(1), lunaHits.Load(), "the tool-less reply is not retried on the same binding")
+	assert.Equal(t, int32(1), terraHits.Load(), "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, boundary.bodyString(), requiredToolChatText)
+	assert.Contains(t, boundary.bodyString(), `"type":"function_call"`)
+	assert.Contains(t, boundary.bodyString(), `"call_id":"call_native"`)
+	assert.Contains(t, boundary.bodyString(), `"type":"response.completed"`)
+	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, terra, debits[0].RouterModel, "the settled turn is the sibling that served")
 }

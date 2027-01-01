@@ -216,17 +216,13 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				refusalGate.holdPreOutputFailure()
 			}
 			var attemptSink http.ResponseWriter = refusalGate
-			var seedToolCalls *translate.SeedToolCallChatWriter
-			if surface == surfaceChat {
-				if names := deps.env.SeedToolCallNames(prep.ResponseToolNames); len(names) > 0 {
-					seedToolCalls = translate.NewSeedToolCallChatWriter(attemptSink, names)
-					attemptSink = seedToolCalls
-				}
-			}
+			holders := newChatStreamHolders(deps, surface, attemptSink, prep)
+			attemptSink = holders.sink
 			proxyWriter := attemptSink
 			var translator *translate.ResponsesToOpenAIChatWriter
 			var toolNames *translate.ToolNameWriter
 			var nativeTerminal *ingress.ResponsesTerminalObserver
+			var requiredHold *dispatch.ResponsesRequiredToolHold
 			switch {
 			case surface == surfaceResponsesTranslated:
 				var usage translate.UsageSink
@@ -249,6 +245,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 				toolNames = translate.NewOpenAIToolNameWriter(translator, prep.ResponseToolNames)
 				proxyWriter = toolNames
 			case surface == surfaceResponsesNative:
+				attemptSink, requiredHold = holdNativeResponsesToolCall(deps, attemptSink)
 				nativeTerminal = ingress.NewResponsesTerminalObserver(attemptSink)
 				proxyWriter = nativeTerminal
 				if deps.svc.usageRequired() {
@@ -260,11 +257,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			if surface == surfaceChat && deps.isResponses {
 				deps.responsesWriter.SetUsageSource((*deps.extractor).UsageFacts)
 			}
-			var chatTerminal *dispatch.StreamTerminalObserver
-			if surface == surfaceChat && !deps.isResponses && deps.env.Stream() {
-				chatTerminal = newObserver(proxyWriter, dispatch.NativeStreamOpenAIChat, deps.requireToolCall)
-				proxyWriter = chatTerminal
-			}
+			chatTerminal, proxyWriter := holders.holdChatOutput(deps, surface, proxyWriter)
 			if deps.preludeBuf != nil {
 				deps.preludeBuf.Seal()
 			}
@@ -272,7 +265,10 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			if nativeTerminal != nil && nativeTerminal.Observed() && errors.Is(err, context.Canceled) {
 				err = nil
 			}
-			err = finalizeChatStream(err, chatTerminal, seedToolCalls, deps.log, d)
+			if requiredHold != nil {
+				err = requiredHold.Finalize(err)
+			}
+			err = finalizeChatStream(err, chatTerminal, holders.seed, holders.seedBeforeHold, deps.log, d)
 			if err != nil && surface != surfaceResponsesNative && deps.env.Stream() && deps.preludeBuf.Committed() {
 				_ = emitOpenAICommittedSSEErrorEvent(deps.sink, attributeStreamError(actx, d.Provider, err))
 			}
@@ -465,18 +461,27 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 	}
 }
 
-func finalizeChatStream(err error, chatTerminal *dispatch.StreamTerminalObserver, seedToolCalls *translate.SeedToolCallChatWriter, log *slog.Logger, d router.Decision) error {
+func finalizeChatStream(err error, chatTerminal *dispatch.StreamTerminalObserver, seedToolCalls *translate.SeedToolCallChatWriter, seedBeforeHold bool, log *slog.Logger, d router.Decision) error {
+	if seedBeforeHold {
+		err = finalizeSeedToolCalls(err, seedToolCalls, log, d)
+		seedToolCalls = nil
+	}
 	if err == nil && chatTerminal != nil {
 		err = chatTerminal.Finalize()
 	}
-	if seedToolCalls != nil {
-		err = finalizeAfterProxy(err, seedToolCalls.Finalize)
-		if n := seedToolCalls.ConvertedToolCalls(); n > 0 {
-			log.Warn("Recovered tool calls from Seed text markup",
-				"model", d.Model,
-				"provider", d.Provider,
-				"tool_calls", n)
-		}
+	return finalizeSeedToolCalls(err, seedToolCalls, log, d)
+}
+
+func finalizeSeedToolCalls(err error, seedToolCalls *translate.SeedToolCallChatWriter, log *slog.Logger, d router.Decision) error {
+	if seedToolCalls == nil {
+		return err
+	}
+	err = finalizeAfterProxy(err, seedToolCalls.Finalize)
+	if n := seedToolCalls.ConvertedToolCalls(); n > 0 {
+		log.Warn("Recovered tool calls from Seed text markup",
+			"model", d.Model,
+			"provider", d.Provider,
+			"tool_calls", n)
 	}
 	return err
 }

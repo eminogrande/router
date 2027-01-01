@@ -16,8 +16,10 @@ import (
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/anthropic"
+	"weave-os/router/internal/providers/openai"
 	"weave-os/router/internal/proxy"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/hmm"
 
 	"github.com/stretchr/testify/assert"
@@ -432,4 +434,103 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NonStreamingReplyIsBuffere
 	assert.Equal(t, int32(0), boundary.writesBeforeUpstreamDone(), "the whole reply is buffered before the first client byte")
 	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
 	assert.Contains(t, boundary.header.Get("Content-Type"), "application/json")
+}
+
+// Seed models stream a tool call as text markup. The required-tool hold must
+// judge the converted stream, not the raw markup: the model did call the tool.
+const (
+	requiredToolSeedModel        = "qwen/qwen3.6-35b-a3b"
+	requiredToolSeedSiblingModel = "xiaomi/mimo-v2.5-pro"
+)
+
+const requiredToolSeedBody = `{"model":"qwen/qwen3.6-35b-a3b","stream":true,"max_tokens":4096,
+"tools":[{"type":"function","function":{"name":"Shell","description":"run","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}],
+"tool_choice":"required",
+"messages":[{"role":"user","content":"list the files in the repo"}]}`
+
+func requiredToolSeedMarkupFrames(model string) []string {
+	parts := []string{
+		"<seed:tool_call>",
+		"<function_name>Shell</function_name>",
+		`<argument>{"command": "ls"}</argument>`,
+		"</seed:tool_call>",
+	}
+	frames := make([]string, 0, len(parts)+2)
+	for _, part := range parts {
+		frames = append(frames, `data: {"id":"gen-1","object":"chat.completion.chunk","model":"`+model+
+			`","choices":[{"index":0,"delta":{"role":"assistant","content":`+quoteJSON(part)+`},"finish_reason":null}]}`+"\n\n")
+	}
+	return append(frames,
+		`data: {"id":"gen-1","object":"chat.completion.chunk","model":"`+model+
+			`","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":20}}`+"\n\n",
+		"data: [DONE]\n\n")
+}
+
+func requiredToolSeedSiblingFrames(model string) []string {
+	return []string{
+		`data: {"id":"c2","object":"chat.completion.chunk","model":"` + model +
+			`","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_sib","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\n\n",
+		"data: [DONE]\n\n",
+	}
+}
+
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupSatisfiesRequiredTool(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		model := gjson.GetBytes(body, "model").String()
+		mu.Lock()
+		calls[model]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		frames := requiredToolSeedMarkupFrames(requiredToolSeedModel)
+		if model == requiredToolSeedSiblingModel {
+			frames = requiredToolSeedSiblingFrames(requiredToolSeedSiblingModel)
+		}
+		for _, frame := range frames {
+			_, _ = io.WriteString(w, frame)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	decision := router.Decision{
+		Provider: providers.ProviderOpenRouter,
+		Model:    requiredToolSeedModel,
+		Metadata: &router.RoutingMetadata{
+			PolicyGroup:     "cluster-seed",
+			CandidateModels: []string{requiredToolSeedModel, requiredToolSeedSiblingModel},
+			CandidateProviders: map[string]string{
+				requiredToolSeedModel:        providers.ProviderOpenRouter,
+				requiredToolSeedSiblingModel: providers.ProviderOpenRouter,
+			},
+		},
+	}
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: decision},
+		dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenRouter: openai.NewClient("test-openrouter-key", upstream.URL)}),
+		nil, newFakePinStore(), false, providers.ProviderOpenRouter, requiredToolSeedModel, newCaptureTelemetry()), hmm.ServingPorts()),
+		proxy.Deps{Telemetry: proxy.TelemetryDeps{Billing: billing.NewService(repo)}}).
+		WithDeploymentKeyedProviders(map[string]struct{}{providers.ProviderOpenRouter: {}}).
+		WithRetrySleep(noRetrySleep).
+		WithEarlyStopRedo(flags.EarlyStopRedoOn)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(requiredToolSeedBody), rec, req))
+
+	mu.Lock()
+	siblingCalls := calls[requiredToolSeedSiblingModel]
+	mu.Unlock()
+	assert.Zero(t, siblingCalls, "Seed markup that converts to the required tool call is not re-served")
+	body := rec.Body.String()
+	assert.NotContains(t, body, "<seed", "no raw markup reaches the client")
+	assert.Contains(t, body, `"tool_calls"`, "the Seed markup converts into a structured tool call")
+	assert.Contains(t, body, `"Shell"`)
+	assert.Contains(t, body, `"finish_reason":"tool_calls"`)
+	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredToolSeedModel, debits[0].RouterModel, "the model that streamed the markup served the turn")
 }
