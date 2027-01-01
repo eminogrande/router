@@ -173,3 +173,74 @@ func TestResponsesRequiredToolHoldChunkedOutputPastCapFailsBounded(t *testing.T)
 	require.ErrorIs(t, hold.Finalize(nil), ErrRequiredToolHoldOverflow)
 	assert.Empty(t, rec.Body.String())
 }
+
+// After release only qualifying output or reasoning events feed the stall
+// watchdog. A keep-alive comment must not, or a silent upstream is never cut.
+func TestResponsesRequiredToolHoldReleasedPingDoesNotMarkProgress(t *testing.T) {
+	rec := httptest.NewRecorder()
+	hold := NewResponsesRequiredToolHold(rec)
+	var output, reasoning int
+	require.True(t, hold.ArmOutputProgress(func() { output++ }))
+	require.True(t, hold.ArmReasoningProgress(func() { reasoning++ }))
+	_, err := io.WriteString(hold, requiredToolHoldToolCallFrame())
+	require.NoError(t, err)
+	require.Equal(t, 1, output, "the releasing tool call marks output progress")
+	output = 0
+
+	for range 8 {
+		_, err = io.WriteString(hold, ": ping\n\n")
+		require.NoError(t, err)
+	}
+	assert.Zero(t, output, "a keep-alive comment is not output progress")
+	assert.Zero(t, reasoning, "a keep-alive comment is not reasoning progress")
+	assert.Equal(t, requiredToolHoldToolCallFrame()+strings.Repeat(": ping\n\n", 8), rec.Body.String())
+
+	_, err = io.WriteString(hold, responsesHoldFrame("response.reasoning_summary_text.delta", `{"type":"response.reasoning_summary_text.delta","delta":"thinking"}`))
+	require.NoError(t, err)
+	assert.Equal(t, 1, reasoning, "a later reasoning event still marks")
+	_, err = io.WriteString(hold, responsesHoldFrame("response.output_item.done", `{"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"Bash","arguments":"{}"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, 1, output, "a later output event still marks")
+	require.NoError(t, hold.Finalize(nil))
+}
+
+// The overflow is sticky and bounded: once the hold overflowed, later writes
+// append nothing and a later tool call cannot release truncated output.
+func TestResponsesRequiredToolHoldOverflowStaysStickyAndBounded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	hold := NewResponsesRequiredToolHold(rec)
+	oversized := responsesHoldFrame("response.output_text.delta", `{"type":"response.output_text.delta","delta":"`+strings.Repeat("x", 2*streamOutputGateCap)+`"}`)
+	writeInChunks(t, hold, oversized)
+	require.True(t, hold.overflowed)
+	require.Zero(t, hold.withheld.Len())
+	require.Zero(t, hold.buf.Len())
+
+	for range 2 {
+		writeInChunks(t, hold, oversized)
+		assert.Zero(t, hold.withheld.Len(), "a write after overflow must not be withheld")
+		assert.Zero(t, hold.buf.Len(), "a write after overflow must not be carried")
+	}
+	writeInChunks(t, hold, requiredToolHoldToolCallFrame())
+	assert.Empty(t, rec.Body.String(), "a tool call after overflow cannot release truncated output")
+	require.ErrorIs(t, hold.Finalize(nil), ErrRequiredToolHoldOverflow)
+	assert.Empty(t, rec.Body.String())
+}
+
+// A tool call that itself crosses the withhold cap releases the hold when the
+// answer prefix before it fit, the way the Chat observer does.
+func TestResponsesRequiredToolHoldCapCrossingToolCallReleases(t *testing.T) {
+	rec := httptest.NewRecorder()
+	hold := NewResponsesRequiredToolHold(rec)
+	prefix := responsesHoldFrame("response.output_text.delta", `{"type":"response.output_text.delta","delta":"`+strings.Repeat("x", streamOutputGateCap-256)+`"}`)
+	writeInChunks(t, hold, prefix)
+	require.False(t, hold.overflowed)
+	require.LessOrEqual(t, hold.heldOutput(), streamOutputGateCap, "the prefix fits the cap")
+
+	call := requiredToolHoldToolCallFrame()
+	require.Greater(t, hold.heldOutput()+len(call), streamOutputGateCap, "the tool call crosses the cap")
+	_, err := io.WriteString(hold, call)
+	require.NoError(t, err)
+	assert.False(t, hold.overflowed)
+	assert.Equal(t, prefix+call, rec.Body.String(), "the cap-crossing tool call reaches the client")
+	require.NoError(t, hold.Finalize(nil))
+}

@@ -48,15 +48,17 @@ func (h *ResponsesRequiredToolHold) WriteHeader(status int) {
 
 func (h *ResponsesRequiredToolHold) Write(p []byte) (int, error) {
 	if h.released {
-		h.markOutputProgress()
-		return h.inner.Write(p)
+		return h.passThrough(p)
+	}
+	if h.overflowed {
+		return len(p), nil
 	}
 	h.buf.Write(p)
 	h.withheld.Write(p)
 	h.classifyFrame()
 	h.scan()
-	if h.overflowed {
-		return len(p), nil
+	if h.passed {
+		return len(p), h.release()
 	}
 	held := h.heldOutput()
 	if held > streamOutputGateCap {
@@ -66,13 +68,20 @@ func (h *ResponsesRequiredToolHold) Write(p []byte) (int, error) {
 		h.framing.Reset()
 		return len(p), nil
 	}
-	if h.passed {
-		return len(p), h.release()
-	}
 	if h.withheld.Len()-held > streamOutputGateCap {
 		return len(p), h.release()
 	}
 	return len(p), nil
+}
+
+func (h *ResponsesRequiredToolHold) passThrough(p []byte) (int, error) {
+	h.buf.Write(p)
+	h.scan()
+	if h.buf.Len() > streamOutputGateCap {
+		h.buf.Reset()
+		h.framing.Reset()
+	}
+	return h.inner.Write(p)
 }
 
 func (h *ResponsesRequiredToolHold) Flush() {
