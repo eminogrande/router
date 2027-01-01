@@ -205,7 +205,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	credentialCtx := credentials.ResolveAndInjectCredentials(ctx, decision.Provider, decision.Model, r.Header)
 
 	if err := checkProviderOrAutoRescue(ctx, s, routeRequest, routeRes, decision, false); err != nil {
-		return err
+		return flushPrimedRouteRefusal(routePrime, w, emitOpenAISSEErrorEvent, err)
 	}
 
 	setDecisionHeaders(w.Header(), decision)
@@ -243,7 +243,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	}
 	endpointCtx, endpointErr := s.avoidCodexOnChatEndpoint(ctx, decision.Provider, decision.Model, openAIResponsesEndpoint, r.Header)
 	if endpointErr != nil {
-		return endpointErr
+		return flushPrimedRouteRefusal(routePrime, w, emitOpenAISSEErrorEvent, endpointErr)
 	}
 	if credentials.CodexChatEndpoint(endpointCtx) {
 		ctx = s.resolveCredentials(endpointCtx, decision.Provider, decision.Model, r.Header)
