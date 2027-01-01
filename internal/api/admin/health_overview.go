@@ -28,8 +28,10 @@ type HealthOverviewHandler struct {
 }
 
 const (
-	healthOutcomeWindow     = 24 * time.Hour
-	HealthStepStatusUnknown = "unknown"
+	healthOutcomeWindow       = 24 * time.Hour
+	HealthStepStatusUnknown   = "unknown"
+	healthPoolRevisionUnknown = "unknown"
+	healthStepRunbookURL      = "docs/NURI-REFRESH-CHECKLIST.md#steps-and-their-producers"
 )
 
 type HealthRelease struct {
@@ -42,6 +44,7 @@ type HealthRelease struct {
 	ServingSource          *ServingSource `json:"serving_source"`
 	LastPolicyRefresh      *string        `json:"last_policy_refresh"`
 	PolicyPolling          bool           `json:"policy_polling"`
+	PoolRevision           string         `json:"pool_revision"`
 }
 
 type HealthReadiness struct {
@@ -124,10 +127,12 @@ type HealthStep struct {
 	Reason     string   `json:"reason,omitempty"`
 	AgeHours   *float64 `json:"age_hours"`
 	NextAction string   `json:"next_action,omitempty"`
+	RunbookURL string   `json:"runbook_url,omitempty"`
 }
 
 type HealthOverviewResponse struct {
 	GeneratedAt      string                 `json:"generated_at"`
+	SnapshotTime     string                 `json:"snapshot_time"`
 	Release          HealthRelease          `json:"release"`
 	Readiness        HealthReadiness        `json:"readiness"`
 	Catalog          HealthCatalog          `json:"catalog"`
@@ -193,6 +198,7 @@ func (h HealthOverviewHandler) Handle(c *gin.Context) {
 	}
 	checklist, checklistEvidence := h.refreshChecklist(c)
 	response.RefreshChecklist = checklist
+	response.SnapshotTime = healthSnapshotTime(checklist)
 	response.Steps = healthStepViews(checklistEvidence)
 	response.Release = h.release(c)
 	response.Readiness = h.readiness(c, generated)
@@ -214,6 +220,7 @@ func (h HealthOverviewHandler) release(c *gin.Context) HealthRelease {
 		CommitShort:   version.ShortCommit(),
 		BuildTime:     version.BuildTime,
 		ServingSource: h.Version.ServingSource,
+		PoolRevision:  healthPoolRevisionUnknown,
 	}
 	if h.Policy != nil {
 		status := h.Policy.Status()
@@ -281,6 +288,10 @@ func toolQualityLabel(value catalog.ToolUseQuality) string {
 }
 
 func catalogHealth(configuredProviders []string) HealthCatalog {
+	return catalogHealthFromModels(catalog.Models, configuredProviders)
+}
+
+func catalogHealthFromModels(models []catalog.Model, configuredProviders []string) HealthCatalog {
 	configured := map[string]struct{}{}
 	for _, name := range configuredProviders {
 		configured[name] = struct{}{}
@@ -296,7 +307,7 @@ func catalogHealth(configuredProviders []string) HealthCatalog {
 	}
 	slices.Sort(out.ConfiguredProviders)
 	catalogProviders := map[string]struct{}{}
-	for _, model := range catalog.Models {
+	for _, model := range models {
 		if model.ID == "" {
 			continue
 		}

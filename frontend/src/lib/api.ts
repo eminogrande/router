@@ -455,6 +455,7 @@ export interface HealthOutcomeBreakdown {
 
 export interface HealthOverview {
   generated_at: string;
+  snapshot_time?: string;
   release: {
     display: string;
     commit_short: string;
@@ -465,6 +466,7 @@ export interface HealthOverview {
     serving_source: { target: string; activation_id: string; selection_set_sha256: string } | null;
     last_policy_refresh: string | null;
     policy_polling: boolean;
+    pool_revision?: string;
   };
   readiness: { status: string; checked_at: string };
   catalog: {
@@ -521,5 +523,6 @@ export interface HealthOverview {
     reason?: string;
     age_hours?: number | null;
     next_action?: string;
+    runbook_url?: string;
   }[];
 }

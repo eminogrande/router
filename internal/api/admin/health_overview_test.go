@@ -580,3 +580,72 @@ func TestHealthOverviewServedByProviderStandsOrFallsWithTheOutcomeRead(t *testin
 	assert.Equal(t, "unknown", unknown.Outcomes.Status)
 	assert.Nil(t, unknown.Outcomes.ServedByProvider)
 }
+
+// The catalog snapshot time is the checklist report's own as_of, never the
+// request-time generated_at. A readable, dated report surfaces it; the pool
+// revision has no artifact on trunk and stays unknown.
+func TestHealthOverviewSnapshotTimeIsChecklistAsOfNotRequestTime(t *testing.T) {
+	now := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	report := catalog.RefreshChecklist{AsOf: "2026-12-30T06:00:00Z", MaxAgeHours: 24, Overall: "pass"}
+	handler := admin.HealthOverviewHandler{
+		Now: func() time.Time { return now },
+		Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+			return report, true, nil
+		}),
+	}
+	code, response := requestHealth(t, handler)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "2026-12-30T06:00:00Z", response.SnapshotTime)
+	assert.Equal(t, "2026-12-30T09:00:00Z", response.GeneratedAt)
+	assert.NotEqual(t, response.GeneratedAt, response.SnapshotTime, "snapshot time is evidence time, not request time")
+	assert.Equal(t, "unknown", response.Release.PoolRevision, "no catalog artifact carries a pool revision")
+	// The serving policy release is never relabeled as the model pool revision.
+	assert.NotEqual(t, response.Release.ServingPolicyReleaseID, response.Release.PoolRevision)
+}
+
+func TestHealthOverviewSnapshotTimeAndPoolRevisionUnknownWithoutEvidence(t *testing.T) {
+	// No reader wired at all.
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.SnapshotTime)
+	assert.Equal(t, "unknown", response.Release.PoolRevision)
+
+	// A reader that finds no report.
+	absent := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return catalog.RefreshChecklist{}, false, nil
+	})}
+	code, response = requestHealth(t, absent)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.SnapshotTime)
+
+	// An unreadable report never leaks a snapshot time.
+	failing := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return catalog.RefreshChecklist{}, false, errors.New("permission denied")
+	})}
+	code, response = requestHealth(t, failing)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.SnapshotTime)
+
+	// A readable but undated report has no snapshot time.
+	undated := admin.HealthOverviewHandler{Checklist: healthChecklistReaderFunc(func(context.Context) (catalog.RefreshChecklist, bool, error) {
+		return catalog.RefreshChecklist{Overall: "pass"}, true, nil
+	})}
+	code, response = requestHealth(t, undated)
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, "unknown", response.SnapshotTime)
+}
+
+func TestHealthOverviewStepsCarryARunbookLinkAndStillNoCommand(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, response.Steps, 8)
+	for _, step := range response.Steps {
+		assert.NotEmpty(t, step.RunbookURL, step.ID)
+		assert.Contains(t, step.RunbookURL, "docs/", "runbook points at an in-repo doc")
+		assert.NotContains(t, step.RunbookURL, "scripts/", "a runbook link is not a command")
+	}
+	body, err := json.Marshal(response.raw)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), `"command"`)
+	assert.NotContains(t, string(body), "nuri_refresh_checklist.py")
+}

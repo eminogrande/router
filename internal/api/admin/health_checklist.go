@@ -54,6 +54,7 @@ func healthStepViews(evidence map[string]catalog.RefreshChecklistStep) []HealthS
 	for _, step := range healthRefreshSteps {
 		view := step
 		view.Status = HealthStepStatusUnknown
+		view.RunbookURL = healthStepRunbookURL
 		if entry, ok := evidence[step.ID]; ok {
 			view.State, view.Reason, view.AgeHours = entry.State, entry.Reason, entry.AgeHours
 			view.Status = healthStepStatus(entry.State)
@@ -61,6 +62,13 @@ func healthStepViews(evidence map[string]catalog.RefreshChecklistStep) []HealthS
 		steps = append(steps, view)
 	}
 	return steps
+}
+
+func healthSnapshotTime(checklist HealthRefreshChecklist) string {
+	if checklist.Status != healthChecklistStatusOK || checklist.AsOf == "" {
+		return HealthStepStatusUnknown
+	}
+	return checklist.AsOf
 }
 
 func healthStepStatus(state string) string {
