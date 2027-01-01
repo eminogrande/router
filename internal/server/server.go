@@ -202,7 +202,13 @@ func registerValidate(adminAuthed *gin.RouterGroup, authSvc *auth.Service, billi
 		}
 		if billingSvc != nil {
 			funding := middleware.FundingForRoute(routePath, features.CustomerFunding)
-			fundingCheck = append(fundingCheck, middleware.WithBalanceCheck(billingSvc, billing.MinBalanceMicros, funding), middleware.RequireFundingWhenCreditsDenied(funding))
+			fundingCheck = append(fundingCheck,
+				middleware.WithBalanceCheck(billingSvc, billing.MinBalanceMicros, funding),
+				middleware.WithAPIKeySpendCap(billingSvc, funding),
+				middleware.WithDelegatedSpendCap(billingSvc, funding),
+				middleware.WithOrgMonthlySpendCap(billingSvc, funding),
+				middleware.RequireFundingWhenCreditsDenied(funding),
+			)
 		}
 		adminAuthed.GET("/validate/funding/"+surface, append(fundingCheck, admin.FundingDryRunPassedHandler)...)
 	}
