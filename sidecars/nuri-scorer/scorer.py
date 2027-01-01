@@ -626,6 +626,10 @@ def _endpoint_plan(candidate: Mapping[str, Any]) -> str:
     return str(candidate.get("endpoint_plan") or "")
 
 
+def _is_included(candidate: Mapping[str, Any]) -> bool:
+    return _endpoint_plan(candidate) == _INCLUDED_SUBSCRIPTION_PLAN
+
+
 def _demotes_included_subscription(
     candidate: Mapping[str, Any], endpoint: Mapping[str, Any]
 ) -> bool:
@@ -733,7 +737,9 @@ def score_candidates(
     priced with `REASONING_RESERVE_TOKENS` of hidden output, and when the
     ceiling cannot hold that reserve plus the expected answer it yields
     selection to compatible routes rather than ending on an empty length
-    finish. A missing or unusable ceiling never demotes a route.
+    finish, except that an included-subscription route yields only to a
+    compatible included route. A missing or unusable ceiling never demotes a
+    route.
 
     Candidate set rule: the scorer ranks exactly what Go offers and adds
     nothing. It does not restrict ranking to the pool table. Go owns pool
@@ -927,10 +933,19 @@ def score_candidates(
             selectable = under_cap
     if any(starved):
         # A starved reasoning route stays scored and still serves when every
-        # offered route is starved; it only yields to a compatible one.
+        # offered route is starved; it only yields to a compatible one. An
+        # included-subscription route yields only to a compatible included
+        # route: yielding to a metered peer would trade a subscription turn
+        # for a metered one before the equal-cost swap guard below runs.
         compatible = [item for item in selectable if not starved[item[3]]]
         if compatible:
-            selectable = compatible
+            compatible_included = any(_is_included(item[4]) for item in compatible)
+            selectable = [
+                item
+                for item in selectable
+                if not starved[item[3]]
+                or (not compatible_included and _is_included(item[4]))
+            ]
 
     chosen = None
     if escalate and any(

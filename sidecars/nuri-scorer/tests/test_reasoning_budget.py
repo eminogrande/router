@@ -53,7 +53,9 @@ def measured(model: str, *, output_usd: float) -> ModelCapability:
     )
 
 
-def candidate(model: str, *, supports_reasoning: bool = False) -> dict[str, object]:
+def candidate(
+    model: str, *, supports_reasoning: bool = False, included: bool = False
+) -> dict[str, object]:
     output_usd = THINKING_OUTPUT_USD if model == THINKING else PLAIN_OUTPUT_USD
     return {
         "roster_id": model,
@@ -66,6 +68,7 @@ def candidate(model: str, *, supports_reasoning: bool = False) -> dict[str, obje
             "supports_images": True,
             "supports_reasoning": supports_reasoning,
         },
+        "endpoint_plan": "included_subscription" if included else "",
     }
 
 
@@ -208,3 +211,63 @@ def test_route_prices_thinking_reserve_after_explicit_override(
     ) / 1_000_000
     assert body["model"] == THINKING
     assert body["debug"]["estimated_cost_usd"] == pytest.approx(expected)
+
+
+# Included-subscription protection on a starved reasoning reserve (#615, #387).
+# Go classifies a route as `included_subscription`; the scorer reads the fact.
+# A starved reasoning route yields to a compatible one, but an included route
+# must not yield to a metered peer: that trades a subscription turn for a
+# metered one before the equal-cost swap guard below ever runs. It yields only
+# to a compatible included route, and still serves when none is offered.
+
+
+def test_starved_included_route_does_not_yield_to_a_metered_route() -> None:
+    decision = decide(
+        expected_output_tokens=512,
+        max_tokens=512,
+        candidates=[
+            candidate(THINKING, supports_reasoning=True, included=True),
+            candidate(PLAIN),
+        ],
+    )
+    assert decision.model == THINKING
+
+
+def test_starved_included_route_yields_to_a_compatible_included_route() -> None:
+    decision = decide(
+        expected_output_tokens=512,
+        max_tokens=512,
+        candidates=[
+            candidate(THINKING, supports_reasoning=True, included=True),
+            candidate(PLAIN, included=True),
+        ],
+    )
+    assert decision.model == PLAIN
+
+
+def test_starved_metered_route_still_yields_to_any_compatible_route() -> None:
+    decision = decide(
+        expected_output_tokens=512,
+        max_tokens=512,
+        candidates=[
+            candidate(THINKING, supports_reasoning=True),
+            candidate(PLAIN, included=True),
+        ],
+    )
+    assert decision.model == PLAIN
+
+
+def test_starved_included_route_stays_selectable_without_an_included_peer(
+    client: TestClient,
+) -> None:
+    body = client.post(
+        "/route",
+        json=route_request(
+            candidates=[
+                candidate(THINKING, supports_reasoning=True, included=True),
+                candidate(PLAIN),
+            ],
+            routing_knobs={"expected_output_tokens": 512, "max_tokens": 512},
+        ),
+    ).json()
+    assert body["model"] == THINKING
