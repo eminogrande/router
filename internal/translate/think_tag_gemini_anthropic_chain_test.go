@@ -17,7 +17,7 @@ import (
 const taggedThinkingTwice = "<think>plan</think><think>literal</think>answer"
 
 func TestGeminiToAnthropicStreamingChainSplitsLeadingThinkOnce(t *testing.T) {
-	chatFrames := geminiStreamToChatFrames(t, taggedThinkingTwice, false)
+	chatFrames := geminiStreamToChatFrames(t, false)
 
 	rec := httptest.NewRecorder()
 	w := translate.NewAnthropicSSETranslator(rec, "gemini-x", nil)
@@ -57,7 +57,7 @@ func TestGeminiToAnthropicBufferedChainSplitsLeadingThinkOnce(t *testing.T) {
 }
 
 func TestGeminiToResponsesStreamingChainSplitsLeadingThinkOnce(t *testing.T) {
-	chatFrames := geminiStreamToChatFrames(t, taggedThinkingTwice, false)
+	chatFrames := geminiStreamToChatFrames(t, false)
 
 	rec := httptest.NewRecorder()
 	w := translate.NewResponsesWriter(rec, "gemini-x")
@@ -137,7 +137,7 @@ func TestGeminiToChatBufferedKeepsOwningLeadingThinkSplit(t *testing.T) {
 }
 
 func TestGeminiToChatStreamKeepsOwningLeadingThinkSplit(t *testing.T) {
-	frames := geminiStreamToChatFrames(t, taggedThinkingTwice, true)
+	frames := geminiStreamToChatFrames(t, true)
 
 	var reasoning, content string
 	for _, frame := range frames {
@@ -149,7 +149,7 @@ func TestGeminiToChatStreamKeepsOwningLeadingThinkSplit(t *testing.T) {
 }
 
 func TestGeminiStreamWithoutLeadingThinkSplitPassesTagsThrough(t *testing.T) {
-	frames := geminiStreamToChatFrames(t, taggedThinkingTwice, false)
+	frames := geminiStreamToChatFrames(t, false)
 
 	var reasoning, content string
 	for _, frame := range frames {
@@ -198,14 +198,14 @@ func anthropicBlocks(body []byte) []anthropicBlock {
 	return blocks
 }
 
-func geminiStreamToChatFrames(t *testing.T, text string, geminiOwnsSplit bool) []string {
+func geminiStreamToChatFrames(t *testing.T, geminiOwnsSplit bool) []string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	tr := translate.NewGeminiToOpenAISSETranslator(rec, "gemini-x", nil).WithLeadingThinkSplit(geminiOwnsSplit)
 	tr.Header().Set("Content-Type", "text/event-stream")
 	tr.WriteHeader(http.StatusOK)
 	for _, chunk := range []string{
-		`data: {"candidates":[{"content":{"parts":[{"text":` + strconv.Quote(text) + `}]}}]}` + "\n\n",
+		`data: {"candidates":[{"content":{"parts":[{"text":` + strconv.Quote(taggedThinkingTwice) + `}]}}]}` + "\n\n",
 		`data: {"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}` + "\n\n",
 	} {
 		_, err := tr.Write([]byte(chunk))
