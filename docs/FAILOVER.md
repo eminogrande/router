@@ -46,6 +46,24 @@ The hold is bounded: the gate releases (commits) on a tool call, a non-`end_turn
 
 Chat and Responses have no equivalent pre-output hold: their terminal observer releases output as soon as any exists, so a required-tool reply there is already committed before a rescue could run. Extending the guarantee to those surfaces is remaining scope.
 
+### Model switch at the output boundaries
+
+A model switch is the walk serving a turn on a different route than the one it picked. Whether the switch is safe depends only on what the caller can already see, so the boundary is the commit:
+
+| Boundary | What the caller holds | The walk | The turn |
+| --- | --- | --- | --- |
+| before the first output byte | nothing | the next route may serve the turn | settles exactly once, against the route that served it |
+| after text | part of the answer | the turn is never replayed | ends with `upstream_outcome_unknown`; nothing settles |
+| during a tool call | a tool block it may have started | the turn is never replayed, so the tool is never emitted twice | ends with `upstream_outcome_unknown`; nothing settles |
+
+- The switch itself is the ordinary failover of the rescue chain: the failed route's refusal is followed by the next candidate's dispatch, and the served route owns the turn's accounting. A failed route that reported usage is not billed; the route that serves the turn is billed once, under its own model and provider.
+- A replay is refused once the prelude is committed (`preludeBuffer.Committed`), which includes a tool call: a tool block that reached the caller is output, so the turn is not offered to another route. The failed route's tool call is therefore emitted once, never twice, and the caller never sees a second tool block for one turn.
+- A committed failure ends the turn with an explicit recoverable checkpoint instead of silence: the classified error frame carries `upstream_outcome_unknown` (`ingress.CapacityOutcomeUnknownCode`) and the message "An upstream stopped responding after this turn was sent, so its outcome is unknown. Check whether the work completed before sending it again." The Anthropic path frames the error twice (the proxy's committed frame and the translator's own), so a client must treat the first `event: error` as the terminal one and ignore a repeat.
+- The client owns the reconciliation, because only the client knows whether its tool ran: on `upstream_outcome_unknown` the caller must check whether the work (the tool call, the side effect it triggered, the upstream's own work) completed before it sends the turn again. The router never re-sends a committed turn, so a client that retries on its own is the only source of a repeated tool.
+- A client that cannot reconcile must not resend the turn: the router's answer says the outcome is unknown, not that the work failed. Waiting for capacity (`capacity_exhausted`) is the only verdict a client may retry on its own, and the `x-should-retry: false` header says the opposite for an unknown outcome.
+
+Pinned by `internal/proxy/model_switch_handoff_test.go` (`TestModelSwitchBeforeFirstOutputServesOnTheSiblingRoute`, `TestModelSwitchAfterTextNeverReplaysTheTurn`, `TestModelSwitchDuringToolCallNeverRepeatsTheTool`, `TestModelSwitchDuringChatToolCallNeverRepeatsTheTool`) and by the golden trace `anthropic_messages_stream_native_cut_during_tool_call_never_repeats_the_tool`.
+
 ### Sibling rescue candidates
 
 - Roster-backed routes use only their ordered eligible groups; other routes append the candidate pool and paired model and prefer other providers. The walk no longer rejects a route on context fit: an oversized request may reach a smaller-window model, whose own overflow refusal moves the loop on.

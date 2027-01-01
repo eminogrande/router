@@ -97,12 +97,11 @@ func goldenNativeCommitScenarios() []goldenScenario {
 	eventStreamHeaders := map[string]string{"Content-Type": "text/event-stream"}
 	native := goldenAnthropicStream(goldenSiblingModel, "partial")
 	rescue := []router.Decision{goldenRescueDecision, goldenCompatDecision}
-	return []goldenScenario{
-		{name: prefix + "native_cut_after_message_start_rescued", ingress: ingressAnthropic, decisions: rescue,
-			upstreams: map[string][]goldenStep{
-				providers.ProviderAnthropic: {{status: http.StatusOK, headers: eventStreamHeaders, frames: native[:1], err: errGoldenUpstreamReset}},
-				providers.ProviderFireworks: {compatOK(true, "rescued")}},
-			requests: []goldenRequest{{body: goldenAnthropicBody(true), decorateContext: goldenClaudeCodeCtx}}},
+	return []goldenScenario{{name: prefix + "native_cut_after_message_start_rescued", ingress: ingressAnthropic, decisions: rescue,
+		upstreams: map[string][]goldenStep{
+			providers.ProviderAnthropic: {{status: http.StatusOK, headers: eventStreamHeaders, frames: native[:1], err: errGoldenUpstreamReset}},
+			providers.ProviderFireworks: {compatOK(true, "rescued")}},
+		requests: []goldenRequest{{body: goldenAnthropicBody(true), decorateContext: goldenClaudeCodeCtx}}},
 		{name: prefix + "native_cut_after_content_with_rescue_candidates", ingress: ingressAnthropic, decisions: rescue,
 			upstreams: map[string][]goldenStep{
 				providers.ProviderAnthropic: {{status: http.StatusOK, headers: eventStreamHeaders, frames: native[:3], err: errGoldenUpstreamReset}},
@@ -116,6 +115,22 @@ func goldenNativeCommitScenarios() []goldenScenario {
 			requests: []goldenRequest{
 				{body: goldenToolResultBody, decorateContext: goldenClaudeCodeCtx},
 				{body: goldenToolResultBody, decorateContext: goldenClaudeCodeCtx}}},
+		{name: prefix + "native_cut_during_tool_call_never_repeats_the_tool", ingress: ingressAnthropic, decisions: rescue,
+			upstreams: map[string][]goldenStep{
+				providers.ProviderAnthropic: {{status: http.StatusOK, headers: eventStreamHeaders, frames: goldenAnthropicToolCallStream(goldenSiblingModel), err: errGoldenUpstreamReset}},
+				providers.ProviderFireworks: {compatOK(true, "never")}},
+			requests: []goldenRequest{{body: goldenAnthropicToolBody}}},
+	}
+}
+
+// goldenAnthropicToolCallStream is a native Anthropic tool call that dies
+// while its arguments are still streaming: the caller holds a tool block the
+// turn never finished.
+func goldenAnthropicToolCallStream(model string) []string {
+	return []string{
+		goldenSSE("message_start", `{"type":"message_start","message":{"id":"msg_up","type":"message","role":"assistant","model":"`+model+`","content":[],"stop_reason":null,"usage":{"input_tokens":12,"output_tokens":1}}}`),
+		goldenSSE("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_golden_1","name":"read_file","input":{}}}`),
+		goldenSSE("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"src/a"}}`),
 	}
 }
 

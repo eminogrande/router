@@ -113,6 +113,13 @@ first frame carries the outcome. The signal is information for a caller that
 reads it; bounded waiting, cancellation and reconciliation belong to the client
 (#572 slice 2), not to the SDK's default retry.
 
+Reconciliation is required exactly where the router cannot know the outcome:
+the turn may have been accepted upstream, and a tool call the caller saw may
+have run. The router's part of that duty is to never re-send a committed turn
+and to name the verdict; the client's part is to check what actually happened
+before it sends the turn again. The boundaries and both duties are in
+[FAILOVER.md](FAILOVER.md#model-switch-at-the-output-boundaries).
+
 ## Model switches
 
 On successful main-loop and tool-result responses, compare `x-router-model`
@@ -144,6 +151,13 @@ or why the pin was absent.
 First turns, effort-only changes, suggestion mode and side requests omit these
 headers. A stream that sends its HTTP headers before the first attempt also
 omits them, since a subsequent retry could change the serving model.
+
+A switch caused by a failure is not signalled this way: the failed route's
+turn ends with the classified error frame instead, and whether the walk moved
+to another route depends on how much the caller could already see. The three
+boundaries — before the first output byte, after text, during a tool call —
+and the client duties at each are in
+[FAILOVER.md](FAILOVER.md#model-switch-at-the-output-boundaries).
 
 ## OpenAI Responses inference
 
