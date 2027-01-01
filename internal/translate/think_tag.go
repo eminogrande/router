@@ -132,6 +132,53 @@ func (s *thinkTagSplitter) Drain() []thinkSegment {
 	return nil
 }
 
+func (s *thinkTagSplitter) DrainHoldingPartialClose() []thinkSegment {
+	switch s.state {
+	case thScanningOpen:
+		return s.drainScanningOpenCommittingPassthrough()
+	case thInsideThink:
+		return s.drainInsideThinkHoldingPartialClose()
+	case thPassthrough:
+		return nil
+	}
+	return nil
+}
+
+func (s *thinkTagSplitter) drainScanningOpenCommittingPassthrough() []thinkSegment {
+	text := s.lead.String() + s.accum.String()
+	s.lead.Reset()
+	s.accum.Reset()
+	if text == "" {
+		return nil
+	}
+	s.state = thPassthrough
+	return []thinkSegment{{kind: segText, text: text}}
+}
+
+func (s *thinkTagSplitter) drainInsideThinkHoldingPartialClose() []thinkSegment {
+	if s.tail.Len() == 0 {
+		return nil
+	}
+	tail := s.tail.String()
+	keep := longestPartialCloseTagSuffixLen(tail)
+	emit := tail[:len(tail)-keep]
+	s.tail.Reset()
+	s.tail.WriteString(tail[len(tail)-keep:])
+	if emit == "" {
+		return nil
+	}
+	return []thinkSegment{{kind: segThinking, text: emit}}
+}
+
+func longestPartialCloseTagSuffixLen(text string) int {
+	for k := min(len(text), len(thinkCloseTag)-1); k > 0; k-- {
+		if strings.HasPrefix(thinkCloseTag, text[len(text)-k:]) {
+			return k
+		}
+	}
+	return 0
+}
+
 func (s *thinkTagSplitter) Flush() []thinkSegment {
 	var segments []thinkSegment
 	switch s.state {

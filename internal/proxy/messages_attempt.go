@@ -215,7 +215,7 @@ func buildMessagesAttempt(ctx context.Context, deps messagesAttemptDeps, target 
 			if deps.preludeBuf != nil {
 				deps.preludeBuf.Seal()
 			}
-			geminiTr := translate.NewGeminiToOpenAISSETranslator(anthropicTr, d.Model, usage)
+			geminiTr := translate.NewGeminiToOpenAISSETranslator(anthropicTr, d.Model, usage).WithLeadingThinkSplit(false)
 			anthropicTr.SetUsageSource(geminiTr.UsageFacts)
 			rawErr := p.Proxy(actx, d, pr, deps.streamCut.Attach(geminiTr), deps.request)
 			finalize := func(err error) error {

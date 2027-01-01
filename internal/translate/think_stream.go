@@ -11,6 +11,10 @@ func drainThink(s *thinkTagSplitter, onThinking, onProse func(string) error) err
 	return routeThinkSegments(s.Drain(), onThinking, onProse)
 }
 
+func drainThinkHoldingPartialClose(s *thinkTagSplitter, onThinking, onProse func(string) error) error {
+	return routeThinkSegments(s.DrainHoldingPartialClose(), onThinking, onProse)
+}
+
 func (t *ResponsesWriter) feedThinkContent(content string) error {
 	t.thinkFed = true
 	return feedThink(&t.thinkSplitter, content, t.appendThinkSegment, t.appendProseSegment)

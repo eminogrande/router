@@ -35,6 +35,8 @@ type GeminiToOpenAISSETranslator struct {
 	toolLedger      *ToolCallLedger
 	toolSourceIndex int
 	pendingSig      string
+	thinkSplitter   thinkTagSplitter
+	ownsThinkSplit  bool
 
 	usageSink UsageSink
 
@@ -44,16 +46,22 @@ type GeminiToOpenAISSETranslator struct {
 func NewGeminiToOpenAISSETranslator(w http.ResponseWriter, model string, sink UsageSink) *GeminiToOpenAISSETranslator {
 	flusher, _ := w.(http.Flusher)
 	return &GeminiToOpenAISSETranslator{
-		inner:      w,
-		flusher:    flusher,
-		bw:         bufio.NewWriterSize(w, 8192),
-		model:      model,
-		chatID:     generateChatCmplID(),
-		created:    time.Now().Unix(),
-		usageSink:  sink,
-		lifecycle:  NewStreamLifecycle(),
-		toolLedger: NewToolCallLedger(),
+		inner:          w,
+		flusher:        flusher,
+		bw:             bufio.NewWriterSize(w, 8192),
+		model:          model,
+		chatID:         generateChatCmplID(),
+		created:        time.Now().Unix(),
+		usageSink:      sink,
+		lifecycle:      NewStreamLifecycle(),
+		toolLedger:     NewToolCallLedger(),
+		ownsThinkSplit: true,
 	}
+}
+
+func (t *GeminiToOpenAISSETranslator) WithLeadingThinkSplit(owned bool) *GeminiToOpenAISSETranslator {
+	t.ownsThinkSplit = owned
+	return t
 }
 
 func (t *GeminiToOpenAISSETranslator) ArmOutputProgress(mark func()) (armed bool) {
@@ -114,6 +122,9 @@ func (t *GeminiToOpenAISSETranslator) Finalize() error {
 		if err := t.processFinalSSETail(); err != nil {
 			return err
 		}
+		if err := t.flushThinkSplitter(); err != nil {
+			return err
+		}
 		if err := t.lifecycle.EOF(); err != nil {
 			if t.lifecycle.OutputStarted() {
 				if emitErr := t.emitStreamFailure(); emitErr != nil {
@@ -137,7 +148,7 @@ func (t *GeminiToOpenAISSETranslator) Finalize() error {
 
 	recordOutputLimit(t.usageSink, jsonpath.GetBytes(body, "candidates.0.finishReason").Str == "MAX_TOKENS")
 
-	translated, err := geminiToOpenAIResponse(body, t.model, t.UsageFacts())
+	translated, err := geminiToOpenAIResponse(body, t.model, t.UsageFacts(), t.ownsThinkSplit)
 	if err != nil {
 		t.inner.Header().Set("Content-Type", "application/json")
 		t.inner.WriteHeader(http.StatusBadGateway)
@@ -181,70 +192,121 @@ func (t *GeminiToOpenAISSETranslator) translateEvent(raw []byte) error {
 	}
 
 	candidate := jsonpath.GetBytes(data, "candidates.0")
-	parts := candidate.Get("content.parts")
-	if parts.IsArray() {
-		var emitErr error
-		parts.ForEach(func(_, part jsonpath.Result) bool {
-			if fc := part.Get("functionCall"); fc.Exists() {
-				name := fc.Get("name").String()
-				argsRaw := fc.Get("args").Raw
-				if argsRaw == "" || argsRaw == "null" {
-					argsRaw = "{}"
-				}
-				sig := part.Get("thoughtSignature").String()
-				if sig == "" && t.pendingSig != "" {
-					sig = t.pendingSig
-				} else if sig != "" {
-					t.pendingSig = sig
-				}
-				call := t.toolLedger.Close(t.toolSourceIndex, generateToolCallID(), name, argsRaw).Accept(nil)
-				t.toolSourceIndex++
-				if call.Suppression != ToolCallNotSuppressed {
-					return true
-				}
-				if err := t.emitToolCallChunk(t.toolIdx, call.ID, call.Name, call.Arguments, sig); err != nil {
-					emitErr = err
-					return false
-				}
-				t.toolIdx++
-				return true
-			}
-			if text := part.Get("text"); text.Exists() && text.String() != "" {
-				if sig := part.Get("thoughtSignature").String(); sig != "" && t.pendingSig == "" {
-					t.pendingSig = sig
-				}
-				if err := t.emitTextDelta(text.String()); err != nil {
-					emitErr = err
-					return false
-				}
-			}
-			return true
-		})
-		if emitErr != nil {
-			return emitErr
+	if parts := candidate.Get("content.parts"); parts.IsArray() {
+		if err := t.translateParts(parts); err != nil {
+			return err
 		}
 	}
 
 	facts := t.observeUsage(jsonpath.GetBytes(data, "usageMetadata"), usage.ParseGemini, t.usageSink)
 	finishReason := candidate.Get("finishReason").String()
 	if finishReason != "" {
-		recordOutputLimit(t.usageSink, finishReason == "MAX_TOKENS")
-		mapped := mapGeminiFinishReason(finishReason, t.toolIdx > 0)
-		if err := t.emitFinalChunk(mapped, facts); err != nil {
-			return err
-		}
-		t.finished = true
-		return t.emitDone()
+		return t.finishEvent(finishReason, facts)
 	}
 	if facts.Present {
-		if err := t.emitUsageOnlyChunk(facts); err != nil {
-			return err
-		}
+		return t.emitUsageOnlyChunk(facts)
 	}
 	return nil
 }
 
+func (t *GeminiToOpenAISSETranslator) translateParts(parts jsonpath.Result) error {
+	var emitErr error
+	parts.ForEach(func(_, part jsonpath.Result) bool {
+		if err := t.translatePart(part); err != nil {
+			emitErr = err
+			return false
+		}
+		return true
+	})
+	return emitErr
+}
+
+func (t *GeminiToOpenAISSETranslator) translatePart(part jsonpath.Result) error {
+	if fc := part.Get("functionCall"); fc.Exists() {
+		return t.translateFunctionCallPart(fc, part)
+	}
+	if text := part.Get("text"); text.Exists() && text.String() != "" {
+		if sig := part.Get("thoughtSignature").String(); sig != "" && t.pendingSig == "" {
+			t.pendingSig = sig
+		}
+		return t.feedTextDelta(text.String())
+	}
+	return nil
+}
+
+func (t *GeminiToOpenAISSETranslator) translateFunctionCallPart(fc, part jsonpath.Result) error {
+	name := fc.Get("name").String()
+	argsRaw := fc.Get("args").Raw
+	if argsRaw == "" || argsRaw == "null" {
+		argsRaw = "{}"
+	}
+	sig := part.Get("thoughtSignature").String()
+	if sig == "" && t.pendingSig != "" {
+		sig = t.pendingSig
+	} else if sig != "" {
+		t.pendingSig = sig
+	}
+	call := t.toolLedger.Close(t.toolSourceIndex, generateToolCallID(), name, argsRaw).Accept(nil)
+	t.toolSourceIndex++
+	if call.Suppression != ToolCallNotSuppressed {
+		return nil
+	}
+	if err := t.drainThinkSplitter(); err != nil {
+		return err
+	}
+	if err := t.emitToolCallChunk(t.toolIdx, call.ID, call.Name, call.Arguments, sig); err != nil {
+		return err
+	}
+	t.toolIdx++
+	return nil
+}
+
+func (t *GeminiToOpenAISSETranslator) finishEvent(finishReason string, facts usage.Facts) error {
+	if err := t.flushThinkSplitter(); err != nil {
+		return err
+	}
+	recordOutputLimit(t.usageSink, finishReason == "MAX_TOKENS")
+	mapped := mapGeminiFinishReason(finishReason, t.toolIdx > 0)
+	if err := t.emitFinalChunk(mapped, facts); err != nil {
+		return err
+	}
+	t.finished = true
+	return t.emitDone()
+}
+
+func (t *GeminiToOpenAISSETranslator) feedTextDelta(text string) error {
+	if !t.ownsThinkSplit {
+		return t.emitTextDelta(text)
+	}
+	return feedThink(&t.thinkSplitter, text, t.emitReasoningDelta, t.emitTextDelta)
+}
+
+func (t *GeminiToOpenAISSETranslator) flushThinkSplitter() error {
+	if !t.ownsThinkSplit {
+		return nil
+	}
+	return flushThink(&t.thinkSplitter, t.emitReasoningDelta, t.emitTextDelta)
+}
+
+func (t *GeminiToOpenAISSETranslator) drainThinkSplitter() error {
+	if !t.ownsThinkSplit {
+		return nil
+	}
+	return drainThinkHoldingPartialClose(&t.thinkSplitter, t.emitReasoningDelta, t.emitTextDelta)
+}
+
 func (t *GeminiToOpenAISSETranslator) emitTextDelta(text string) error {
+	return t.emitDelta("content", text)
+}
+
+func (t *GeminiToOpenAISSETranslator) emitReasoningDelta(text string) error {
+	return t.emitDelta("reasoning_content", text)
+}
+
+func (t *GeminiToOpenAISSETranslator) emitDelta(field, text string) error {
+	if text == "" {
+		return nil
+	}
 	if err := t.ensureStarted(); err != nil {
 		return err
 	}
@@ -253,7 +315,9 @@ func (t *GeminiToOpenAISSETranslator) emitTextDelta(text string) error {
 	}
 	t.markOutputProgress()
 	t.writeChunkHeader()
-	t.bw.WriteString(`"choices":[{"index":0,"delta":{"content":`)
+	t.bw.WriteString(`"choices":[{"index":0,"delta":{"`)
+	t.bw.WriteString(field)
+	t.bw.WriteString(`":`)
 	sse.WriteJSONString(t.bw, text)
 	t.bw.WriteString(`},"finish_reason":null}]}`)
 	t.bw.WriteString("\n\n")

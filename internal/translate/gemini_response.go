@@ -12,10 +12,10 @@ import (
 )
 
 func GeminiToOpenAIResponse(body []byte, requestModel string) ([]byte, error) {
-	return geminiToOpenAIResponse(body, requestModel, usage.ParseGemini(jsonpath.GetBytes(body, "usageMetadata")))
+	return geminiToOpenAIResponse(body, requestModel, usage.ParseGemini(jsonpath.GetBytes(body, "usageMetadata")), true)
 }
 
-func geminiToOpenAIResponse(body []byte, requestModel string, facts usage.Facts) ([]byte, error) {
+func geminiToOpenAIResponse(body []byte, requestModel string, facts usage.Facts, ownsThinkSplit bool) ([]byte, error) {
 	if !jsonpath.ValidBytes(body) {
 		return nil, fmt.Errorf("unmarshal gemini response: invalid JSON")
 	}
@@ -35,7 +35,7 @@ func geminiToOpenAIResponse(body []byte, requestModel string, facts usage.Facts)
 	jw.Key("index")
 	jw.Int(0)
 	jw.Key("message")
-	hasToolCalls, _ := writeOpenAIMessageFromGemini(jw, jsonpath.GetBytes(body, "candidates.0"))
+	hasToolCalls, _ := writeOpenAIMessageFromGemini(jw, jsonpath.GetBytes(body, "candidates.0"), ownsThinkSplit)
 	finishReason := mapGeminiFinishReason(jsonpath.GetBytes(body, "candidates.0.finishReason").String(), hasToolCalls)
 	jw.Key("finish_reason")
 	jw.Str(finishReason)
@@ -47,7 +47,7 @@ func geminiToOpenAIResponse(body []byte, requestModel string, facts usage.Facts)
 	return jw.Bytes(), nil
 }
 
-func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result) (hasToolCalls bool, leadingSig string) {
+func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result, ownsThinkSplit bool) (hasToolCalls bool, leadingSig string) {
 	parts := candidate.Get("content.parts")
 
 	var texts []string
@@ -108,13 +108,7 @@ func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result) (ha
 	jw.Obj()
 	jw.Key("role")
 	jw.Str("assistant")
-	jw.Key("content")
-	text := strings.Join(texts, "")
-	if text != "" {
-		jw.Str(text)
-	} else {
-		jw.Null()
-	}
+	writeGeminiMessageContent(jw, texts, ownsThinkSplit)
 	if hasToolCalls {
 		jw.Key("tool_calls")
 		jw.Arr()
@@ -141,6 +135,26 @@ func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result) (ha
 	jw.EndObj()
 
 	return hasToolCalls, leadingSig
+}
+
+func writeGeminiMessageContent(jw *jsonWriter, texts []string, ownsThinkSplit bool) {
+	text := strings.Join(texts, "")
+	var thinking, prose string
+	if ownsThinkSplit {
+		thinking, prose = splitLeadingThink(text)
+	} else {
+		prose = text
+	}
+	jw.Key("content")
+	if prose != "" {
+		jw.Str(prose)
+	} else {
+		jw.Null()
+	}
+	if thinking != "" {
+		jw.Key("reasoning_content")
+		jw.Str(thinking)
+	}
 }
 
 func GeminiToOpenAIError(body []byte) []byte {
