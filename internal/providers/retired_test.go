@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/providers"
 )
@@ -42,7 +43,7 @@ func TestRetiredProprietaryCodeFastPAYGIsNotABillingProvider(t *testing.T) {
 	assert.Empty(t, providers.CodeFastBillingPool(retired))
 	assert.False(t, providers.IsCodeFastBillingProvider(retired))
 	assert.False(t, providers.IsCodeFastProvider(retired))
-	assert.Error(t, providers.ValidateCodeFastBaseURL(retired, "https://api.codefast.app/claude-vertex-api"))
+	require.Error(t, providers.ValidateCodeFastBaseURL(retired, "https://api.codefast.app/claude-vertex-api"))
 	_, ok := providers.CodeFastUnlimitedAccount(retired)
 	assert.False(t, ok)
 }
