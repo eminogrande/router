@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Container, FrozenSet, Mapping, Sequence
@@ -49,6 +49,22 @@ COLLAPSE_CAP_MIN_POOL = 3
 COLLAPSE_MIN_ROUTES = 10
 COLLAPSE_SOFT_SLOPE = 0.08
 COLLAPSE_SOFT_SHARE = 0.65
+# Per-session collapse guard (#615). The window above is global and unkeyed:
+# when many installations share the pool, the dominant model's global share
+# stays near a third, far below both thresholds, while each session still
+# talks to that one model for its whole life. Go already sends the client
+# session id, so a bounded per-session window sees what the global one
+# cannot. A session whose recent routes sit above `SESSION_COLLAPSE_SHARE` on
+# one model hands a turn to an equal-tier peer: one whose difficulty-fit
+# quality is within the operator's near-tie band of the incumbent's. The
+# guard only widens the choice among peers the near-tie band already trusts
+# to decide on price; it never reaches a weaker model, never changes a
+# reported score (Go orders fallbacks by them) and yields to a forced or
+# preferred model. Memory is bounded: at most `SESSION_ROUTE_LIMIT` sessions
+# of `SESSION_ROUTE_WINDOW` routes each. It shares the anti-collapse switch.
+SESSION_ROUTE_WINDOW = 20
+SESSION_ROUTE_LIMIT = 4096
+SESSION_COLLAPSE_SHARE = 0.75
 # Wide pools also starve: a model can sit far above its fair share without ever
 # reaching the cap, and its peers then get no traffic at all. The configured
 # `anti_collapse.penalty` charges for the excess over an even split so the next
@@ -534,7 +550,7 @@ def _cold_start_utilities(
     ]
 
 
-def _price_tie_candidates(
+def _solid_tie_candidates(
     near_ties: Sequence[_Utility],
     *,
     cold_start: Sequence[bool],
@@ -553,8 +569,8 @@ def _price_tie_candidates(
     candidate, which leads on quality instead of stealing a tie. The sample
     guard is about the reliability of the quality estimate itself, so it
     applies on every turn. A candidate from outside the band is never pulled
-    in, nobody is dropped from the reported scores, and when the guards would
-    leave nothing to choose from the unguarded band decides as before.
+    in and nobody is dropped from the reported scores. The answer may be
+    empty; `_price_tie_candidates` decides what happens then.
     """
     if len(near_ties) < 2:
         return list(near_ties)
@@ -577,8 +593,143 @@ def _price_tie_candidates(
             and item[5].speed_score < fastest * NEAR_TIE_SPEED_RATIO
         )
 
-    solid = [item for item in near_ties if not steals(item)]
+    return [item for item in near_ties if not steals(item)]
+
+
+def _price_tie_candidates(
+    near_ties: Sequence[_Utility],
+    *,
+    cold_start: Sequence[bool],
+    ranking_quality: Sequence[float],
+    hard_turn: bool,
+    speed_bonus_enabled: bool,
+) -> list[_Utility]:
+    """The near ties that may claim a price-only tie, or the band itself.
+
+    When the guards would leave nothing to choose from, the unguarded band
+    decides as it did before the guards existed.
+    """
+    solid = _solid_tie_candidates(
+        near_ties,
+        cold_start=cold_start,
+        ranking_quality=ranking_quality,
+        hard_turn=hard_turn,
+        speed_bonus_enabled=speed_bonus_enabled,
+    )
     return solid or list(near_ties)
+
+
+def _near_tie_choice(
+    selectable: Sequence[_Utility],
+    peers: Sequence[_Utility],
+    *,
+    ranking_quality: Sequence[float],
+    cold_start: Sequence[bool],
+    hard_turn: bool,
+    speed_bonus_enabled: bool,
+    band: float,
+) -> _Utility:
+    """Break the ranking near tie on price, handing a concentrated session to a peer.
+
+    The guards of #534 are evaluated on the whole near-tie pool, incumbent
+    included, so every candidate is compared against the band's own fastest
+    member and its top rank. A session that is offered a peer (#615) is
+    handed over only to a peer that genuinely survives those guards: a lone
+    in-band peer must not become a pool of one that skips them, and a peer
+    that is merely left over when the guards step aside for an empty band is
+    not a hand-off target either. When no peer survives the pool decides as
+    if the session were not concentrated.
+    """
+    top_rank = max(ranking_quality[item[3]] for item in selectable)
+    near_ties = [
+        item
+        for item in selectable
+        if ranking_quality[item[3]] >= top_rank - band - 1e-12
+    ]
+    solid = _solid_tie_candidates(
+        near_ties,
+        cold_start=cold_start,
+        ranking_quality=ranking_quality,
+        hard_turn=hard_turn,
+        speed_bonus_enabled=speed_bonus_enabled,
+    )
+    divertable = [item for item in solid if any(item is peer for peer in peers)]
+    return min(
+        divertable or solid or near_ties,
+        key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+    )
+
+
+def _session_share(share: Mapping[str, float] | None, *names: str) -> float:
+    """The highest session share recorded for a candidate under its names."""
+    values = []
+    for name in names:
+        try:
+            value = float((share or {}).get(name, 0.0))
+        except (TypeError, ValueError, OverflowError):
+            value = 0.0
+        if math.isfinite(value):
+            values.append(min(1.0, max(0.0, value)))
+    return max(values, default=0.0)
+
+
+def _session_diversified(
+    selectable: Sequence[_Utility],
+    *,
+    ranking_quality: Sequence[float],
+    session_share: Mapping[str, float] | None,
+    session_route_count: int,
+    band: float,
+    enabled: bool,
+) -> list[_Utility]:
+    """Narrow a concentrated session's choice to its incumbent's equal-tier peers.
+
+    The global anti-collapse window cannot see one session talking to a
+    single model for its whole life (#615), because other installations keep
+    that model's global share low. This guard reads the session's own recent
+    routes instead. When the session's recent routes sit above
+    `SESSION_COLLAPSE_SHARE` on its incumbent, the turn is offered to the
+    candidates whose difficulty-fit quality is within the operator's
+    near-tie band of the incumbent's, and the usual band tie-break decides
+    among them. Only a peer that also survives the price-tie guards (#534)
+    is handed the turn; the incumbent stays in the pool the guards compare
+    against, so the hand-off is a widened choice, not a demotion.
+
+    Nothing outside the band is ever returned: a peer must sit within the
+    band of the incumbent on both its difficulty-fit quality and its ranking
+    score (quality plus speed bonus), so a slower or weaker route is never
+    handed a turn for diversity. A single-route pool is unchanged and a hard
+    turn is protected by construction because the quality band compares skill
+    without price or speed. Reported scores are not touched: the hand-off
+    changes which route is chosen, not how any route is scored, so Go's
+    fallback order is the order an unconcentrated turn would see (it does not
+    guarantee the incumbent first, since a peer may out-score it).
+    """
+    if not enabled or band <= 0.0 or session_route_count < COLLAPSE_MIN_ROUTES:
+        return []
+    incumbent = max(
+        selectable,
+        key=lambda item: (
+            _session_share(session_share, item[6], item[5].model),
+            item[1],
+            -item[2],
+            -item[3],
+        ),
+    )
+    if (
+        _session_share(session_share, incumbent[6], incumbent[5].model)
+        <= SESSION_COLLAPSE_SHARE
+    ):
+        return []
+    floor_quality = incumbent[1] - band - 1e-12
+    floor_rank = ranking_quality[incumbent[3]] - band - 1e-12
+    return [
+        item
+        for item in selectable
+        if item[6] != incumbent[6]
+        and item[1] >= floor_quality
+        and ranking_quality[item[3]] >= floor_rank
+    ]
 
 
 def _usable_max_tokens(value: Any) -> int | None:
@@ -716,6 +867,8 @@ def score_candidates(
     task_domain: str | None = None,
     route_share: Mapping[str, float] | None = None,
     route_count: int = 0,
+    session_share: Mapping[str, float] | None = None,
+    session_route_count: int = 0,
     refusal_detected: bool = False,
     routing: RoutingPrefs | None = None,
     expected_output_tokens: int = DEFAULT_ESTIMATED_OUTPUT_TOKENS,
@@ -983,25 +1136,28 @@ def score_candidates(
             key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
         )
     if chosen is None:
-        top_rank = max(ranking_quality[item[3]] for item in selectable)
         band = routing.near_tie_width if routing.near_tie_enabled else 0.0
-        near_ties = [
-            item
-            for item in selectable
-            if ranking_quality[item[3]] >= top_rank - band - 1e-12
-        ]
-        # Price decides only among the near ties that may claim a price-only
-        # tie (#534): never a thin-sample or far slower candidate over a solid
-        # fast peer.
-        chosen = min(
-            _price_tie_candidates(
-                near_ties,
-                cold_start=cold_start,
+        # A session concentrated on one model for its recent turns offers the
+        # turn to an equal-tier peer first (#615); `_session_diversified`
+        # decides what counts as equal-tier, and an empty answer leaves the
+        # pool untouched. Price decides only among the near ties that may
+        # claim a price-only tie (#534): never a thin-sample or far slower
+        # candidate over a solid fast peer, peer or not.
+        chosen = _near_tie_choice(
+            selectable,
+            _session_diversified(
+                selectable,
                 ranking_quality=ranking_quality,
-                hard_turn=hard_turn,
-                speed_bonus_enabled=routing.speed_bonus_enabled,
+                session_share=session_share,
+                session_route_count=session_route_count,
+                band=band,
+                enabled=routing.anti_collapse_enabled and routing.near_tie_enabled,
             ),
-            key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+            ranking_quality=ranking_quality,
+            cold_start=cold_start,
+            hard_turn=hard_turn,
+            speed_bonus_enabled=routing.speed_bonus_enabled,
+            band=band,
         )
 
     utility, quality, estimated_cost, _, candidate, capability, canonical = chosen
@@ -1064,6 +1220,16 @@ def _expected_output_tokens(request: Mapping[str, Any]) -> int:
     return _usable_output_tokens(value)
 
 
+def _session_key(request: Mapping[str, Any]) -> str:
+    """The client session id Go sends, or an empty string when there is none.
+
+    The per-session collapse window is keyed by it. It is only ever a key in
+    process memory: it is never logged, returned or persisted.
+    """
+    value = request.get("client_session_id")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _embedding_from_payload(payload: Any) -> Sequence[float]:
     if isinstance(payload, Mapping):
         vector = payload.get("embedding")
@@ -1120,25 +1286,46 @@ class NuriScorer:
             max_workers=1, thread_name_prefix="nuri-xgb"
         )
         self._route_history: deque[str] = deque(maxlen=200)
+        # Bounded LRU of per-session recent-model windows (#615). Keys are
+        # client session ids; they are never persisted, logged or returned.
+        self._session_history: OrderedDict[str, deque[str]] = OrderedDict()
         self._route_lock = threading.Lock()
 
-    def record_route(self, model: str) -> None:
-        if model:
-            with self._route_lock:
-                self._route_history.append(model)
-
-    def routing_stats(self) -> dict[str, Any]:
+    def record_route(self, model: str, *, session_id: str | None = None) -> None:
+        if not model:
+            return
+        key = (session_id or "").strip()
         with self._route_lock:
-            history = tuple(self._route_history)
+            self._route_history.append(model)
+            if key:
+                history = self._session_history.get(key)
+                if history is None:
+                    if len(self._session_history) >= SESSION_ROUTE_LIMIT:
+                        self._session_history.popitem(last=False)
+                    history = self._session_history[key] = deque(
+                        maxlen=SESSION_ROUTE_WINDOW
+                    )
+                self._session_history.move_to_end(key)
+                history.append(model)
+
+    def routing_stats(self, *, session_id: str | None = None) -> dict[str, Any]:
+        key = (session_id or "").strip()
+        with self._route_lock:
+            if session_id is not None:
+                history = tuple(self._session_history.get(key, ()))
+            else:
+                history = tuple(self._route_history)
         counts = Counter(history)
         total = len(history)
         shares = {model: count / total for model, count in sorted(counts.items())}
-        return {
+        stats: dict[str, Any] = {
             "route_count": total,
-            "route_window": 200,
             "route_share": shares,
-            "collapse_warning": any(share > 0.80 for share in shares.values()),
         }
+        if session_id is None:
+            stats["route_window"] = 200
+            stats["collapse_warning"] = any(share > 0.80 for share in shares.values())
+        return stats
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -1172,6 +1359,8 @@ class NuriScorer:
             self.table,
         )
         routing = self.routing_stats()
+        session_id = _session_key(request)
+        session = self.routing_stats(session_id=session_id)
         return score_candidates(
             difficulty,
             features,
@@ -1184,6 +1373,8 @@ class NuriScorer:
             task_domain=classify_task_domain(request, features),
             route_share=routing["route_share"],
             route_count=routing["route_count"],
+            session_share=session["route_share"],
+            session_route_count=session["route_count"],
             refusal_detected=refusal_signal(request),
             routing=self.routing,
             expected_output_tokens=_expected_output_tokens(request),
@@ -1212,8 +1403,9 @@ class NuriScorer:
         select_started: float,
         embed_ms: float,
         embedder_status: str,
+        session_id: str = "",
     ) -> RouteOutcome:
-        self.record_route(decision.model)
+        self.record_route(decision.model, session_id=session_id)
         now = time.perf_counter()
         return RouteOutcome(
             decision=decision,
@@ -1233,7 +1425,13 @@ class NuriScorer:
                 request, features, rule.difficulty, REASON_STAGE1, rule.target_model
             )
             return self._outcome(
-                decision, features, started, started, 0.0, "not_needed"
+                decision,
+                features,
+                started,
+                started,
+                0.0,
+                "not_needed",
+                _session_key(request),
             )
 
         embedding: Sequence[float] | None = None
@@ -1275,5 +1473,11 @@ class NuriScorer:
             # XGBoost or feature failures degrade to the bounded deterministic policy.
             decision = self._fallback(request, features)
         return self._outcome(
-            decision, features, started, select_started, embed_ms, embedder_status
+            decision,
+            features,
+            started,
+            select_started,
+            embed_ms,
+            embedder_status,
+            _session_key(request),
         )
