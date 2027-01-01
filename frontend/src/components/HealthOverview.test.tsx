@@ -362,6 +362,88 @@ test("binding table shows which bindings are configured; search and filters comp
   expect(screen.getByText("No models match.")).toBeVisible();
 });
 
+/** Two models whose bindings carry distinct endpoint plans. */
+function planOverview(): HealthOverview {
+  const base = overview();
+  base.catalog.model_count = 2;
+  base.catalog.binding_count = 3;
+  base.catalog.models = [
+    {
+      model: "model-one",
+      provider: "alpha",
+      providers: ["alpha", "beta"],
+      image_input: "unknown",
+      tool_quality: "unknown",
+      bindings: [
+        {
+          provider: "alpha",
+          upstream_id: "",
+          priced: true,
+          alias: false,
+          configured: true,
+          plan: "included_subscription",
+        },
+        {
+          provider: "beta",
+          upstream_id: "vendor/model-one",
+          priced: true,
+          alias: true,
+          configured: false,
+          plan: "metered",
+        },
+      ],
+    },
+    {
+      model: "model-two",
+      provider: "gamma",
+      providers: ["gamma"],
+      image_input: "unknown",
+      tool_quality: "unknown",
+      bindings: [
+        {
+          provider: "gamma",
+          upstream_id: "",
+          priced: false,
+          alias: false,
+          configured: false,
+          plan: "unknown",
+        },
+      ],
+    },
+  ];
+  return base;
+}
+
+test("binding table distinguishes included, metered and unpriced bindings", async () => {
+  mockLoads(planOverview());
+  render(<HealthOverviewPanel />);
+  await screen.findByText("model-one");
+  expect(screen.getByText("included")).toBeVisible();
+  expect(screen.getByText("metered")).toBeVisible();
+  expect(screen.getByText("plan unknown")).toBeVisible();
+  expect(screen.getByText("unpriced")).toBeVisible();
+});
+
+test("the plan filter narrows the table to models with a binding of the selected plan", async () => {
+  mockLoads(planOverview());
+  const user = userEvent.setup();
+  render(<HealthOverviewPanel />);
+  await screen.findByText("model-one");
+  expect(screen.getByText("model-two")).toBeVisible();
+
+  await user.selectOptions(screen.getByLabelText("Filter by plan"), "included_subscription");
+  expect(screen.getByText("model-one")).toBeVisible();
+  expect(screen.queryByText("model-two")).not.toBeInTheDocument();
+
+  await user.selectOptions(screen.getByLabelText("Filter by plan"), "unknown");
+  expect(screen.queryByText("model-one")).not.toBeInTheDocument();
+  expect(screen.getByText("model-two")).toBeVisible();
+
+  await user.selectOptions(screen.getByLabelText("Filter by plan"), "");
+  expect(screen.getByText("model-one")).toBeVisible();
+  expect(screen.getByText("model-two")).toBeVisible();
+});
+
 test("a failed load leaves serving untouched and offers retry without leaking the error", async () => {
   const load = vi
     .spyOn(api.health, "overview")

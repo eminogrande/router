@@ -161,18 +161,27 @@ export function filterHealthModels(
   query: string,
   provider: string,
   connectedOnly: boolean,
+  plan = "",
 ): HealthOverview["catalog"]["models"] {
   const needle = query.trim().toLowerCase();
   return list(overview.catalog?.models).filter(model => {
     const matchesModel = model.model.toLowerCase().includes(needle);
-    if (!provider && !connectedOnly && matchesModel) return true;
+    if (!provider && !connectedOnly && !plan && matchesModel) return true;
     return list(model.bindings).some(
       binding =>
         (!connectedOnly || binding.configured) &&
         (!provider || binding.provider === provider) &&
+        (!plan || binding.plan === plan) &&
         (matchesModel || binding.upstream_id.toLowerCase().includes(needle)),
     );
   });
+}
+
+/** Readable endpoint-plan label; absent or unrecognized evidence reads unknown. */
+export function endpointPlanLabel(plan: string | undefined): string {
+  if (plan === "included_subscription") return "included";
+  if (plan === "metered") return "metered";
+  return "plan unknown";
 }
 
 export function healthProviders(overview: HealthOverview): string[] {

@@ -421,6 +421,28 @@ func TestHealthOverviewCatalogSeparatesConfiguredAndUnconfiguredProviders(t *tes
 	}
 }
 
+func TestHealthOverviewCatalogBindingsCarryAnEndpointPlan(t *testing.T) {
+	code, response := requestHealth(t, admin.HealthOverviewHandler{})
+	require.Equal(t, http.StatusOK, code)
+	allowed := map[string]bool{"included_subscription": true, "metered": true, "unknown": true}
+	plans := map[string]int{}
+	for _, model := range response.Catalog.Models {
+		for _, binding := range model.Bindings {
+			assert.True(t, allowed[binding.Plan], "binding %s/%s must carry a known endpoint plan, got %q", model.Model, binding.Provider, binding.Plan)
+			plans[binding.Plan]++
+			if !binding.Priced {
+				assert.Equal(t, "unknown", binding.Plan, "an unpriced binding is unknown, never assumed included (%s/%s)", model.Model, binding.Provider)
+			}
+		}
+	}
+	// The live catalog really does distinguish included subscription endpoints
+	// from metered ones; the unpriced-reads-unknown case is pinned synthetically
+	// in TestHealthCatalogBindingCarriesItsEndpointPlan.
+	assert.Positive(t, plans["included_subscription"], "the catalog surfaces included subscription bindings")
+	assert.Positive(t, plans["metered"], "the catalog surfaces metered bindings")
+	assert.Contains(t, string(mustField(t, response.raw["catalog"], "models")), `"plan"`, "the raw JSON carries the plan key on every binding")
+}
+
 func TestHealthOverviewReadsConfiguredEndpointsWithoutWritingOrLeakingKeys(t *testing.T) {
 	host := "https://provider.example/v1"
 	name := "team endpoint"

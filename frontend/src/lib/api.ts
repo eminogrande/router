@@ -487,6 +487,8 @@ export interface HealthOverview {
         priced: boolean;
         alias: boolean;
         configured: boolean;
+        /** Endpoint plan: included_subscription, metered or unknown. Absent on older builds. */
+        plan?: string;
       }[];
     }[];
   };

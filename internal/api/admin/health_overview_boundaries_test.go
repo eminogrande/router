@@ -3,6 +3,7 @@ package admin
 import (
 	"testing"
 
+	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router/catalog"
 
 	"github.com/stretchr/testify/assert"
@@ -50,4 +51,38 @@ func TestHealthCatalogDistinctBuildsStayDistinctModels(t *testing.T) {
 	ids := []string{out.Models[0].Model, out.Models[1].Model}
 	assert.Contains(t, ids, "build-one")
 	assert.Contains(t, ids, "build-one-flash")
+}
+
+// Every binding surfaces its endpoint plan: an included CodeFast subscription
+// endpoint carries a nominal 0.010 price, so priced alone cannot distinguish it
+// from a metered endpoint. An unpriced binding reads unknown, never included.
+func TestHealthCatalogBindingCarriesItsEndpointPlan(t *testing.T) {
+	models := []catalog.Model{
+		{
+			ID:     "synthetic/build-one",
+			Source: catalog.SourceOpenSource,
+			Providers: []catalog.ProviderBinding{
+				{Provider: providers.ProviderCodeFastUnlimitedOpenAI, CodeFastIncluded: true, Price: catalog.Pricing{InputUSDPer1M: 0.010, OutputUSDPer1M: 0.010}},
+				{Provider: providers.ProviderFireworks, UpstreamID: "vendor/build-one", Price: catalog.Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 1.200}},
+				{Provider: providers.ProviderOpenAIGateway},
+			},
+		},
+	}
+	out := catalogHealthFromModels(models, nil)
+	require.Len(t, out.Models, 1)
+	row := out.Models[0]
+	require.Len(t, row.Bindings, 3)
+
+	included := row.Bindings[0]
+	assert.Equal(t, "included_subscription", included.Plan, "an included CodeFast endpoint is an included subscription")
+	assert.True(t, included.Priced, "the nominal 0.010 price still reads priced, so priced alone cannot tell included from metered")
+
+	metered := row.Bindings[1]
+	assert.Equal(t, "metered", metered.Plan)
+	assert.True(t, metered.Priced)
+	assert.NotEqual(t, included.Plan, metered.Plan, "included and metered bindings of one build are distinct plans")
+
+	unpriced := row.Bindings[2]
+	assert.False(t, unpriced.Priced)
+	assert.Equal(t, "unknown", unpriced.Plan, "an unpriced binding is unknown, never assumed included")
 }
