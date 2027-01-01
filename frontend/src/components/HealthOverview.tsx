@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   ancillaryOperationsSummary,
+  endpointPlanLabel,
   endpointsLabel,
   filterHealthModels,
   releaseLabel,
@@ -316,6 +317,7 @@ export function HealthOverviewPanel() {
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState("");
   const [connectedOnly, setConnectedOnly] = useState(false);
+  const [plan, setPlan] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -342,8 +344,10 @@ export function HealthOverviewPanel() {
 
   const models = useMemo(
     () =>
-      data && data !== "error" ? filterHealthModels(data, query, provider, connectedOnly) : [],
-    [data, query, provider, connectedOnly],
+      data && data !== "error"
+        ? filterHealthModels(data, query, provider, connectedOnly, plan)
+        : [],
+    [data, query, provider, connectedOnly, plan],
   );
 
   const gauge = useMemo(
@@ -480,6 +484,20 @@ export function HealthOverviewPanel() {
               </select>
             </label>
             <label className="flex items-center gap-2">
+              <span className="text-wv-secondary">Plan</span>
+              <select
+                value={plan}
+                onChange={e => setPlan(e.target.value)}
+                className="rounded-md border border-wv-subtle bg-transparent px-2 py-1"
+                aria-label="Filter by plan"
+              >
+                <option value="">All</option>
+                <option value="included_subscription">Included</option>
+                <option value="metered">Metered</option>
+                <option value="unknown">Unknown</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 checked={connectedOnly}
@@ -531,6 +549,7 @@ export function HealthOverviewPanel() {
                             <span> unconfirmed</span>
                           )}
                           {b.alias ? <span className="text-wv-secondary"> alias</span> : null}
+                          <span className="text-wv-secondary"> {endpointPlanLabel(b.plan)}</span>
                           {b.priced ? null : <span className="text-wv-secondary"> unpriced</span>}
                         </span>
                       ))}

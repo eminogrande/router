@@ -324,6 +324,31 @@ test("configured-only matches the same binding for provider and search", () => {
   ]);
 });
 
+test("the plan filter matches the same binding and narrows to that plan", () => {
+  const data = overview();
+  data.catalog.models[0].bindings[0].plan = "included_subscription"; // model-one alpha
+  data.catalog.models[0].bindings[1].plan = "metered"; // model-one beta
+  data.catalog.models[1].bindings[0].plan = "metered"; // model-two beta
+  expect(
+    filterHealthModels(data, "", "", false, "included_subscription").map(m => m.model),
+  ).toEqual(["model-one"]);
+  expect(filterHealthModels(data, "", "", false, "metered").map(m => m.model)).toEqual([
+    "model-one",
+    "model-two-1017",
+  ]);
+  expect(filterHealthModels(data, "", "", false, "unknown")).toEqual([]);
+  // Plan and provider must match the same binding, not different bindings of one model.
+  expect(filterHealthModels(data, "", "alpha", false, "metered")).toEqual([]);
+  expect(filterHealthModels(data, "", "beta", false, "metered").map(m => m.model)).toEqual([
+    "model-one",
+    "model-two-1017",
+  ]);
+  // A binding whose plan is absent never matches a plan filter.
+  const legacy = overview();
+  expect(filterHealthModels(legacy, "", "", false, "metered")).toEqual([]);
+  expect(filterHealthModels(legacy, "", "", false)).toHaveLength(2);
+});
+
 test("an unknown build display is not evidence", () => {
   expect(releaseLabel(overview())).toBe("402-v0.3.42");
   const unknown = overview();

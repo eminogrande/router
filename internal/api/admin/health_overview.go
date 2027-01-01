@@ -58,6 +58,7 @@ type HealthBinding struct {
 	Priced     bool   `json:"priced"`
 	Alias      bool   `json:"alias"`
 	Configured bool   `json:"configured"`
+	Plan       string `json:"plan"`
 }
 
 type HealthModel struct {
@@ -332,6 +333,7 @@ func catalogHealthFromModels(models []catalog.Model, configuredProviders []strin
 				Priced:     binding.Price.InputUSDPer1M > 0 || binding.Price.OutputUSDPer1M > 0,
 				Alias:      binding.UpstreamID != "" && binding.UpstreamID != model.ID,
 				Configured: isConfigured,
+				Plan:       string(catalog.EndpointPlanForBinding(binding)),
 			})
 		}
 		out.ModelCount++
