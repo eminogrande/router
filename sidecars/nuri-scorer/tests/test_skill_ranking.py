@@ -9,9 +9,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import create_app
-from capability_table import ModelCapability, default_capability_table, load_capability_table
+from capability_table import (
+    DEFAULT_MODEL,
+    ModelCapability,
+    default_capability_table,
+    load_capability_table,
+)
 from scorer import classify_task_domain, score_candidates, thinking_effort
-from stage1 import extract_stage1
+from stage1 import GREETING_MODEL, deterministic_rule, extract_stage1
 
 
 def capability(
@@ -122,6 +127,45 @@ def test_builtin_table_agrees_with_the_pool_file_on_routability() -> None:
     assert known <= set(pool) | pool.disabled
     for model in known:
         assert (model in builtin.disabled) == (model in pool.disabled), model
+
+
+# Closed-source rows that stay enabled on purpose (#663). Go's product boundary
+# keeps a closed model out of the open-only Max turn before the sidecar is
+# called, so the pool flag is not what protects that boundary. Go still offers
+# these two on unrestricted turns, and the free-chat sponsor roster includes
+# Qwen4 Max. A disabled row would make the scorer drop a route Go offered, so
+# the rows must stay measurable here.
+CLOSED_BUT_OFFERED = ("minimax/minimax-m4", "qwen/qwen4-max")
+
+
+def test_closed_source_rows_stay_enabled_while_go_still_offers_them() -> None:
+    pool = configured_table()
+    for model in CLOSED_BUT_OFFERED:
+        assert model not in pool.disabled, model
+        assert pool[model].overall_win_rate is not None and pool[model].overall_win_rate > 0.0, model
+
+
+def test_greeting_and_deadline_fallback_reach_the_configured_sidecar_targets() -> None:
+    pool = configured_table()
+    targets = list(dict.fromkeys((GREETING_MODEL, DEFAULT_MODEL, "z-ai/glm-5.4")))
+    for model in targets:
+        assert model in pool and model not in pool.disabled, model
+    offered = [{"roster_id": model, "provider": pool[model].provider} for model in targets]
+    greeting = {"latest_user_text": "Hello", "estimated_input_tokens": 2}
+    features = extract_stage1(greeting)
+    assert deterministic_rule(greeting, features).target_model == GREETING_MODEL
+    features = extract_stage1({"prompt_text": "Analyse this non-trivial concurrency bug in detail.", "estimated_input_tokens": 100})
+    fallback = score_candidates(0.3, features, offered, table=pool, reason="nuri_fallback_minimax", forced_model=DEFAULT_MODEL)
+    assert fallback.model == DEFAULT_MODEL
+
+
+def test_free_chat_roster_keeps_its_qwen4_max_arm() -> None:
+    pool = configured_table()
+    roster = ("deepseek/deepseek-v4.1-flash", "moonshotai/kimi-k3.1", "qwen/qwen4-max", "z-ai/glm-5.4")
+    offered = [{"roster_id": model, "provider": pool[model].provider} for model in roster]
+    features = extract_stage1({"latest_user_text": "Explain this stack trace", "estimated_input_tokens": 400})
+    decision = score_candidates(0.7, features, offered, table=pool, task_domain="coding")
+    assert set(decision.candidate_scores) == set(roster)
 
 
 def test_pool_file_matches_the_newcomer_rule() -> None:
