@@ -44,9 +44,7 @@ var uncappedOutputModels = map[string]struct{}{
 	"qwen/qwen3-30b-a3b-instruct-2507": {},
 	"qwen/qwen3-coder":                 {},
 	"qwen/qwen3.7-plus":                {},
-	"amazon/ergo-1.0":                  {},
-	"tencent/hy4":                      {},
-	"thinkingmachines/inkling-2-small": {},
+	"tencent/hy4":                      {}, "thinkingmachines/inkling-2-small": {},
 }
 
 func uncappedCatalogModels() map[string]struct{} {

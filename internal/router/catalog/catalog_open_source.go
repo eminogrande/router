@@ -9,7 +9,7 @@ var openSourceModels = []Model{
 	{ID: "thinkingmachines/inkling-2-small", Source: SourceOpenSource, Tier: TierMid, ContextWindow: 262_144, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenRouter, UpstreamID: "thinkingmachines/inkling-2-small", Price: Pricing{InputUSDPer1M: 0.300, OutputUSDPer1M: 0.900}},
 	}},
-	{ID: "amazon/ergo-1.0", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, Providers: []ProviderBinding{
+	{ID: "amazon/ergo-1.0", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenRouter, UpstreamID: "amazon/ergo-1.0", Price: Pricing{InputUSDPer1M: 0.500, OutputUSDPer1M: 1.500}},
 	}},
 	{ID: "minimax/minimax-m4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_000_000, MaxOutputTokens: 262_144, Providers: []ProviderBinding{
