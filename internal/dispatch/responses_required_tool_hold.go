@@ -10,6 +10,7 @@ import (
 	"weave-os/router/internal/jsonpath"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/sse"
+	"weave-os/router/internal/translate"
 )
 
 type ResponsesRequiredToolHold struct {
@@ -22,6 +23,9 @@ type ResponsesRequiredToolHold struct {
 	passed     bool
 	ended      bool
 	overflowed bool
+
+	onOutputProgress    func()
+	onReasoningProgress func()
 }
 
 func NewResponsesRequiredToolHold(inner http.ResponseWriter) *ResponsesRequiredToolHold {
@@ -77,11 +81,25 @@ func (h *ResponsesRequiredToolHold) Flush() {
 }
 
 func (h *ResponsesRequiredToolHold) ArmOutputProgress(mark func()) bool {
-	arm, ok := h.inner.(providers.OutputProgressArmer)
-	if !ok {
-		return false
+	h.onOutputProgress = mark
+	return true
+}
+
+func (h *ResponsesRequiredToolHold) ArmReasoningProgress(mark func()) bool {
+	h.onReasoningProgress = mark
+	return true
+}
+
+func (h *ResponsesRequiredToolHold) markOutputProgress() {
+	if h.onOutputProgress != nil {
+		h.onOutputProgress()
 	}
-	return arm.ArmOutputProgress(mark)
+}
+
+func (h *ResponsesRequiredToolHold) markReasoningProgress() {
+	if h.onReasoningProgress != nil {
+		h.onReasoningProgress()
+	}
 }
 
 func (h *ResponsesRequiredToolHold) Finalize(upstreamErr error) error {
@@ -135,6 +153,11 @@ func (h *ResponsesRequiredToolHold) observeEvent(event []byte) {
 	if kind == "" {
 		kind = string(eventType)
 	}
+	if output, reasoning := translate.ResponsesProgress(payload); output {
+		h.markOutputProgress()
+	} else if reasoning {
+		h.markReasoningProgress()
+	}
 	switch kind {
 	case "response.output_item.added", "response.output_item.done":
 		item := jsonpath.GetBytes(payload, "item")
@@ -178,7 +201,8 @@ func responsesItemIsRefusal(item jsonpath.Result) bool {
 }
 
 var (
-	_ http.ResponseWriter           = (*ResponsesRequiredToolHold)(nil)
-	_ http.Flusher                  = (*ResponsesRequiredToolHold)(nil)
-	_ providers.OutputProgressArmer = (*ResponsesRequiredToolHold)(nil)
+	_ http.ResponseWriter              = (*ResponsesRequiredToolHold)(nil)
+	_ http.Flusher                     = (*ResponsesRequiredToolHold)(nil)
+	_ providers.OutputProgressArmer    = (*ResponsesRequiredToolHold)(nil)
+	_ providers.ReasoningProgressArmer = (*ResponsesRequiredToolHold)(nil)
 )

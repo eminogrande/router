@@ -55,3 +55,22 @@ func completedReasoningHasProgress(item jsonpath.Result) bool {
 	}
 	return false
 }
+
+func ResponsesProgress(payload []byte) (output, reasoning bool) {
+	switch responsesEventType(jsonpath.GetBytes(payload, "type").String()) {
+	case responsesOutputItemAdded:
+		return responsesItemType(jsonpath.GetBytes(payload, "item.type").String()) != responsesReasoningItem, false
+	case responsesOutputTextDelta, "response.function_call_arguments.delta", "response.function_call_arguments.done":
+		return true, false
+	case responsesReasoningSummaryDelta, responsesReasoningTextDelta:
+		delta := jsonpath.GetBytes(payload, "delta")
+		return false, delta.Type == jsonpath.String && delta.Str != ""
+	case responsesOutputItemDone:
+		if responsesItemType(jsonpath.GetBytes(payload, "item.type").String()) != responsesReasoningItem {
+			return true, false
+		}
+		return false, completedReasoningHasProgress(jsonpath.GetBytes(payload, "item"))
+	default:
+		return false, false
+	}
+}
