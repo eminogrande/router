@@ -543,3 +543,102 @@ test("a capacity refusal that already carried output is never repeated", () => {
 	assert.deepEqual(rewritten.message.content, [{ type: "text", text: "partial answer" }], "partial output stays visible");
 	assert.equal(h.entries.length, 0);
 });
+
+test("a timer that wakes after the retention limit ends the wait instead of retrying", async () => {
+	let clock = 0;
+	const h = harness({
+		env: { X402_CAPACITY_WAIT: "1", X402_CAPACITY_WAIT_RETENTION_MS: "15000" },
+		now: () => clock,
+		random: () => 1,
+		// The machine suspends: a 10 s timer wakes 20 s later, past expiresAt.
+		sleep: async () => {
+			clock += 20_000;
+			return true;
+		},
+	});
+
+	h.emit("after_provider_response", { type: "after_provider_response", status: 503, headers: { "retry-after": "10" } });
+	const rewritten = h.emit("message_end", { type: "message_end", message: assistantError() }) as { message: any };
+	const result = await h.runTool(rewritten.message.content[0].arguments).promise;
+	assert.equal(result.isError, true);
+	assert.equal(result.terminate, true);
+	assert.match(result.content[0]?.text ?? "", /retention limit/);
+	assert.equal(h.entries.at(-1)?.state, "expired");
+	assert.ok(!h.entries.some((entry) => entry.state === "retrying"), "no retry may be recorded after expiry");
+});
+
+test("aborting the retry after a wait cancels it instead of reporting capacity back", async () => {
+	let clock = 0;
+	const h = harness({
+		now: () => clock,
+		random: () => 1,
+		sleep: async (ms) => {
+			clock += ms;
+			return true;
+		},
+	});
+
+	h.emit("after_provider_response", { type: "after_provider_response", status: 503, headers: { "retry-after": "10" } });
+	const rewritten = h.emit("message_end", { type: "message_end", message: assistantError() }) as { message: any };
+	await h.runTool(rewritten.message.content[0].arguments).promise;
+
+	// The user stops the retry request: Pi ends the assistant message as aborted.
+	h.emit("message_end", { type: "message_end", message: { ...assistantDone(), content: [], stopReason: "aborted" } });
+	assert.equal(h.entries.at(-1)?.state, "cancelled");
+	assert.ok(!h.context.notifications.some((message) => message.includes("capacity is back")));
+});
+
+test("restoring a wait interrupted mid-retry never replays the possibly-accepted request", async () => {
+	const branch: SessionEntry[] = [
+		{
+			type: "custom",
+			customType: CAPACITY_WAIT_ENTRY_TYPE,
+			data: { version: 1, waitId: "wait-1", state: "retrying", attempt: 1, startedAt: 0, updatedAt: 0, expiresAt: 10_000 },
+		},
+	] as unknown as SessionEntry[];
+	const context = contextFactory(branch, { mode: "tui" });
+	const h = harness({ now: () => 1_000 });
+	h.emit("session_start", { type: "session_start", reason: "resume" }, context.ctx);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.equal(h.sent.length, 0, "a retry that may have been accepted must not be replayed");
+	assert.equal(h.entries.at(-1)?.state, "interrupted");
+	assert.ok(context.notifications.some((message) => message.includes("outcome is unknown")));
+	assert.equal(context.statuses.at(-1), undefined);
+});
+
+test("a restored wait resumes at its saved retry deadline, not immediately", async () => {
+	const now = Date.now();
+	const branch: SessionEntry[] = [
+		{
+			type: "custom",
+			customType: CAPACITY_WAIT_ENTRY_TYPE,
+			data: { version: 1, waitId: "wait-1", state: "waiting", attempt: 1, startedAt: now, updatedAt: now, expiresAt: now + 60_000, nextAttemptAt: now + 80 },
+		},
+	] as unknown as SessionEntry[];
+	const context = contextFactory(branch, { mode: "tui" });
+	const h = harness({ now: () => Date.now() });
+	h.emit("session_start", { type: "session_start", reason: "resume" }, context.ctx);
+	assert.equal(h.sent.length, 0, "the saved retry floor must not be bypassed");
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(h.sent.length, 0);
+	await new Promise((resolve) => setTimeout(resolve, 120));
+	assert.equal(h.sent.length, 1);
+	assert.equal(h.sent[0]?.options?.triggerTurn, true);
+});
+
+test("a new turn before the saved deadline cancels the restored continuation", async () => {
+	const now = Date.now();
+	const branch: SessionEntry[] = [
+		{
+			type: "custom",
+			customType: CAPACITY_WAIT_ENTRY_TYPE,
+			data: { version: 1, waitId: "wait-1", state: "waiting", attempt: 1, startedAt: now, updatedAt: now, expiresAt: now + 60_000, nextAttemptAt: now + 60 },
+		},
+	] as unknown as SessionEntry[];
+	const context = contextFactory(branch, { mode: "tui" });
+	const h = harness({ now: () => Date.now() });
+	h.emit("session_start", { type: "session_start", reason: "resume" }, context.ctx);
+	h.emit("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "something else", images: [] });
+	await new Promise((resolve) => setTimeout(resolve, 120));
+	assert.equal(h.sent.length, 0, "a replaced wait must not start an unasked turn");
+});

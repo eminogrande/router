@@ -122,8 +122,11 @@ Durability:
 - Every state change is written to the session as an
   `x402-router-capacity-wait` entry (`waitId`, `state`, `attempt`, timestamps,
   `nextAttemptAt`, `requestId`). A wait therefore survives a Pi restart: a
-  standalone session resumes the pending turn on its own when it reopens, and
-  an interrupted wait call is answered so the next request is valid.
+  standalone session resumes a wait interrupted mid-sleep on its own when it
+  reopens, at the saved retry deadline, and an interrupted wait call is
+  answered so the next request is valid. A wait interrupted while a retry was
+  in flight is never replayed — the request may already have been accepted —
+  and the session shows the reconciliation message instead.
 - Hosts that drive Pi over RPC (for example T3 Code) own turn dispatch, so the
   extension does not start a turn nobody asked for. It keeps the wait visible
   through the host status and notifications, and a host that wants the pending

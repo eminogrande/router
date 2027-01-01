@@ -551,6 +551,12 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 			return { content: [{ type: "text", text: CANCELLED_TEXT }], details: { waitId: wait.waitId, attempt }, isError: true, terminate: true };
 		}
 
+		// A suspended machine can wake a timer long after the retention limit.
+		if (now() >= wait.expiresAt) {
+			finishWait(wait, "expired", ctx);
+			return { content: [{ type: "text", text: EXPIRED_TEXT }], details: { waitId: wait.waitId, attempt }, isError: true, terminate: true };
+		}
+
 		append({
 			version: 1,
 			waitId: wait.waitId,
@@ -608,6 +614,12 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 		});
 
 		const provider = message.provider ?? ctx.model?.provider;
+		// Stopping the retry request is a cancellation, not capacity returning.
+		if (message.stopReason === "aborted") {
+			lastResponse = NO_HEADER_SIGNAL;
+			if (active && provider === PROVIDER_NAME) finishWait(active, "cancelled", ctx);
+			return undefined;
+		}
 		if (message.stopReason !== "error") {
 			lastResponse = NO_HEADER_SIGNAL;
 			if (active && provider === PROVIDER_NAME) finishWait(active, "resolved", ctx);
@@ -675,7 +687,24 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 	pi.on("session_start", (_event, ctx) => {
 		lastResponse = NO_HEADER_SIGNAL;
 		const latest = latestCapacityWaitEntry(ctx.sessionManager.getBranch());
-		if (!latest || (latest.state !== "waiting" && latest.state !== "retrying")) {
+		if (latest?.state === "retrying") {
+			// The process stopped while a retry was in flight: it may already have
+			// been accepted upstream, so it must never be replayed automatically.
+			append({
+				version: 1,
+				waitId: latest.waitId,
+				state: "interrupted",
+				attempt: latest.attempt,
+				startedAt: latest.startedAt,
+				updatedAt: now(),
+				expiresAt: latest.expiresAt,
+			});
+			active = undefined;
+			setStatus(ctx, undefined);
+			notify(ctx, AMBIGUOUS_MESSAGE, "warning");
+			return;
+		}
+		if (!latest || latest.state !== "waiting") {
 			active = undefined;
 			return;
 		}
@@ -697,12 +726,17 @@ export function registerCapacityWait(pi: ExtensionAPI, deps: CapacityWaitDeps = 
 		if (ctx.mode === "rpc" || resumeScheduled) return;
 		resumeScheduled = true;
 		notify(ctx, "402 Router: a turn was waiting for capacity and resumes automatically.", "info");
+		// Honor the saved retry floor: a quick reopen must not retry earlier than
+		// the router's hint allowed.
+		const resumeDelayMs = Math.max(0, Math.min(MAX_TIMER_MS, nextAttemptAt - now()));
 		setTimeout(() => {
 			resumeScheduled = false;
+			// A new turn replaced the restored wait: do not start an unasked turn.
+			if (!active || active.waitId !== wait.waitId) return;
 			pi.sendMessage(
 				{ customType: CAPACITY_CONTINUATION_ENTRY_TYPE, content: CONTINUATION_TEXT, display: false },
 				{ triggerTurn: true },
 			);
-		}, 0);
+		}, resumeDelayMs);
 	});
 }
