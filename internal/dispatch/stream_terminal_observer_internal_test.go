@@ -291,3 +291,27 @@ func TestStreamTerminalObserverRequiredToolOverflowNeverReleasesTruncatedBuffer(
 	require.True(t, providers.IsRetryable(err))
 	assert.Empty(t, rec.Body.String())
 }
+
+// Once the required-tool hold overflowed, later writes must not grow the
+// withheld buffer again: the buffer stays bounded and the overflow stays
+// sticky, so a late tool call still cannot release a truncated stream.
+func TestStreamTerminalObserverRequiredToolOverflowStopsRetainingBytes(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("x", streamOutputGateCap+1)+`"}}]}`+"\n\n")
+	require.NoError(t, err)
+	require.True(t, observer.holdOverflow)
+	for range 3 {
+		_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("y", streamOutputGateCap)+`"}}]}`+"\n\n")
+		require.NoError(t, err)
+		assert.LessOrEqual(t, observer.withheld.Len(), streamOutputGateCap, "the withheld buffer stays bounded after overflow")
+	}
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "a late tool call cannot release a truncated stream")
+	err = observer.Finalize()
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err))
+	assert.Empty(t, rec.Body.String())
+}

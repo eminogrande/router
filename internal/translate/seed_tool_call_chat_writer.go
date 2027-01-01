@@ -43,6 +43,8 @@ func (w *SeedToolCallChatWriter) ConvertedToolCalls() int { return w.convertedCo
 
 func (w *SeedToolCallChatWriter) Header() http.Header { return w.inner.Header() }
 
+func (w *SeedToolCallChatWriter) Unwrap() http.ResponseWriter { return w.inner }
+
 func (w *SeedToolCallChatWriter) WriteHeader(status int) {
 	if w.headersEmitted {
 		return

@@ -26,7 +26,7 @@ func newChatStreamHolders(deps chatAttemptDeps, surface openAISurface, sink http
 	}
 	holders.seed = translate.NewSeedToolCallChatWriter(sink, names)
 	holders.sink = holders.seed
-	if deps.requireToolCall && !deps.isResponses && deps.env.Stream() {
+	if deps.requireToolCall && deps.env.Stream() {
 		holders.terminal = newObserver(sink, dispatch.NativeStreamOpenAIChat, true)
 		holders.seed = translate.NewSeedToolCallChatWriter(holders.terminal, names)
 		holders.sink = holders.seed
@@ -36,7 +36,17 @@ func newChatStreamHolders(deps chatAttemptDeps, surface openAISurface, sink http
 }
 
 func (h chatStreamHolders) holdChatOutput(deps chatAttemptDeps, surface openAISurface, proxyWriter http.ResponseWriter) (*dispatch.StreamTerminalObserver, http.ResponseWriter) {
-	if h.terminal != nil || surface != surfaceChat || deps.isResponses || !deps.env.Stream() {
+	if surface == surfaceResponsesTranslated {
+		if deps.requireToolCall && deps.env.Stream() {
+			if names, ok := proxyWriter.(*translate.ToolNameWriter); ok {
+				names.WrapInner(func(inner http.ResponseWriter) http.ResponseWriter {
+					return dispatch.NewResponsesRequiredToolHold(inner)
+				})
+			}
+		}
+		return nil, proxyWriter
+	}
+	if h.terminal != nil || surface != surfaceChat || !deps.env.Stream() || deps.isResponses && !deps.requireToolCall {
 		return h.terminal, proxyWriter
 	}
 	terminal := newObserver(proxyWriter, dispatch.NativeStreamOpenAIChat, deps.requireToolCall)

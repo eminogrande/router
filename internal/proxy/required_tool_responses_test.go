@@ -390,3 +390,163 @@ func TestProxyOpenAIResponses_RequiredToolChoice_NativeToollessTextIsWithheldAnd
 	require.Len(t, debits, 1, "one served turn settles exactly once")
 	assert.Equal(t, terra, debits[0].RouterModel, "the settled turn is the sibling that served")
 }
+
+// A Responses client on an OpenAI-compatible Chat upstream takes the
+// surfaceChat route with isResponses=true. The required-tool hold must sit on
+// the upstream Chat stream before the Responses writer, so a tool-less reply is
+// withheld and re-served on the sibling instead of reaching the client.
+func requiredToolChatTextFrames(model string) []string {
+	return []string{
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"` + model +
+			`","choices":[{"index":0,"delta":{"role":"assistant","content":"` + requiredToolChatText + `"},"finish_reason":null}]}` + "\n\n",
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"` + model +
+			`","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\n\n",
+		"data: [DONE]\n\n",
+	}
+}
+
+func TestProxyOpenAIResponses_RequiredToolChoice_ChatUpstreamToollessTextIsWithheldAndRescued(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		model := gjson.GetBytes(body, "model").String()
+		mu.Lock()
+		calls[model]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		frames := requiredToolChatTextFrames(requiredToolSeedModel)
+		if model == requiredToolSeedSiblingModel {
+			frames = requiredToolSeedSiblingFrames(requiredToolSeedSiblingModel)
+		}
+		for _, frame := range frames {
+			_, _ = io.WriteString(w, frame)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	decision := router.Decision{
+		Provider: providers.ProviderOpenRouter,
+		Model:    requiredToolSeedModel,
+		Metadata: &router.RoutingMetadata{
+			PolicyGroup:     "cluster-seed",
+			CandidateModels: []string{requiredToolSeedModel, requiredToolSeedSiblingModel},
+			CandidateProviders: map[string]string{
+				requiredToolSeedModel:        providers.ProviderOpenRouter,
+				requiredToolSeedSiblingModel: providers.ProviderOpenRouter,
+			},
+		},
+	}
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: decision},
+		dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenRouter: openai.NewClient("test-openrouter-key", upstream.URL)}),
+		nil, newFakePinStore(), false, providers.ProviderOpenRouter, requiredToolSeedModel, newCaptureTelemetry()), hmm.ServingPorts()),
+		proxy.Deps{Telemetry: proxy.TelemetryDeps{Billing: billing.NewService(repo)}}).
+		WithDeploymentKeyedProviders(map[string]struct{}{providers.ProviderOpenRouter: {}}).
+		WithRetrySleep(noRetrySleep).
+		WithEarlyStopRedo(flags.EarlyStopRedoOn)
+
+	body := strings.Replace(requiredResponsesBody, `"model":"claude-sonnet-5-6"`, `"model":"`+requiredToolSeedModel+`"`, 1)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", strings.NewReader(""))
+	req.Header.Set("X-App", "pi")
+	require.NoError(t, svc.ProxyOpenAIResponses(requiredToolChatCtx(), []byte(body), rec, req))
+
+	mu.Lock()
+	primaryCalls, siblingCalls := calls[requiredToolSeedModel], calls[requiredToolSeedSiblingModel]
+	mu.Unlock()
+	assert.Equal(t, 1, primaryCalls, "the tool-less reply is not retried on the same binding")
+	assert.Equal(t, 1, siblingCalls, "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, rec.Body.String(), requiredToolChatText, "the tool-less text never reaches the client")
+	assert.Contains(t, rec.Body.String(), `"type":"function_call"`)
+	assert.Contains(t, rec.Body.String(), `"name":"Bash"`)
+	assert.Contains(t, rec.Body.String(), `"type":"response.completed"`)
+	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredToolSeedSiblingModel, debits[0].RouterModel, "the settled turn is the sibling that served")
+}
+
+const (
+	requiredTranslatedResponsesPrimary = "gpt-5.6-luna"
+	requiredTranslatedResponsesSibling = "gpt-5.6-terra"
+)
+
+const requiredTranslatedToolChatBody = `{"model":"auto","stream":true,"max_tokens":4096,"reasoning_effort":"medium",
+"tools":[{"type":"function","function":{"name":"Bash","description":"run","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}],
+"tool_choice":"required",
+"messages":[{"role":"user","content":"list the files in the repo"}]}`
+
+// A Chat client promoted onto the OpenAI Responses API takes the
+// surfaceResponsesTranslated route. Its required-tool hold must judge the
+// upstream Responses stream before translation, so tool-less text is withheld
+// and re-served on the sibling.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_TranslatedResponsesToollessTextIsWithheldAndRescued(t *testing.T) {
+	var primaryHits, siblingHits atomic.Int32
+	var upstreamDone atomic.Bool
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
+	released := make(chan bool, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		model := gjson.GetBytes(body, "model").String()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if model == requiredTranslatedResponsesSibling {
+			siblingHits.Add(1)
+			for _, frame := range nativeRequiredResponsesToolFrames(requiredTranslatedResponsesSibling) {
+				_, _ = io.WriteString(w, frame)
+			}
+			return
+		}
+		primaryHits.Add(1)
+		for _, frame := range nativeRequiredResponsesToollessHead(requiredTranslatedResponsesPrimary) {
+			_, _ = io.WriteString(w, frame)
+		}
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-boundary.signal:
+			released <- true
+		case <-time.After(500 * time.Millisecond):
+			released <- false
+		}
+		_, _ = io.WriteString(w, nativeRequiredResponsesToollessTail(requiredTranslatedResponsesPrimary))
+		upstreamDone.Store(true)
+	}))
+	t.Cleanup(upstream.Close)
+
+	decision := router.Decision{
+		Provider: providers.ProviderOpenAI,
+		Model:    requiredTranslatedResponsesPrimary,
+		Metadata: &router.RoutingMetadata{
+			PolicyGroup:        "cluster-native",
+			CandidateModels:    []string{requiredTranslatedResponsesPrimary, requiredTranslatedResponsesSibling},
+			CandidateProviders: map[string]string{requiredTranslatedResponsesPrimary: providers.ProviderOpenAI, requiredTranslatedResponsesSibling: providers.ProviderOpenAI},
+		},
+	}
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: decision},
+		dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenAI: openai.NewClient("test-openai-key", upstream.URL)}),
+		nil, newFakePinStore(), false, providers.ProviderOpenAI, requiredTranslatedResponsesPrimary, newCaptureTelemetry()), hmm.ServingPorts()),
+		proxy.Deps{Telemetry: proxy.TelemetryDeps{Billing: billing.NewService(repo)}}).
+		WithDeploymentKeyedProviders(map[string]struct{}{providers.ProviderOpenAI: {}}).
+		WithRetrySleep(noRetrySleep).
+		WithEarlyStopRedo(flags.EarlyStopRedoOn)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(requiredTranslatedToolChatBody), boundary, req))
+
+	assert.False(t, <-released, "the translated Responses hold withholds the tool-less text")
+	assert.Equal(t, int32(1), primaryHits.Load(), "the tool-less reply is not retried on the same binding")
+	assert.Equal(t, int32(1), siblingHits.Load(), "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, boundary.bodyString(), requiredToolChatText)
+	assert.Contains(t, boundary.bodyString(), `"tool_calls"`)
+	assert.Contains(t, boundary.bodyString(), `"name":"Bash"`)
+	assert.Contains(t, boundary.bodyString(), `"finish_reason":"tool_calls"`)
+	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredTranslatedResponsesSibling, debits[0].RouterModel, "the settled turn is the sibling that served")
+}

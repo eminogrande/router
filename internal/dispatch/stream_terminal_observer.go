@@ -77,7 +77,7 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 	}
 	o.state.NoteWrite(p)
 	o.buf.Write(p)
-	if !o.released {
+	if !o.released && !o.holdOverflow {
 		o.withheld.Write(p)
 	}
 	for {

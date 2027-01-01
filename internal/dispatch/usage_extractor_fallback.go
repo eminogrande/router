@@ -21,6 +21,8 @@ func (w *fallbackUsageResponseWriter) Header() http.Header {
 	return w.inner.Header()
 }
 
+func (w *fallbackUsageResponseWriter) Unwrap() http.ResponseWriter { return w.inner }
+
 func (w *fallbackUsageResponseWriter) WriteHeader(statusCode int) {
 	sse.PrepareJSONResponse(w.inner)
 	w.inner.WriteHeader(statusCode)

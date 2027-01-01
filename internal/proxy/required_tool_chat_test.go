@@ -474,7 +474,10 @@ func requiredToolSeedSiblingFrames(model string) []string {
 	}
 }
 
-func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupSatisfiesRequiredTool(t *testing.T) {
+// runRequiredToolSeedMarkup serves the #578 Seed turn through /v1/chat/completions
+// with the requested model alias and returns what reached the client.
+func runRequiredToolSeedMarkup(t *testing.T, requestModel string) (siblingCalls int, body string, debits []billing.DebitParams) {
+	t.Helper()
 	var mu sync.Mutex
 	calls := map[string]int{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -517,20 +520,39 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupSatisfiesRequire
 		WithRetrySleep(noRetrySleep).
 		WithEarlyStopRedo(flags.EarlyStopRedoOn)
 
+	requestBody := strings.Replace(requiredToolSeedBody, `"model":"`+requiredToolSeedModel+`"`, `"model":"`+requestModel+`"`, 1)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
-	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(requiredToolSeedBody), rec, req))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(requestBody), rec, req))
 
 	mu.Lock()
-	siblingCalls := calls[requiredToolSeedSiblingModel]
-	mu.Unlock()
+	defer mu.Unlock()
+	return calls[requiredToolSeedSiblingModel], rec.Body.String(), repo.recordedDebits()
+}
+
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupSatisfiesRequiredTool(t *testing.T) {
+	siblingCalls, body, debits := runRequiredToolSeedMarkup(t, requiredToolSeedModel)
+
 	assert.Zero(t, siblingCalls, "Seed markup that converts to the required tool call is not re-served")
-	body := rec.Body.String()
 	assert.NotContains(t, body, "<seed", "no raw markup reaches the client")
 	assert.Contains(t, body, `"tool_calls"`, "the Seed markup converts into a structured tool call")
 	assert.Contains(t, body, `"Shell"`)
 	assert.Contains(t, body, `"finish_reason":"tool_calls"`)
-	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredToolSeedModel, debits[0].RouterModel, "the model that streamed the markup served the turn")
+}
+
+// A routing alias arms RequireChatOutput on the attempt. The Seed writer still
+// has to convert the markup before the streaming observer judges it, but the
+// dispatch layer must still see that observer through the Seed writer.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupWithAutoModelSatisfiesRequiredTool(t *testing.T) {
+	siblingCalls, body, debits := runRequiredToolSeedMarkup(t, router.ModelAutomaticAlias)
+
+	assert.Zero(t, siblingCalls, "Seed markup that converts to the required tool call is not re-served")
+	assert.NotContains(t, body, "<seed", "no raw markup reaches the client")
+	assert.Contains(t, body, `"tool_calls"`, "the Seed markup converts into a structured tool call")
+	assert.Contains(t, body, `"Shell"`)
+	assert.Contains(t, body, `"finish_reason":"tool_calls"`)
 	require.Len(t, debits, 1, "one served turn settles exactly once")
 	assert.Equal(t, requiredToolSeedModel, debits[0].RouterModel, "the model that streamed the markup served the turn")
 }

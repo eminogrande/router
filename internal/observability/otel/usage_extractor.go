@@ -34,6 +34,13 @@ func (u *UsageExtractor) Header() http.Header {
 	return u.inner.Header()
 }
 
+func (u *UsageExtractor) Unwrap() http.ResponseWriter {
+	if u == nil {
+		return nil
+	}
+	return u.inner
+}
+
 func (u *UsageExtractor) WriteHeader(statusCode int) {
 	if u == nil || u.inner == nil {
 		return
