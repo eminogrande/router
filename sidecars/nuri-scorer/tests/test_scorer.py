@@ -160,7 +160,7 @@ def test_greeting_rule_targets_an_enabled_pool_row() -> None:
 
 def test_greeting_on_the_open_only_pool_lands_on_the_greeting_model(client: TestClient) -> None:
     # A rule that names a model the product cannot offer degrades to the best
-       # eligible utility (#662); the greeting must instead select its target.
+    # eligible utility (#662); the greeting must instead select its target.
     offered = open_only_pool_candidates()
     assert GREETING_MODEL in {candidate["catalog_id"] for candidate in offered}
     body = client.post(

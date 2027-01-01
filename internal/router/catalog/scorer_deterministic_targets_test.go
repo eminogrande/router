@@ -30,7 +30,7 @@ func scorerTarget(t *testing.T, file, constant string) string {
 // fallback can drift back onto an unpublished-weight model.
 func TestScorerDeterministicTargetsAreInTheOpenPool(t *testing.T) {
 	targets := map[string]string{
-		"stage1.GREETING_MODEL":        scorerTarget(t, "stage1.py", "GREETING_MODEL"),
+		"stage1.GREETING_MODEL":          scorerTarget(t, "stage1.py", "GREETING_MODEL"),
 		"capability_table.DEFAULT_MODEL": scorerTarget(t, "capability_table.py", "DEFAULT_MODEL"),
 	}
 	for name, target := range targets {
