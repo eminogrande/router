@@ -52,7 +52,8 @@ func (h *ResponsesRequiredToolHold) Write(p []byte) (int, error) {
 		h.observeEvent(event)
 		h.buf.Next(n)
 	}
-	if h.buf.Len() > streamCutCarryCap {
+	if h.buf.Len() > streamOutputGateCap {
+		h.overflowed = true
 		h.buf.Reset()
 		h.framing.Reset()
 	}
@@ -120,7 +121,7 @@ func (h *ResponsesRequiredToolHold) Finalize(upstreamErr error) error {
 	if h.passed {
 		return h.release()
 	}
-	if h.ended {
+	if h.ended || h.withheld.Len() > 0 {
 		return ErrRequiredToolOmitted
 	}
 	return nil
