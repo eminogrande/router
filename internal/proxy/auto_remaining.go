@@ -50,15 +50,28 @@ func armAutoRecovery(ctx context.Context, s *Service, chain *dispatch.RescueChai
 }
 
 func canRetryAutoTurn(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
+	return canHoldTurn(ctx, req, turn, decision, blocked, false)
+}
+
+func canHoldAutoTurn(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
+	return canHoldTurn(ctx, req, turn, decision, blocked, true)
+}
+
+func canHoldTurn(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked, holdAuthoritative bool) bool {
 	if blocked || (req.RequestedModel != router.ModelAutomaticAlias && router.CanonicalRoutingModel(req.RequestedModel) != router.ModelAutomatic) {
 		return false
 	}
 	if turn.StickyHit && !automaticSibling(ctx, req, router.Decision{Metadata: turn.FreshMetadata}) {
 		return false
 	}
-	return !turn.HardPinned && !turn.AuthoritativePerTurn && !turn.UsageBypass &&
-		!turn.CallerModelPassthrough && !subscriptionStateModelsEnabled(ctx) && !billing.SubscriptionOnlyFromContext(ctx) &&
-		automaticSibling(ctx, req, decision)
+	if turn.HardPinned || turn.UsageBypass || turn.CallerModelPassthrough ||
+		subscriptionStateModelsEnabled(ctx) || billing.SubscriptionOnlyFromContext(ctx) {
+		return false
+	}
+	if turn.AuthoritativePerTurn && !holdAuthoritative {
+		return false
+	}
+	return automaticSibling(ctx, req, decision)
 }
 
 func automaticTurnCanRescue(ctx context.Context, req router.Request, turn dispatch.RescueTurn, decision router.Decision, blocked bool) bool {
