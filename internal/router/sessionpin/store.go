@@ -96,6 +96,7 @@ type Usage struct {
 	ReplacesTurnEndedAt time.Time
 	ReplacesServedModel string
 	ClearPolicyGroup    bool
+	RouteDecidedAt      time.Time
 }
 
 var ErrUsageSuperseded = errors.New("session history no longer holds the decision this usage belongs to")

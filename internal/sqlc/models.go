@@ -1196,6 +1196,7 @@ type RouterSessionPin struct {
 	ForcedThreadKey           string
 	TokenizerCalibration      []byte
 	ModelCaches               []byte
+	LastUsageDecidedAt        pgtype.Timestamptz
 }
 
 type RouterSessionPinRecoveryProbeLease struct {
