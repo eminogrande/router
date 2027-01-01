@@ -38,7 +38,7 @@ func keepaliveHeldFor(keepalive *sse.KeepaliveWriter, prime *sse.PrimeWriter) bo
 
 func autoRetryWindowFor(ctx context.Context, s *Service, chain *dispatch.RescueChain, blocked, keepalive bool) dispatch.AutoRetryWindow {
 	window := dispatch.AutoRetryWindow{
-		Enabled: canRetryAutoTurn(ctx, *chain.Request, chain.RouteRes, chain.Decision, blocked),
+		Enabled: canHoldAutoTurn(ctx, *chain.Request, chain.RouteRes, chain.Decision, blocked),
 		Now:     s.clock.Now,
 		Sleep:   s.engine.RetrySleep(),
 	}
