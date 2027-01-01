@@ -1,7 +1,6 @@
 import type { HealthOverview, RoutingDistributionResponse } from "@/lib/api";
 
 import {
-  ANTI_COLLAPSE_MAX_SHARE,
   POLICY_REFRESH_STALE_HOURS,
   catalogFoldingSummary,
   collapseGauge,
@@ -100,8 +99,11 @@ function servedOverview(): HealthOverview {
   });
 }
 
-function distribution(points: RoutingDistributionResponse["points"]): RoutingDistributionResponse {
-  return { points };
+function distribution(
+  points: RoutingDistributionResponse["points"],
+  reportedCap: number | null = 0.6,
+): RoutingDistributionResponse {
+  return { anti_collapse_max_share: reportedCap, points };
 }
 
 function point(
@@ -272,8 +274,6 @@ test("policy refresh freshness is unknown without a timestamp and amber once sta
 });
 
 test("the collapse gauge flags the largest projected single-model share against the cap", () => {
-  expect(ANTI_COLLAPSE_MAX_SHARE).toBe(0.6);
-
   const collapsed = collapseGauge(
     distribution([
       point(0, [
@@ -304,6 +304,39 @@ test("the collapse gauge flags the largest projected single-model share against 
   expect(spread.status).toBe("ok");
   expect(spread.maxShare).toBeCloseTo(0.5);
   expect(spread.headline).toContain("50%");
+});
+
+test("the collapse gauge judges the projected share against the cap the response reports", () => {
+  const tight = collapseGauge(distribution([point(0, [["model-a", 0.5]])], 0.45));
+  expect(tight.status).toBe("collapse");
+  expect(tight.threshold).toBeCloseTo(0.45);
+  expect(tight.headline).toContain("50%");
+  expect(tight.detail).toContain("above the 45% single-model cap");
+
+  const loose = collapseGauge(distribution([point(0, [["model-a", 0.7]])], 0.8));
+  expect(loose.status).toBe("ok");
+  expect(loose.threshold).toBeCloseTo(0.8);
+  expect(loose.detail).toContain("at or below the 80% single-model cap");
+});
+
+test("a share the response reports no cap for reads unknown, never a borrowed default", () => {
+  const points = [point(0, [["model-a", 0.7]])];
+  const responses: RoutingDistributionResponse[] = [
+    { points },
+    { anti_collapse_max_share: null, points },
+    { anti_collapse_max_share: 0, points },
+    { anti_collapse_max_share: 1.5, points },
+    { anti_collapse_max_share: Number.NaN, points },
+  ];
+  for (const response of responses) {
+    const gauge = collapseGauge(response);
+    expect(gauge.status).toBe("unknown");
+    expect(gauge.threshold).toBeNull();
+    expect(gauge.maxShare).toBeCloseTo(0.7);
+    expect(gauge.model).toBe("model-a");
+    expect(gauge.headline).toContain("70%");
+    expect(gauge.detail).not.toContain("60%");
+  }
 });
 
 test("the collapse gauge reads Unknown when no distribution evidence was read", () => {
@@ -465,6 +498,16 @@ test("anomalies name each signal the page can prove, and the gauge collapse", ()
   expect(anomalies.find(anomaly => anomaly.id === "readiness")?.tone).toBe("danger");
   expect(anomalies.find(anomaly => anomaly.id === "collapse")?.tone).toBe("danger");
   expect(anomalies.find(anomaly => anomaly.id === "rescued")?.tone).toBe("warn");
+});
+
+test("a share with an unreported cap is its own unknown anomaly, not a healthy projection", () => {
+  const gauge = collapseGauge(distribution([point(0, [["model-a", 0.7]])], null));
+  const anomalies = reliabilityAnomalies(servedOverview(), gauge);
+  const capAnomaly = anomalies.find(anomaly => anomaly.id === "collapse-cap");
+  expect(capAnomaly?.tone).toBe("unknown");
+  expect(capAnomaly?.title).toContain("cap");
+  expect(anomalies.find(anomaly => anomaly.id === "distribution")).toBeUndefined();
+  expect(anomalies.find(anomaly => anomaly.id === "collapse")).toBeUndefined();
 });
 
 test("a healthy window reports no anomaly instead of inventing one", () => {

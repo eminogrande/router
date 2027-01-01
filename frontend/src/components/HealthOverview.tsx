@@ -144,13 +144,15 @@ function StatusCards({ overview }: { overview: HealthOverview }) {
 
 /**
  * The single-model collapse gauge. The bar shows the largest projected share
- * against the scorer's anti-collapse cap; above the cap it turns red and the
- * badge says so in words, so a folded pool cannot pass as a healthy average.
+ * against the cap the distribution response reports; above it the gauge turns
+ * red and the badge says so in words, so a folded pool cannot pass as a healthy
+ * average. A response that reports no cap keeps the share visible, draws no
+ * cap line and claims no verdict.
  */
 function CollapseGaugePanel({ gauge }: { gauge: CollapseGauge }) {
   const share = gauge.maxShare;
   const capped = share === null ? 0 : Math.min(1, share) * 100;
-  const threshold = gauge.threshold * 100;
+  const threshold = gauge.threshold === null ? null : gauge.threshold * 100;
   const tone: HealthTone =
     gauge.status === "collapse" ? "danger" : gauge.status === "ok" ? "ok" : "unknown";
   return (
@@ -175,15 +177,18 @@ function CollapseGaugePanel({ gauge }: { gauge: CollapseGauge }) {
             style={{ width: `${capped}%` }}
           />
         </div>
-        <div
-          aria-hidden="true"
-          className="absolute inset-y-0 border-l border-dashed border-wv-default"
-          style={{ left: `${threshold}%` }}
-        />
+        {threshold !== null ? (
+          <div
+            aria-hidden="true"
+            className="absolute inset-y-0 border-l border-dashed border-wv-default"
+            style={{ left: `${threshold}%` }}
+          />
+        ) : null}
       </div>
       <p className="text-caption text-wv-secondary">
-        Dashed line: the {Math.round(threshold)}% single-model cap the scorer yields above.{" "}
-        {gauge.detail}
+        {threshold !== null
+          ? `Dashed line: the ${Math.round(threshold)}% single-model cap the router reports. ${gauge.detail}`
+          : gauge.detail}
       </p>
     </section>
   );
