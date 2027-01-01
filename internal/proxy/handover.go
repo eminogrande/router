@@ -360,7 +360,7 @@ func extractAnthropicUsage(body []byte) handover.Usage {
 }
 
 func buildSummaryRequestBody(env *translate.RequestEnvelope, target inference.Target, instruction string, maxTokens int) (providers.PreparedRequest, string, error) {
-	opts := translate.EmitOptions{TargetModel: target.CatalogID, TargetProvider: target.Provider}
+	opts := translate.EmitOptions{TargetModel: target.CatalogID, TargetProvider: target.Provider, Capabilities: router.Lookup(target.CatalogID)}
 	var prep providers.PreparedRequest
 	var err error
 	path := "/v1/messages"
@@ -389,9 +389,16 @@ func buildSummaryRequestBody(env *translate.RequestEnvelope, target inference.Ta
 	if err != nil {
 		return providers.PreparedRequest{}, "", fmt.Errorf("set stream: %w", err)
 	}
-	body, err = jsonpath.SetBytes(body, "max_tokens", maxTokens)
+	limitField := "max_tokens"
+	if summaryChatProtocol(target.Provider) && jsonpath.GetBytes(body, "max_completion_tokens").Exists() {
+		limitField = "max_completion_tokens"
+	}
+	body, err = jsonpath.SetBytes(body, limitField, maxTokens)
 	if err != nil {
-		return providers.PreparedRequest{}, "", fmt.Errorf("set max_tokens: %w", err)
+		return providers.PreparedRequest{}, "", fmt.Errorf("set %s: %w", limitField, err)
+	}
+	if limitField != "max_tokens" {
+		body, _ = jsonpath.DeleteBytes(body, "max_tokens")
 	}
 
 	body, err = appendUserInstruction(body, instruction)
