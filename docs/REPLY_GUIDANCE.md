@@ -35,7 +35,7 @@ Fragments are joined with a blank line in the order action-first, terse, minimal
 | OpenAI Chat outbound | `translate.PrepareOpenAI` → `FormatOpenAI` | merged into a first `system`/`developer` message, else a system message is prepended |
 | Responses outbound (translated) | `translate.PrepareOpenAIResponses` → `FormatOpenAIResponses` | `instructions` extended or created |
 | Responses outbound (Codex native passthrough) | `proxy.chatTurnDispatch.dispatchAttempts` in `chat_turn_dispatch.go` → `translate.WithReplyGuidance(FormatOpenAIResponses)` on `chatAttemptDeps.responsesBody` | `instructions` extended or created |
-| Gemini outbound | `translate.PrepareGemini` → `FormatGemini` | new `systemInstruction.parts` text part |
+| Gemini inbound (Auto requested on the Gemini `generateContent` surface) and Gemini outbound | `translate.PrepareGemini` → `FormatGemini` | new `systemInstruction.parts` text part |
 
 Decision point: `proxy.replyGuidance(ctx, formats, env, requestedModel, turnType)` in `internal/proxy/reply_guidance.go`, where `formats` is the service's `ingress.Formats` (deployment defaults behind `ReplyGuidance*Enabled`), set once per turn into `translate.EmitOptions.ReplyGuidance` in `messages_emit_options.go` and `openai_chat_entrypoint.go` (`chatEmitOptions`). The native Responses passthrough reads the same fragments in `chat_turn_dispatch.go`. Every attempt (including retries and model switches) rebuilds the body from the original envelope with the same fragments.
 
@@ -93,8 +93,9 @@ The GET `mode` is the stored override, not the effective serving value. While `o
 
 - Best effort: an instruction, not enforcement. Compliance is unmeasured here; measure with the paired procedure below.
 - Context estimates and output limits are not recomputed after appending (the added text is a few dozen tokens).
-- Not applied to inbound Gemini requests (Gemini is an outbound target only here), nor to utility turns.
-- Not applied on the Anthropic usage-bypass path (`proxy.bypassToAnthropic` in `usage_bypass.go`): it builds its own emit options without `ReplyGuidance`.
+- Inbound Gemini requests that name a concrete model (`gemini-*`) are not Auto and are untouched; an inbound Gemini request for `auto`/`weave-auto` is guided like the other Auto surfaces (a strict `generationConfig.responseSchema`/`responseMimeType: application/json` suppresses guidance).
+- Not applied on the Anthropic usage-bypass path (`proxy.bypassToAnthropic` in `usage_bypass.go`): it builds its own emit options without `ReplyGuidance`. That path cannot serve an Auto request anyway: it engages only when `overrides.SubscriptionCoveredTarget` resolves the requested model to a catalog model with a primary Anthropic or OpenAI subscription provider, and `auto` has no catalog entry, so no Auto turn reaches it today.
+- Not applied to utility turns (summary, handover summary bodies in `handover.go`).
 - The appended text is part of the cached system prefix on Anthropic and of the `prompt_cache_key` computation only when the client/provider recomputes it; the router's own derived cache keys are computed before guidance is appended so they match the off state.
 - Request bodies with an existing non-system developer framing beyond the first chat message keep their own ordering; guidance goes into the first system/developer message or a new leading system message.
 
