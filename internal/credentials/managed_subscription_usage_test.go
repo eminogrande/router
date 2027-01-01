@@ -30,6 +30,7 @@ func TestManagedSubscriptionUsage_ClearSaveResetRestoreServed(t *testing.T) {
 		SubscriptionPlan: providers.SubscriptionPlanEnterprise,
 	}
 	usage := &credentials.ManagedSubscriptionUsage{
+		ManagedPoolWinner:            true,
 		GoogleSignInRetryServedPaid:  true,
 		GoogleSignInRetryCredentials: googleRetry,
 		Served:                       true,
@@ -52,6 +53,7 @@ func TestManagedSubscriptionUsage_ClearSaveResetRestoreServed(t *testing.T) {
 
 	usage.ClearServed()
 	assert.False(t, usage.Served)
+	assert.True(t, usage.ManagedPoolWinner, "ClearServed must preserve managed-pool winner provenance so token fragments stay suppressed")
 	assert.Empty(t, usage.CredentialSource)
 	assert.False(t, usage.OverageInUse)
 	assert.Empty(t, usage.SubscriptionAccountID)
@@ -77,6 +79,7 @@ func TestManagedSubscriptionUsage_ClearSaveResetRestoreServed(t *testing.T) {
 	assert.Empty(t, usage.SubscriptionTier)
 	assert.False(t, usage.Finished)
 	assert.Nil(t, usage.WinningCredentials)
+	assert.False(t, usage.ManagedPoolWinner, "ResetServed must clear managed-pool winner provenance so a redo does not inherit it")
 	assert.False(t, usage.GoogleSignInRetryServedPaid, "ResetServed must clear GoogleSignInRetryServedPaid")
 	assert.Nil(t, usage.GoogleSignInRetryCredentials, "ResetServed must clear GoogleSignInRetryCredentials")
 	assert.True(t, usage.SubscriptionAttempted)
@@ -86,6 +89,7 @@ func TestManagedSubscriptionUsage_ClearSaveResetRestoreServed(t *testing.T) {
 	assert.True(t, usage.ClaudeEnterpriseCapRefused, "ResetServed must preserve ClaudeEnterpriseCapRefused")
 
 	usage.RestoreServed(snap)
+	assert.True(t, usage.ManagedPoolWinner, "RestoreServed must restore managed-pool winner provenance")
 	assert.True(t, usage.Served)
 	assert.Equal(t, requestcontext.SourceSubscription, usage.CredentialSource)
 	assert.True(t, usage.OverageInUse)

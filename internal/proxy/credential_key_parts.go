@@ -18,8 +18,12 @@ func (s *Service) credentialKeyParts(ctx context.Context) (prefix, suffix, sourc
 	if creds == nil || len(creds.APIKey) == 0 {
 		return "", "", ""
 	}
+	source = s.telemetryCredentialSource(ctx, creds.Source)
+	if managedPoolWinner(ctx) {
+		return "", "", source
+	}
 	prefix, suffix = credentials.KeyParts(creds.APIKey)
-	return prefix, suffix, s.telemetryCredentialSource(ctx, creds.Source)
+	return prefix, suffix, source
 }
 
 func (s *Service) telemetryCredentialSource(ctx context.Context, source string) string {

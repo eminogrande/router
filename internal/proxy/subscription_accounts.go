@@ -122,7 +122,7 @@ func (l *accountLoop) serveAccount(ctx, attemptCtx context.Context, account int)
 		return nil, true, nil
 	}
 	if committed(l.in.Prelude) {
-		recordAttemptWinningCredentials(ctx, credentialCtx, true)
+		recordAttemptWinningCredentials(ctx, credentialCtx, true, leased.managed)
 	}
 	if ctx.Err() != nil {
 		return nil, true, attemptErr
@@ -258,7 +258,7 @@ func (l *accountLoop) recordAccountAttempt(bookkeepingCtx, credentialCtx context
 	}
 }
 
-func recordAttemptWinningCredentials(ctx, credentialCtx context.Context, clearServed bool) {
+func recordAttemptWinningCredentials(ctx, credentialCtx context.Context, clearServed, managedPool bool) {
 	if usage := managedSubscriptionUsageOf(ctx); usage != nil {
 		usage.WinningCredentials = requestcontext.CredentialsFromContext(credentialCtx)
 		if usage.GoogleSignInRetryServedPaid {
@@ -268,13 +268,14 @@ func recordAttemptWinningCredentials(ctx, credentialCtx context.Context, clearSe
 		if clearServed {
 			usage.ClearServed()
 		}
+		usage.ManagedPoolWinner = managedPool && !usage.GoogleSignInRetryServedPaid
 	}
 }
 
 func (l *accountLoop) recordServed(ctx, credentialCtx, bookkeepingCtx context.Context, leased leasedAccount) {
 	s, decision := l.s, l.decision
 	forgetGatewayLacksModel(credentialCtx, s.engine, decision.Provider, decision.Model)
-	recordAttemptWinningCredentials(ctx, credentialCtx, !leased.managed)
+	recordAttemptWinningCredentials(ctx, credentialCtx, !leased.managed, leased.managed)
 	if leased.managed {
 		s.markManagedSubscriptionServed(ctx, credentialCtx, leased.lease)
 		s.recordManagedSubscriptionSuccess(bookkeepingCtx, decision.Provider, decision.Model, leased.lease)

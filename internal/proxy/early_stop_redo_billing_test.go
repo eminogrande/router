@@ -456,4 +456,6 @@ func TestProxyMessages_EarlyStopRedo_CommittedManagedSeatErrorDoesNotDebitCredit
 	row := waitTelemetryRow(t, f.telemetry)
 	assert.Equal(t, requestcontext.SourceSubscription, row.CredentialSource)
 	assert.Empty(t, row.SubscriptionAccountID)
+	assert.Empty(t, row.CredentialKeyPrefix, "a managed seat token that committed output and then failed must not leak its fragments to telemetry")
+	assert.Empty(t, row.CredentialKeySuffix, "a managed seat token that committed output and then failed must not leak its fragments to telemetry")
 }

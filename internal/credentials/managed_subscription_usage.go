@@ -31,6 +31,7 @@ type ManagedSubscriptionUsage struct {
 	ClientAppRefused             bool
 	Finished                     bool
 	WinningCredentials           *requestcontext.Credentials
+	ManagedPoolWinner            bool
 	ClaudeSubscriptionPlan       providers.SubscriptionPlan
 	AttemptedClaudeCredentials   *requestcontext.Credentials
 	ClaudePlanUnverified         bool
@@ -49,6 +50,7 @@ type ManagedSubscriptionServedSnapshot struct {
 	SubscriptionTier             auth.SubscriptionTier
 	Finished                     bool
 	WinningCredentials           *requestcontext.Credentials
+	ManagedPoolWinner            bool
 }
 
 func (u *ManagedSubscriptionUsage) ClearServed() {
@@ -78,6 +80,7 @@ func (u *ManagedSubscriptionUsage) SaveServed() ManagedSubscriptionServedSnapsho
 		SubscriptionTier:             u.SubscriptionTier,
 		Finished:                     u.Finished,
 		WinningCredentials:           u.WinningCredentials,
+		ManagedPoolWinner:            u.ManagedPoolWinner,
 	}
 }
 
@@ -90,6 +93,7 @@ func (u *ManagedSubscriptionUsage) ResetServed() {
 	u.GoogleSignInRetryCredentials = nil
 	u.Finished = false
 	u.WinningCredentials = nil
+	u.ManagedPoolWinner = false
 }
 
 func (u *ManagedSubscriptionUsage) RestoreServed(snap ManagedSubscriptionServedSnapshot) {
@@ -106,6 +110,7 @@ func (u *ManagedSubscriptionUsage) RestoreServed(snap ManagedSubscriptionServedS
 	u.SubscriptionTier = snap.SubscriptionTier
 	u.Finished = snap.Finished
 	u.WinningCredentials = snap.WinningCredentials
+	u.ManagedPoolWinner = snap.ManagedPoolWinner
 }
 
 func WithManagedSubscriptionUsage(ctx context.Context) context.Context {

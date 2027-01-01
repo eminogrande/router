@@ -76,6 +76,39 @@ func TestCredentialKeyParts_ManagedSubscriptionSourceOutranksOuterCredential(t *
 	assert.Equal(t, requestcontext.SourceSubscription, source)
 }
 
+func TestCredentialKeyParts_ManagedPoolWinnerOutranksFinishedWinningCredential(t *testing.T) {
+	s := &Service{engine: dispatch.NewEngine(nil), strategyServing: hmmPorts()}
+	seat := &requestcontext.Credentials{APIKey: []byte("sk-ant-oat01-managed-seat-token"), Source: requestcontext.SourceSubscription, OAuth: true}
+	ctx := credentials.WithManagedSubscriptionUsage(context.Background())
+	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
+	require.NotNil(t, usage)
+	usage.Finished = true
+	usage.WinningCredentials = seat
+	usage.Served = false
+	usage.ManagedPoolWinner = true
+
+	prefix, suffix, source := s.credentialKeyParts(ctx)
+	assert.Empty(t, prefix, "a managed seat token must not be copied to telemetry when Served was cleared")
+	assert.Empty(t, suffix, "a managed seat token must not be copied to telemetry when Served was cleared")
+	assert.Equal(t, requestcontext.SourceSubscription, source)
+}
+
+func TestCredentialKeyParts_CallerOwnedWinnerKeepsFragments(t *testing.T) {
+	s := &Service{engine: dispatch.NewEngine(nil), strategyServing: hmmPorts()}
+	callerKey := &requestcontext.Credentials{APIKey: []byte("sk-ant-oat-vinh-1234"), Source: requestcontext.SourceSubscription, OAuth: true}
+	ctx := credentials.WithManagedSubscriptionUsage(context.Background())
+	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
+	require.NotNil(t, usage)
+	usage.Finished = true
+	usage.WinningCredentials = callerKey
+	usage.ManagedPoolWinner = false
+
+	prefix, suffix, source := s.credentialKeyParts(ctx)
+	assert.Equal(t, "sk-ant-o", prefix, "a caller-owned winning credential keeps its safe fragments")
+	assert.Equal(t, "1234", suffix)
+	assert.Equal(t, requestcontext.SourceSubscription, source)
+}
+
 func TestSubscriptionOverageIsBillableWithoutLosingSubscriptionBillingAttribution(t *testing.T) {
 	observer := observerWithSnapshot("overage-token", usage.Snapshot{OverageInUse: true})
 	s := (&Service{engine: dispatch.NewEngine(nil), strategyServing: hmmPorts()}).WithUsageObserver(observer)

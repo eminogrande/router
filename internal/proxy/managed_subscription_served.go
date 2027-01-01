@@ -35,6 +35,11 @@ func (s *Service) markManagedSubscriptionServed(ctx context.Context, credentialC
 	}
 }
 
+func managedPoolWinner(ctx context.Context) bool {
+	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
+	return usage != nil && usage.ManagedPoolWinner
+}
+
 func managedSubscriptionCredentialSource(ctx context.Context) string {
 	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
 	if usage == nil || !usage.Served {

@@ -92,7 +92,7 @@ func TestGoogleSubscriptionPaidFallback_CommittedRetryErrorRecordsPaidAttributio
 		assert.True(t, usage.GoogleSignInRetryServedPaid, "committed paid retry failure must record paid retry attribution")
 		assert.Same(t, attempted[1], usage.GoogleSignInRetryCredentials)
 
-		recordAttemptWinningCredentials(ctx, ctx, true)
+		recordAttemptWinningCredentials(ctx, ctx, true, false)
 		assert.True(t, usage.Finished)
 		assert.False(t, usage.Served)
 		assert.Same(t, attempted[1], usage.WinningCredentials)
@@ -128,7 +128,7 @@ func TestGoogleSubscriptionPaidFallback_CommittedRetryErrorRecordsPaidAttributio
 		assert.True(t, usage.GoogleSignInRetryServedPaid)
 		assert.Nil(t, usage.GoogleSignInRetryCredentials)
 
-		recordAttemptWinningCredentials(ctx, ctx, true)
+		recordAttemptWinningCredentials(ctx, ctx, true, false)
 		assert.True(t, usage.Finished)
 		assert.False(t, usage.Served)
 		assert.Nil(t, usage.WinningCredentials)
