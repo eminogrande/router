@@ -56,6 +56,79 @@ func TestGeminiToAnthropicBufferedChainSplitsLeadingThinkOnce(t *testing.T) {
 	assert.Equal(t, "<think>literal</think>answer", blocks[1].text)
 }
 
+func TestGeminiToResponsesStreamingChainSplitsLeadingThinkOnce(t *testing.T) {
+	chatFrames := geminiStreamToChatFrames(t, taggedThinkingTwice, false)
+
+	rec := httptest.NewRecorder()
+	w := translate.NewResponsesWriter(rec, "gemini-x")
+	require.NoError(t, w.Prelude(true))
+	for _, frame := range chatFrames {
+		_, err := w.Write([]byte("data: " + frame + "\n\n"))
+		require.NoError(t, err)
+	}
+	_, err := w.Write([]byte("data: [DONE]\n\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Finalize())
+
+	reasoning, text := responsesDeltas(rec.Body.String())
+	assert.Equal(t, "plan", reasoning)
+	assert.Equal(t, "<think>literal</think>answer", text)
+}
+
+func TestGeminiToResponsesBufferedChainSplitsLeadingThinkOnce(t *testing.T) {
+	chatBody := geminiBufferedToChatBody(t, taggedThinkingTwice, false)
+
+	rec := httptest.NewRecorder()
+	w := translate.NewResponsesWriter(rec, "gemini-x")
+	require.NoError(t, w.Prelude(false))
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write(chatBody)
+	require.NoError(t, err)
+	require.NoError(t, w.Finalize())
+
+	body := rec.Body.Bytes()
+	assert.Equal(t, "plan", gjson.GetBytes(body, `output.#(type=="reasoning").summary.0.text`).String())
+	assert.Equal(t, "<think>literal</think>answer", gjson.GetBytes(body, `output.#(type=="message").content.0.text`).String())
+}
+
+func TestResponsesWriterFoldsNativeReasoningAndLeadingTagOnce(t *testing.T) {
+	rec := httptest.NewRecorder()
+	w := translate.NewResponsesWriter(rec, "gemini-x")
+	require.NoError(t, w.Prelude(true))
+	for _, frame := range []string{
+		`{"choices":[{"delta":{"reasoning_content":"plan"},"finish_reason":null}]}`,
+		`{"choices":[{"delta":{"content":"<think>literal</think>answer"},"finish_reason":null}]}`,
+		`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+	} {
+		_, err := w.Write([]byte("data: " + frame + "\n\n"))
+		require.NoError(t, err)
+	}
+	_, err := w.Write([]byte("data: [DONE]\n\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Finalize())
+
+	reasoning, text := responsesDeltas(rec.Body.String())
+	assert.Equal(t, "planliteral", reasoning)
+	assert.Equal(t, "answer", text)
+	assert.NotContains(t, rec.Body.String(), "<think>")
+}
+
+func responsesDeltas(body string) (reasoning, text string) {
+	for _, line := range strings.Split(body, "\n") {
+		payload, ok := strings.CutPrefix(line, "data: ")
+		if !ok || !gjson.Valid(payload) {
+			continue
+		}
+		switch gjson.Get(payload, "type").String() {
+		case "response.reasoning_summary_text.delta":
+			reasoning += gjson.Get(payload, "delta").String()
+		case "response.output_text.delta":
+			text += gjson.Get(payload, "delta").String()
+		}
+	}
+	return reasoning, text
+}
+
 func TestGeminiToChatBufferedKeepsOwningLeadingThinkSplit(t *testing.T) {
 	out, err := translate.GeminiToOpenAIResponse(geminiTaggedBody(taggedThinkingTwice), "gemini-x")
 	require.NoError(t, err)

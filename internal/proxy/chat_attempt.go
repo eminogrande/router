@@ -371,7 +371,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			if noticeErr != nil {
 				return func(err error) error { return err }, noticeErr
 			}
-			translator := translate.NewGeminiToOpenAISSETranslator(attemptSink, d.Model, usage)
+			translator := translate.NewGeminiToOpenAISSETranslator(attemptSink, d.Model, usage).WithLeadingThinkSplit(!deps.isResponses)
 			if deps.isResponses {
 				deps.responsesWriter.SetUsageSource(translator.UsageFacts)
 			}
