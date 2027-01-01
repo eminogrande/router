@@ -781,7 +781,9 @@ WHERE session_key = $17::bytea
   AND (
     $1::timestamptz IS NULL
     OR last_usage_decided_at IS NULL
-    OR last_usage_decided_at <= $1::timestamptz
+    OR last_usage_decided_at < $1::timestamptz
+    OR (last_usage_decided_at = $1::timestamptz
+      AND (last_turn_ended_at IS NULL OR $2::timestamptz >= last_turn_ended_at))
   )
 `
 
@@ -831,8 +833,12 @@ type UpdateSessionPinUsageParams struct {
 // refreshing usage alone cannot attach a stale cap to another served model.
 // A non-NULL expected_turn_ended_at applies the write only while the row still
 // holds that exact decision (turn end and served model), atomically.
-// A non-NULL usage_decided_at applies the write only if no report for a newer
-// decision was applied.
+// A non-NULL usage_decided_at orders the write on the decision clock: a report
+// for a decision newer than the last applied one always applies, whatever its
+// arrival time. A report repeating the applied decision is a retry: it applies
+// only while no newer turn has arrived by last_turn_ended_at, so a late retry
+// cannot clobber a newer served turn's unstamped writeback (which does not move
+// the marker, so that turn's own later report still applies as strictly newer).
 // When that decision alone introduced a switch (prior_served_model differs from
 // the decided model and session_ever_switched is false) and the report names the
 // prior model, the switch never happened and the latch is cleared.
@@ -932,7 +938,9 @@ type UpdateSessionPinUsageParams struct {
 //	  AND (
 //	    $1::timestamptz IS NULL
 //	    OR last_usage_decided_at IS NULL
-//	    OR last_usage_decided_at <= $1::timestamptz
+//	    OR last_usage_decided_at < $1::timestamptz
+//	    OR (last_usage_decided_at = $1::timestamptz
+//	      AND (last_turn_ended_at IS NULL OR $2::timestamptz >= last_turn_ended_at))
 //	  )
 func (q *Queries) UpdateSessionPinUsage(ctx context.Context, arg UpdateSessionPinUsageParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateSessionPinUsage,

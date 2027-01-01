@@ -149,3 +149,96 @@ func TestSessionPinRepo_UpsertWithANewStrategyClearsTheDecidedMarker(t *testing.
 	assert.Equal(t, 42, got.LastInputTokens, "a new strategy's marker must not block its first report")
 	assert.Equal(t, 7, got.LastOutputTokens)
 }
+
+// The force-history row has two writers: the /v1/route/usage report, stamped
+// with its decision time, and the served turn's own writeback, which carries no
+// stamp. A late retry of an older stamped report must not overwrite a newer
+// unstamped served turn that landed in between, even though the retry repeats
+// the decision the marker still holds. Every intermediate row state is pinned
+// against the explicit timeline below (offsets from base):
+//
+//	+1s  T1 decided            +10s T1 report arrives (stamped, hit the cap)
+//	+11s T2 decided            +20s T2 served-turn writeback (unstamped, no cap)
+//	                           +15s T1 report retried, arrival-stamped before T2 ended
+//	                           +30s T2 report arrives (stamped)
+func TestSessionPinRepo_UpdateUsageRejectsALateRetryOverANewerUnstampedTurn(t *testing.T) {
+	repo, key, ctx, base := decidedUsageFixture(t)
+	pool := testPool(t)
+	type row struct {
+		served     string
+		input      int
+		output     int
+		endedAt    time.Time
+		limitAt    time.Time
+		decidedAt  time.Time
+		maxedModel string
+	}
+	read := func() row {
+		var r row
+		require.NoError(t, pool.QueryRow(ctx, `SELECT last_served_model, last_input_tokens, last_output_tokens,
+			COALESCE(last_turn_ended_at, 'epoch'), COALESCE(last_output_limit_at, 'epoch'), COALESCE(last_usage_decided_at, 'epoch')
+			FROM router.session_pins WHERE session_key = $1 AND role = $2`, key[:], sessionpin.DefaultRole).
+			Scan(&r.served, &r.input, &r.output, &r.endedAt, &r.limitAt, &r.decidedAt))
+		r.endedAt, r.limitAt, r.decidedAt = r.endedAt.UTC(), r.limitAt.UTC(), r.decidedAt.UTC()
+		got, found, err := repo.Get(ctx, key, sessionpin.DefaultRole)
+		require.NoError(t, err)
+		require.True(t, found)
+		r.maxedModel = candidates.MaxedOutServedModel(got)
+		return r
+	}
+	write := func(decidedAt time.Time, stamped bool, endedAt time.Time, model string, inputTokens, outputTokens int, outputLimit bool) error {
+		usage := sessionpin.Usage{
+			Strategy: router.StrategyHMMEmbedding, EndedAt: endedAt, ServedModel: model, ServedProvider: providers.ProviderAnthropic,
+			InputTokens: inputTokens, OutputTokens: outputTokens, OutputLimitReached: outputLimit,
+		}
+		if stamped {
+			usage.RouteDecidedAt = decidedAt
+		}
+		return repo.UpdateUsage(ctx, key, sessionpin.DefaultRole, usage)
+	}
+	epoch := time.Unix(0, 0).UTC()
+
+	// +10s: T1's report lands first and records its cap on model-a.
+	require.NoError(t, write(base.Add(time.Second), true, base.Add(10*time.Second), "model-a", 11, 0, true))
+	assert.Equal(t, row{served: "model-a", input: 11, endedAt: base.Add(10 * time.Second), limitAt: base.Add(10 * time.Second), decidedAt: base.Add(time.Second), maxedModel: "model-a"}, read())
+
+	// +20s: T2's served-turn writeback is newer by arrival and replaces the snapshot.
+	require.NoError(t, write(time.Time{}, false, base.Add(20*time.Second), "model-b", 24, 9, false))
+	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(20 * time.Second), limitAt: epoch, decidedAt: base.Add(time.Second)}, read(),
+		"the unstamped writeback advances the turn end and clears the cap but leaves the decision marker alone")
+
+	// +15s < +20s: a retry of T1's report repeats the applied decision but arrived
+	// before T2 ended, so it is stale and must be rejected without touching the row.
+	err := write(base.Add(time.Second), true, base.Add(15*time.Second), "model-a", 11, 0, true)
+	require.ErrorIs(t, err, sessionpin.ErrUsageSuperseded)
+	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(20 * time.Second), limitAt: epoch, decidedAt: base.Add(time.Second)}, read(),
+		"a late retry must not restore the older counts or re-attach the older cap")
+
+	// +30s: T2's own report is strictly newer on the decision clock and applies.
+	require.NoError(t, write(base.Add(11*time.Second), true, base.Add(30*time.Second), "model-b", 24, 9, false))
+	assert.Equal(t, row{served: "model-b", input: 24, output: 9, endedAt: base.Add(30 * time.Second), limitAt: epoch, decidedAt: base.Add(11 * time.Second)}, read())
+}
+
+// The normal forced-turn order: the served turn's unstamped writeback lands at
+// stream end, then the client's /v1/route/usage report arrives, stamped with
+// the earlier decision time. The report is strictly newer than any applied
+// decision, so it must still apply even though its stamp predates the writeback.
+func TestSessionPinRepo_UpdateUsageAppliesAReportsOwnTurnAfterItsUnstampedWriteback(t *testing.T) {
+	repo, key, ctx, base := decidedUsageFixture(t)
+	decidedAt := base.Add(time.Second)
+	require.NoError(t, repo.UpdateUsage(ctx, key, sessionpin.DefaultRole, sessionpin.Usage{
+		Strategy: router.StrategyHMMEmbedding, EndedAt: base.Add(10 * time.Second), ServedModel: "model-b", ServedProvider: providers.ProviderAnthropic,
+		InputTokens: 24, OutputTokens: 9,
+	}))
+	require.NoError(t, repo.UpdateUsage(ctx, key, sessionpin.DefaultRole, sessionpin.Usage{
+		Strategy: router.StrategyHMMEmbedding, EndedAt: base.Add(15 * time.Second), ServedModel: "model-b", ServedProvider: providers.ProviderAnthropic,
+		InputTokens: 24, OutputTokens: 9, RouteDecidedAt: decidedAt,
+	}))
+
+	got, found, err := repo.Get(ctx, key, sessionpin.DefaultRole)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, 24, got.LastInputTokens)
+	assert.Equal(t, 9, got.LastOutputTokens)
+	assert.True(t, got.LastTurnEndedAt.Equal(base.Add(15*time.Second)), "the report's arrival advances the turn end")
+}
