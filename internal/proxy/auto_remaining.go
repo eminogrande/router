@@ -236,6 +236,9 @@ func (t *autoRoutes) checkedAutoRanking(req router.Request, next router.Decision
 	}
 	var ready []router.Decision
 	for _, d := range endpointAlternatives(req, order, req.EnabledProviders) {
+		if _, tried := req.Candidates.ExcludedModels[d.Model]; tried {
+			continue
+		}
 		if rescueTargetAllowed(req, d) {
 			ready = append(ready, d)
 		}
