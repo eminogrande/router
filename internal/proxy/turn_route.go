@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/telemetry/spans"
 )
 
@@ -28,11 +29,20 @@ type routeTurnRequest struct {
 	Failure        routeFailureRequest
 	FailureMessage string
 	IsUserPrompt   bool
+	StreamPrime    func() *sse.PrimeWriter
 }
 
-func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logger, turn routeTurnRequest, route func(routeCtx context.Context) (routingpolicy.TurnRoute, error)) (routingpolicy.TurnRoute, int64, error) {
+func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logger, turn routeTurnRequest, route func(routeCtx context.Context) (routingpolicy.TurnRoute, error)) (routingpolicy.TurnRoute, int64, *sse.PrimeWriter, error) {
 	routeCtx, routeSpan := spans.StartRoutingSpan(ctx, turn.Failure.Strategy, turn.Request)
 	routeRes, err := route(routeCtx)
+	var prime *sse.PrimeWriter
+	if err != nil && transientPreDispatchRouteFailure(err) && turn.StreamPrime != nil &&
+		canHoldAutoTurn(ctx, turn.Request, rescueTurnOf(routeRes), routeRes.Decision, false) {
+		prime = turn.StreamPrime()
+		if prime != nil {
+			routeRes, err = holdPreDispatchRoute(ctx, s, prime, func() (routingpolicy.TurnRoute, error) { return route(routeCtx) })
+		}
+	}
 	if err == nil && auth.ClientModelRequired(ctx) && routeRes.Decision.Model != catalog.CurrentModelID(turn.Request.RequestedModel) {
 		err = router.ErrNoEligibleProvider
 	}
@@ -48,12 +58,12 @@ func routeTurn(ctx context.Context, s *Service, clock auth.Clock, log *slog.Logg
 		}
 		log.Log(ctx, level, turn.FailureMessage, "err", err, "route_ms", routeMs, "requested_model", turn.Request.RequestedModel, "total_input_tokens", turn.Request.EstimatedInputTokens)
 		s.recordPolicyPinRouteFailure(ctx, turn.Failure, routeRes.TurnType, turn.IsUserPrompt, err)
-		return routeRes, routeMs, err
+		return routeRes, routeMs, prime, err
 	}
 	if routeRes.ClassifierSkippedForcePin() {
 		turn.ResponseHeader.Set(requestcontext.HeaderRouterForceModelSkipped, "classifier")
 	}
-	return routeRes, routeMs, nil
+	return routeRes, routeMs, prime, nil
 }
 
 func withRouteSessionState(ctx context.Context, routeRes routingpolicy.TurnRoute) context.Context {

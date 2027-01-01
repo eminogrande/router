@@ -36,7 +36,7 @@ func TestRouteTurnLogsRequestLimitRejectionsAtWarn(t *testing.T) {
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
 			now := time.Now()
 
-			_, _, err := routeTurn(context.Background(), &Service{}, func() time.Time { return now }, log,
+			_, _, _, err := routeTurn(context.Background(), &Service{}, func() time.Time { return now }, log,
 				routeTurnRequest{Started: now, FailureMessage: "Routing failed"},
 				func(context.Context) (routingpolicy.TurnRoute, error) { return routingpolicy.TurnRoute{}, test.err })
 			require.ErrorIs(t, err, test.err)
