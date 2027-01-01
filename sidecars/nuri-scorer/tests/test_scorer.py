@@ -12,7 +12,7 @@ from app import CAPABILITIES, create_app
 from artifacts import DEFAULT_ARTIFACT_ROOT, load_artifact
 from capability_table import default_capability_table, load_capability_table
 from scorer import REASON_STAGE1, XGBoostScorer, score_candidates
-from stage1 import extract_stage1
+from stage1 import GREETING_MODEL, extract_stage1
 from training.build_dataset import aggregate, bootstrap_examples, read_benchmark
 from training.calibrate_live_pool import calibrate
 from training.judge_label import median_judge
@@ -130,8 +130,50 @@ def test_ultra_short_greeting_uses_minimax(client: TestClient) -> None:
             prompt_text="hello", latest_user_text="hello", estimated_input_tokens=1
         ),
     ).json()
-    assert body["model"] == "minimax/minimax-m4"
+    assert body["model"] == GREETING_MODEL
     assert body["reason"] == REASON_STAGE1
+    assert body["policy_label"] == "low"
+
+
+POOL_FILE = ROOT.parents[1] / "config" / "nuri-models.yaml"
+# Pool rows whose first-party weights are unpublished, so Go labels them
+# closed-source and never offers them on the open-only product
+# (internal/router/catalog/open_weights_evidence.go).
+CLOSED_SOURCE_POOL_ROWS = frozenset({"minimax/minimax-m4"})
+
+
+def open_only_pool_candidates() -> list[dict[str, object]]:
+    """The routes Go offers the open-only product, as the pool file lists them."""
+    pool = load_capability_table(POOL_FILE)
+    return [
+        {"roster_id": model, "catalog_id": model, "provider": entry.provider}
+        for model, entry in pool.items()
+        if model not in CLOSED_SOURCE_POOL_ROWS and not entry.refusal_only
+    ]
+
+
+def test_greeting_rule_targets_an_enabled_pool_row() -> None:
+    pool = load_capability_table(POOL_FILE)
+    assert GREETING_MODEL in pool
+    assert GREETING_MODEL not in pool.disabled
+
+
+def test_greeting_on_the_open_only_pool_lands_on_the_greeting_model(client: TestClient) -> None:
+    # A rule that names a model the product cannot offer degrades to the best
+    # eligible utility (#662); the greeting must instead select its target.
+    offered = open_only_pool_candidates()
+    assert GREETING_MODEL in {candidate["catalog_id"] for candidate in offered}
+    body = client.post(
+        "/route",
+        json=route_request(
+            prompt_text="hello",
+            latest_user_text="hello",
+            estimated_input_tokens=1,
+            candidates=offered,
+        ),
+    ).json()
+    assert body["reason"] == REASON_STAGE1
+    assert body["model"] == GREETING_MODEL
     assert body["policy_label"] == "low"
 
 
