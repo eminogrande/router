@@ -12,7 +12,7 @@ var openSourceModels = []Model{
 	{ID: "amazon/ergo-1.0", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_048_576, MaxOutputTokens: 131_072, Providers: []ProviderBinding{
 		{Provider: providers.ProviderOpenRouter, UpstreamID: "amazon/ergo-1.0", Price: Pricing{InputUSDPer1M: 0.500, OutputUSDPer1M: 1.500}},
 	}},
-	{ID: "minimax/minimax-m4", Source: SourceOpenSource, Tier: TierHigh, ContextWindow: 1_000_000, MaxOutputTokens: 262_144, Providers: []ProviderBinding{
+	{ID: "minimax/minimax-m4", Source: SourceClosedSource, Tier: TierHigh, ContextWindow: 1_000_000, MaxOutputTokens: 262_144, Providers: []ProviderBinding{
 		{Provider: providers.ProviderMiniMax, UpstreamID: "MiniMax-M4",
 			Price: Pricing{InputUSDPer1M: 0.800, OutputUSDPer1M: 3.100, CacheReadMultiplier: 0.05 / 0.800}},
 		{Provider: providers.ProviderOpenRouter, UpstreamID: "minimax/minimax-m4",

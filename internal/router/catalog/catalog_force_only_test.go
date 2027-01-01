@@ -39,12 +39,13 @@ func TestQwen4MaxPrefersUnlimitedAndRetainsDeepInfra(t *testing.T) {
 	require.Equal(t, "Qwen/Qwen4-Max", binding.UpstreamID)
 }
 
-// These IDs are served by live open-source rows (codefastModels /
-// openSourceModels). Their dead closed-source ForceModelOnly duplicates were
-// removed; byID is last-wins, so a reintroduced closed row that survives the
-// activeForceOnlyModels prune would silently flip the resolved Source back to
-// closed. Pin both that each ID appears exactly once and stays open-source.
-func TestForceOnlyModels_OpenSourceIDsStaySingleAndOpen(t *testing.T) {
+// These IDs were served by live open-source rows and are now closed: their
+// first-party weights were unpublished on 2027-01-01 (open_weights_evidence.go).
+// The dead closed-source ForceModelOnly duplicates were removed in #646; byID is
+// last-wins, so a reintroduced closed row that survives the activeForceOnlyModels
+// prune would silently flip the resolved Source back to open if either ID were
+// restored. Pin both that each ID appears exactly once and stays closed.
+func TestForceOnlyModels_UnpublishedWeightIDsStaySingleAndClosed(t *testing.T) {
 	for _, id := range []string{"qwen/qwen4-max", "minimax/minimax-m4"} {
 		count := 0
 		for _, m := range Models {
@@ -56,6 +57,6 @@ func TestForceOnlyModels_OpenSourceIDsStaySingleAndOpen(t *testing.T) {
 
 		m, ok := ByID(id)
 		require.Truef(t, ok, "model %q must resolve via ByID", id)
-		require.Equalf(t, SourceOpenSource, m.Source, "model %q must stay SourceOpenSource; a closed force-only row must not shadow it", id)
+		require.Equalf(t, SourceClosedSource, m.Source, "model %q has unpublished weights and must stay SourceClosedSource", id)
 	}
 }

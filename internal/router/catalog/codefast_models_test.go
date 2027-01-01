@@ -34,7 +34,6 @@ func TestCodeFastPAYGBindingsRequireExplicitModelChoice(t *testing.T) {
 	for id, upstream := range map[string]string{
 		"moonshotai/kimi-k3.1":         "kimi-k3.1-pro",
 		"deepseek/deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
-		"qwen/qwen4-max":               "qwen4-max",
 	} {
 		binding, ok := BindingFor(id, providers.ProviderCodeFastPAYGOpenAI)
 		require.True(t, ok, id)
@@ -205,7 +204,7 @@ func TestCodeFastSecondUnlimitedKeyAppendsAfterEveryExistingBinding(t *testing.T
 		},
 		"qwen/qwen4-max": {
 			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,
-			providers.ProviderDeepInfra, providers.ProviderCodeFastPAYGOpenAI, providers.ProviderOpenAIGateway,
+			providers.ProviderDeepInfra, providers.ProviderOpenAIGateway,
 		},
 		"z-ai/glm-5.4": {
 			providers.ProviderCodeFastUnlimitedOpenAI, providers.ProviderCodeFastUnlimitedAnthropic,

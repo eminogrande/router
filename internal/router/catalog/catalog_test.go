@@ -152,6 +152,7 @@ func TestCodexSubscriptionCoverageComesFromCatalog(t *testing.T) {
 func TestCatalog_NuriOpenModels(t *testing.T) {
 	tests := []struct {
 		id            string
+		source        Source
 		contextWindow int
 		bindings      map[string]struct {
 			upstream string
@@ -159,7 +160,8 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 			output   float64
 		}
 	}{
-		{id: "minimax/minimax-m4", contextWindow: 1_000_000, bindings: map[string]struct {
+		// Unpublished weights on 2027-01-01 (open_weights_evidence.go): out of the open pool.
+		{id: "minimax/minimax-m4", source: SourceClosedSource, contextWindow: 1_000_000, bindings: map[string]struct {
 			upstream string
 			input    float64
 			output   float64
@@ -179,14 +181,14 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 			providers.ProviderCodeFastUnlimitedOpenAI2:    {upstream: "glm-5.4", input: 0.01, output: 0.01},
 			providers.ProviderCodeFastUnlimitedAnthropic2: {upstream: "glm-5.4", input: 0.01, output: 0.01},
 		}},
-		{id: "qwen/qwen4-max", contextWindow: 1_000_000, bindings: map[string]struct {
+		// Unpublished weights on 2027-01-01 (open_weights_evidence.go): out of the open pool.
+		{id: "qwen/qwen4-max", source: SourceClosedSource, contextWindow: 1_000_000, bindings: map[string]struct {
 			upstream string
 			input    float64
 			output   float64
 		}{
 			providers.ProviderDeepInfra:                   {upstream: "Qwen/Qwen4-Max", input: 1.413, output: 4.240},
 			providers.ProviderOpenAIGateway:               {upstream: "qwen4-max", input: 0.01, output: 0.01},
-			providers.ProviderCodeFastPAYGOpenAI:          {upstream: "qwen4-max", input: 1.413, output: 4.240},
 			providers.ProviderCodeFastUnlimitedOpenAI:     {upstream: "qwen4-max", input: 0.01, output: 0.01},
 			providers.ProviderCodeFastUnlimitedAnthropic:  {upstream: "qwen4-max", input: 0.01, output: 0.01},
 			providers.ProviderCodeFastUnlimitedOpenAI2:    {upstream: "qwen4-max", input: 0.01, output: 0.01},
@@ -197,7 +199,11 @@ func TestCatalog_NuriOpenModels(t *testing.T) {
 		t.Run(test.id, func(t *testing.T) {
 			model, ok := ByID(test.id)
 			require.True(t, ok)
-			assert.Equal(t, SourceOpenSource, model.Source)
+			wantSource := test.source
+			if wantSource == "" {
+				wantSource = SourceOpenSource
+			}
+			assert.Equal(t, wantSource, model.Source)
 			assert.Equal(t, TierHigh, model.Tier)
 			assert.False(t, model.ForceModelOnly)
 			assert.Equal(t, test.contextWindow, model.ContextWindow)

@@ -300,7 +300,7 @@ called. A malformed client request does not trigger this recovery.
 | Deterministic Stage-1 rule hit | Select without requesting an embedding |
 | Embedder unavailable or over its budget | Continue with zeroed embeddings and Stage-1 features when route time remains |
 | XGBoost/feature failure or exhausted scorer budget | Use the scorer's deterministic MiniMax-biased fallback |
-| Scorer HTTP failure or Go's 50 ms sidecar deadline | Use Go's configured `minimax/minimax-m4` fallback |
+| Scorer HTTP failure or Go's 50 ms sidecar deadline | Use Go's configured `ROUTER_POLICY_DEADLINE_DEFAULT_MODEL` (`minimax/minimax-m3.1-flash` in the prod Compose) fallback |
 | Explicit policy pin that cannot be honored | Follow Weave's explicit-pin failure behavior rather than silently substituting |
 | No configured pool candidate is eligible | Keep Go's candidate eligibility authoritative and score only supplied candidates |
 | Malformed live-pool reload | Retain the last known-good table |
