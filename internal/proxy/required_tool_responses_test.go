@@ -176,37 +176,60 @@ const requiredResponsesNonStreamHold = 2 * time.Second
 // buffered reply can never produce before the upstream ends, so this wrapper
 // signals the first client write of any kind. The staged upstream uses that
 // signal to release its terminal fragment early only when the router has
-// already leaked a byte.
+// already leaked a byte. The wrapper also keeps the first write that landed
+// while the upstream was still open, so the test can pin what leaked first.
 type responsesWriteBoundary struct {
 	*chatClientBoundary
-	wrote chan struct{}
-	once  sync.Once
+	upstreamDone *atomic.Bool
+	wrote        chan struct{}
+	once         sync.Once
+	earlyMu      sync.Mutex
+	earlySeen    bool
+	firstEarly   string
 }
 
 func newResponsesWriteBoundary(upstreamDone *atomic.Bool) *responsesWriteBoundary {
 	return &responsesWriteBoundary{
 		chatClientBoundary: newChatClientBoundary("", nil, upstreamDone),
+		upstreamDone:       upstreamDone,
 		wrote:              make(chan struct{}),
 	}
 }
 
 func (w *responsesWriteBoundary) Write(p []byte) (int, error) {
+	early := !w.upstreamDone.Load()
 	n, err := w.chatClientBoundary.Write(p)
+	if early {
+		w.earlyMu.Lock()
+		if !w.earlySeen {
+			w.earlySeen = true
+			w.firstEarly = string(p)
+		}
+		w.earlyMu.Unlock()
+	}
 	w.once.Do(func() { close(w.wrote) })
 	return n, err
 }
 
-// The one Responses pre-output hold that does exist is the non-streaming
-// buffer: the whole reply is translated before any client byte. It still has no
-// required-tool rescue hook, so the tool-less reply is delivered as-is.
+func (w *responsesWriteBoundary) firstEarlyWrite() string {
+	w.earlyMu.Lock()
+	defer w.earlyMu.Unlock()
+	return w.firstEarly
+}
+
+// The non-streaming Responses surface has no required-tool rescue hook, so the
+// tool-less reply is delivered as-is. It is not fully buffered either: against
+// an Anthropic SSE upstream the Responses writer already puts lifecycle frames
+// on the client wire while the upstream is still open, so the reply is not
+// translated before the first client byte.
 //
 // The upstream is staged like the streaming proofs: the first fragment is
 // flushed, and the terminal fragment is withheld until the client records a
-// write or the bounded hold expires. A buffered writer produces no client write
-// during the hold, so the turn only completes after the terminal fragment is
-// released and upstreamDone is set; an eager writer's byte lands while
-// upstreamDone is still false and fails writesBeforeUpstreamDone.
-func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButNotRescued(t *testing.T) {
+// write or the bounded hold expires. The router's early lifecycle writes
+// release that hold at once, so writesBeforeUpstreamDone() is positive and the
+// first early write is the response.created prelude. A fully buffered writer
+// would leave no early write and would fail this pin.
+func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingLeaksLifecycleFramesAndIsNotRescued(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var upstreamDone atomic.Bool
 	boundary := newResponsesWriteBoundary(&upstreamDone)
@@ -231,9 +254,14 @@ func TestProxyOpenAIResponses_RequiredToolChoice_NonStreamingReplyIsBufferedButN
 	body := strings.Replace(requiredResponsesBody, `"stream":true`, `"stream":false`, 1)
 	require.NoError(t, serveRequiredResponses(t, f, body, boundary))
 
-	assert.Zero(t, f.siblingCalls(), "the buffered non-streaming reply has no required-tool rescue hook either")
+	assert.Zero(t, f.siblingCalls(), "the non-streaming reply has no required-tool rescue hook either")
 	assert.Positive(t, boundary.writeCount(), "the reply does reach the client")
-	assert.Equal(t, int32(0), boundary.writesBeforeUpstreamDone(), "the whole reply is buffered before the first client byte")
+	assert.Positive(t, boundary.writesBeforeUpstreamDone(),
+		"the router writes to the client before the upstream finishes, so the reply is not buffered")
+	assert.Contains(t, boundary.firstEarlyWrite(), "event: response.created",
+		"the first early client write is a Responses lifecycle frame")
+	assert.NotContains(t, boundary.firstEarlyWrite(), requiredToolChatText,
+		"the leaked lifecycle frame carries no reply text")
 	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
 	assert.Contains(t, boundary.header.Get("Content-Type"), "application/json")
 	debits := f.repo.recordedDebits()
