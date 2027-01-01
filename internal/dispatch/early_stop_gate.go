@@ -18,17 +18,18 @@ const earlyStopHoldCap = 1 << 20
 const earlyStopHoldMax = 60 * time.Second
 
 type EarlyStopGate struct {
-	inner   http.ResponseWriter
-	body    io.Writer
-	mu      sync.Mutex
-	holdMax time.Duration
-	timer   *time.Timer
-	log     *slog.Logger
-	active  bool
-	armed   bool
-	holding bool
-	held    bytes.Buffer
-	status  int
+	inner    http.ResponseWriter
+	body     io.Writer
+	mu       sync.Mutex
+	holdMax  time.Duration
+	timer    *time.Timer
+	timerGen uint64
+	log      *slog.Logger
+	active   bool
+	armed    bool
+	holding  bool
+	held     bytes.Buffer
+	status   int
 
 	scan    []byte
 	framing sse.Scanner
@@ -70,7 +71,8 @@ func (g *EarlyStopGate) Write(p []byte) (int, error) {
 		return g.body.Write(p)
 	}
 	if g.held.Len() == 0 && g.timer == nil {
-		g.timer = time.AfterFunc(g.holdMax, g.releaseOnTimeout)
+		gen := g.timerGen
+		g.timer = time.AfterFunc(g.holdMax, func() { g.releaseOnTimeout(gen) })
 	}
 	g.held.Write(p)
 	switch {
@@ -139,10 +141,10 @@ func (g *EarlyStopGate) ReleaseReason() string {
 	return g.releaseCause
 }
 
-func (g *EarlyStopGate) releaseOnTimeout() {
+func (g *EarlyStopGate) releaseOnTimeout(gen uint64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.holding {
+	if !g.holding || gen != g.timerGen {
 		return
 	}
 	g.releaseCause = "hold_timeout"
@@ -190,6 +192,7 @@ func (g *EarlyStopGate) release() error {
 }
 
 func (g *EarlyStopGate) stopTimer() {
+	g.timerGen++
 	if g.timer != nil {
 		g.timer.Stop()
 		g.timer = nil
