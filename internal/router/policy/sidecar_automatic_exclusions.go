@@ -27,7 +27,7 @@ func (r *SidecarRouter) decide(ctx context.Context, req router.Request, query Qu
 	query.Candidates = relaxed.Candidates
 	res, retryErr := r.decider.Decide(ctx, query)
 	if retryErr != nil {
-		return res, relaxed, retryErr
+		return res, relaxed, keepScorerAnswer(err, retryErr)
 	}
 	return res, relaxed, nil
 }

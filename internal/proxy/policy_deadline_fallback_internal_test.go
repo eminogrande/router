@@ -108,7 +108,7 @@ func TestIsPolicyDeadlineErr(t *testing.T) {
 	}
 }
 
-func configuredDeadlineFixture(t *testing.T, strategy router.Strategy, store sessionpin.Store, unavailable error) (*Service, router.Decision) {
+func configuredDeadlineFixture(t *testing.T, strategy router.Strategy, store sessionpin.Store, unavailable error) (*Service, router.Decision, router.Decision) {
 	t.Helper()
 	var deployed []string
 	clients := make(map[string]providers.Client)
@@ -128,13 +128,16 @@ func configuredDeadlineFixture(t *testing.T, strategy router.Strategy, store ses
 	available := candidates.ModelSet(pool.Names())
 	binding, ok := catalog.ResolveBinding(deployed[0], available)
 	require.True(t, ok)
+	otherBinding, ok := catalog.ResolveBinding(deployed[1], available)
+	require.True(t, ok)
 	resolver := policy.NewResolver(candidates.ModelSet(deployed), available, func(m catalog.Model) string { return m.ID }, policy.ProviderPolicy{})
 	sidecar := policy.NewSidecarRouter(policy.SidecarRouterConfig{Strategy: strategy, Unavailable: unavailable},
 		unavailableHMMDecider{err: context.DeadlineExceeded}, resolver)
 	svc := withHMMPorts(NewService(nil, pool, nil, store, false, "", "", nil)).
 		WithPolicyDeadlineFallback(true).WithPolicyDeadlineDefaultModel(deployed[0]).
 		WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: sidecar, Unavailable: unavailable})
-	return svc, router.Decision{Model: deployed[0], Provider: binding.Provider}
+	return svc, router.Decision{Model: deployed[0], Provider: binding.Provider},
+		router.Decision{Model: deployed[1], Provider: otherBinding.Provider}
 }
 
 func TestConfiguredSidecarDeadlineFallback(t *testing.T) {
@@ -142,12 +145,15 @@ func TestConfiguredSidecarDeadlineFallback(t *testing.T) {
 		t.Run(string(strategy), func(t *testing.T) {
 			store := newStubPinStore()
 			unavailable := fmt.Errorf("%s policy router unavailable: %w", strategy, router.ErrStrategyUnavailable)
-			svc, target := configuredDeadlineFixture(t, strategy, store, unavailable)
+			svc, target, other := configuredDeadlineFixture(t, strategy, store, unavailable)
 
-			_, err := runPolicyDeadlineFallbackTurnLoop(t, svc, strategy, target.Model)
-			require.ErrorIs(t, err, unavailable)
-			require.ErrorIs(t, err, context.DeadlineExceeded)
-			require.Empty(t, store.upserts)
+			first, err := runPolicyDeadlineFallbackTurnLoop(t, svc, strategy, target.Model)
+			require.NoError(t, err, "the sole authorized route answers when the default is excluded and the scorer is offline")
+			assert.Equal(t, other.Model, first.Decision.Model, "the excluded default is never served")
+			assert.Equal(t, other.Provider, first.Decision.Provider)
+			assert.Equal(t, policy.OfflineScorerSoleCandidateReason, first.Decision.Reason)
+			assert.False(t, first.PolicyFallback, "the sole authorized route is not a proxy deadline fallback")
+			require.Empty(t, store.upserts, "the sole-candidate decision writes no pin")
 
 			result, err := runPolicyDeadlineFallbackTurnLoop(t, svc, strategy)
 			require.NoError(t, err)
@@ -163,7 +169,7 @@ func TestConfiguredSidecarDeadlineRespectsRequest(t *testing.T) {
 	const strategy = router.Strategy("local-policy")
 	store := newStubPinStore()
 	unavailable := fmt.Errorf("policy router unavailable: %w", router.ErrStrategyUnavailable)
-	svc, target := configuredDeadlineFixture(t, strategy, store, unavailable)
+	svc, target, _ := configuredDeadlineFixture(t, strategy, store, unavailable)
 	serving := turnServing{s: svc, pins: routingpolicy.NewSessionPins(store, time.Now, strategy)}
 	ctx := t.Context()
 	canceled, cancel := context.WithCancel(ctx)

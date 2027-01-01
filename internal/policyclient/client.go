@@ -557,7 +557,7 @@ func (c *Client) Decide(ctx context.Context, query policy.Query) (policy.Result,
 		return c.decideV5(ctx, query)
 	}
 	if query.SchemaVersion == policy.SchemaVersionV5 {
-		return policy.Result{}, errors.New("v5 classifier request requires a pinned release and selection")
+		return policy.Result{}, protocolError(errors.New("v5 classifier request requires a pinned release and selection"))
 	}
 	return c.decide(ctx, query)
 }
@@ -585,7 +585,7 @@ func (c *Client) decideV5(ctx context.Context, query policy.Query) (policy.Resul
 func (c *Client) classifyV5(ctx context.Context, path string, query policy.Query) (classifierResponseV5, error) {
 	requestBody, err := marshalClassifierRequestV5(query)
 	if err != nil {
-		return classifierResponseV5{}, err
+		return classifierResponseV5{}, protocolError(err)
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -593,24 +593,27 @@ func (c *Client) classifyV5(ctx context.Context, path string, query policy.Query
 	if err != nil {
 		return classifierResponseV5{}, err
 	}
-	var wire classifierResponseV5
-	if err := decodeStrictJSON(payload, &wire); err != nil {
-		return classifierResponseV5{}, fmt.Errorf("decode v5 classifier %s response (status %d): %w", path, status, err)
-	}
 	if status != http.StatusOK {
 		if pinErr := classifierPinUnavailable(query, status); pinErr != nil {
 			return classifierResponseV5{}, pinErr
 		}
-		if wire.Error != "" {
-			return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d: %s", path, status, wire.Error)
+		var rejected classifierResponseV5
+		_ = json.Unmarshal(payload, &rejected)
+		message := rejected.Error
+		if message == "" {
+			message = classifierErrorDetail(rejected.Detail)
 		}
-		if detail := classifierErrorDetail(wire.Detail); detail != "" {
-			return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d: %s", path, status, detail)
-		}
-		return classifierResponseV5{}, fmt.Errorf("v5 classifier %s status %d", path, status)
+		return classifierResponseV5{}, &PolicyStatusError{Status: status, Message: message}
+	}
+	var wire classifierResponseV5
+	if err := decodeStrictJSON(payload, &wire); err != nil {
+		return classifierResponseV5{}, protocolError(fmt.Errorf("decode v5 classifier %s response (status %d): %w", path, status, err))
 	}
 	if err := validateClassifierResponseV5(query, wire); err != nil {
-		return classifierResponseV5{}, fmt.Errorf("invalid v5 classifier %s response: %w", path, err)
+		if errors.Is(err, router.ErrPolicyPinUnavailable) {
+			return classifierResponseV5{}, fmt.Errorf("invalid v5 classifier %s response: %w", path, err)
+		}
+		return classifierResponseV5{}, protocolError(fmt.Errorf("invalid v5 classifier %s response: %w", path, err))
 	}
 	return wire, nil
 }
@@ -666,7 +669,7 @@ func classifierPinUnavailable(query policy.Query, status int) error {
 func (c *Client) decide(ctx context.Context, query policy.Query) (policy.Result, error) {
 	body, err := marshalRouteRequest(query)
 	if err != nil {
-		return policy.Result{}, err
+		return policy.Result{}, protocolError(err)
 	}
 
 	requestCtx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -959,7 +962,11 @@ func (c *Client) doPolicyAttempt(
 	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return 0, nil, false, c.attemptError(ctx, attemptCtx, attempt, fmt.Errorf("read policy route response: %w", readErr))
+		readFailure := c.attemptError(ctx, attemptCtx, attempt, fmt.Errorf("read policy route response: %w", readErr))
+		if resp.StatusCode != http.StatusOK {
+			return 0, nil, false, readFailureWithStatus(resp.StatusCode, payload, readFailure)
+		}
+		return 0, nil, false, readFailure
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		var failure struct {
@@ -1006,26 +1013,6 @@ func unknownArtifactErr(query policy.Query, status int) error {
 		return nil
 	}
 	return fmt.Errorf("policy sidecar has no artifact %q: %w", query.ArtifactSHA256, router.ErrPolicyPinUnavailable)
-}
-
-type PolicyStatusError struct {
-	Status  int
-	Message string
-}
-
-func (e *PolicyStatusError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("policy sidecar status %d: %s", e.Status, e.Message)
-	}
-	return fmt.Sprintf("policy sidecar status %d", e.Status)
-}
-
-func policyStatusError(status int, payload []byte) error {
-	var parsed struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(payload, &parsed)
-	return &PolicyStatusError{Status: status, Message: parsed.Error}
 }
 
 func wireRoutingKnobs(knobs *router.Overrides) *routingKnobs {

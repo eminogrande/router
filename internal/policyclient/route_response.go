@@ -72,18 +72,17 @@ func checkPolicyResponsePin(expected, digest, schema, routeID, expectedRouteID s
 }
 
 func decodeRouteResponse(query policy.Query, status int, payload []byte, expectedPolicySHA256 string) (policy.Result, error) {
-	var parsed routeResponse
-	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return policy.Result{}, fmt.Errorf("decode policy route response (status %d): %w", status, err)
-	}
 	if status != http.StatusOK {
 		if err := unknownArtifactErr(query, status); err != nil {
 			return policy.Result{}, err
 		}
-		if parsed.Error != "" {
-			return policy.Result{}, fmt.Errorf("policy sidecar status %d: %s", status, parsed.Error)
-		}
-		return policy.Result{}, fmt.Errorf("policy sidecar status %d", status)
+		var rejected routeResponse
+		_ = json.Unmarshal(payload, &rejected)
+		return policy.Result{}, &PolicyStatusError{Status: status, Message: rejected.Error}
+	}
+	var parsed routeResponse
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		return policy.Result{}, protocolError(fmt.Errorf("decode policy route response (status %d): %w", status, err))
 	}
 	policySHA256 := firstNonEmpty(parsed.PolicyArtifactSHA256, parsed.PolicySHA256)
 	if err := checkPolicyResponsePin(expectedPolicySHA256, policySHA256, parsed.SchemaVersion, parsed.RouteID, query.RouteID); err != nil {
@@ -92,7 +91,7 @@ func decodeRouteResponse(query policy.Query, status int, payload []byte, expecte
 	if parsed.SchemaVersion == policy.SchemaVersionV4 {
 		classifier, decodeErr := decodeClassifierResponseV4(payload)
 		if decodeErr != nil {
-			return policy.Result{}, fmt.Errorf("decode policy route response (status %d): %w", status, decodeErr)
+			return policy.Result{}, protocolError(fmt.Errorf("decode policy route response (status %d): %w", status, decodeErr))
 		}
 		return policy.Result{
 			SchemaVersion:         classifier.SchemaVersion,
@@ -118,10 +117,10 @@ func decodeRouteResponse(query policy.Query, status int, payload []byte, expecte
 	switch parsed.SchemaVersion {
 	case "", policy.SchemaVersionV1:
 		if parsed.SelectedArmID == "" && selectedModel == "" {
-			return policy.Result{}, fmt.Errorf("policy sidecar returned empty arm and model")
+			return policy.Result{}, protocolError(fmt.Errorf("policy sidecar returned empty arm and model"))
 		}
 	default:
-		return policy.Result{}, fmt.Errorf("unsupported policy route schema %q", parsed.SchemaVersion)
+		return policy.Result{}, protocolError(fmt.Errorf("unsupported policy route schema %q", parsed.SchemaVersion))
 	}
 	score := parsed.Score
 	if parsed.ChosenScore != nil {

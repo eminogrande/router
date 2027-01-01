@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"weave-os/router/internal/observability"
+	"weave-os/router/internal/policyclient"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/catalog"
@@ -24,7 +24,7 @@ const (
 	sidecarRejectedModel        = "deepseek/deepseek-v4.1-flash-abliterated"
 )
 
-var errSidecarRejectsRemainingCandidates = errors.New("policy sidecar status 400: no eligible candidates: refusal-only models need a refusal signal")
+var errSidecarRejectsRemainingCandidates = &policyclient.PolicyStatusError{Status: 400, Message: "no eligible candidates: refusal-only models need a refusal signal"}
 
 type scriptedDecider struct {
 	queries []policy.Query

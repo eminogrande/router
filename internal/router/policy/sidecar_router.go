@@ -439,12 +439,10 @@ func (r *SidecarRouter) Route(ctx context.Context, req router.Request) (router.D
 		Candidates:               resolved.Candidates,
 	}
 	query.InteractionStateInputs = r.classifierReadsInteractionStateInputs(capabilities)
+	strict := resolved
 	res, resolved, err := r.decide(ctx, req, query, resolved)
 	if err != nil {
-		if errors.Is(err, router.ErrPolicyPinUnavailable) {
-			return router.Decision{}, fmt.Errorf("%s: sidecar decide: %w", strategy, err)
-		}
-		return router.Decision{}, fmt.Errorf("%s: sidecar decide: %w: %w", strategy, err, r.config.Unavailable)
+		return r.decideFailure(ctx, req, strict, err)
 	}
 	if pinned && res.PolicyArtifactSHA256 != pin.ArtifactSHA256 {
 		return router.Decision{}, fmt.Errorf("%s: sidecar served artifact %q, pin requires %q: %w", strategy, res.PolicyArtifactSHA256, pin.ArtifactSHA256, router.ErrPolicyPinUnavailable)
