@@ -38,3 +38,24 @@ func TestQwen4MaxPrefersUnlimitedAndRetainsDeepInfra(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Qwen/Qwen4-Max", binding.UpstreamID)
 }
+
+// These IDs are served by live open-source rows (codefastModels /
+// openSourceModels). Their dead closed-source ForceModelOnly duplicates were
+// removed; byID is last-wins, so a reintroduced closed row that survives the
+// activeForceOnlyModels prune would silently flip the resolved Source back to
+// closed. Pin both that each ID appears exactly once and stays open-source.
+func TestForceOnlyModels_OpenSourceIDsStaySingleAndOpen(t *testing.T) {
+	for _, id := range []string{"qwen/qwen4-max", "minimax/minimax-m4"} {
+		count := 0
+		for _, m := range Models {
+			if m.ID == id {
+				count++
+			}
+		}
+		require.Equalf(t, 1, count, "model %q must appear exactly once in Models", id)
+
+		m, ok := ByID(id)
+		require.Truef(t, ok, "model %q must resolve via ByID", id)
+		require.Equalf(t, SourceOpenSource, m.Source, "model %q must stay SourceOpenSource; a closed force-only row must not shadow it", id)
+	}
+}
