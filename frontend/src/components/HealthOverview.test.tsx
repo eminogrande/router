@@ -278,7 +278,7 @@ test("a checklist report shows the report's own state, blocker and evidence age 
     ...base,
     refresh_checklist: {
       status: "ok",
-      as_of: "2026-12-30T08:00:00Z",
+      as_of: "2026-12-29T08:00:00Z",
       max_age_hours: 24,
       overall: "review",
     },
@@ -313,7 +313,7 @@ test("a checklist report shows the report's own state, blocker and evidence age 
   render(<HealthOverviewPanel />);
   const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
   expect(
-    screen.getByText(/Checklist report of 2026-12-30T08:00:00Z: overall review/),
+    screen.getByText(/Checklist report of 2026-12-29T08:00:00Z: overall review/),
   ).toBeVisible();
   const rows = within(checklist).getAllByRole("listitem");
   expect(rows).toHaveLength(6);
@@ -340,6 +340,112 @@ test("an unreadable checklist report says so and leaves every step unknown", asy
   const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
   expect(screen.getByText("Checklist report unreadable")).toBeVisible();
   expect(within(checklist).getByText("Unknown")).toBeVisible();
+});
+
+/** A three-week-old report whose steps still claim pass with a one-hour evidence age. */
+function staleChecklist(asOf: string): HealthOverview {
+  const base = overview();
+  return {
+    ...base,
+    snapshot_time: asOf,
+    refresh_checklist: { status: "ok", as_of: asOf, max_age_hours: 24, overall: "pass" },
+    steps: [
+      {
+        id: "discover",
+        label: "Discovery",
+        status: "observed",
+        state: "pass",
+        age_hours: 1,
+        next_action: "Run discovery against the running router.",
+      },
+      {
+        id: "reconcile",
+        label: "Reconcile",
+        status: "failed",
+        state: "failed",
+        reason: "draft PR",
+      },
+    ],
+  };
+}
+
+test("a stale checklist report reads unverified and never shows a current pass", async () => {
+  // generated_at is 2026-12-29T09:00:00Z: the report is 21 days and 1 hour old.
+  mockLoads(staleChecklist("2026-12-08T08:00:00Z"));
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  const rows = within(checklist).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  // The summary keeps the report's time but never claims a current overall pass.
+  expect(
+    screen.getByText(/Checklist report of 2026-12-08T08:00:00Z: overall unverified/),
+  ).toBeVisible();
+  // The reason appears in the summary and in every step row it qualifies.
+  expect(
+    screen.getAllByText(/the report is 505 h old, older than the 24 h freshness policy/),
+  ).toHaveLength(3);
+  expect(screen.queryByText(/overall pass/)).not.toBeInTheDocument();
+  // A historical pass keeps its word, marked unverified, with its report-time age qualified.
+  expect(within(rows[0]).getByText("Pass (unverified)")).toBeVisible();
+  expect(within(rows[0]).queryByText("Pass")).not.toBeInTheDocument();
+  expect(within(rows[0]).getByText(/Evidence age: 1 h \(measured at report time\)/)).toBeVisible();
+  expect(within(rows[0]).getByText(/Unverified: the report is 505 h old/)).toBeVisible();
+  // A historical failure stays a failure.
+  expect(within(rows[1]).getByText("Failed")).toBeVisible();
+  expect(within(rows[1]).getByText("Blocker: draft PR")).toBeVisible();
+  // The catalog snapshot time is still shown as historical information.
+  expect(screen.getByText("2026-12-08 08:00 UTC")).toBeVisible();
+});
+
+test("a stale checklist report leaves the live answer and rescue metrics untouched", async () => {
+  mockLoads(staleChecklist("2026-12-08T08:00:00Z"));
+  render(<HealthOverviewPanel />);
+  const evidence = await outcomeEvidence();
+  expect(within(evidence).getByText("75% answered")).toBeVisible();
+  expect(
+    within(evidence).getByText(/3\/4 answered, 1 rescued, 1 confirmed unanswered/),
+  ).toBeVisible();
+  const summary = screen.getByRole("list", { name: "Health summary" });
+  expect(within(summary).getByText("75% answered")).toBeVisible();
+  const rescueCard = within(summary).getByText("Active rescues (24 h)").closest("li");
+  expect(rescueCard).not.toBeNull();
+  expect(within(rescueCard as HTMLElement).getByText("1")).toBeVisible();
+  expect(
+    within(rescueCard as HTMLElement).getByText(/A failed attempt preceded the served attempt/),
+  ).toBeVisible();
+  // The checklist verdict never reaches the live metrics.
+  expect(within(summary).queryByText(/unverified/i)).not.toBeInTheDocument();
+});
+
+test("a fresh checklist report still shows its pass and its overall verdict", async () => {
+  mockLoads(staleChecklist("2026-12-29T08:00:00Z"));
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(screen.getByText("Checklist report of 2026-12-29T08:00:00Z: overall pass")).toBeVisible();
+  const rows = within(checklist).getAllByRole("listitem");
+  expect(within(rows[0]).getByText("Pass")).toBeVisible();
+  expect(within(rows[0]).queryByText(/unverified/i)).not.toBeInTheDocument();
+  expect(within(rows[0]).getByText("Evidence age: 1 h")).toBeVisible();
+});
+
+test("a future or invalid checklist report time reads unverified, never fresh", async () => {
+  mockLoads(staleChecklist("not-a-time"));
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(
+    screen.getByText(/overall unverified \(reported pass; the report time is unreadable/),
+  ).toBeVisible();
+  expect(within(checklist).getByText("Pass (unverified)")).toBeVisible();
+  cleanup();
+  vi.restoreAllMocks();
+
+  mockLoads(staleChecklist("2026-12-30T08:00:00Z"));
+  render(<HealthOverviewPanel />);
+  const future = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(
+    screen.getByText(/overall unverified \(reported pass; the report time is in the future/),
+  ).toBeVisible();
+  expect(within(future).getByText("Pass (unverified)")).toBeVisible();
 });
 
 test("binding table shows which bindings are configured; search and filters compose", async () => {

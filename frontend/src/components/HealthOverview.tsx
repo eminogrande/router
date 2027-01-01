@@ -29,6 +29,7 @@ import {
   servedProviderShareLabel,
   userRequestSummary,
   type HealthStatus,
+  type HealthStepView,
 } from "./healthDisplay";
 import {
   catalogFoldingSummary,
@@ -47,7 +48,8 @@ const STATUS_LABEL: Record<HealthStatus, string> = {
 };
 
 // The checklist report's own words, shown as written: review, missing and
-// stale evidence is never rendered as observed.
+// stale evidence is never rendered as observed. A report that is not fresh
+// keeps its word but never reads as current evidence.
 const STEP_STATE_LABEL: Record<string, string> = {
   pass: "Pass",
   review: "Needs review",
@@ -99,6 +101,17 @@ function Status({ status, label }: { status: string; label: string }) {
 
 function Evidence({ at }: { at: string }) {
   return at ? <time dateTime={at}>{formatUtc(at)}</time> : <span>no dated evidence</span>;
+}
+
+/**
+ * The step's own word, qualified when the report is not fresh evidence. A
+ * pass from a stale or undated report never reads as an observed pass; a
+ * failure keeps its word, because a failure is history worth keeping.
+ */
+function stepLabel(step: HealthStepView): string {
+  const base = step.state ? STEP_STATE_LABEL[step.state] : STATUS_LABEL[step.status];
+  if (step.verified || step.state !== "pass") return base;
+  return "Pass (unverified)";
 }
 
 function ToneDot({ tone }: { tone: HealthTone }) {
@@ -770,13 +783,15 @@ function HealthBody({ data }: { data: HealthOverview }) {
                   {index + 1}. {step.label}{" "}
                   <span className="font-mono text-wv-secondary">{step.id}</span>
                 </span>
-                <Status
-                  status={step.status}
-                  label={step.state ? STEP_STATE_LABEL[step.state] : STATUS_LABEL[step.status]}
-                />
+                <Status status={step.status} label={stepLabel(step)} />
               </div>
               {step.ageHours !== null ? (
-                <div className="mt-1 text-wv-secondary">Evidence age: {step.ageHours} h</div>
+                <div className="mt-1 text-wv-secondary">
+                  Evidence age: {step.ageHours} h{step.verified ? "" : " (measured at report time)"}
+                </div>
+              ) : null}
+              {step.note ? (
+                <div className="mt-1 text-wv-secondary">Unverified: {step.note}</div>
               ) : null}
               {step.reason ? (
                 <div className="mt-1 text-wv-secondary">Blocker: {step.reason}</div>
