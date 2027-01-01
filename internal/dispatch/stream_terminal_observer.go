@@ -42,6 +42,7 @@ type StreamTerminalObserver struct {
 	status          int
 	released        bool
 	hasOutput       bool
+	requireToolCall bool
 	wellFormed      bool
 	deliveryErr     error
 
@@ -204,8 +205,11 @@ func (o *StreamTerminalObserver) releaseAtEOF() (streamErr, deliveryErr error) {
 	}
 	if !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeBodyIsWellFormed(o.protocol, o.withheld.Bytes())
-		if o.wellFormed && !nativeBodyHasUsableOutput(o.protocol, o.withheld.Bytes()) {
+		if o.wellFormed && !o.bodyHasUsableOutput(o.withheld.Bytes()) {
 			if stateErr == nil {
+				if o.requireToolCall {
+					return ErrRequiredToolOmitted, nil
+				}
 				return providers.ErrUpstreamEmptyCompletion, nil
 			}
 			return stateErr, nil
@@ -268,7 +272,7 @@ func (o *StreamTerminalObserver) observeEvent(event []byte) {
 	o.state.NoteFrame(event, eventType, payload)
 	if !o.released && !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeEventIsWellFormed(o.protocol, string(eventType), payload)
-		o.hasOutput = nativeEventHasUsableOutput(o.protocol, string(eventType), payload, o.markReasoning)
+		o.hasOutput = o.eventHasUsableOutput(string(eventType), payload)
 	}
 	switch o.protocol {
 	case NativeStreamAnthropic:

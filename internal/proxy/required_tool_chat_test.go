@@ -198,9 +198,8 @@ func (f *requiredToolChatFixture) bodyTo(model string) []byte {
 	return f.bodies[model]
 }
 
-// The same fixture, the same flag, the same candidates: Messages re-serves the
-// tool-less reply on the sibling, Chat delivers it. The difference is the
-// surface's hold seam, not the routing inputs.
+// The same fixture, the same flag and the same candidates: both surfaces hold
+// the tool-less reply and re-serve it on the sibling. #578 acceptance for Chat.
 func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 
@@ -212,10 +211,10 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) 
 
 	chatRec := httptest.NewRecorder()
 	require.NoError(t, f.serveChat(t, requiredToolChatBody, chatRec))
-	assert.Equal(t, 1, f.siblingCalls(), "Chat never re-serves the tool-less reply")
-	assert.Contains(t, chatRec.Body.String(), requiredToolChatText, "the client gets the tool-less text")
-	assert.Contains(t, chatRec.Body.String(), `"finish_reason":"stop"`)
-	assert.NotContains(t, chatRec.Body.String(), "toolu_chat")
+	assert.Equal(t, 2, f.siblingCalls(), "Chat holds the tool-less reply and re-serves it on the sibling too")
+	assert.NotContains(t, chatRec.Body.String(), requiredToolChatText, "the client never sees the tool-less text")
+	assert.Contains(t, chatRec.Body.String(), "toolu_chat", "the client gets the sibling's tool call")
+	assert.Contains(t, chatRec.Body.String(), `"finish_reason":"tool_calls"`)
 
 	servedBody := f.bodyTo(requiredToolServedModel)
 	require.NotNil(t, servedBody)
@@ -226,13 +225,14 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) 
 	debits := f.repo.recordedDebits()
 	require.Len(t, debits, 2, "one served turn per surface, each settled once")
 	assert.Equal(t, requiredToolSiblingModel, debits[0].RouterModel)
-	assert.Equal(t, requiredToolServedModel, debits[1].RouterModel)
+	assert.Equal(t, requiredToolSiblingModel, debits[1].RouterModel, "the Chat turn settles on the sibling that served it")
 }
 
-// The proof: the client holds the tool-less content while the upstream has not
-// written its terminal frame yet. There is no pre-output hold on the streaming
-// Chat path, so a terminal-time rescue could only replay visible output.
-func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientBeforeTerminalFrame(t *testing.T) {
+// The proof: with the gate wired into the Chat adapter, the tool-less content is
+// withheld. The upstream's staged head (message_start + text delta) never reaches
+// the client, so the handshake times out, the reply is re-served on the sibling,
+// and the client only ever sees the tool call.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_ToollessTextIsWithheldBeforeTerminal(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
 	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
@@ -251,7 +251,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientB
 		select {
 		case <-boundary.signal:
 			released <- true
-		case <-time.After(5 * time.Second):
+		case <-time.After(500 * time.Millisecond):
 			released <- false
 		}
 		terminalWritten.Store(true)
@@ -264,19 +264,17 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientB
 
 	require.NoError(t, f.serveChat(t, requiredToolChatBody, boundary))
 
-	assert.True(t, <-released, "the client received the tool-less content before the upstream terminal frame existed")
-	snapshot, beforeTerminal := boundary.firstTextSnapshot()
-	assert.True(t, beforeTerminal, "the tool-less text was on the client wire before the upstream wrote its terminal")
-	assert.Contains(t, snapshot, requiredToolChatText)
-	assert.NotContains(t, snapshot, `"finish_reason":"stop"`, "the terminal frame was not on the wire yet")
-	assert.NotContains(t, snapshot, "toolu_chat")
-	assert.Zero(t, f.siblingCalls(), "no rescue runs on a committed Chat stream")
-	assert.Contains(t, boundary.bodyString(), `"finish_reason":"stop"`, "the turn still completes normally")
+	assert.False(t, <-released, "the Chat gate withholds the tool-less text, so the client never sees it early")
+	assert.Equal(t, 1, f.siblingCalls(), "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, boundary.bodyString(), requiredToolChatText)
+	assert.Contains(t, boundary.bodyString(), "toolu_chat")
 }
 
-// The native OpenAI-compatible Chat adapter has the same boundary: its stream
-// terminal observer releases as soon as a frame carries usable output, so the
-// first content delta commits the turn.
+// The native OpenAI-compatible Chat adapter has no early-stop redo target in
+// this fixture (the compatible sibling is tier-unknown), so the rescue stays
+// disarmed and the tool-less reply is delivered as before. The observer is only
+// armed when a rescue route exists, so a required-tool turn never turns a
+// servable reply into an error.
 func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReachesClientBeforeTerminalFrame(t *testing.T) {
 	const nativeModel = slowPrimaryModel
 	var terminalWritten, upstreamDone atomic.Bool
@@ -327,12 +325,10 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
 	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(body), boundary, req))
 
-	assert.True(t, <-released, "the native Chat adapter put the content delta on the client wire before the terminal frame")
-	snapshot, beforeTerminal := boundary.firstTextSnapshot()
-	assert.True(t, beforeTerminal, "the tool-less text was on the client wire before the upstream wrote its terminal")
-	assert.NotContains(t, snapshot, `"finish_reason":"stop"`)
+	assert.True(t, <-released, "without a rescue route the tool-less content delta reaches the client")
 	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "a committed Chat stream is never re-dispatched")
 	assert.Empty(t, sibling.proxyBodies, "the compatible sibling is never reached")
+	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
 	assert.Contains(t, boundary.bodyString(), `"finish_reason":"stop"`)
 }
 

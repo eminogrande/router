@@ -8,6 +8,7 @@ import (
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/credentials"
 	"weave-os/router/internal/dispatch"
+	"weave-os/router/internal/flags"
 	"weave-os/router/internal/inference"
 	"weave-os/router/internal/ingress"
 	"weave-os/router/internal/observability/logsafe"
@@ -53,6 +54,7 @@ type chatTurnDispatch struct {
 	tt                      turntype.TurnType
 	stickyHit               bool
 	pinTier                 string
+	requireToolCall         bool
 	pinAgeSec               int64
 	reqPricing              catalog.Pricing
 	actPricing              catalog.Pricing
@@ -220,6 +222,7 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	t.preludeBuf.OnSuccessHeaders = switchHeaders(t.routeRes, nil)
 
 	t.toolValidator = t.env.ToolValidator()
+	t.requireToolCall = t.requiredToolRescueArmed(ctx)
 	return fundingCtx, nil
 }
 
@@ -252,6 +255,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		responsesEndpointKey: t.responsesEndpointKey,
 		crossFormat:          &t.crossFormat,
 		firstRouted:          t.firstRouted,
+		requireToolCall:      t.requireToolCall,
 	}
 	buildProviderAttempt := func(target router.Decision, targetOpts translate.EmitOptions, targetMarker string, fundingCtx context.Context) (dispatch.UpstreamAttempt, error) {
 		targetOpts.StripThinkingHistory = targetOpts.StripThinkingHistory || targetOpts.ModelSwitched
@@ -323,6 +327,16 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.proxyErr = nameUnconfiguredProvider(ctx, t.s, t.feats.Model, t.decision, t.proxyErr)
 	t.winnerIdx, t.finalProvider = t.rescue.WinnerIdx, t.rescue.FinalProvider
 	return ctx, nil
+}
+
+func (t *chatTurnDispatch) requiredToolRescueArmed(ctx context.Context) bool {
+	rescueTurn := rescueTurnOf(t.routeRes)
+	rescueTurn.ToolCallRequired = t.env.RequiresToolCall()
+	if t.s.rescueConfig.EarlyStopRedoModeFor(ctx, rescueTurn, t.decision, t.env.Stream(), false) != flags.EarlyStopRedoOn {
+		return false
+	}
+	_, found := t.s.earlyStopRedoTarget(ctx, rescueBasisForTurn(t.decision, rescueTurn))
+	return found
 }
 
 func (t *chatTurnDispatch) flushPrimedRefusal(err error) {

@@ -49,9 +49,9 @@ func serveRequiredResponses(t *testing.T, f *requiredToolChatFixture, body strin
 	return f.svc.ProxyOpenAIResponses(requiredToolChatCtx(), []byte(body), w, req)
 }
 
-// The same fixture, the same flag, the same candidates: Messages re-serves the
-// tool-less reply on the sibling, Responses delivers it. The difference is the
-// surface's hold seam, not the routing inputs.
+// The same fixture, the same flag and the same candidates: both surfaces hold
+// the tool-less reply and re-serve it on the sibling. #578 acceptance for
+// Responses.
 func TestProxyRequiredToolChoice_MessagesRescuesWhereResponsesDelivers(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 
@@ -64,10 +64,10 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereResponsesDelivers(t *testin
 
 	respRec := httptest.NewRecorder()
 	require.NoError(t, serveRequiredResponses(t, f, requiredResponsesBody, respRec))
-	assert.Equal(t, 1, f.siblingCalls(), "Responses never re-serves the tool-less reply")
-	assert.Contains(t, respRec.Body.String(), requiredToolChatText, "the client gets the tool-less text")
+	assert.Equal(t, 2, f.siblingCalls(), "Responses holds the tool-less reply and re-serves it on the sibling too")
+	assert.NotContains(t, respRec.Body.String(), requiredToolChatText, "the client never sees the tool-less text")
 	assert.Contains(t, respRec.Body.String(), `"type":"response.completed"`)
-	assert.NotContains(t, respRec.Body.String(), `"type":"function_call"`)
+	assert.Contains(t, respRec.Body.String(), `"type":"function_call"`)
 
 	servedBody := f.bodyTo(requiredToolServedModel)
 	require.NotNil(t, servedBody)
@@ -78,13 +78,13 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereResponsesDelivers(t *testin
 	debits := f.repo.recordedDebits()
 	require.Len(t, debits, 2, "one served turn per surface, each settled once")
 	assert.Equal(t, requiredToolSiblingModel, debits[0].RouterModel)
-	assert.Equal(t, requiredToolServedModel, debits[1].RouterModel)
+	assert.Equal(t, requiredToolSiblingModel, debits[1].RouterModel, "the Responses turn settles on the sibling that served it")
 }
 
-// The proof: the client holds the tool-less content while the upstream has not
-// written its terminal frame yet. There is no pre-output hold on the streaming
-// Responses path, so a terminal-time rescue could only replay visible output.
-func TestProxyOpenAIResponses_RequiredToolChoice_ToollessTextReachesClientBeforeTerminal(t *testing.T) {
+// The proof: with the observer withholding a tool-less completion, the tool-less
+// content never reaches the client, the handshake times out, and the reply is
+// re-served on the sibling.
+func TestProxyOpenAIResponses_RequiredToolChoice_ToollessTextIsWithheldBeforeTerminal(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
 	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
@@ -103,7 +103,7 @@ func TestProxyOpenAIResponses_RequiredToolChoice_ToollessTextReachesClientBefore
 		select {
 		case <-boundary.signal:
 			released <- true
-		case <-time.After(5 * time.Second):
+		case <-time.After(500 * time.Millisecond):
 			released <- false
 		}
 		terminalWritten.Store(true)
@@ -116,18 +116,15 @@ func TestProxyOpenAIResponses_RequiredToolChoice_ToollessTextReachesClientBefore
 
 	require.NoError(t, serveRequiredResponses(t, f, requiredResponsesBody, boundary))
 
-	assert.True(t, <-released, "the client received the tool-less content before the upstream terminal frame existed")
-	snapshot, beforeTerminal := boundary.firstTextSnapshot()
-	assert.True(t, beforeTerminal, "the tool-less text was on the client wire before the upstream wrote its terminal")
-	assert.Contains(t, snapshot, requiredToolChatText)
-	assert.NotContains(t, snapshot, `"type":"response.completed"`, "the terminal frame was not on the wire yet")
-	assert.NotContains(t, snapshot, `"type":"function_call"`)
-	assert.Zero(t, f.siblingCalls(), "no rescue runs on a committed Responses stream")
-	assert.Contains(t, boundary.bodyString(), `"type":"response.completed"`, "the turn still completes normally")
+	assert.False(t, <-released, "the Responses observer withholds the tool-less text, so the client never sees it early")
+	assert.Equal(t, 1, f.siblingCalls(), "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, boundary.bodyString(), requiredToolChatText)
+	assert.Contains(t, boundary.bodyString(), `"type":"function_call"`)
+	assert.Contains(t, boundary.bodyString(), `"type":"response.completed"`)
 
 	debits := f.repo.recordedDebits()
 	require.Len(t, debits, 1, "one served turn settles exactly once")
-	assert.Equal(t, requiredToolServedModel, debits[0].RouterModel)
+	assert.Equal(t, requiredToolSiblingModel, debits[0].RouterModel, "the settled turn is the one that served")
 }
 
 // A Responses reply that does call the required tool passes through untouched.

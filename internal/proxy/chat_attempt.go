@@ -49,6 +49,7 @@ type chatAttemptDeps struct {
 	responsesEndpointKey string
 	crossFormat          *bool
 	firstRouted          bool
+	requireToolCall      bool
 }
 
 func prepareResponsesTargetNotice(ctx context.Context, deps chatAttemptDeps, target router.Decision, targetMarker string, targetNotice translate.RouterNotice, fundingCtx context.Context) error {
@@ -73,11 +74,19 @@ func prepareResponsesTargetNotice(ctx context.Context, deps chatAttemptDeps, tar
 	return nil
 }
 
+func newObserver(w http.ResponseWriter, proto dispatch.NativeStreamProtocol, requireToolCall bool) *dispatch.StreamTerminalObserver {
+	terminal := dispatch.NewStreamTerminalObserver(w, proto)
+	if requireToolCall {
+		terminal.RequireToolCall()
+	}
+	return terminal
+}
+
 func (deps chatAttemptDeps) proxyAnthropicAttempt(ctx context.Context, d router.Decision, p dispatch.Upstream, prep providers.PreparedRequest, w http.ResponseWriter) error {
 	if !deps.env.Stream() {
 		return p.Proxy(ctx, d, prep, w, deps.request)
 	}
-	terminal := dispatch.NewStreamTerminalObserver(w, dispatch.NativeStreamAnthropic)
+	terminal := newObserver(w, dispatch.NativeStreamAnthropic, deps.requireToolCall)
 	if err := p.Proxy(ctx, d, prep, terminal, deps.request); err != nil {
 		return err
 	}
@@ -253,7 +262,7 @@ func buildChatAttempt(ctx context.Context, deps chatAttemptDeps, target router.D
 			}
 			var chatTerminal *dispatch.StreamTerminalObserver
 			if surface == surfaceChat && !deps.isResponses && deps.env.Stream() {
-				chatTerminal = dispatch.NewStreamTerminalObserver(proxyWriter, dispatch.NativeStreamOpenAIChat)
+				chatTerminal = newObserver(proxyWriter, dispatch.NativeStreamOpenAIChat, deps.requireToolCall)
 				proxyWriter = chatTerminal
 			}
 			if deps.preludeBuf != nil {
