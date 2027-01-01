@@ -298,11 +298,7 @@ func RegisterWithFeatures(engine *gin.Engine, authSvc *auth.Service, services Se
 		metrics.GET("/subscription-pool", admin.SubscriptionPoolHandler(features.TelemetryQueries, features.SubscriptionPoolsEnabled, time.Now))
 
 		mgmt := engine.Group("/admin/v1", middleware.WithTimeout(adminTimeout), middleware.WithAdminOnly(authSvc))
-		mgmt.GET("/health", admin.HealthOverviewHandler{
-			Auth: authSvc, Policy: features.PolicyStatus, Version: features.Version, Readiness: readinessChecker,
-			Outcomes: features.ServingOutcomes, Checklist: features.RefreshChecklist,
-			ConfiguredProviders: features.ModelDiscoveryProviders, Now: time.Now,
-		}.Handle)
+		registerHealthOverview(mgmt, authSvc, readinessChecker, features)
 		mgmt.GET("/keys", admin.ListAPIKeysHandler(authSvc))
 		mgmt.POST("/keys", admin.IssueAPIKeyHandler(authSvc))
 		mgmt.POST("/keys/:id/rotate", admin.RotateAPIKeyHandler(authSvc))
@@ -527,11 +523,6 @@ func registerStrategyDiscovery(discovery gin.IRoutes, hmmRosterSources map[route
 	if len(hmmRosterSources) > 0 && features.RosterCatalogID != nil {
 		discovery.GET("/v1/router/hmm-roster", middleware.WithTimeout(readinessTimeout), admin.HMMRosterHandler(hmmRosterSources, features.RosterCatalogID))
 	}
-}
-
-func registerAccountViews(mgmt *gin.RouterGroup, features Features) {
-	mgmt.GET("/provider-accounts", admin.ProviderAccountsHandler(features.ProviderAccounts))
-	mgmt.GET("/paid-wallets", admin.PaidWalletsHandler(features.PaidWallets))
 }
 
 func registerInstallationProviderRoutes(mgmt *gin.RouterGroup, authSvc *auth.Service, hmmModels admin.HMMRosterSource, routingCatalog admin.RoutingCatalog) {

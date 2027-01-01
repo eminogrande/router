@@ -190,7 +190,7 @@ func TestHealthOverviewChecklistReportEvidenceMapsEveryStepState(t *testing.T) {
 	assert.Equal(t, "ok", response.RefreshChecklist.Status)
 	assert.Equal(t, "2026-12-30T08:00:00Z", response.RefreshChecklist.AsOf)
 	assert.Equal(t, "review", response.RefreshChecklist.Overall)
-	assert.EqualValues(t, 24, response.RefreshChecklist.MaxAgeHours)
+	assert.InDelta(t, 24, response.RefreshChecklist.MaxAgeHours, 1e-9)
 
 	require.Len(t, response.Steps, 8)
 	byID := map[string]admin.HealthStep{}
@@ -200,7 +200,7 @@ func TestHealthOverviewChecklistReportEvidenceMapsEveryStepState(t *testing.T) {
 	assert.Equal(t, "pass", byID["discover"].State)
 	assert.Equal(t, admin.HealthStepStatusObserved, byID["discover"].Status)
 	require.NotNil(t, byID["discover"].AgeHours)
-	assert.Equal(t, age, *byID["discover"].AgeHours)
+	assert.InDelta(t, age, *byID["discover"].AgeHours, 1e-9)
 
 	assert.Equal(t, "review", byID["normalize"].State)
 	assert.Equal(t, admin.HealthStepStatusUnknown, byID["normalize"].Status, "review is evidence, never observed")

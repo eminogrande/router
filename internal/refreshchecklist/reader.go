@@ -60,7 +60,7 @@ func (r *FileReader) ReadRefreshChecklist(ctx context.Context) (catalog.RefreshC
 	if err != nil {
 		return catalog.RefreshChecklist{}, false, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	body, err := io.ReadAll(io.LimitReader(file, maxReportBytes+1))
 	if err != nil {
 		return catalog.RefreshChecklist{}, false, err
