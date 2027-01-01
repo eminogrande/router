@@ -74,6 +74,7 @@ Claude Code keep using the user's logged-in plan.
 | --------------------- | --------------------------------------------------------- | ------ |
 | `OPENROUTER_API_KEY`  | *(none)*                                                  | **Recommended baseline.** Enables OpenRouter and the full OSS-model pool the routing policies serve. |
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1`                            | Override for OpenRouter or any OpenAI-compatible endpoint (vLLM, Together, Fireworks, self-hosted). |
+| `ROUTER_REFRESH_CHECKLIST_PATH` | *(none)* | Read-only path to the `refresh-checklist.json` report written by `scripts/nuri_refresh_checklist.py --json-out`. When set, `/ui/health` shows each refresh step's reported state, blocker and evidence age. The router reads the file on request only; it runs no step and never writes it. Unset, or a missing file, keeps every step `unknown`; a malformed report is reported as unreadable. |
 | `ROUTER_MODEL_ID_MAP` | *(none)* | Comma-separated `catalog=upstream` pairs rewritten on the OpenRouter client's request body only. Catalog IDs, logs, `x-router-model`, and billing stay unchanged. Empty/unset is a no-op; invalid pairs fail boot. |
 | `ANTHROPIC_API_KEY`   | *(none — passthrough)*                                    | Router's own Anthropic key. When unset, client `Authorization` headers pass through. |
 | `OPENAI_API_KEY`      | *(none)*                                                  | Enables the OpenAI provider (Chat Completions API). |

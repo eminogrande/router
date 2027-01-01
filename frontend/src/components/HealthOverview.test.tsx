@@ -86,13 +86,11 @@ function overview(): HealthOverview {
         incomplete: 0,
       },
     },
-    checklist_command: "python3 scripts/nuri_refresh_checklist.py --discover findings.json",
     steps: [
       {
         id: "discover",
         label: "Discovery",
         status: "unknown",
-        command: "go run ./cmd/model-discovery --json findings.json --github-repo ''",
         next_action: "Run discovery against the running router.",
       },
       {
@@ -258,20 +256,90 @@ test("empty outcome traffic reads as no recorded evidence, not zero counts", asy
   expect(within(evidence).queryByText(/0\/0/)).not.toBeInTheDocument();
 });
 
-test("checklist steps stay unknown, explain the next action and offer no command to copy", async () => {
+test("checklist steps stay unknown without a report, explain the next action and offer no command", async () => {
   mockLoads();
   render(<HealthOverviewPanel />);
   const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
   const rows = within(checklist).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
-  expect(screen.getByText(/This page does not read report files/)).toBeVisible();
-  expect(screen.getByText(/deliberately not offered for copying/)).toBeVisible();
+  expect(screen.getByText("No checklist report read")).toBeVisible();
+  expect(screen.getByText(/offers no command to copy/)).toBeVisible();
   expect(within(rows[0]).getByText("Unknown")).toBeVisible();
   expect(within(rows[0]).getByText("discover")).toBeVisible();
   expect(within(rows[0]).getByText(/Next: Run discovery/)).toBeVisible();
   expect(within(rows[1]).getByText("Unknown")).toBeVisible();
   expect(within(checklist).queryByText(/--discover findings\.json/)).not.toBeInTheDocument();
   expect(screen.queryByText(/pay|billing|charge/i)).not.toBeInTheDocument();
+});
+
+test("a checklist report shows the report's own state, blocker and evidence age per step", async () => {
+  const base = overview();
+  mockLoads({
+    ...base,
+    refresh_checklist: {
+      status: "ok",
+      as_of: "2026-12-30T08:00:00Z",
+      max_age_hours: 24,
+      overall: "review",
+    },
+    steps: [
+      {
+        id: "discover",
+        label: "Discovery",
+        status: "observed",
+        state: "pass",
+        age_hours: 2.5,
+        next_action: "Run discovery against the running router.",
+      },
+      {
+        id: "normalize",
+        label: "Normalize",
+        status: "unknown",
+        state: "review",
+        reason: "2 unpriced offers need review",
+      },
+      {
+        id: "reconcile",
+        label: "Reconcile",
+        status: "failed",
+        state: "failed",
+        reason: "draft PR",
+      },
+      { id: "publish", label: "Publish", status: "unknown", state: "missing" },
+      { id: "probe", label: "Probe", status: "unknown", state: "stale" },
+      { id: "benchmark", label: "Benchmark", status: "unknown" },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(
+    screen.getByText(/Checklist report of 2026-12-30T08:00:00Z: overall review/),
+  ).toBeVisible();
+  const rows = within(checklist).getAllByRole("listitem");
+  expect(rows).toHaveLength(6);
+  expect(within(rows[0]).getByText("Pass")).toBeVisible();
+  expect(within(rows[0]).getByText("Evidence age: 2.5 h")).toBeVisible();
+  expect(within(rows[1]).getByText("Needs review")).toBeVisible();
+  expect(within(rows[1]).getByText("Blocker: 2 unpriced offers need review")).toBeVisible();
+  expect(within(rows[2]).getByText("Failed")).toBeVisible();
+  expect(within(rows[3]).getByText("Missing")).toBeVisible();
+  expect(within(rows[4]).getByText("Stale")).toBeVisible();
+  // A step without report evidence stays unknown, never a pass.
+  expect(within(rows[5]).getByText("Unknown")).toBeVisible();
+  expect(within(checklist).queryAllByText("Pass")).toHaveLength(1);
+});
+
+test("an unreadable checklist report says so and leaves every step unknown", async () => {
+  const base = overview();
+  mockLoads({
+    ...base,
+    refresh_checklist: { status: "unavailable" },
+    steps: [{ id: "discover", label: "Discovery", status: "unknown" }],
+  });
+  render(<HealthOverviewPanel />);
+  const checklist = await screen.findByRole("list", { name: "Catalog refresh checklist" });
+  expect(screen.getByText("Checklist report unreadable")).toBeVisible();
+  expect(within(checklist).getByText("Unknown")).toBeVisible();
 });
 
 test("binding table shows which bindings are configured; search and filters compose", async () => {

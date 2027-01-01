@@ -23,6 +23,7 @@ import {
   providerCoverage,
   readinessLabel,
   recordedOperationsSummary,
+  refreshChecklistLabel,
   servedByProvider,
   servedProviderShareLabel,
   userRequestSummary,
@@ -42,6 +43,16 @@ const STATUS_LABEL: Record<HealthStatus, string> = {
   observed: "Observed",
   failed: "Failed",
   unknown: "Unknown",
+};
+
+// The checklist report's own words, shown as written: review, missing and
+// stale evidence is never rendered as observed.
+const STEP_STATE_LABEL: Record<string, string> = {
+  pass: "Pass",
+  review: "Needs review",
+  failed: "Failed",
+  missing: "Missing",
+  stale: "Stale",
 };
 
 // The chart palette the design system already reserves for a routing
@@ -710,10 +721,11 @@ function HealthBody({ data }: { data: HealthOverview }) {
         <h4 id="health-steps-title" className="text-body">
           Catalog refresh checklist
         </h4>
+        <p className="text-caption text-wv-secondary">{refreshChecklistLabel(data)}</p>
         <p className="text-caption text-wv-secondary">
-          This page does not read report files. All eight steps stay unknown here. Run the checklist
-          separately with local reports to review catalog readiness. Its commands are deliberately
-          not offered for copying: this view changes no route and runs nothing.
+          Step evidence comes only from the checklist report the operator wrote; the router runs no
+          step. A pass is catalog readiness evidence, never proof that a request was answered. This
+          view changes no route, runs nothing and offers no command to copy.
         </p>
         <ol aria-label="Catalog refresh checklist" className="mt-2 flex flex-col gap-2">
           {healthSteps(data).map((step, index) => (
@@ -723,8 +735,17 @@ function HealthBody({ data }: { data: HealthOverview }) {
                   {index + 1}. {step.label}{" "}
                   <span className="font-mono text-wv-secondary">{step.id}</span>
                 </span>
-                <Status status={step.status} label={STATUS_LABEL[step.status]} />
+                <Status
+                  status={step.status}
+                  label={step.state ? STEP_STATE_LABEL[step.state] : STATUS_LABEL[step.status]}
+                />
               </div>
+              {step.ageHours !== null ? (
+                <div className="mt-1 text-wv-secondary">Evidence age: {step.ageHours} h</div>
+              ) : null}
+              {step.reason ? (
+                <div className="mt-1 text-wv-secondary">Blocker: {step.reason}</div>
+              ) : null}
               {step.nextAction ? (
                 <div className="mt-1 text-wv-secondary">Next: {step.nextAction}</div>
               ) : null}

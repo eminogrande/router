@@ -507,12 +507,19 @@ export interface HealthOverview {
     ancillary_operations?: HealthOutcomeBreakdown;
     served_by_provider?: HealthServedByProvider | null;
   };
-  checklist_command: string;
+  refresh_checklist?: {
+    status: string;
+    as_of?: string;
+    max_age_hours?: number;
+    overall?: string;
+  };
   steps: {
     id: string;
     label: string;
     status: string;
-    command?: string;
+    state?: string;
+    reason?: string;
+    age_hours?: number | null;
     next_action?: string;
   }[];
 }
