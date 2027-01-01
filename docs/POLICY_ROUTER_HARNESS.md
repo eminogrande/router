@@ -159,12 +159,22 @@ structured candidate list. Candidate bindings are authoritative.
         "context_window": 400000,
         "tier": "high",
         "supports_tools": true,
-        "supports_images": true
+        "supports_images": true,
+        "supports_reasoning": true
       }
     }
   ]
 }
 ```
+
+`capabilities.supports_reasoning` carries the catalog `CapReasoning` fact for
+the candidate so a policy can reserve hidden reasoning output without naming
+model ids. `routing_knobs.expected_output_tokens` is the reply length Go
+expects for the turn (an explicit override keeps precedence, then the prior
+served output length, bounded by the caller cap, then a documented fallback),
+and `routing_knobs.max_tokens` is the caller's own output ceiling when one was
+sent. A policy may use them to price reasoning overhead and to avoid a
+reasoning route whose budget would be exhausted before a visible answer.
 
 Return the offered `roster_id`. `endpoint_plan` is Go's typed funding plan for the binding
 (`included_subscription`, `metered` or `unknown`); a policy must not re-derive it from prices or provider names.

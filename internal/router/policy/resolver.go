@@ -75,10 +75,11 @@ type Candidate struct {
 }
 
 type CandidateCapabilities struct {
-	ContextWindow  int    `json:"context_window"`
-	Tier           string `json:"tier"`
-	SupportsTools  bool   `json:"supports_tools"`
-	SupportsImages bool   `json:"supports_images"`
+	ContextWindow     int    `json:"context_window"`
+	Tier              string `json:"tier"`
+	SupportsTools     bool   `json:"supports_tools"`
+	SupportsImages    bool   `json:"supports_images"`
+	SupportsReasoning bool   `json:"supports_reasoning"`
 }
 
 type Binding struct {
@@ -411,10 +412,11 @@ func (r *Resolver) appendCandidates(base []eligibleCandidate, ctx candidateConte
 			EffectiveOutputUSDPer1M:      pricing.OutputUSDPer1M * marginalCostFactor,
 			EffectiveEstimatedCostUSD:    estCost * marginalCostFactor,
 			Capabilities: CandidateCapabilities{
-				ContextWindow:  ctx.contextWindow,
-				Tier:           ctx.model.Tier.String(),
-				SupportsTools:  ctx.model.ToolUseQuality != catalog.ToolUseLow && ctx.model.AgenticUse != catalog.AgenticLow,
-				SupportsImages: ctx.model.ImageInput != catalog.ImageInputUnsupported,
+				ContextWindow:     ctx.contextWindow,
+				Tier:              ctx.model.Tier.String(),
+				SupportsTools:     ctx.model.ToolUseQuality != catalog.ToolUseLow && ctx.model.AgenticUse != catalog.AgenticLow,
+				SupportsImages:    ctx.model.ImageInput != catalog.ImageInputUnsupported,
+				SupportsReasoning: router.Lookup(ctx.catalogID).Supports(router.CapReasoning),
 			},
 		})
 	}

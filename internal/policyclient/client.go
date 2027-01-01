@@ -418,13 +418,6 @@ type classifierRequestV4 struct {
 	OmittedUserTurnCount      *int           `json:"omitted_user_turn_count,omitempty"`
 }
 
-type routingKnobs struct {
-	QualityBias          *float64 `json:"quality_bias,omitempty"`
-	SpeedWeight          *float64 `json:"speed_weight,omitempty"`
-	OutputCostRatio      *float64 `json:"output_cost_ratio,omitempty"`
-	ExpectedOutputTokens *int     `json:"expected_output_tokens,omitempty"`
-}
-
 type routeMessage struct {
 	Role        string            `json:"role"`
 	Text        string            `json:"text,omitempty"`
@@ -1013,18 +1006,6 @@ func unknownArtifactErr(query policy.Query, status int) error {
 		return nil
 	}
 	return fmt.Errorf("policy sidecar has no artifact %q: %w", query.ArtifactSHA256, router.ErrPolicyPinUnavailable)
-}
-
-func wireRoutingKnobs(knobs *router.Overrides) *routingKnobs {
-	if knobs == nil {
-		return nil
-	}
-	return &routingKnobs{
-		QualityBias:          knobs.QualityBias,
-		SpeedWeight:          knobs.SpeedWeight,
-		OutputCostRatio:      knobs.OutputCostRatio,
-		ExpectedOutputTokens: knobs.ExpectedOutputTokens,
-	}
 }
 
 func qualityBias(knobs *router.Overrides) *float64 {
