@@ -61,6 +61,9 @@ Pi's Anthropic transport appends `/v1/messages` itself.
   tool-result continuations, compacts after long routed tool loops, and resumes
   the loop without racing Pi's own threshold compaction.
 - **Safety backstop:** blocks a small set of catastrophic shell commands.
+- **Durable capacity waiting (opt-in):** holds the turn while 402 Router reports
+  `capacity_exhausted`, and resumes it when capacity returns. See
+  [Durable capacity waiting](#durable-capacity-waiting).
 
 ## Configuration
 
@@ -77,10 +80,58 @@ Pi's Anthropic transport appends `/v1/messages` itself.
 | `X402_PI_LSP_IDLE_MS` | `300000` | Language-server idle timeout |
 | `X402_PI_LSP_MAX_SERVERS` | `4` | Maximum live language servers |
 | `X402_NO_SAFETY` | unset | `1` disables the catastrophic-command gate |
+| `X402_CAPACITY_WAIT` | unset | `1` keeps a turn waiting through a capacity outage and resumes it |
+| `X402_CAPACITY_WAIT_MIN_DELAY_MS` | `10000` | Floor between attempts; a longer `Retry-After` still wins |
+| `X402_CAPACITY_WAIT_MAX_DELAY_MS` | `3600000` | Longest wait between attempts |
+| `X402_CAPACITY_WAIT_RETENTION_MS` | `604800000` | Longest total wait (7 days) before the turn ends with an actionable error |
 
 `X402_PI_SUBAGENT`, `X402_PI_SUBAGENT_ID`, `X402_PI_LSP_BROKER`, and
 `X402_PI_LSP_BROKER_TOKEN` are internal child-process variables. Additional
 LSP timing and result-limit knobs are documented in `src/config.ts`.
+
+## Durable capacity waiting
+
+When every authorized route refuses, the router answers `503` and says whether
+waiting can help (`docs/ENDPOINTS.md`, "Capacity signal"). Capacity is
+classified from the in-band `capacity_exhausted` code only; response headers
+supply the `Retry-After` wait hint, `x-request-id`, and `x-should-retry: false`.
+Pi's own retries ignore that signal, so with `X402_CAPACITY_WAIT=1` this
+extension takes over the pacing. It is off by default.
+
+| Router outcome | What the session does |
+| --- | --- |
+| `capacity_exhausted` (`Retry-After`, no `x-should-retry`) | The turn stays open. An internal `x402_capacity_wait` tool waits and retries the same turn: the router hint is the floor, the delay grows exponentially with jitter up to `X402_CAPACITY_WAIT_MAX_DELAY_MS`, and every attempt is recorded. |
+| `upstream_outcome_unknown` (`x-should-retry: false`) | Nothing is repeated. The turn ends with the reconciliation message, because the upstream may already have done the work. |
+| permanent refusal (no capacity code, even with `Retry-After`) | Nothing is waited on. The turn ends without Pi's fast retries. |
+
+What the user sees:
+
+- **Waiting:** the wait tool appears in the transcript with its attempt number
+  and next retry time, the footer status shows the same, and a notification
+  announces each wait.
+- **Cancel:** stopping the turn (Escape, or a host's stop) aborts the wait at
+  once; no further request is sent.
+- **Resume:** the next attempt runs in the same turn, so hosts keep one
+  provider turn and one run id. Each attempt records the router's
+  `x-request-id`.
+- **Retention:** a wait longer than `X402_CAPACITY_WAIT_RETENTION_MS` ends the
+  turn with an actionable error instead of retrying forever.
+
+Durability:
+
+- Every state change is written to the session as an
+  `x402-router-capacity-wait` entry (`waitId`, `state`, `attempt`, timestamps,
+  `nextAttemptAt`, `requestId`). A wait therefore survives a Pi restart: a
+  standalone session resumes a wait interrupted mid-sleep on its own when it
+  reopens, at the saved retry deadline, and an interrupted wait call is
+  answered so the next request is valid. A wait interrupted while a retry was
+  in flight is never replayed — the request may already have been accepted —
+  and the session shows the reconciliation message instead.
+- Hosts that drive Pi over RPC (for example T3 Code) own turn dispatch, so the
+  extension does not start a turn nobody asked for. It keeps the wait visible
+  through the host status and notifications, and a host that wants the pending
+  turn back after its own restart reads the wait entry and re-arms the turn.
+- Dispatched children never wait: the parent already holds the turn.
 
 ## Model pool
 
@@ -100,7 +151,12 @@ npm test
 
 Unit tests cover configuration and secret handling, provider bearer auth,
 sticky metadata, route headers/status restoration, subagent tool gating,
-compaction, LSP protocol/pooling/broker behavior, and safety.
+compaction, LSP protocol/pooling/broker behavior, safety, and capacity-wait
+classification, pacing, cancellation, retention and restart restore.
+`test/capacity-wait.integration.test.ts` drives the real Pi agent loop against
+a loopback fixture that answers like the router: one request per attempt, no
+Pi fast retries, the wait tool never declared to the model, immediate
+cancellation, and automatic resume of a session interrupted mid-wait.
 
 ## License and provenance
 

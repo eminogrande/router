@@ -3,6 +3,7 @@
 
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerCapacityWait } from "./capacity-wait.js";
 import { registerCompaction } from "./compaction.js";
 import { isSubagent } from "./config.js";
 import { registerDefaultModel } from "./default-model.js";
@@ -24,6 +25,7 @@ export default function (pi: ExtensionAPI): void {
 	registerMetadata(pi);
 	registerRoutedModel(pi);
 	registerCompaction(pi);
+	registerCapacityWait(pi);
 	if (process.env.X402_NO_SAFETY !== "1") registerSafety(pi);
 
 	const lspBroker = process.env.X402_PI_NO_LSP === "1" ? undefined : registerLsp(pi);
