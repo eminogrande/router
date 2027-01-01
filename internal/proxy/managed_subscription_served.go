@@ -18,6 +18,7 @@ func (s *Service) markManagedSubscriptionServed(ctx context.Context, credentialC
 	}
 	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
 	if usage != nil {
+		usage.ClearServed()
 		served, stepped := subscriptionlane.Step(billing.SubscriptionLaneFromContext(ctx), subscriptionlane.SubscriptionServed)
 		usage.Served = stepped && served == subscriptionlane.ServedOnSubscription
 		usage.SubscriptionAccountID = lease.AccountID
@@ -32,6 +33,11 @@ func (s *Service) markManagedSubscriptionServed(ctx context.Context, credentialC
 			}
 		}
 	}
+}
+
+func managedPoolWinner(ctx context.Context) bool {
+	usage, _ := ctx.Value(credentials.ManagedSubscriptionUsageContextKey{}).(*credentials.ManagedSubscriptionUsage)
+	return usage != nil && usage.ManagedPoolWinner
 }
 
 func managedSubscriptionCredentialSource(ctx context.Context) string {
