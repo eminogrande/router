@@ -550,7 +550,7 @@ def _cold_start_utilities(
     ]
 
 
-def _price_tie_candidates(
+def _solid_tie_candidates(
     near_ties: Sequence[_Utility],
     *,
     cold_start: Sequence[bool],
@@ -569,8 +569,8 @@ def _price_tie_candidates(
     candidate, which leads on quality instead of stealing a tie. The sample
     guard is about the reliability of the quality estimate itself, so it
     applies on every turn. A candidate from outside the band is never pulled
-    in, nobody is dropped from the reported scores, and when the guards would
-    leave nothing to choose from the unguarded band decides as before.
+    in and nobody is dropped from the reported scores. The answer may be
+    empty; `_price_tie_candidates` decides what happens then.
     """
     if len(near_ties) < 2:
         return list(near_ties)
@@ -593,8 +593,71 @@ def _price_tie_candidates(
             and item[5].speed_score < fastest * NEAR_TIE_SPEED_RATIO
         )
 
-    solid = [item for item in near_ties if not steals(item)]
+    return [item for item in near_ties if not steals(item)]
+
+
+def _price_tie_candidates(
+    near_ties: Sequence[_Utility],
+    *,
+    cold_start: Sequence[bool],
+    ranking_quality: Sequence[float],
+    hard_turn: bool,
+    speed_bonus_enabled: bool,
+) -> list[_Utility]:
+    """The near ties that may claim a price-only tie, or the band itself.
+
+    When the guards would leave nothing to choose from, the unguarded band
+    decides as it did before the guards existed.
+    """
+    solid = _solid_tie_candidates(
+        near_ties,
+        cold_start=cold_start,
+        ranking_quality=ranking_quality,
+        hard_turn=hard_turn,
+        speed_bonus_enabled=speed_bonus_enabled,
+    )
     return solid or list(near_ties)
+
+
+def _near_tie_choice(
+    selectable: Sequence[_Utility],
+    peers: Sequence[_Utility],
+    *,
+    ranking_quality: Sequence[float],
+    cold_start: Sequence[bool],
+    hard_turn: bool,
+    speed_bonus_enabled: bool,
+    band: float,
+) -> _Utility:
+    """Break the ranking near tie on price, handing a concentrated session to a peer.
+
+    The guards of #534 are evaluated on the whole near-tie pool, incumbent
+    included, so every candidate is compared against the band's own fastest
+    member and its top rank. A session that is offered a peer (#615) is
+    handed over only to a peer that genuinely survives those guards: a lone
+    in-band peer must not become a pool of one that skips them, and a peer
+    that is merely left over when the guards step aside for an empty band is
+    not a hand-off target either. When no peer survives the pool decides as
+    if the session were not concentrated.
+    """
+    top_rank = max(ranking_quality[item[3]] for item in selectable)
+    near_ties = [
+        item
+        for item in selectable
+        if ranking_quality[item[3]] >= top_rank - band - 1e-12
+    ]
+    solid = _solid_tie_candidates(
+        near_ties,
+        cold_start=cold_start,
+        ranking_quality=ranking_quality,
+        hard_turn=hard_turn,
+        speed_bonus_enabled=speed_bonus_enabled,
+    )
+    divertable = [item for item in solid if any(item is peer for peer in peers)]
+    return min(
+        divertable or solid or near_ties,
+        key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+    )
 
 
 def _session_share(share: Mapping[str, float] | None, *names: str) -> float:
@@ -628,16 +691,19 @@ def _session_diversified(
     `SESSION_COLLAPSE_SHARE` on its incumbent, the turn is offered to the
     candidates whose difficulty-fit quality is within the operator's
     near-tie band of the incumbent's, and the usual band tie-break decides
-    among them. The incumbent stays in that set whenever it is itself among
-    the best, so the hand-off is a widened choice, not a demotion.
+    among them. Only a peer that also survives the price-tie guards (#534)
+    is handed the turn; the incumbent stays in the pool the guards compare
+    against, so the hand-off is a widened choice, not a demotion.
 
     Nothing outside the band is ever returned: a peer must sit within the
     band of the incumbent on both its difficulty-fit quality and its ranking
     score (quality plus speed bonus), so a slower or weaker route is never
     handed a turn for diversity. A single-route pool is unchanged and a hard
     turn is protected by construction because the quality band compares skill
-    without price or speed. Reported scores are not touched, so Go's fallback
-    order keeps the incumbent first.
+    without price or speed. Reported scores are not touched: the hand-off
+    changes which route is chosen, not how any route is scored, so Go's
+    fallback order is the order an unconcentrated turn would see (it does not
+    guarantee the incumbent first, since a peer may out-score it).
     """
     if not enabled or band <= 0.0 or session_route_count < COLLAPSE_MIN_ROUTES:
         return []
@@ -1059,35 +1125,24 @@ def score_candidates(
         # A session concentrated on one model for its recent turns offers the
         # turn to an equal-tier peer first (#615); `_session_diversified`
         # decides what counts as equal-tier, and an empty answer leaves the
-        # pool untouched.
-        peers = _session_diversified(
+        # pool untouched. Price decides only among the near ties that may
+        # claim a price-only tie (#534): never a thin-sample or far slower
+        # candidate over a solid fast peer, peer or not.
+        chosen = _near_tie_choice(
             selectable,
-            ranking_quality=ranking_quality,
-            session_share=session_share,
-            session_route_count=session_route_count,
-            band=band,
-            enabled=routing.anti_collapse_enabled and routing.near_tie_enabled,
-        )
-        if peers:
-            selectable = peers
-        top_rank = max(ranking_quality[item[3]] for item in selectable)
-        near_ties = [
-            item
-            for item in selectable
-            if ranking_quality[item[3]] >= top_rank - band - 1e-12
-        ]
-        # Price decides only among the near ties that may claim a price-only
-        # tie (#534): never a thin-sample or far slower candidate over a solid
-        # fast peer.
-        chosen = min(
-            _price_tie_candidates(
-                near_ties,
-                cold_start=cold_start,
+            _session_diversified(
+                selectable,
                 ranking_quality=ranking_quality,
-                hard_turn=hard_turn,
-                speed_bonus_enabled=routing.speed_bonus_enabled,
+                session_share=session_share,
+                session_route_count=session_route_count,
+                band=band,
+                enabled=routing.anti_collapse_enabled and routing.near_tie_enabled,
             ),
-            key=lambda item: (item[2], -ranking_quality[item[3]], item[3]),
+            ranking_quality=ranking_quality,
+            cold_start=cold_start,
+            hard_turn=hard_turn,
+            speed_bonus_enabled=routing.speed_bonus_enabled,
+            band=band,
         )
 
     utility, quality, estimated_cost, _, candidate, capability, canonical = chosen

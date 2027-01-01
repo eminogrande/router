@@ -16,6 +16,8 @@ import pytest
 
 from scorer import (
     COLLAPSE_MIN_ROUTES,
+    NEAR_TIE_MIN_SAMPLES,
+    NEAR_TIE_SPEED_RATIO,
     SESSION_ROUTE_LIMIT,
     SESSION_ROUTE_WINDOW,
     NuriScorer,
@@ -25,7 +27,13 @@ from capability_table import ModelCapability
 from stage1 import extract_stage1
 
 
-def _capability(model: str, skill: float, *, speed: float = 0.5) -> ModelCapability:
+def _capability(
+    model: str,
+    skill: float,
+    *,
+    speed: float = 0.5,
+    samples: int | None = 50,
+) -> ModelCapability:
     return ModelCapability(
         model=model,
         provider="openrouter",
@@ -37,12 +45,14 @@ def _capability(model: str, skill: float, *, speed: float = 0.5) -> ModelCapabil
         speed_score=speed,
         skills={name: skill for name in ("coding", "reasoning", "tools", "general")},
         overall_win_rate=skill,
+        measured_samples=samples,
     )
 
 
-# `lead` is the measured incumbent. `peer` is an equal-tier route whose
-# quality sits inside the near-tie band, exactly the shape that made the
-# dominant model win the score and the tie-break in the audited traffic.
+# `lead` is the measured incumbent: 50 graded cases, fast. `peer` is an
+# equal-tier route whose quality sits inside the near-tie band, exactly the
+# shape that made the dominant model win the score and the tie-break in the
+# audited traffic.
 # `weak` is clearly inferior and must never receive a turn for diversity.
 def _pool(peer_skill: float = 0.895) -> dict[str, ModelCapability]:
     return {
@@ -247,6 +257,83 @@ def test_incumbent_keeps_its_reported_score_while_the_peer_is_selected() -> None
     )
     assert fresh.model == "lead"
     assert concentrated.model == "peer"
-    # Go orders fallbacks by these scores; the incumbent is still the best
-    # route, so a diversity hand-off must not demote it in that order.
+    # A diversity hand-off is a selection, not a demotion: the reported scores
+    # Go orders fallbacks by are the same scores an unconcentrated turn sees.
     assert concentrated.candidate_scores == fresh.candidate_scores
+
+
+# The tie guards of #534 apply to a diversity hand-off too. A peer that is
+# the only in-band alternative used to be the whole narrowed pool, and a pool
+# of one is never narrowed, so a sluggish or thin-sample peer took diverted
+# turns it could never have taken on an unconcentrated turn.
+def _incumbent() -> ModelCapability:
+    # Solid: 50 graded cases, fast; the peer is always the cheaper route.
+    return _capability("lead", 0.90, speed=0.90)
+
+
+def _sluggish_in_band_peer() -> ModelCapability:
+    # Measured p50 more than twice the incumbent's (0.40 < 0.90 * ratio), with
+    # just enough extra skill to stay inside the near-tie band on rank.
+    assert 0.40 < 0.90 * NEAR_TIE_SPEED_RATIO
+    return _capability("peer", 0.92, speed=0.40)
+
+
+def _thin_in_band_peer() -> ModelCapability:
+    # Same skill and speed as the incumbent, but graded on two cases.
+    assert 2 < NEAR_TIE_MIN_SAMPLES
+    return _capability("peer", 0.90, speed=0.90, samples=2)
+
+
+def _unconcentrated_winner(table: dict[str, ModelCapability]) -> str:
+    features = extract_stage1({"estimated_input_tokens": 100})
+    return score_candidates(
+        0.5, features, _candidates(table), 0.5, table=table, task_domain="general"
+    ).model
+
+
+def test_a_sluggish_in_band_peer_receives_no_diverted_turns() -> None:
+    table = {"lead": _incumbent(), "peer": _sluggish_in_band_peer()}
+    # The guard's own premise: on an ordinary turn the peer may not claim the
+    # tie from the solid fast incumbent, although it is the cheaper route.
+    assert _unconcentrated_winner(table) == "lead"
+    served = _drive(_service(), table, turns=40)
+    assert served == Counter({"lead": 40}), served
+
+
+def test_a_thin_in_band_peer_receives_no_diverted_turns() -> None:
+    table = {"lead": _incumbent(), "peer": _thin_in_band_peer()}
+    assert _unconcentrated_winner(table) == "lead"
+    served = _drive(_service(), table, turns=40)
+    assert served == Counter({"lead": 40}), served
+
+
+def test_a_solid_in_band_peer_still_takes_diverted_turns() -> None:
+    # The guards only exclude peers that would steal a price-only tie: a peer
+    # at the speed ratio with the minimum sample count is solid and still
+    # receives turns, so the fix narrows the hand-off without disabling it.
+    peer = _capability(
+        "peer",
+        0.92,
+        speed=0.90 * NEAR_TIE_SPEED_RATIO,
+        samples=NEAR_TIE_MIN_SAMPLES,
+    )
+    table = {"lead": _incumbent(), "peer": peer}
+    assert _unconcentrated_winner(table) == "lead"
+    served = _drive(_service(), table, turns=40)
+    assert served["peer"] > 0, served
+    assert served["lead"] > served["peer"], served
+
+
+def test_a_peer_the_guards_set_aside_is_not_diverted_to_when_nothing_is_solid(
+) -> None:
+    # When the guards would leave nothing solid they step aside for the
+    # ordinary tie-break (#534), but that is not a licence to hand a
+    # concentrated session to a peer the guards set aside: with an equally
+    # thin incumbent the session keeps the ordinary pool and its incumbent.
+    table = {
+        "lead": _capability("lead", 0.90, speed=0.90, samples=2),
+        "peer": _capability("peer", 0.895, speed=0.90, samples=2),
+    }
+    assert _unconcentrated_winner(table) == "lead"
+    served = _drive(_service(), table, turns=40)
+    assert served == Counter({"lead": 40}), served

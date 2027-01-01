@@ -449,11 +449,13 @@ while other installations keep that model's global share low. The scorer therefo
 window of the last 20 routes for each client session id Go already sends (at most 4096 sessions, least recently used
 first). When more than 75% of a session's recent routes landed on one model and it has at least 10 routes, the turn is
 offered to the candidates whose difficulty-fit quality and ranking score are both within `near_tie_band.width` of that
-incumbent's, and the usual band tie-break decides among them. Nothing outside the band is ever chosen, a hard turn is
-protected because the quality band compares skill without price or speed, reported candidate scores are unchanged so
-Go's fallback order
-keeps the incumbent first, and the guard shares the `anti_collapse.enabled` switch. A request without a client session
-id keeps the global behaviour.
+incumbent's, and the usual band tie-break decides among them. Only a peer that also survives the price-tie guards
+(#534) is handed the turn, so a thin-sample or far slower peer is never a hand-off target even when it is the only
+route in the band. Nothing outside the band is ever chosen, a hard turn is protected because the quality band compares
+skill without price or speed, and the guard shares the `anti_collapse.enabled` switch. Reported candidate scores are
+unchanged: the hand-off changes which route is chosen, not how any route is scored, so Go's fallback order is the
+order an unconcentrated turn would see. It does not guarantee the incumbent first, because an in-band peer may
+out-score it. A request without a client session id keeps the global behaviour.
 
 ### Routing preferences (measured defaults)
 
