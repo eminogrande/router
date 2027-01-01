@@ -12,6 +12,7 @@ import (
 func withRepositoryQueries(features server.Features, repo *postgres.Repository) server.Features {
 	features.TelemetryQueries = turnrecord.Queries{Repo: repo.Telemetry}
 	features.ServingOutcomes = repo.Telemetry
+	features.DebugCalls = repo.Telemetry
 	features.UsageAnalytics = analytics.NewUsageService(repo.Usage, time.Now)
 	return features
 }
