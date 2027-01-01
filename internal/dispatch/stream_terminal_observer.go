@@ -46,6 +46,9 @@ type StreamTerminalObserver struct {
 	holdOverflow    bool
 	wellFormed      bool
 	deliveryErr     error
+	completeBytes   int
+	outputBytes     int
+	frameKind       uint8
 
 	recoverChatError bool
 	chatErr          error
@@ -85,10 +88,10 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 		if n == 0 {
 			break
 		}
-		o.observeEvent(event)
+		o.observeEvent(event, n)
 		o.buf.Next(n)
 	}
-	if o.buf.Len() > streamCutCarryCap {
+	if o.buf.Len() > o.carryCap() {
 		o.buf.Reset()
 		o.framing.Reset()
 	}
@@ -261,7 +264,7 @@ func (o *StreamTerminalObserver) acceptTail() string {
 		o.state.NoteFrame(rest, eventType, payload)
 		return ""
 	}
-	o.observeEvent(rest)
+	o.observeEvent(rest, len(rest))
 	switch {
 	case bytes.HasSuffix(rest, []byte("\r\n")):
 		return "\r\n"
@@ -274,12 +277,13 @@ func (o *StreamTerminalObserver) acceptTail() string {
 	}
 }
 
-func (o *StreamTerminalObserver) observeEvent(event []byte) {
+func (o *StreamTerminalObserver) observeEvent(event []byte, consumed int) {
+	o.noteRequiredToolFrame(consumed)
 	eventType, payload := sse.ParseJSONEvent(event)
 	o.state.NoteFrame(event, eventType, payload)
 	if !o.released && !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeEventIsWellFormed(o.protocol, string(eventType), payload)
-		o.hasOutput = o.eventHasUsableOutput(string(eventType), payload)
+		o.hasOutput = o.eventHasUsableOutput(string(eventType), payload, consumed)
 	}
 	switch o.protocol {
 	case NativeStreamAnthropic:

@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"bytes"
 	"fmt"
 
 	"weave-os/router/internal/jsonpath"
@@ -20,21 +21,80 @@ func (o *StreamTerminalObserver) holdsRequiredTool() bool {
 	if !o.requireToolCall || o.hasOutput {
 		return false
 	}
-	if o.withheld.Len() > streamOutputGateCap {
+	held := o.heldRequiredToolOutput()
+	if held > streamOutputGateCap {
 		o.holdOverflow = true
 		o.withheld.Reset()
+		return true
 	}
-	return true
+	return o.withheld.Len()-held <= streamOutputGateCap
 }
 
-func (o *StreamTerminalObserver) eventHasUsableOutput(eventType string, payload []byte) bool {
-	if o.requireToolCall {
-		if o.protocol == NativeStreamOpenAIChat {
-			nativeEventHasUsableOutput(o.protocol, eventType, payload, o.markReasoning)
-		}
-		return requiredToolEventHasUsableOutput(o.protocol, eventType, payload)
+func (o *StreamTerminalObserver) eventHasUsableOutput(eventType string, payload []byte, consumed int) bool {
+	if !o.requireToolCall {
+		return nativeEventHasUsableOutput(o.protocol, eventType, payload, o.markReasoning)
 	}
-	return nativeEventHasUsableOutput(o.protocol, eventType, payload, o.markReasoning)
+	if requiredToolFrameIsAnswer(o.protocol, eventType, payload, o.markReasoning) {
+		o.outputBytes += consumed
+	}
+	return requiredToolEventHasUsableOutput(o.protocol, eventType, payload)
+}
+
+func requiredToolFrameIsAnswer(protocol NativeStreamProtocol, eventType string, payload []byte, markReasoning func()) bool {
+	if protocol == NativeStreamOpenAIChat {
+		return nativeEventHasUsableOutput(protocol, eventType, payload, markReasoning)
+	}
+	if !jsonpath.ValidBytes(payload) {
+		return false
+	}
+	root := jsonpath.ParseBytes(payload)
+	kind := eventType
+	if kind == "" {
+		kind = root.Get("type").String()
+	}
+	switch kind {
+	case "content_block_start":
+		switch root.Get("content_block.type").String() {
+		case "text", "tool_use", "server_tool_use":
+			return true
+		}
+	case "content_block_delta":
+		switch root.Get("delta.type").String() {
+		case "text_delta", "input_json_delta":
+			return true
+		}
+	case "message_delta":
+		return root.Get("delta.stop_reason").String() == "refusal"
+	}
+	return false
+}
+
+const requiredToolFrameReasoning = "reasoning"
+
+const (
+	requiredToolFrameUnknown uint8 = iota
+	requiredToolFrameAnswer
+	requiredToolFrameReasoningKind
+)
+
+func requiredToolFrameKind(head []byte) string {
+	if len(head) > 256 {
+		head = head[:256]
+	}
+	if bytes.Contains(head, []byte(`"type":"response.reasoning`)) || bytes.Contains(head, []byte("event: response.reasoning")) {
+		return requiredToolFrameReasoning
+	}
+	for _, field := range []string{`"reasoning_content":"`, `"reasoning":"`, `"type":"thinking_delta"`, `"type":"signature_delta"`} {
+		if i := bytes.Index(head, []byte(field)); i >= 0 {
+			if rest := head[i+len(field):]; len(rest) > 0 && rest[0] != '"' {
+				return requiredToolFrameReasoning
+			}
+		}
+	}
+	if bytes.Contains(head, []byte(`"type":"`)) || bytes.HasPrefix(head, []byte("event: ")) {
+		return "answer"
+	}
+	return ""
 }
 
 func (o *StreamTerminalObserver) bodyHasUsableOutput(body []byte) bool {
@@ -139,4 +199,38 @@ func requiredToolChoiceHasOutput(choice jsonpath.Result, node string) bool {
 		return true
 	})
 	return found
+}
+
+func (o *StreamTerminalObserver) carryCap() int {
+	if o.requireToolCall && !o.released {
+		return streamOutputGateCap
+	}
+	return streamCutCarryCap
+}
+
+func (o *StreamTerminalObserver) classifyFrame() {
+	if o.frameKind != requiredToolFrameUnknown || o.buf.Len() == 0 {
+		return
+	}
+	if kind := requiredToolFrameKind(o.buf.Bytes()); kind != "" {
+		o.frameKind = requiredToolFrameAnswer
+		if kind == requiredToolFrameReasoning {
+			o.frameKind = requiredToolFrameReasoningKind
+		}
+	}
+}
+
+func (o *StreamTerminalObserver) heldRequiredToolOutput() int {
+	o.classifyFrame()
+	if o.frameKind == requiredToolFrameReasoningKind {
+		return o.outputBytes
+	}
+	return o.outputBytes + o.withheld.Len() - o.completeBytes
+}
+
+func (o *StreamTerminalObserver) noteRequiredToolFrame(consumed int) {
+	if o.requireToolCall && !o.released && !o.hasOutput {
+		o.completeBytes += consumed
+		o.frameKind = requiredToolFrameUnknown
+	}
 }

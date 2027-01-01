@@ -315,3 +315,71 @@ func TestStreamTerminalObserverRequiredToolOverflowStopsRetainingBytes(t *testin
 	require.True(t, providers.IsRetryable(err))
 	assert.Empty(t, rec.Body.String())
 }
+
+func writeObserverChunks(t *testing.T, w io.Writer, frame string) {
+	t.Helper()
+	for len(frame) > 0 {
+		n := min(len(frame), 4096)
+		_, err := w.Write([]byte(frame[:n]))
+		require.NoError(t, err)
+		frame = frame[n:]
+	}
+}
+
+const requiredToolObserverToolCallFrame = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+
+// #578: a 2 MiB reasoning_content chunk followed by a tool call must reach the
+// client. The hold stays bounded, releases what it buffered once the reasoning
+// phase outgrows the cap, and passes the rest of the reply through.
+func TestStreamTerminalObserverRequiredToolReasoningPastCapReleasesLaterToolCall(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	reasoning := `data: {"choices":[{"delta":{"reasoning_content":"` + strings.Repeat("r", 2*streamOutputGateCap) + `"}}]}` + "\n\n"
+	writeObserverChunks(t, observer, reasoning)
+	require.LessOrEqual(t, observer.withheld.Len(), 2*streamOutputGateCap, "the hold stays bounded")
+
+	writeObserverChunks(t, observer, requiredToolObserverToolCallFrame)
+	_, err := io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Contains(t, rec.Body.String(), "reasoning_content")
+	assert.Contains(t, rec.Body.String(), "tool_calls")
+	assert.NoError(t, observer.Finalize())
+}
+
+// The same outcome when the reasoning phase arrives as many ordinary frames.
+func TestStreamTerminalObserverRequiredToolReasoningFramesPastCapReleaseLaterToolCall(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	for range 64 {
+		_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"reasoning_content":"`+strings.Repeat("r", 20*1024)+`"}}]}`+"\n\n")
+		require.NoError(t, err)
+	}
+	_, err := io.WriteString(observer, requiredToolObserverToolCallFrame)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Contains(t, rec.Body.String(), "reasoning_content")
+	assert.Contains(t, rec.Body.String(), "tool_calls")
+	assert.NoError(t, observer.Finalize())
+}
+
+// Answer content past the cap still fails closed, chunked or not, so a late
+// tool call cannot release a truncated withheld buffer.
+func TestStreamTerminalObserverRequiredToolChunkedTextPastCapFailsBounded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	writeObserverChunks(t, observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("x", 2*streamOutputGateCap)+`"}}]}`+"\n\n")
+	_, err := io.WriteString(observer, requiredToolObserverToolCallFrame)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Empty(t, rec.Body.String())
+	require.ErrorIs(t, observer.Finalize(), ErrRequiredToolHoldOverflow)
+	assert.Empty(t, rec.Body.String())
+}

@@ -14,15 +14,19 @@ import (
 )
 
 type ResponsesRequiredToolHold struct {
-	inner      http.ResponseWriter
-	framing    sse.Scanner
-	buf        bytes.Buffer
-	withheld   bytes.Buffer
-	status     int
-	released   bool
-	passed     bool
-	ended      bool
-	overflowed bool
+	inner       http.ResponseWriter
+	framing     sse.Scanner
+	buf         bytes.Buffer
+	withheld    bytes.Buffer
+	complete    int
+	outputBytes int
+	frameOutput bool
+	frameKnown  bool
+	status      int
+	released    bool
+	passed      bool
+	ended       bool
+	overflowed  bool
 
 	onOutputProgress    func()
 	onReasoningProgress func()
@@ -43,30 +47,29 @@ func (h *ResponsesRequiredToolHold) WriteHeader(status int) {
 }
 
 func (h *ResponsesRequiredToolHold) Write(p []byte) (int, error) {
-	h.buf.Write(p)
-	for {
-		event, n := h.framing.Next(h.buf.Bytes())
-		if n == 0 {
-			break
-		}
-		h.observeEvent(event)
-		h.buf.Next(n)
-	}
-	if h.buf.Len() > streamOutputGateCap {
-		h.overflowed = true
-		h.buf.Reset()
-		h.framing.Reset()
-	}
 	if h.released {
+		h.markOutputProgress()
 		return h.inner.Write(p)
 	}
-	if h.overflowed || !h.passed && h.withheld.Len()+len(p) > streamOutputGateCap {
-		h.overflowed = true
-		h.withheld.Reset()
+	h.buf.Write(p)
+	h.withheld.Write(p)
+	h.classifyFrame()
+	h.scan()
+	if h.overflowed {
 		return len(p), nil
 	}
-	h.withheld.Write(p)
+	held := h.heldOutput()
+	if held > streamOutputGateCap {
+		h.overflowed = true
+		h.withheld.Reset()
+		h.buf.Reset()
+		h.framing.Reset()
+		return len(p), nil
+	}
 	if h.passed {
+		return len(p), h.release()
+	}
+	if h.withheld.Len()-held > streamOutputGateCap {
 		return len(p), h.release()
 	}
 	return len(p), nil
@@ -105,7 +108,7 @@ func (h *ResponsesRequiredToolHold) markReasoningProgress() {
 
 func (h *ResponsesRequiredToolHold) Finalize(upstreamErr error) error {
 	if h.buf.Len() > 0 {
-		h.observeEvent(h.buf.Bytes())
+		h.observeEvent(h.buf.Bytes(), h.buf.Len())
 		h.buf.Reset()
 		h.framing.Reset()
 	}
@@ -133,8 +136,13 @@ func (h *ResponsesRequiredToolHold) release() error {
 		h.inner.WriteHeader(h.status)
 		h.status = 0
 	}
+	h.buf.Reset()
+	h.framing.Reset()
+	h.frameKnown = false
+	h.frameOutput = false
 	out := h.withheld.Bytes()
 	h.withheld.Reset()
+	h.complete, h.outputBytes = 0, 0
 	if len(out) == 0 {
 		return nil
 	}
@@ -145,19 +153,53 @@ func (h *ResponsesRequiredToolHold) release() error {
 	return err
 }
 
-func (h *ResponsesRequiredToolHold) observeEvent(event []byte) {
+func (h *ResponsesRequiredToolHold) classifyFrame() {
+	if h.frameKnown || h.buf.Len() == 0 {
+		return
+	}
+	kind := frameKind(h.buf.Bytes())
+	if kind == "" {
+		return
+	}
+	h.frameKnown = true
+	h.frameOutput = !responsesReasoningTypes[kind]
+}
+
+func (h *ResponsesRequiredToolHold) scan() {
+	for {
+		event, n := h.framing.Next(h.buf.Bytes())
+		if n == 0 {
+			return
+		}
+		h.observeEvent(event, n)
+		h.buf.Next(n)
+		h.frameKnown = false
+		h.classifyFrame()
+	}
+}
+
+func (h *ResponsesRequiredToolHold) heldOutput() int {
+	if h.frameKnown && !h.frameOutput {
+		return h.outputBytes
+	}
+	return h.outputBytes + h.withheld.Len() - h.complete
+}
+
+func (h *ResponsesRequiredToolHold) observeEvent(event []byte, consumed int) {
+	h.complete += consumed
 	eventType, payload := sse.ParseJSONEvent(event)
 	if !ingress.CompleteTailPayload(payload) {
 		return
 	}
-	kind := jsonpath.GetBytes(payload, "type").String()
-	if kind == "" {
-		kind = string(eventType)
-	}
 	if output, reasoning := translate.ResponsesProgress(payload); output {
+		h.outputBytes += consumed
 		h.markOutputProgress()
 	} else if reasoning {
 		h.markReasoningProgress()
+	}
+	kind := jsonpath.GetBytes(payload, "type").String()
+	if kind == "" {
+		kind = string(eventType)
 	}
 	switch kind {
 	case "response.output_item.added", "response.output_item.done":
@@ -199,6 +241,29 @@ func responsesItemIsRefusal(item jsonpath.Result) bool {
 		return true
 	})
 	return found
+}
+
+func frameKind(head []byte) string {
+	if len(head) > 256 {
+		head = head[:256]
+	}
+	if i := bytes.Index(head, []byte(`"type":"`)); i >= 0 {
+		rest := head[i+len(`"type":"`):]
+		if j := bytes.IndexByte(rest, '"'); j >= 0 {
+			return string(rest[:j])
+		}
+	}
+	if rest, ok := bytes.CutPrefix(head, []byte("event: ")); ok {
+		if j := bytes.IndexAny(rest, "\r\n"); j >= 0 {
+			return string(rest[:j])
+		}
+	}
+	return ""
+}
+
+var responsesReasoningTypes = map[string]bool{
+	"response.reasoning_summary_text.delta": true,
+	"response.reasoning_text.delta":         true,
 }
 
 var (
