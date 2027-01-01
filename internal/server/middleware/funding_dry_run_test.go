@@ -83,3 +83,39 @@ func TestFundingDryRun_OwedByokFeeDoesNotDisqualifyByok(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.True(t, reached)
 }
+
+// The chat dry run is truthful only if the funding predicate sees the chat
+// route: subscription coverage and customer funding are decided per surface,
+// so judging /v1/chat/completions against the messages path would report a
+// servable key that the real chat route refuses.
+func TestFundingDryRun_ChatSurfaceIsJudgedForTheChatRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := billing.NewService(&stubBillingRepo{balance: -1})
+	var seen []string
+	funding := func(_ context.Context, _ http.Header, routePath string, _ bool) bool {
+		seen = append(seen, routePath)
+		return routePath == requestcontext.RoutePathChatCompletions
+	}
+	routeFunding := middleware.FundingForRoute(requestcontext.RoutePathChatCompletions, funding)
+	engine := gin.New()
+	reached := false
+	engine.GET("/validate/funding/chat", func(c *gin.Context) {
+		c.Set("router_installation", &auth.Installation{ID: "00000000-0000-0000-0000-000000000001", ExternalID: "org_x", WeaveCreditInferenceEnabled: false})
+		for _, handler := range []gin.HandlerFunc{middleware.WithBalanceCheck(svc, 0, routeFunding), middleware.RequireFundingWhenCreditsDenied(routeFunding)} {
+			handler(c)
+			if c.IsAborted() {
+				return
+			}
+		}
+		reached = true
+		c.Status(http.StatusOK)
+	})
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/validate/funding/chat", nil))
+
+	assert.True(t, reached, "customer funding for /v1/chat/completions must pass the depleted-balance gate; got %d", w.Code)
+	require.NotEmpty(t, seen)
+	for _, routePath := range seen {
+		assert.Equal(t, requestcontext.RoutePathChatCompletions, routePath)
+	}
+}

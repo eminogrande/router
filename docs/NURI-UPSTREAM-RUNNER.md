@@ -1,7 +1,7 @@
 # Nuri upstream comparison runner (#432, #387)
 
 Created: 2026-12-30
-Last edited: 2026-12-30
+Last edited: 2027-01-01
 
 A tightly scoped, resumable **upstream arm** for #387: it sends the checked-in
 synthetic repository tasks to the official hosted router and grades the replies
@@ -171,6 +171,19 @@ Limitations and blockers, repeated in every report under `limitations`:
 4. Treat a run as valid only when the pool was empty, the report shows
    `charged_usd <= allow_cost_usd`, and every completed entry is `reconciled` or
    explicitly `unknown`.
+5. The router's funding dry run, `GET /validate/funding/{messages,responses,chat}`
+   with the run key, proves admission only: it returns exactly `{"servable": true}`
+   when the balance and funding gates would let that surface's request through,
+   and a 402 refusal otherwise (`internal/api/admin/validate.go`, registered in
+   `internal/server/server.go`). It carries no `overage_enabled`,
+   `max_turn_cost_usd` or `funding_source` because the router has no server-side
+   fact for any of them: no overage setting is recorded, no per-turn cost ceiling
+   is enforced after admission (`internal/billing/README.md`, "No per-turn cost
+   ceiling"), and the paying credential is chosen per attempt during dispatch.
+   A runner that requires those four fields must fail closed on the servable-only
+   body; the dry run existing for `chat` does not unblock a live matched
+   comparison. `internal/api/admin/validate_funding_dry_run_test.go` pins the body
+   so none of those fields can be added without a failing test.
 
 ## Report and #472 compatibility
 

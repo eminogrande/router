@@ -57,6 +57,7 @@ func TestRegister_DeploymentMode(t *testing.T) {
 		"GET /validate",
 		"GET /validate/funding/messages",
 		"GET /validate/funding/responses",
+		"GET /validate/funding/chat",
 		"POST /v1/client-events",
 		"GET /v1/router/models",
 		"POST /v1/messages",

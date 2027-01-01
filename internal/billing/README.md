@@ -39,6 +39,39 @@ the test book in. `prepaid_test.go` and
   refuses with 402 (`ErrUserMonthlySpendLimitReached`) otherwise. The caller
   supplies the coverage check, so billing never reads credentials.
 
+### No per-turn cost ceiling
+
+Every cap above is cumulative (`spent >= cap`) and preflight. Nothing bounds
+the cost of one turn: `DebitForInference` computes the notional from the
+served token counts and debits that amount with no ceiling, so the balance
+can settle below `MinBalanceMicros` by the full cost of the last turn.
+
+A clamp inside `DebitForInference` would be wrong. The debit runs after the
+upstream already served the turn, so clamping `delta` under-records the cost
+of the binding that actually served it, breaks the notional-versus-delta
+trail every row carries, and makes a replayed debit return a different balance
+than its first attempt for the same `IdempotencyKey`. Refusing the debit
+instead skips accounting altogether. Both break exactly-once billing.
+
+A truthful per-turn ceiling is an admission gate, not a debit clamp: bound the
+most a turn can cost before dispatch and refuse when that bound exceeds the
+ceiling. That gate does not exist, and the smallest honest version needs:
+
+- a typed ceiling source (`TurnCeiling` port in this package, one `Repo`
+  method, about 15 lines plus its Postgres adapter);
+- a worst-case cost bound from the resolved model's catalog pricing, the known
+  input tokens and the request's maximum output tokens (about 30 lines here,
+  pure, testable offline);
+- a pre-dispatch check in the dispatch path that compares that bound with the
+  ceiling for the attempt about to run (about 20 lines there; `internal/dispatch`
+  already imports this package).
+
+The gate cannot live in the admission middleware because a `model: auto`
+request has no resolved model there; the bound over the whole eligible pool
+is too loose to be a ceiling. Until that gate exists, a per-turn USD figure
+served by the router would be an estimate, not a cap, and must not be reported
+as one.
+
 ## Subscription-only reasons
 
 A gate that bars paid capacity marks the request with a `SubscriptionOnlyReason`.
