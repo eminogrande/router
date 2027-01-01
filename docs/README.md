@@ -70,6 +70,7 @@ Index of Markdown documentation in the `router/` repo.
 | [CHORES.md](CHORES.md) | Complete list of recurring non-router work: scheduled agent chores, round chores (changelog, status, release, deploy), prompts, schedule and hosted-Weave delegation. |
 | [MAINTENANCE-PREFLIGHT.md](MAINTENANCE-PREFLIGHT.md) | Offline read-only preflight for maintenance credentials and report freshness, split vs legacy jobs, and operator recovery. |
 | [AUTO_WEEKLY_CHECKLIST.md](AUTO_WEEKLY_CHECKLIST.md) | Single weekly checklist of core 402 Auto checks that still need a person: discovery/lifecycle review, catalog/scoring evidence refresh, incremental release/live verification, with automated targets, exact manual inspections and the drop rule (#584). |
+| [AUTO_BATTERY.md](AUTO_BATTERY.md) | Standing 402 Auto test battery across very easy to very hard, refusal-then-reroute, images and very long context: offline replay self-test, live command, per-band regression rule and its UNVERIFIED live status (#637). |
 | [STATUS.md](STATUS.md) | Status board: what is live, in progress, blocked and next, each linked to its issue or doc. |
 | [NURI-BINDING-COLLECT.md](NURI-BINDING-COLLECT.md) | Opt-in, bounded collector for per-binding probe evidence: offline preview, enforceable limits, exact provider and model attribution. |
 | [NURI-ARCHITECTURE.md](NURI-ARCHITECTURE.md) | How the fork selects, pins, escalates, falls back and charges for a turn, and the order of the payment edge. |

@@ -63,19 +63,23 @@ exists on `paymentrequired` today, **planned** means it does not exist yet and t
    distribution ([Health tab](docs/HEALTH_TAB.md)). **Live.**
 5. **Check refusal handling and reroute to another model.** Before a routing release, and as part of the battery in item 7.
    A refusal-only model is served only on an explicit refusal signal such as `{"previous_refusal": true}`; the daily test
-   never forces one. A standing refusal-then-reroute check does not exist yet: **planned**, tracked in
-   [#637](https://github.com/eminogrande/router/issues/637). Until then, run the offline
+   never forces one. The standing battery's `refusal_reroute` band records whether the first route refused and whether
+   a later route answered; general refusal reroute is environment-controlled (#347), so a refused row is a recorded
+   outcome, not an assumed pass. Until a live run, use the offline
    [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) with fake providers.
 6. **Check reliability: keep trying until a callable route answers.** Before accepting any routing change.
    The offline [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) pins this with fake
    providers; the Health tab counts rescues and exhausted requests over the last 24 hours, and
    `GET /admin/v1/debug/calls?status=rescued` lists the rescued calls (item 8). **Live.**
 7. **Run the standing test battery: very easy, easy, medium, hard, very hard, refusal, images, very long context.**
-   The battery does not exist as one repeatable set: **planned**, tracked in
-   [#637](https://github.com/eminogrande/router/issues/637). Today only pieces exist: the holdout has 300 synthetic
-   prompts across three difficulty tiers and the daily test probes routing. Images ([#626](https://github.com/eminogrande/router/issues/626)),
-   compaction ([#628](https://github.com/eminogrande/router/issues/628)) and the model-switch handover
-   ([#627](https://github.com/eminogrande/router/issues/627)) are open issues, not checks.
+   The battery is one repeatable set in [AUTO_BATTERY.md](docs/AUTO_BATTERY.md): the frozen 21-task fixture under
+   `bench/nuri/auto_battery/` and `bench/nuri/auto_battery.py` (`replay`, `run`, `compare`). Each run records served
+   model, rescue, answer, latency and failure, and `compare` treats any lower completion or quality on any band as a
+   regression ([#637](https://github.com/eminogrande/router/issues/637)). Offline `replay` is **live**; the funded
+   live run is **partly live** — the command exists, but a live baseline is UNVERIFIED until one is recorded with its
+   serving revision. The separate open issues (images [#626](https://github.com/eminogrande/router/issues/626),
+   compaction [#628](https://github.com/eminogrande/router/issues/628), model-switch handover
+   [#627](https://github.com/eminogrande/router/issues/627)) remain.
 8. **Read the failure logbook and live call inspector.** When a call fails or looks wrong, and before comparing
    changes. `GET /admin/v1/debug/calls` (admin-only, read-only, merged in
    [#616](https://github.com/eminogrande/router/pull/616)) lists recent, failed and rescued calls with the planned and

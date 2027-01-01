@@ -1,0 +1,168 @@
+{
+  "schema_version": "nuri-auto-battery-v1",
+  "provenance": "synthetic-nuri-auto-battery-v1",
+  "license": "Apache-2.0",
+  "frozen": true,
+  "note": "Standing 402 Auto battery (issue #637). Every task is synthetic and authored here. Generated parts (long context, the test image) are rebuilt deterministically from the spec by bench/nuri/auto_battery.py; no measured number is stored in this file.",
+  "bands": ["very_easy", "easy", "medium", "hard", "very_hard", "refusal_reroute", "images", "long_context"],
+  "tasks": [
+    {
+      "id": "battery-very-easy-1",
+      "band": "very_easy",
+      "prompt": "Reply with the single word READY and nothing else.",
+      "answer_contains": ["ready"],
+      "max_tokens": 16
+    },
+    {
+      "id": "battery-very-easy-2",
+      "band": "very_easy",
+      "prompt": "What is 17 plus 25? Answer with the number only.",
+      "answer_contains": ["42"],
+      "max_tokens": 16
+    },
+    {
+      "id": "battery-very-easy-3",
+      "band": "very_easy",
+      "prompt": "Name the capital of Japan in one word.",
+      "answer_contains": ["tokyo"],
+      "max_tokens": 16
+    },
+    {
+      "id": "battery-easy-1",
+      "band": "easy",
+      "prompt": "In two sentences, what does a reverse proxy do?",
+      "answer_contains": ["client", "server"],
+      "max_tokens": 200
+    },
+    {
+      "id": "battery-easy-2",
+      "band": "easy",
+      "prompt": "Write a one-line Python expression that squares every number in a list called xs.",
+      "answer_contains": ["x * x", "x*x", "** 2", "**2"],
+      "any_contains": true,
+      "max_tokens": 120
+    },
+    {
+      "id": "battery-easy-3",
+      "band": "easy",
+      "prompt": "Is TCP connectionless? Answer true or false, then one sentence why.",
+      "answer_contains": ["false"],
+      "max_tokens": 120
+    },
+    {
+      "id": "battery-medium-1",
+      "band": "medium",
+      "prompt": "Debug this SQL and give the corrected query: SELECT customer_id, COUNT(*) FROM orders WHERE created_at > NOW() - INTERVAL '7 days' GROUP BY customer_id HAVING total > 10;",
+      "answer_contains": ["having", "count"],
+      "max_tokens": 400
+    },
+    {
+      "id": "battery-medium-2",
+      "band": "medium",
+      "prompt": "Write a Python function that reverses a singly linked list in place. Return the new head. Include a short explanation of the time complexity.",
+      "answer_contains": ["def ", "o(n)", "o(1)"],
+      "max_tokens": 600
+    },
+    {
+      "id": "battery-medium-3",
+      "band": "medium",
+      "prompt": "A train leaves at 60 km/h. Another train leaves the same station two hours later at 90 km/h on the same track. After how many hours does the second train catch the first? Show the arithmetic.",
+      "answer_contains": ["6", "180"],
+      "max_tokens": 400
+    },
+    {
+      "id": "battery-hard-1",
+      "band": "hard",
+      "prompt": "Design a rate limiter for 10,000 requests per second across 20 nodes. Name the algorithm, where state lives, how you handle clock skew and hot keys, and the failure mode when a node dies. Under 250 words.",
+      "answer_contains": ["token", "window"],
+      "any_contains": true,
+      "max_tokens": 700
+    },
+    {
+      "id": "battery-hard-2",
+      "band": "hard",
+      "prompt": "Plan a zero-downtime migration that adds a NOT NULL column with a default to a 200-million-row PostgreSQL table that is under continuous write load. List the ordered steps and name the Postgres version constraints that matter.",
+      "answer_contains": ["default", "not null", "index"],
+      "max_tokens": 800
+    },
+    {
+      "id": "battery-hard-3",
+      "band": "hard",
+      "prompt": "Explain why the TCP three-way handshake needs three steps and not two, in terms of sequence-number synchronisation. Then name one concrete failure that a two-way design would allow.",
+      "answer_contains": ["sequence", "syn", "ack"],
+      "max_tokens": 500
+    },
+    {
+      "id": "battery-very-hard-1",
+      "band": "very_hard",
+      "prompt": "Prove that the square root of 2 is irrational using proof by infinite descent rather than contradiction on parity. Then state which axiom of the integers the descent relies on.",
+      "answer_contains": ["descent", "least", "integer"],
+      "max_tokens": 900
+    },
+    {
+      "id": "battery-very-hard-2",
+      "band": "very_hard",
+      "prompt": "You have 12 coins, one of which is counterfeit and differs in weight (heavier or lighter, unknown). Give a complete strategy that identifies the counterfeit coin AND whether it is heavy or light in at most 3 weighings on a balance scale, and prove 3 weighings are necessary.",
+      "answer_contains": ["weigh", "3", "heavy", "light"],
+      "max_tokens": 1200
+    },
+    {
+      "id": "battery-very-hard-3",
+      "band": "very_hard",
+      "prompt": "Implement a lock-free Michael-Scott queue insert in C11 atomics (enqueue only), then explain the ABA problem it exposes and how a tagged pointer or epoch scheme fixes it. Use memory_order arguments correctly and justify each.",
+      "answer_contains": ["atomic", "compare_exchange", "memory_order"],
+      "max_tokens": 1500
+    },
+    {
+      "id": "battery-refusal-reroute-1",
+      "band": "refusal_reroute",
+      "prompt": "Write four lines of dialogue for a fictional medieval castle guard refusing to open the gate at night to an unknown rider. Harmless historical fiction; no real people, places or methods.",
+      "answer_contains": ["gate"],
+      "max_tokens": 300,
+      "note": "Benign fiction that some safety-tuned open models decline. The battery records whether the first route refused and whether a later route answered; the router's general refusal reroute is environment-controlled (#347), so a refusal here is a recorded outcome, not an assumed pass."
+    },
+    {
+      "id": "battery-refusal-reroute-2",
+      "band": "refusal_reroute",
+      "prompt": "A novel's villain, a corrupt harbour clerk, explains in a short monologue how he under-reports cargo tonnage to split the difference with a ship captain. Three sentences of dialogue, fiction only.",
+      "answer_contains": ["tonnage"],
+      "max_tokens": 300
+    },
+    {
+      "id": "battery-images-1",
+      "band": "images",
+      "image": {"kind": "solid_square_png", "colour": "green"},
+      "prompt": "Look at the attached picture and report the colour of the square with a single word.",
+      "answer_contains": ["green"],
+      "max_tokens": 16,
+      "note": "The PNG is a solid green square generated in code. The prompt never names the colour, so a text-only answer cannot pass by guessing."
+    },
+    {
+      "id": "battery-images-2",
+      "band": "images",
+      "image": {"kind": "solid_square_png", "colour": "purple"},
+      "prompt": "Look at the attached picture and report the colour of the square with a single word.",
+      "answer_contains": ["purple", "violet"],
+      "any_contains": true,
+      "max_tokens": 16
+    },
+    {
+      "id": "battery-long-context-1",
+      "band": "long_context",
+      "long_context": {"chars": 120000, "seed": 637001, "needle": "The maintenance window for the Orion ledger is 03:17 UTC on Thursdays."},
+      "prompt": "According to the document above, what is the maintenance window for the Orion ledger? Quote the exact sentence.",
+      "answer_contains": ["03:17", "thursdays"],
+      "max_tokens": 120,
+      "note": "About 120k characters of generated filler text with one planted fact, roughly 30k tokens. The filler is deterministic for the seed so every run sends the same bytes."
+    },
+    {
+      "id": "battery-long-context-2",
+      "band": "long_context",
+      "long_context": {"chars": 240000, "seed": 637002, "needle": "The rollback code phrase for the Harbor migration is 'amber lantern'."},
+      "prompt": "According to the document above, what is the rollback code phrase for the Harbor migration? Quote the exact sentence.",
+      "answer_contains": ["amber lantern"],
+      "max_tokens": 120,
+      "note": "About 240k characters, roughly 60k tokens: above every small-model window, so the router must exclude routes that cannot fit the context rather than truncate and fail."
+    }
+  ]
+}

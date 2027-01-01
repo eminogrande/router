@@ -1,0 +1,26 @@
+{
+  "bands": [
+    "very_easy",
+    "easy",
+    "medium",
+    "hard",
+    "very_hard",
+    "refusal_reroute",
+    "images",
+    "long_context"
+  ],
+  "cassette": {
+    "count": 21,
+    "file": "replay_cassette.json",
+    "sha256": "e58ef6937b52e35b51a38d296336b907b36b300660084ab9db9c960194c79a7e"
+  },
+  "frozen": true,
+  "license": "Apache-2.0",
+  "provenance": "synthetic-nuri-auto-battery-v1",
+  "schema_version": "nuri-auto-battery-manifest-v1",
+  "tasks": {
+    "count": 21,
+    "file": "tasks.json",
+    "sha256": "2117982b97e35d1393131b750d3df585323a4cf62d8a581bb0745b67d75078a7"
+  }
+}
