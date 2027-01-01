@@ -56,8 +56,8 @@ it arrives and holds back at most a close-tag-length tail.
 
 The split is model-agnostic: any model may narrate its reasoning inline in the
 content channel, so no per-model list gates it. It applies on the Anthropic
-Messages, OpenAI Chat and OpenAI Responses client formats for Chat and
-Responses upstreams, streaming and non-streaming, with the path exceptions
+Messages, OpenAI Chat and OpenAI Responses client formats for Chat, Responses
+and Gemini upstreams, streaming and non-streaming, with the path exceptions
 listed below. Leading whitespace before an open tag is dropped; when no open tag
 follows it is answer text and survives. A fenced code block that quotes the tag
 does not lead the content, so it stays text.
@@ -88,12 +88,10 @@ Scope of the split:
   responses→responses) forwards upstream bytes unchanged and is not split. That
   includes the Seed-style tool-call rewrite below: `SeedToolCallChatWriter`
   rewrites only the tool markup and releases any `<think>` text verbatim.
-- Anthropic upstream → OpenAI Chat client is split, but that path carries no
-  blank-answer guard: a reasoning-only turn ends as HTTP 200 with no answer
-  text, `reasoning_content` and `finish_reason: "stop"`, the shape a native
-  thinking-only Anthropic turn already had.
-- Gemini upstream → OpenAI Chat client is not split: `gemini_stream.go` and
-  `gemini_response.go` forward text parts unchanged.
+- Anthropic and Gemini upstream → OpenAI Chat client are split, but neither
+  path carries a blank-answer guard: a reasoning-only turn ends as HTTP 200
+  with no answer text, `reasoning_content` and `finish_reason: "stop"`, the
+  shape a native thinking-only Anthropic turn already had.
 
 Some OpenAI-compatible upstreams stream a tool call as Seed-style
 `<seed:tool_call>` text and end with `finish_reason: "stop"`.

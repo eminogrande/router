@@ -108,13 +108,7 @@ func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result) (ha
 	jw.Obj()
 	jw.Key("role")
 	jw.Str("assistant")
-	jw.Key("content")
-	text := strings.Join(texts, "")
-	if text != "" {
-		jw.Str(text)
-	} else {
-		jw.Null()
-	}
+	writeGeminiMessageContent(jw, texts)
 	if hasToolCalls {
 		jw.Key("tool_calls")
 		jw.Arr()
@@ -141,6 +135,20 @@ func writeOpenAIMessageFromGemini(jw *jsonWriter, candidate jsonpath.Result) (ha
 	jw.EndObj()
 
 	return hasToolCalls, leadingSig
+}
+
+func writeGeminiMessageContent(jw *jsonWriter, texts []string) {
+	thinking, prose := splitLeadingThink(strings.Join(texts, ""))
+	jw.Key("content")
+	if prose != "" {
+		jw.Str(prose)
+	} else {
+		jw.Null()
+	}
+	if thinking != "" {
+		jw.Key("reasoning_content")
+		jw.Str(thinking)
+	}
 }
 
 func GeminiToOpenAIError(body []byte) []byte {
