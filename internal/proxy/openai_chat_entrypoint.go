@@ -16,6 +16,7 @@ import (
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/telemetry/iolog"
 	"weave-os/router/internal/timing"
@@ -169,22 +170,22 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 		promptText: routingPromptText, messages: routingMessages, feedbackKey: hex.EncodeToString(sessionKey[:]),
 		eligibility: eligibility, gatewayProviders: s.gatewayProvidersForRequest(ctx), header: r.Header, prefiltered: prefiltered,
 	})
-	routeRes, routeMs, err := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
+	routeRes, routeMs, routePrime, err := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
 		Request: routeRequest, Header: r.Header, ResponseHeader: w.Header(),
 		Started:        s.clock.Now(),
 		Failure:        routeFailureRequest{RequestID: facts.RequestID, RequestStart: requestStart, RequestedModel: feats.Model, Strategy: strategy},
 		FailureMessage: "Routing failed for OpenAI request",
-		IsUserPrompt:   inboundUserPromptOpenAI,
+		IsUserPrompt:   inboundUserPromptOpenAI, StreamPrime: func() *sse.PrimeWriter { return startChatStreamPrime(w, env.Stream(), s.ingress) },
 	}, func(routeCtx context.Context) (routingpolicy.TurnRoute, error) {
 		return taskArm.route(routeCtx, s.runTurnLoop)(env, feats, turnRequest{Strategy: strategy, APIKeyID: facts.APIKeyID, InstallationID: facts.InstallationID}, subAgentHint, r.Header, routeRequest)
 	})
-	defer routeRes.ReleaseCooldownProbes()
+	defer releaseTurnResources(routePrime, routeRes)
 	var escalationCapture *capture.Writer
 	defer func() {
 		s.completeEscalation(ctx, routeRes, returnErr, escalationCapture, translate.EscalationResponseChat)
 	}()
 	if err != nil {
-		return err
+		return flushPrimedRouteRefusal(routePrime, w, emitOpenAISSEErrorEvent, err)
 	}
 	ctx = requestcontext.WithCallerModelPassthrough(ctx, routeRes.CallerModelPassthrough)
 	ctx = withPickedModelFunding(ctx, routeRes.CallerModelPassthrough, routeRes.Decision.Provider)
@@ -255,7 +256,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 		feats: feats, promptText: promptText, embedInput: embedInput, strategy: strategy, taskArm: taskArm, inboundLastUser: inboundLastUser,
 		inboundUserPromptOpenAI: inboundUserPromptOpenAI, routeRequest: routeRequest, routeRes: routeRes, routeMs: routeMs, decision: decision, tt: tt,
 		stickyHit: stickyHit, pinTier: pinTier, pinAgeSec: pinAgeSec, reqPricing: reqPricing, actPricing: actPricing, effortServed: effortServed,
-		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, responsesBody: responsesBody,
+		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, responsesBody: responsesBody, prime: routePrime,
 		openAIResponsesEndpoint: openAIResponsesEndpoint, isResponsesWriter: isResponsesWriter, overflowEstimateOAI: overflowEstimateOAI,
 		outputReserveOAI: outputReserveOAI, responsesEndpointKey: responsesEndpointKey, escalationCapture: &escalationCapture,
 	})

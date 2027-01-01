@@ -18,6 +18,7 @@ import (
 	"weave-os/router/internal/router/sessionpin"
 	"weave-os/router/internal/router/turntype"
 	"weave-os/router/internal/routingpolicy"
+	"weave-os/router/internal/sse"
 	"weave-os/router/internal/telemetry/capture"
 	"weave-os/router/internal/timing"
 	"weave-os/router/internal/translate"
@@ -129,12 +130,12 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 	feats, promptText, embedInput = preRoute.feats, preRoute.promptText, preRoute.embedInput
 	taskArm, req, routeStart, outputReserve, overflowEstimate := preRoute.taskArm, preRoute.req, preRoute.routeStart, preRoute.outputReserve, preRoute.overflowEstimate
 	inboundLastUser, inboundUserPrompt, inboundLatestToolCalls := preRoute.inboundLastUser, preRoute.inboundUserPrompt, preRoute.inboundLatestToolCalls
-	routeRes, _, routeErr := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
+	routeRes, _, routePrime, routeErr := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
 		Request: req, Header: r.Header, ResponseHeader: w.Header(),
 		Started:        routeStart,
 		Failure:        routeFailureRequest{RequestID: facts.RequestID, RequestStart: requestStart, RequestedModel: feats.Model, Strategy: strategy},
 		FailureMessage: "Routing failed",
-		IsUserPrompt:   inboundUserPrompt,
+		IsUserPrompt:   inboundUserPrompt, StreamPrime: func() *sse.PrimeWriter { return messagesStreamPrime(w, env, agentShadowMode, s.ingress) },
 	}, func(routeCtx context.Context) (routingpolicy.TurnRoute, error) {
 		switch {
 		case conversation.HandoffFromContext(ctx) != nil:
@@ -144,7 +145,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		}
 		return taskArm.route(routeCtx, s.runTurnLoop)(env, feats, turnRequest{Strategy: strategy, APIKeyID: facts.APIKeyID, InstallationID: facts.InstallationID}, childHint, r.Header, req)
 	})
-	defer routeRes.ReleaseCooldownProbes()
+	defer releaseTurnResources(routePrime, routeRes)
 	var escalationCapture *capture.Writer
 	defer func() {
 		if !conversation.PreparingHandoff(ctx) {
@@ -152,7 +153,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		}
 	}()
 	if routeErr != nil {
-		return routeErr
+		return flushPrimedRouteRefusal(routePrime, w, emitAnthropicSSEErrorEvent, routeErr)
 	}
 	ctx = requestcontext.WithCallerModelPassthrough(ctx, routeRes.CallerModelPassthrough)
 	ctx = withPickedModelFunding(ctx, routeRes.CallerModelPassthrough, routeRes.Decision.Provider)
@@ -239,7 +240,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		inboundUserPrompt: inboundUserPrompt, inboundLatestToolCalls: inboundLatestToolCalls, inboundSpiralSignals: preRoute.inboundSpiralSignals,
 		inboundSpiralReasons: preRoute.inboundSpiralReasons, inboundSpiralComputed: preRoute.inboundSpiralComputed, req: req, routeRes: routeRes, routeMs: routeMs,
 		decision: decision, tt: tt, stickyHit: stickyHit, pinAgeSec: pinAgeSec, reqPricing: reqPricing, actPricing: actPricing, effortServed: effortServed,
-		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, agentShadowMode: agentShadowMode, responseBuffer: responseBuffer,
+		opts: opts, replayedModel: replayedModel, footerEchoed: footerEchoed, agentShadowMode: agentShadowMode, responseBuffer: responseBuffer, prime: routePrime,
 		overflowEstimate: overflowEstimate, outputReserve: outputReserve, toolCallRequired: parsed.Envelope.RequiresToolCall(),
 		escalationCapture: &escalationCapture,
 	})

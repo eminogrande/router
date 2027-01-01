@@ -110,7 +110,10 @@ func dispatchChatTurn(ctx, credentialCtx context.Context, t *chatTurnDispatch) (
 	if err != nil {
 		return ctx, err
 	}
-	prime := startChatStreamPrime(t.w, t.env.Stream(), t.s.ingress)
+	prime := t.prime
+	if prime == nil {
+		prime = startChatStreamPrime(t.w, t.env.Stream(), t.s.ingress)
+	}
 	if prime != nil {
 		t.prime = prime
 		if _, isResponses := t.w.(*translate.ResponsesWriter); !isResponses {

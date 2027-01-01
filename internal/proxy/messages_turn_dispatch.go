@@ -112,6 +112,10 @@ type messagesTurnDispatch struct {
 	keepalive               *sse.KeepaliveWriter
 }
 
+func messagesStreamPrime(w http.ResponseWriter, env *translate.RequestEnvelope, agentShadow bool, formats ingress.Formats) *sse.PrimeWriter {
+	return startStreamPrime(w, env.Stream() && !agentShadow, ingress.AnthropicPingFrame, formats)
+}
+
 func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDispatch) (context.Context, error) {
 	ctx, err := t.bindAndGate(ctx)
 	if err != nil {
@@ -120,7 +124,11 @@ func dispatchMessagesTurn(ctx, credentialCtx context.Context, t *messagesTurnDis
 	if !t.firstRouted {
 		t.firstRouted = claimFirstRoutedPrompt(ctx, t.s, t.log, t.facts.APIKeyID, t.routeRes.TurnType, t.agentShadowMode || t.env.StructuredJSONOutput())
 	}
-	if prime := startStreamPrime(t.w, t.env.Stream() && !t.agentShadowMode, ingress.AnthropicPingFrame, t.s.ingress); prime != nil {
+	prime := t.prime
+	if prime == nil {
+		prime = messagesStreamPrime(t.w, t.env, t.agentShadowMode, t.s.ingress)
+	}
+	if prime != nil {
 		defer prime.Close()
 		t.prime = prime
 		t.w = prime

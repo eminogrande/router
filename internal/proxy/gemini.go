@@ -114,7 +114,7 @@ func (s *Service) ProxyGeminiGenerateContent(ctx context.Context, body []byte, w
 	overflowEstimate := prefiltered.OverflowEstimate
 
 	routeRequest := geminiRouteRequest(ctx, s, r.Header, geminiRouteInput{env: env, feats: feats, forceCluster: forceCluster, promptText: promptText, eligibility: eligibility, prefiltered: prefiltered})
-	routeRes, routeMs, err := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
+	routeRes, routeMs, _, err := routeTurn(ctx, s, s.clock, log, routeTurnRequest{
 		Request: routeRequest, Header: r.Header, ResponseHeader: w.Header(), CheckTarget: geminiTargetCheck(s, routeRequest),
 		Started:        s.clock.Now(),
 		Failure:        routeFailureRequest{RequestID: facts.RequestID, RequestStart: requestStart, RequestedModel: feats.Model, Strategy: strategy},
