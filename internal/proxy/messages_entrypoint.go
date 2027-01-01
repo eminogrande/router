@@ -215,7 +215,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 	}
 
 	if err := checkProviderOrAutoRescue(ctx, s, req, routeRes, decision, agentShadowMode); err != nil {
-		return err
+		return flushPrimedRouteRefusal(routePrime, w, emitAnthropicSSEErrorEvent, err)
 	}
 
 	reqPricing, _ := catalog.PrimaryPriceFor(s.baselineFor(ctx, feats.Model))
