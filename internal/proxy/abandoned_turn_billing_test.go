@@ -18,6 +18,7 @@ import (
 	"weave-os/router/internal/proxy"
 	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
+	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/hmm"
 
 	"github.com/stretchr/testify/assert"
@@ -273,4 +274,49 @@ func abandonedBillingService(provider, model string, upstream *fakeProvider, rep
 func writeAbandonedBillingAnthropicStream(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	_, _ = io.WriteString(w, abandonedBillingAnthropicStart+abandonedBillingAnthropicText)
+}
+
+func TestAbandonBillingIgnoresUnfinishedUsageFrame(t *testing.T) {
+	const body = `{"model":"claude-sonnet-4-6","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	const startWithUsage = "event: message_start\n" +
+		`data: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":1}}}` + "\n\n"
+	const reportedOutput = "event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":42}}` + "\n\n"
+	const unfinishedOutput = "event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{},"usage":{"output_tokens":1` + "\n\n"
+	const unfinishedOnly = abandonedBillingAnthropicStartWithoutUsage + abandonedBillingAnthropicText + unfinishedOutput
+
+	for _, tc := range []struct {
+		name   string
+		frames string
+		rows   int
+		output int
+	}{
+		{"unfinished frame keeps reported snapshot", startWithUsage + abandonedBillingAnthropicText + reportedOutput + unfinishedOutput, 1, 42},
+		{"unfinished frame alone is not billable", unfinishedOnly, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), requestcontext.ExternalIDContextKey{}, "org-test"))
+			defer cancel()
+			repo := &capturingBillingRepo{}
+			up := &fakeProvider{proxyErr: context.Canceled, proxyResponse: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.frames)
+				cancel()
+			}}
+			svc := abandonedBillingService(providers.ProviderAnthropic, abandonedBillingAnthropicModel, up, repo)
+			err := svc.ProxyMessages(ctx, []byte(body), httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body)))
+			require.Error(t, err)
+			rows := repo.recordedDebits()
+			require.Len(t, rows, tc.rows)
+			if tc.rows > 0 {
+				price, ok := catalog.PriceFor(providers.ProviderAnthropic, abandonedBillingAnthropicModel)
+				require.True(t, ok)
+				want := catalog.USDToMicros(
+					catalog.EffectiveInputCost(12, 0, 0, price, providers.ProviderAnthropic, catalog.UsageModifiers{}) +
+						catalog.EffectiveOutputCost(12, tc.output, price, catalog.UsageModifiers{}))
+				require.Equal(t, want, rows[0].NotionalCostMicros)
+			}
+		})
+	}
 }
