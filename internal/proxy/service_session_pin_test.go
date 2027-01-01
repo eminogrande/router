@@ -54,6 +54,14 @@ type fakePinStore struct {
 	persistUpserts         bool
 	demotions              []fakeDemotion
 	routeDecisions         fakeRouteDecisions
+	now                    func() time.Time
+}
+
+func (f *fakePinStore) clock() time.Time {
+	if f.now != nil {
+		return f.now()
+	}
+	return time.Now()
 }
 
 // fakeDemotion is one recorded ExpireAndDemoteModel call.
@@ -112,7 +120,7 @@ func (f *fakePinStore) Upsert(ctx context.Context, p sessionpin.Pin) error {
 		f.commandContinuations[p.Role] = p
 	} else if f.persistUpserts {
 		f.pin = p
-		f.hasPin = p.PinnedUntil.After(time.Now()) && p.Model != "" && p.Provider != ""
+		f.hasPin = p.PinnedUntil.After(f.clock()) && p.Model != "" && p.Provider != ""
 	}
 	f.mu.Unlock()
 	select {
@@ -126,7 +134,7 @@ func (f *fakePinStore) Consume(ctx context.Context, key [sessionpin.SessionKeyLe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	pin, found := f.commandContinuations[role]
-	if !found || !pin.PinnedUntil.After(time.Now()) {
+	if !found || !pin.PinnedUntil.After(f.clock()) {
 		return sessionpin.Pin{}, false, nil
 	}
 	delete(f.commandContinuations, role)
