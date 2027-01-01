@@ -387,6 +387,25 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_OptionalToolTurnKeepsText(
 	assert.Contains(t, rec.Body.String(), requiredToolChatText)
 }
 
+// A Claude Code tool-result turn may answer with text even though the
+// early-stop redo mode is on for it: required-tool validation is armed only
+// when the client explicitly required a tool call.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_ClaudeCodeToolResultTurnKeepsText(t *testing.T) {
+	f := newRequiredToolChatFixture(t)
+
+	ctx := requestcontext.WithClientIdentity(authedCtx("11111111-1111-1111-1111-111111111111"), requestcontext.ClientIdentity{ClientApp: requestcontext.ClientAppClaudeCode})
+	ctx = billing.WithOrganizationPrepaid(ctx)
+	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, "org-required-tool-chat")
+	body := strings.Replace(optionalToolChatBody, `"messages":[`,
+		`"messages":[{"role":"user","content":"list the files in the repo"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"a.txt"}],"x":[`, 1)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	rec := httptest.NewRecorder()
+	require.NoError(t, f.svc.ProxyOpenAIChatCompletion(ctx, []byte(body), rec, req))
+
+	assert.Zero(t, f.siblingCalls(), "a tool-result turn with tool_choice auto is never withheld")
+	assert.Contains(t, rec.Body.String(), requiredToolChatText)
+}
+
 // The one Chat pre-output hold that does exist is the non-streaming buffer:
 // the whole reply is translated before any client byte. It still has no
 // required-tool rescue hook, so the tool-less reply is delivered as-is.

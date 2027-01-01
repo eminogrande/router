@@ -330,8 +330,11 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 }
 
 func (t *chatTurnDispatch) requiredToolRescueArmed(ctx context.Context) bool {
+	if !t.env.RequiresToolCall() {
+		return false
+	}
 	rescueTurn := rescueTurnOf(t.routeRes)
-	rescueTurn.ToolCallRequired = t.env.RequiresToolCall()
+	rescueTurn.ToolCallRequired = true
 	if t.s.rescueConfig.EarlyStopRedoModeFor(ctx, rescueTurn, t.decision, t.env.Stream(), false) != flags.EarlyStopRedoOn {
 		return false
 	}

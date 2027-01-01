@@ -15,6 +15,9 @@ func (o *StreamTerminalObserver) RequireToolCall() {
 
 func (o *StreamTerminalObserver) eventHasUsableOutput(eventType string, payload []byte) bool {
 	if o.requireToolCall {
+		if o.protocol == NativeStreamOpenAIChat {
+			nativeEventHasUsableOutput(o.protocol, eventType, payload, o.markReasoning)
+		}
 		return requiredToolEventHasUsableOutput(o.protocol, eventType, payload)
 	}
 	return nativeEventHasUsableOutput(o.protocol, eventType, payload, o.markReasoning)

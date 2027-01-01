@@ -145,6 +145,26 @@ func TestStreamTerminalObserverChatReasoningProgress(t *testing.T) {
 	assert.Empty(t, rec.Body.String())
 }
 
+func TestStreamTerminalObserverChatRequiredToolKeepsReasoningProgress(t *testing.T) {
+	rec := httptest.NewRecorder()
+	marker := translate.NewOpenAIRoutingMarkerWriter(rec, "", "")
+	marker.Streaming = true
+	observer := NewStreamTerminalObserver(marker, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	var reasoning int
+	require.True(t, observer.ArmReasoningProgress(func() { reasoning++ }))
+	_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}`+"\n\n")
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"content":" Listing them."}}]}`+"\n\n")
+	require.NoError(t, err)
+	observer.Flush()
+	assert.Equal(t, 1, reasoning, "a required-tool stream still reports reasoning progress to the output watchdog")
+	assert.Empty(t, rec.Body.String(), "reasoning and text never release a required-tool stream")
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{"}}]}}]}`+"\n\n")
+	require.NoError(t, err)
+	assert.Contains(t, rec.Body.String(), `"tool_calls"`, "the tool call releases the withheld stream")
+}
+
 func TestStreamTerminalObserverChatReasoningPastCap(t *testing.T) {
 	rec := httptest.NewRecorder()
 	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
