@@ -968,7 +968,7 @@ token never enters an environment variable or a log:
           "id": "auto",
           "name": "Nuri Router Auto",
           "reasoning": true,
-          "input": ["text"],
+          "input": ["text", "image"],
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
           "contextWindow": 1000000,
           "maxTokens": 32768

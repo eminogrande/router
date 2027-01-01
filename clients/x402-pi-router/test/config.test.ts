@@ -212,6 +212,17 @@ test("keeps Auto first and lists ordinary open and metered models", () => {
 	);
 });
 
+// pi strips every image block unless the advertised entry lists "image" in
+// `input`, so a text-only Auto means the router never sees a media turn and the
+// has_images path cannot pick an image-capable model. Only Auto is pinned here:
+// a caller who explicitly picks a text-only model keeps the placeholder. (#640)
+test("Auto advertises image input so pi sends the image instead of a placeholder", () => {
+	const auto = X402_MODELS.find((model) => model.id === AUTO_MODEL_ID);
+	assert.ok(auto, "the 402-router provider must still offer Auto");
+	assert.ok(auto.input.includes("image"), "Auto must accept images");
+	assert.ok(auto.input.includes("text"), "Auto must still accept text");
+});
+
 test("restores the process environment after every test", () => {
 	for (const name of ENV_NAMES) {
 		assert.equal(process.env[name], ORIGINAL_ENV.get(name), name);

@@ -99,6 +99,9 @@ test("the native installer writes each client's config and keeps existing settin
   const piModels = JSON.parse(fs.readFileSync(path.join(temporaryHome, ".pi", "agent", "models.json"), "utf8"));
   assert.equal(piModels.providers.weave.baseUrl, baseUrl);
   assert.deepEqual(piModels.providers.weave.models.map((model) => [model.id, model.name]), [["auto", "Weave Router"]]);
+  // pi drops image blocks unless the advertised entry lists "image", which would
+  // hide every media turn from the router's has_images path. (router #640)
+  assert.deepEqual(piModels.providers.weave.models[0].input, ["text", "image"]);
   const piSettings = JSON.parse(fs.readFileSync(path.join(temporaryHome, ".pi", "agent", "settings.json"), "utf8"));
   assert.equal(piSettings.defaultProvider, "weave");
   assert.equal(piSettings.defaultModel, "auto");
