@@ -9,6 +9,9 @@
 -- served model/provider prefer the served inference attempt and fall back to the
 -- telemetry decision target. planned model/provider prefer plan_* and fall back
 -- to the decision target. error_class/failure_reason are sanitized enums/codes.
+-- The attempts array carries one entry per upstream attempt of the call: the
+-- rescue walk, in order, with the model, provider, outcome, failure class,
+-- status and latency of every attempt.
 
 -- name: GetDebugCallsSummaryTotals :one
 WITH calls AS (
@@ -198,6 +201,8 @@ WITH calls AS (
         COALESCE(t.upstream_status_code, 0)::int AS upstream_status_code,
         COALESCE(t.error_class, '')::text AS error_class,
         COALESCE(t.failure_owner, '')::text AS failure_owner,
+        COALESCE(t.stop_reason, '')::text AS stop_reason,
+        COALESCE(t.upstream_finish_reason, '')::text AS upstream_finish_reason,
         COALESCE(t.failover_used, FALSE) AS failover_used,
         COALESCE(t.total_latency_ms, 0)::bigint AS latency_ms,
         COALESCE(t.input_tokens, 0)::bigint AS input_tokens,
@@ -224,7 +229,17 @@ attempt_stats AS (
         (ARRAY_AGG(a.provider ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'served'))[1] AS served_provider,
         (ARRAY_AGG(COALESCE(a.error_class, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_error_class,
         (ARRAY_AGG(COALESCE(a.failure_reason, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_failure_reason,
-        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code
+        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code,
+        jsonb_agg(jsonb_build_object(
+            'attempt_index', a.attempt_index,
+            'model', a.model,
+            'provider', a.provider,
+            'outcome', a.outcome,
+            'error_class', COALESCE(a.error_class, ''),
+            'failure_reason', COALESCE(a.failure_reason, ''),
+            'status_code', COALESCE(a.upstream_status_code, 0),
+            'latency_ms', COALESCE(a.latency_ms, 0)
+        ) ORDER BY a.attempt_index) AS attempts
     FROM router.model_router_inference_attempts a
     JOIN calls c
         ON c.installation_id = a.installation_id
@@ -244,7 +259,8 @@ enriched AS (
                 AND s.first_failed_index < s.first_served_index))) AS rescued,
         COALESCE(NULLIF(c.error_class, ''), NULLIF(s.attempt_error_class, ''), NULLIF(s.attempt_failure_reason, ''), '')::text AS effective_error_class,
         COALESCE(NULLIF(s.attempt_failure_reason, ''), NULLIF(s.attempt_error_class, ''), '')::text AS effective_failure_reason,
-        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code
+        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code,
+        COALESCE(s.attempts, '[]'::jsonb)::jsonb AS attempts
     FROM calls c
     LEFT JOIN attempt_stats s
         ON s.installation_id = c.installation_id AND s.request_id = c.request_id
@@ -272,6 +288,9 @@ SELECT
     e.effective_error_class AS error_class,
     e.effective_failure_reason AS failure_reason,
     e.failure_owner,
+    e.stop_reason,
+    e.upstream_finish_reason,
+    e.attempts,
     e.latency_ms,
     e.input_tokens,
     e.output_tokens

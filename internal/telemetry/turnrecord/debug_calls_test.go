@@ -73,3 +73,18 @@ func TestSummarizeDebugCallsRoundsShareAndCountsClasses(t *testing.T) {
 	assert.Equal(t, "rate_limited", got.ErrorClasses[0].Name)
 	assert.EqualValues(t, 5, got.ErrorClasses[0].Count)
 }
+
+func TestSummarizeDebugCallsIgnoresUnchosenRows(t *testing.T) {
+	totals := DebugCallTotals{TotalCalls: 4, Answered: 2, Rescued: 1, FailedUnanswered: 2}
+	models := []DebugModelCount{
+		{Model: "", Provider: "", Calls: 2},
+		{Model: "z-ai/glm-5.4", Provider: "minimax", Calls: 2},
+	}
+	got := SummarizeDebugCalls(totals, models, nil, nil)
+	assert.EqualValues(t, 4, got.TotalCalls)
+	assert.Equal(t, 1, got.DistinctModels)
+	assert.Equal(t, "z-ai/glm-5.4", got.TopModel)
+	assert.InDelta(t, 50.0, got.TopModelConcentrationPct, 0.001)
+	require.Len(t, got.ModelDistribution, 1)
+	assert.Equal(t, "z-ai/glm-5.4", got.ModelDistribution[0].Model)
+}

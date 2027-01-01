@@ -205,6 +205,7 @@
       "policy_pin_unavailable",
       "probe_hard_pin",
       "rl_policy",
+      "routing_failed",
       "sibling_failover",
       "usage_bypass",
       "user_forced"
@@ -242,6 +243,7 @@
       "decision_model",
       "hmm",
       "hmm_embedding",
+      "llm_classifier",
       "rl"
     ]
   },
@@ -257,6 +259,7 @@
     "policy_pin_unavailable": "router_decision",
     "probe_hard_pin": "utility",
     "rl_policy": "router_decision",
+    "routing_failed": "router_decision",
     "sibling_failover": "router_decision",
     "usage_bypass": "router_decision",
     "user_forced": "forced"

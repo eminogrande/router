@@ -35,6 +35,8 @@ WITH calls AS (
         COALESCE(t.upstream_status_code, 0)::int AS upstream_status_code,
         COALESCE(t.error_class, '')::text AS error_class,
         COALESCE(t.failure_owner, '')::text AS failure_owner,
+        COALESCE(t.stop_reason, '')::text AS stop_reason,
+        COALESCE(t.upstream_finish_reason, '')::text AS upstream_finish_reason,
         COALESCE(t.failover_used, FALSE) AS failover_used,
         COALESCE(t.total_latency_ms, 0)::bigint AS latency_ms,
         COALESCE(t.input_tokens, 0)::bigint AS input_tokens,
@@ -61,7 +63,17 @@ attempt_stats AS (
         (ARRAY_AGG(a.provider ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'served'))[1] AS served_provider,
         (ARRAY_AGG(COALESCE(a.error_class, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_error_class,
         (ARRAY_AGG(COALESCE(a.failure_reason, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_failure_reason,
-        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code
+        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code,
+        jsonb_agg(jsonb_build_object(
+            'attempt_index', a.attempt_index,
+            'model', a.model,
+            'provider', a.provider,
+            'outcome', a.outcome,
+            'error_class', COALESCE(a.error_class, ''),
+            'failure_reason', COALESCE(a.failure_reason, ''),
+            'status_code', COALESCE(a.upstream_status_code, 0),
+            'latency_ms', COALESCE(a.latency_ms, 0)
+        ) ORDER BY a.attempt_index) AS attempts
     FROM router.model_router_inference_attempts a
     JOIN calls c
         ON c.installation_id = a.installation_id
@@ -71,7 +83,7 @@ attempt_stats AS (
 ),
 enriched AS (
     SELECT
-        c.timestamp, c.installation_id, c.request_id, c.inference_purpose, c.session_id, c.surface, c.endpoint, c.requested_model, c.turn_type, c.strategy, c.decision_reason, c.predicted_label, c.pin_tier, c.planned_model, c.planned_provider, c.decision_model, c.decision_provider, c.upstream_status_code, c.error_class, c.failure_owner, c.failover_used, c.latency_ms, c.input_tokens, c.output_tokens, c.answered,
+        c.timestamp, c.installation_id, c.request_id, c.inference_purpose, c.session_id, c.surface, c.endpoint, c.requested_model, c.turn_type, c.strategy, c.decision_reason, c.predicted_label, c.pin_tier, c.planned_model, c.planned_provider, c.decision_model, c.decision_provider, c.upstream_status_code, c.error_class, c.failure_owner, c.stop_reason, c.upstream_finish_reason, c.failover_used, c.latency_ms, c.input_tokens, c.output_tokens, c.answered,
         COALESCE(s.attempt_count, 0)::int AS attempt_count,
         COALESCE(s.served_model, c.decision_model)::text AS served_model,
         COALESCE(s.served_provider, c.decision_provider)::text AS served_provider,
@@ -81,7 +93,8 @@ enriched AS (
                 AND s.first_failed_index < s.first_served_index))) AS rescued,
         COALESCE(NULLIF(c.error_class, ''), NULLIF(s.attempt_error_class, ''), NULLIF(s.attempt_failure_reason, ''), '')::text AS effective_error_class,
         COALESCE(NULLIF(s.attempt_failure_reason, ''), NULLIF(s.attempt_error_class, ''), '')::text AS effective_failure_reason,
-        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code
+        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code,
+        COALESCE(s.attempts, '[]'::jsonb)::jsonb AS attempts
     FROM calls c
     LEFT JOIN attempt_stats s
         ON s.installation_id = c.installation_id AND s.request_id = c.request_id
@@ -109,6 +122,9 @@ SELECT
     e.effective_error_class AS error_class,
     e.effective_failure_reason AS failure_reason,
     e.failure_owner,
+    e.stop_reason,
+    e.upstream_finish_reason,
+    e.attempts,
     e.latency_ms,
     e.input_tokens,
     e.output_tokens
@@ -133,31 +149,34 @@ type GetDebugCallsParams struct {
 }
 
 type GetDebugCallsRow struct {
-	Timestamp       pgtype.Timestamptz
-	RequestID       string
-	SessionID       string
-	Surface         string
-	Endpoint        string
-	RequestedModel  string
-	TurnType        string
-	Strategy        string
-	DecisionReason  string
-	PredictedLabel  string
-	PinTier         string
-	PlannedModel    string
-	PlannedProvider string
-	ServedModel     string
-	ServedProvider  string
-	AttemptCount    int32
-	Rescued         *bool
-	Answered        *bool
-	StatusCode      int32
-	ErrorClass      string
-	FailureReason   string
-	FailureOwner    string
-	LatencyMs       int64
-	InputTokens     int64
-	OutputTokens    int64
+	Timestamp            pgtype.Timestamptz
+	RequestID            string
+	SessionID            string
+	Surface              string
+	Endpoint             string
+	RequestedModel       string
+	TurnType             string
+	Strategy             string
+	DecisionReason       string
+	PredictedLabel       string
+	PinTier              string
+	PlannedModel         string
+	PlannedProvider      string
+	ServedModel          string
+	ServedProvider       string
+	AttemptCount         int32
+	Rescued              *bool
+	Answered             *bool
+	StatusCode           int32
+	ErrorClass           string
+	FailureReason        string
+	FailureOwner         string
+	StopReason           string
+	UpstreamFinishReason string
+	Attempts             []byte
+	LatencyMs            int64
+	InputTokens          int64
+	OutputTokens         int64
 }
 
 // GetDebugCalls
@@ -184,6 +203,8 @@ type GetDebugCallsRow struct {
 //	        COALESCE(t.upstream_status_code, 0)::int AS upstream_status_code,
 //	        COALESCE(t.error_class, '')::text AS error_class,
 //	        COALESCE(t.failure_owner, '')::text AS failure_owner,
+//	        COALESCE(t.stop_reason, '')::text AS stop_reason,
+//	        COALESCE(t.upstream_finish_reason, '')::text AS upstream_finish_reason,
 //	        COALESCE(t.failover_used, FALSE) AS failover_used,
 //	        COALESCE(t.total_latency_ms, 0)::bigint AS latency_ms,
 //	        COALESCE(t.input_tokens, 0)::bigint AS input_tokens,
@@ -210,7 +231,17 @@ type GetDebugCallsRow struct {
 //	        (ARRAY_AGG(a.provider ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'served'))[1] AS served_provider,
 //	        (ARRAY_AGG(COALESCE(a.error_class, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_error_class,
 //	        (ARRAY_AGG(COALESCE(a.failure_reason, '') ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_failure_reason,
-//	        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code
+//	        (ARRAY_AGG(a.upstream_status_code ORDER BY a.attempt_index DESC) FILTER (WHERE a.outcome = 'failed'))[1] AS attempt_status_code,
+//	        jsonb_agg(jsonb_build_object(
+//	            'attempt_index', a.attempt_index,
+//	            'model', a.model,
+//	            'provider', a.provider,
+//	            'outcome', a.outcome,
+//	            'error_class', COALESCE(a.error_class, ''),
+//	            'failure_reason', COALESCE(a.failure_reason, ''),
+//	            'status_code', COALESCE(a.upstream_status_code, 0),
+//	            'latency_ms', COALESCE(a.latency_ms, 0)
+//	        ) ORDER BY a.attempt_index) AS attempts
 //	    FROM router.model_router_inference_attempts a
 //	    JOIN calls c
 //	        ON c.installation_id = a.installation_id
@@ -220,7 +251,7 @@ type GetDebugCallsRow struct {
 //	),
 //	enriched AS (
 //	    SELECT
-//	        c.timestamp, c.installation_id, c.request_id, c.inference_purpose, c.session_id, c.surface, c.endpoint, c.requested_model, c.turn_type, c.strategy, c.decision_reason, c.predicted_label, c.pin_tier, c.planned_model, c.planned_provider, c.decision_model, c.decision_provider, c.upstream_status_code, c.error_class, c.failure_owner, c.failover_used, c.latency_ms, c.input_tokens, c.output_tokens, c.answered,
+//	        c.timestamp, c.installation_id, c.request_id, c.inference_purpose, c.session_id, c.surface, c.endpoint, c.requested_model, c.turn_type, c.strategy, c.decision_reason, c.predicted_label, c.pin_tier, c.planned_model, c.planned_provider, c.decision_model, c.decision_provider, c.upstream_status_code, c.error_class, c.failure_owner, c.stop_reason, c.upstream_finish_reason, c.failover_used, c.latency_ms, c.input_tokens, c.output_tokens, c.answered,
 //	        COALESCE(s.attempt_count, 0)::int AS attempt_count,
 //	        COALESCE(s.served_model, c.decision_model)::text AS served_model,
 //	        COALESCE(s.served_provider, c.decision_provider)::text AS served_provider,
@@ -230,7 +261,8 @@ type GetDebugCallsRow struct {
 //	                AND s.first_failed_index < s.first_served_index))) AS rescued,
 //	        COALESCE(NULLIF(c.error_class, ''), NULLIF(s.attempt_error_class, ''), NULLIF(s.attempt_failure_reason, ''), '')::text AS effective_error_class,
 //	        COALESCE(NULLIF(s.attempt_failure_reason, ''), NULLIF(s.attempt_error_class, ''), '')::text AS effective_failure_reason,
-//	        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code
+//	        COALESCE(s.attempt_status_code, c.upstream_status_code)::int AS effective_status_code,
+//	        COALESCE(s.attempts, '[]'::jsonb)::jsonb AS attempts
 //	    FROM calls c
 //	    LEFT JOIN attempt_stats s
 //	        ON s.installation_id = c.installation_id AND s.request_id = c.request_id
@@ -258,6 +290,9 @@ type GetDebugCallsRow struct {
 //	    e.effective_error_class AS error_class,
 //	    e.effective_failure_reason AS failure_reason,
 //	    e.failure_owner,
+//	    e.stop_reason,
+//	    e.upstream_finish_reason,
+//	    e.attempts,
 //	    e.latency_ms,
 //	    e.input_tokens,
 //	    e.output_tokens
@@ -309,6 +344,9 @@ func (q *Queries) GetDebugCalls(ctx context.Context, arg GetDebugCallsParams) ([
 			&i.ErrorClass,
 			&i.FailureReason,
 			&i.FailureOwner,
+			&i.StopReason,
+			&i.UpstreamFinishReason,
+			&i.Attempts,
 			&i.LatencyMs,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -760,6 +798,9 @@ type GetDebugCallsSummaryTotalsRow struct {
 // served model/provider prefer the served inference attempt and fall back to the
 // telemetry decision target. planned model/provider prefer plan_* and fall back
 // to the decision target. error_class/failure_reason are sanitized enums/codes.
+// The attempts array carries one entry per upstream attempt of the call: the
+// rescue walk, in order, with the model, provider, outcome, failure class,
+// status and latency of every attempt.
 //
 //	WITH calls AS (
 //	    SELECT

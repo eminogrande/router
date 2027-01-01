@@ -18,32 +18,46 @@ type DebugCallsQuery struct {
 	Model          string
 }
 
+type DebugCallAttempt struct {
+	AttemptIndex  int
+	Model         string
+	Provider      string
+	Outcome       string
+	ErrorClass    string
+	FailureReason string
+	StatusCode    int
+	LatencyMs     int64
+}
+
 type DebugCall struct {
-	Timestamp       time.Time
-	RequestID       string
-	SessionID       string
-	Surface         string
-	Endpoint        string
-	RequestedModel  string
-	TurnType        string
-	Strategy        string
-	DecisionReason  string
-	PredictedLabel  string
-	PinTier         string
-	PlannedModel    string
-	PlannedProvider string
-	ServedModel     string
-	ServedProvider  string
-	AttemptCount    int
-	Rescued         bool
-	Answered        bool
-	StatusCode      int
-	ErrorClass      string
-	FailureReason   string
-	FailureOwner    string
-	LatencyMs       int64
-	InputTokens     int64
-	OutputTokens    int64
+	Timestamp            time.Time
+	RequestID            string
+	SessionID            string
+	Surface              string
+	Endpoint             string
+	RequestedModel       string
+	TurnType             string
+	Strategy             string
+	DecisionReason       string
+	PredictedLabel       string
+	PinTier              string
+	PlannedModel         string
+	PlannedProvider      string
+	ServedModel          string
+	ServedProvider       string
+	AttemptCount         int
+	Rescued              bool
+	Answered             bool
+	StatusCode           int
+	ErrorClass           string
+	FailureReason        string
+	FailureOwner         string
+	StopReason           string
+	UpstreamFinishReason string
+	Attempts             []DebugCallAttempt
+	LatencyMs            int64
+	InputTokens          int64
+	OutputTokens         int64
 }
 
 type DebugModelCount struct {
@@ -108,6 +122,9 @@ func SummarizeDebugCalls(totals DebugCallTotals, models []DebugModelCount, error
 	distribution := make([]DebugModelShare, 0, len(ordered))
 	seen := make(map[string]struct{}, len(ordered))
 	for _, m := range ordered {
+		if m.Model == "" {
+			continue
+		}
 		share := 0.0
 		if totals.TotalCalls > 0 {
 			share = math.Round(float64(m.Calls)/float64(totals.TotalCalls)*10000) / 100

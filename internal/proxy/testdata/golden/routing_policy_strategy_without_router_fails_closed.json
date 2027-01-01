@@ -12,7 +12,22 @@
         "status": 503,
         "message": "Router unavailable: selected policy router is not configured.",
         "retry_after": true
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "router",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "claude-sonnet-4-5",
+          "SpanType": "router.upstream",
+          "Strategy": "rl",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 503,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "routing_policy_strategy_without_router_fails_closed"

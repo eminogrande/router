@@ -95,16 +95,29 @@ type debugCallsBody struct {
 		PlannedModel    string `json:"planned_model"`
 		PlannedProvider string `json:"planned_provider"`
 		AttemptCount    int    `json:"attempt_count"`
-		Rescued         bool   `json:"rescued"`
-		Answered        bool   `json:"answered"`
-		Outcome         string `json:"outcome"`
-		StatusCode      int    `json:"status_code"`
-		ErrorClass      string `json:"error_class"`
-		FailureReason   string `json:"failure_reason"`
-		FailureOwner    string `json:"failure_owner"`
-		LatencyMs       int64  `json:"latency_ms"`
-		InputTokens     int64  `json:"input_tokens"`
-		OutputTokens    int64  `json:"output_tokens"`
+		Attempts        []struct {
+			AttemptIndex  int    `json:"attempt_index"`
+			Model         string `json:"model"`
+			Provider      string `json:"provider"`
+			Outcome       string `json:"outcome"`
+			ErrorClass    string `json:"error_class"`
+			FailureReason string `json:"failure_reason"`
+			StatusCode    int    `json:"status_code"`
+			LatencyMs     int64  `json:"latency_ms"`
+		} `json:"attempts"`
+		Rescued              bool   `json:"rescued"`
+		Answered             bool   `json:"answered"`
+		Outcome              string `json:"outcome"`
+		StatusCode           int    `json:"status_code"`
+		ErrorClass           string `json:"error_class"`
+		FailureReason        string `json:"failure_reason"`
+		FailureOwner         string `json:"failure_owner"`
+		StopReason           string `json:"stop_reason"`
+		UpstreamFinishReason string `json:"upstream_finish_reason"`
+		RefusalClass         string `json:"refusal_class"`
+		LatencyMs            int64  `json:"latency_ms"`
+		InputTokens          int64  `json:"input_tokens"`
+		OutputTokens         int64  `json:"output_tokens"`
 	} `json:"calls"`
 }
 
@@ -296,4 +309,138 @@ func TestDebugCallsUnavailableReader(t *testing.T) {
 	engine, svc := debugCallsEngine(nil)
 	w := debugCallsGet(t, engine, svc, "", true)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
+func TestDebugCallsExposesRescueAttemptsCompletionAndRefusalClass(t *testing.T) {
+	result := turnrecord.DebugCallsResult{
+		Calls: []turnrecord.DebugCall{
+			{
+				RequestID:            "req-rescued",
+				ServedModel:          "qwen/qwen4-max",
+				ServedProvider:       "minimax",
+				Answered:             true,
+				Rescued:              true,
+				AttemptCount:         2,
+				StopReason:           "end_turn",
+				UpstreamFinishReason: "stop",
+				Attempts: []turnrecord.DebugCallAttempt{
+					{AttemptIndex: 0, Model: "z-ai/glm-5.4", Provider: "minimax", Outcome: "failed", ErrorClass: "upstream_5xx", FailureReason: "upstream_status", StatusCode: 503, LatencyMs: 100},
+					{AttemptIndex: 1, Model: "qwen/qwen4-max", Provider: "minimax", Outcome: "served", StatusCode: 200, LatencyMs: 200},
+				},
+			},
+			{
+				RequestID:     "req-refused",
+				SessionID:     "session-refused",
+				Answered:      false,
+				ErrorClass:    "routing_refused",
+				FailureReason: "routing_failed",
+				FailureOwner:  "router",
+				StatusCode:    503,
+				AttemptCount:  0,
+				Attempts:      []turnrecord.DebugCallAttempt{},
+			},
+			{
+				RequestID:    "req-model-refused",
+				Answered:     true,
+				ErrorClass:   "refusal",
+				StopReason:   "refusal",
+				AttemptCount: 1,
+				Attempts: []turnrecord.DebugCallAttempt{
+					{AttemptIndex: 0, Model: "z-ai/glm-5.4", Provider: "minimax", Outcome: "served", StatusCode: 200, LatencyMs: 50},
+				},
+			},
+		},
+	}
+	stub := &debugCallsStub{result: result}
+	engine, svc := debugCallsEngine(stub)
+	w := debugCallsGet(t, engine, svc, "", true)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var body debugCallsBody
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Calls, 3)
+
+	rescued := body.Calls[0]
+	assert.Equal(t, "end_turn", rescued.StopReason)
+	assert.Equal(t, "stop", rescued.UpstreamFinishReason)
+	assert.Equal(t, "none", rescued.RefusalClass)
+	require.Len(t, rescued.Attempts, 2)
+	assert.Equal(t, 0, rescued.Attempts[0].AttemptIndex)
+	assert.Equal(t, "z-ai/glm-5.4", rescued.Attempts[0].Model)
+	assert.Equal(t, "minimax", rescued.Attempts[0].Provider)
+	assert.Equal(t, "failed", rescued.Attempts[0].Outcome)
+	assert.Equal(t, "upstream_5xx", rescued.Attempts[0].ErrorClass)
+	assert.Equal(t, "upstream_status", rescued.Attempts[0].FailureReason)
+	assert.Equal(t, 503, rescued.Attempts[0].StatusCode)
+	assert.EqualValues(t, 100, rescued.Attempts[0].LatencyMs)
+	assert.Equal(t, "served", rescued.Attempts[1].Outcome)
+
+	refused := body.Calls[1]
+	assert.Equal(t, "router", refused.RefusalClass)
+	assert.Equal(t, "routing_refused", refused.ErrorClass)
+	assert.Empty(t, refused.StopReason)
+	require.NotNil(t, refused.Attempts)
+	assert.Empty(t, refused.Attempts)
+
+	modelRefused := body.Calls[2]
+	assert.Equal(t, "model", modelRefused.RefusalClass)
+	assert.Equal(t, "refusal", modelRefused.StopReason)
+}
+
+func TestDebugCallsAttemptsPrivacyGuard(t *testing.T) {
+	const secret = "sk-live-DO-NOT-LEAK-attempt-98765"
+	stub := &debugCallsStub{result: turnrecord.DebugCallsResult{
+		Calls: []turnrecord.DebugCall{{
+			RequestID:  "req-1",
+			ErrorClass: "upstream_5xx",
+			Attempts: []turnrecord.DebugCallAttempt{
+				{AttemptIndex: 0, Model: "z-ai/glm-5.4", Provider: "minimax", Outcome: "failed", ErrorClass: "raw body " + secret, FailureReason: "prompt " + secret, StatusCode: 500, LatencyMs: 10},
+			},
+		}},
+	}}
+	engine, svc := debugCallsEngine(stub)
+	w := debugCallsGet(t, engine, svc, "", true)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	raw := w.Body.String()
+	assert.NotContains(t, raw, secret)
+	assert.NotContains(t, raw, "raw body")
+	assert.NotContains(t, raw, "prompt")
+
+	var body debugCallsBody
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Calls, 1)
+	require.Len(t, body.Calls[0].Attempts, 1)
+	assert.Equal(t, "other", body.Calls[0].Attempts[0].ErrorClass)
+	assert.Equal(t, "other", body.Calls[0].Attempts[0].FailureReason)
+	assert.Equal(t, "z-ai/glm-5.4", body.Calls[0].Attempts[0].Model)
+}
+
+func TestDebugCallsRefusalClass(t *testing.T) {
+	cases := []struct {
+		name       string
+		errorClass string
+		stopReason string
+		want       string
+	}{
+		{"none", "", "", "none"},
+		{"model refusal", "refusal", "", "model"},
+		{"model refusal by stop reason", "", "refusal", "model"},
+		{"router routing_refused", "routing_refused", "", "router"},
+		{"router funding_refused", "funding_refused", "", "router"},
+		{"other", "rate_limited", "", "other"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &debugCallsStub{result: turnrecord.DebugCallsResult{
+				Calls: []turnrecord.DebugCall{{RequestID: "req-1", ErrorClass: tc.errorClass, StopReason: tc.stopReason}},
+			}}
+			engine, svc := debugCallsEngine(stub)
+			w := debugCallsGet(t, engine, svc, "", true)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var body debugCallsBody
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.Len(t, body.Calls, 1)
+			assert.Equal(t, tc.want, body.Calls[0].RefusalClass)
+		})
+	}
 }

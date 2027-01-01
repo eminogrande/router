@@ -17,7 +17,27 @@
           },
           "type": "error"
         }
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "BlindExperimentArm": "passthrough",
+          "BlindExperimentAssignmentSource": "automatic",
+          "BlindExperimentMode": "user",
+          "BlindExperimentModelSource": "not_dispatched",
+          "BlindExperimentSubjectKey": "golden-subject",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "client",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "weave-hmm-20261019-0001v1",
+          "SpanType": "router.upstream",
+          "Strategy": "hmm",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 400,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "serving_channel_blind_control_arm_keeps_explicit_hmm_model"

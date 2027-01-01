@@ -296,7 +296,7 @@ func goldenInferenceScenarios() []goldenScenario {
 		out = append(out, goldenScenario{
 			name: ingress + "_nonstream_route_error", ingress: ingress, routeErr: errors.New("no eligible model"),
 			upstreams: map[string][]goldenStep{providers.ProviderAnthropic: {anthropicOK(false, "never")}},
-			requests:  []goldenRequest{{body: ingressBody(ingress, false), noTelemetry: true}},
+			requests:  []goldenRequest{{body: ingressBody(ingress, false)}},
 		})
 	}
 	return append(out, goldenAnthropicOnlyScenarios()...)

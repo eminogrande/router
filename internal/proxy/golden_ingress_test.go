@@ -223,14 +223,14 @@ func goldenResponsesScenarios() []goldenScenario {
 				requests:  []goldenRequest{{body: body, headers: goldenCodexHeaders}}},
 			goldenScenario{name: prefix + "no_eligible_provider", ingress: ingressResponses, routeErr: router.ErrNoEligibleProvider,
 				upstreams: map[string][]goldenStep{providers.ProviderAnthropic: {anthropicOK(stream, "never")}},
-				requests:  []goldenRequest{{body: body, noTelemetry: true}}},
+				requests:  []goldenRequest{{body: body}}},
 		)
 	}
 	out = append(out, goldenAsResponses(goldenStreamScenarios(ingressOpenAI))...)
 	out = append(out, goldenAsResponses([]goldenScenario{{
 		name: ingressOpenAI + "_nonstream_route_error", ingress: ingressOpenAI, routeErr: errors.New("no eligible model"),
 		upstreams: map[string][]goldenStep{providers.ProviderAnthropic: {anthropicOK(false, "never")}},
-		requests:  []goldenRequest{{body: goldenOpenAIBody(false), noTelemetry: true}},
+		requests:  []goldenRequest{{body: goldenOpenAIBody(false)}},
 	}})...)
 	responsesFrames := goldenResponsesStream(goldenOpenAIModel, "partial")
 	failed := goldenSSE("response.failed", `{"type":"response.failed","sequence_number":3,"response":{"id":"resp-upstream","object":"response","status":"failed","model":"`+goldenOpenAIModel+`","output":[],"error":{"code":"server_error","message":"upstream failed"}}}`)
@@ -313,7 +313,7 @@ func goldenGeminiScenarios() []goldenScenario {
 		add("function_call", goldenGeminiHistoryBody, goldenGeminiDecision, google(geminiFinish(stream, "STOP", `{"functionCall":{"name":"get_weather","args":{"city":"Paris"}}}`)))
 		add("max_tokens_finish", goldenGeminiBody(), goldenGeminiDecision, google(geminiFinish(stream, "MAX_TOKENS", `{"text":"trunc"}`)))
 		add("history_and_config", goldenGeminiHistoryBody, goldenGeminiDecision, google(geminiOK(stream, "sunny")))
-		noTelemetryReq := []goldenRequest{{body: goldenGeminiBody(), path: path, noTelemetry: true}}
+		noTelemetryReq := []goldenRequest{{body: goldenGeminiBody(), path: path, noTelemetry: false}}
 		out = append(out,
 			goldenScenario{name: prefix + "cross_format_decision", ingress: ingressGemini, decisions: []router.Decision{goldenAnthropicDecision},
 				upstreams: map[string][]goldenStep{providers.ProviderAnthropic: {anthropicOK(stream, "never")}},
@@ -396,7 +396,7 @@ func goldenMessagesChatScenarios() []goldenScenario {
 		rejectedBeforeDispatch := func(name, body string, routeErr error) {
 			out = append(out, goldenScenario{name: sc.ingress + "_" + name, ingress: sc.ingress, routeErr: routeErr,
 				upstreams: map[string][]goldenStep{providers.ProviderAnthropic: {anthropicOK(false, "never")}},
-				requests:  []goldenRequest{{body: body, noTelemetry: true}}})
+				requests:  []goldenRequest{{body: body, noTelemetry: routeErr == nil}}})
 		}
 		for _, stream := range []bool{true, false} {
 			add(sc.ingress, streamName(stream)+"_anthropic_success", sc.chatBody(stream), goldenAnthropicDecision, providers.ProviderAnthropic, anthropicOK(stream, "hi"))

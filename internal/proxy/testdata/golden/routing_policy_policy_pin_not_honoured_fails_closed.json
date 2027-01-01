@@ -25,12 +25,14 @@
           "APIKeyID": "golden-key",
           "DecisionReason": "policy_pin_unavailable",
           "ErrorClass": "routing_refused",
+          "FailureOwner": "router",
           "InstallationID": "00000000-0000-4000-8000-000000000001",
           "PolicyPinRequested": true,
           "RequestedModel": "claude-sonnet-4-5",
           "SpanType": "router.upstream",
           "Strategy": "hmm_embedding",
           "TurnType": "main_loop",
+          "UpstreamStatusCode": 503,
           "UserPrompt": true
         }
       ]

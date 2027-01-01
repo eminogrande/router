@@ -149,32 +149,47 @@ type debugClassCount struct {
 }
 
 type debugCallsCall struct {
-	Timestamp       time.Time `json:"timestamp"`
-	RequestID       string    `json:"request_id"`
-	SessionID       string    `json:"session_id"`
-	Surface         string    `json:"surface"`
-	Endpoint        string    `json:"endpoint"`
-	RequestedModel  string    `json:"requested_model"`
-	TurnType        string    `json:"turn_type"`
-	Strategy        string    `json:"strategy"`
-	DecisionReason  string    `json:"decision_reason"`
-	PredictedLabel  string    `json:"predicted_label"`
-	PinTier         string    `json:"pin_tier"`
-	PlannedModel    string    `json:"planned_model"`
-	PlannedProvider string    `json:"planned_provider"`
-	ServedModel     string    `json:"served_model"`
-	ServedProvider  string    `json:"served_provider"`
-	AttemptCount    int       `json:"attempt_count"`
-	Rescued         bool      `json:"rescued"`
-	Answered        bool      `json:"answered"`
-	Outcome         string    `json:"outcome"`
-	StatusCode      int       `json:"status_code"`
-	ErrorClass      string    `json:"error_class"`
-	FailureReason   string    `json:"failure_reason"`
-	FailureOwner    string    `json:"failure_owner"`
-	LatencyMs       int64     `json:"latency_ms"`
-	InputTokens     int64     `json:"input_tokens"`
-	OutputTokens    int64     `json:"output_tokens"`
+	Timestamp            time.Time          `json:"timestamp"`
+	RequestID            string             `json:"request_id"`
+	SessionID            string             `json:"session_id"`
+	Surface              string             `json:"surface"`
+	Endpoint             string             `json:"endpoint"`
+	RequestedModel       string             `json:"requested_model"`
+	TurnType             string             `json:"turn_type"`
+	Strategy             string             `json:"strategy"`
+	DecisionReason       string             `json:"decision_reason"`
+	PredictedLabel       string             `json:"predicted_label"`
+	PinTier              string             `json:"pin_tier"`
+	PlannedModel         string             `json:"planned_model"`
+	PlannedProvider      string             `json:"planned_provider"`
+	ServedModel          string             `json:"served_model"`
+	ServedProvider       string             `json:"served_provider"`
+	AttemptCount         int                `json:"attempt_count"`
+	Attempts             []debugCallAttempt `json:"attempts"`
+	Rescued              bool               `json:"rescued"`
+	Answered             bool               `json:"answered"`
+	Outcome              string             `json:"outcome"`
+	StatusCode           int                `json:"status_code"`
+	ErrorClass           string             `json:"error_class"`
+	FailureReason        string             `json:"failure_reason"`
+	FailureOwner         string             `json:"failure_owner"`
+	StopReason           string             `json:"stop_reason"`
+	UpstreamFinishReason string             `json:"upstream_finish_reason"`
+	RefusalClass         string             `json:"refusal_class"`
+	LatencyMs            int64              `json:"latency_ms"`
+	InputTokens          int64              `json:"input_tokens"`
+	OutputTokens         int64              `json:"output_tokens"`
+}
+
+type debugCallAttempt struct {
+	AttemptIndex  int    `json:"attempt_index"`
+	Model         string `json:"model"`
+	Provider      string `json:"provider"`
+	Outcome       string `json:"outcome"`
+	ErrorClass    string `json:"error_class"`
+	FailureReason string `json:"failure_reason"`
+	StatusCode    int    `json:"status_code"`
+	LatencyMs     int64  `json:"latency_ms"`
 }
 
 func newDebugCallsResponse(q turnrecord.DebugCallsQuery, result turnrecord.DebugCallsResult) debugCallsResponse {
@@ -220,33 +235,70 @@ func debugCallsList(calls []turnrecord.DebugCall) []debugCallsCall {
 			outcome = "answered"
 		}
 		out = append(out, debugCallsCall{
-			Timestamp:       call.Timestamp,
-			RequestID:       call.RequestID,
-			SessionID:       call.SessionID,
-			Surface:         call.Surface,
-			Endpoint:        call.Endpoint,
-			RequestedModel:  call.RequestedModel,
-			TurnType:        call.TurnType,
-			Strategy:        call.Strategy,
-			DecisionReason:  call.DecisionReason,
-			PredictedLabel:  call.PredictedLabel,
-			PinTier:         call.PinTier,
-			PlannedModel:    call.PlannedModel,
-			PlannedProvider: call.PlannedProvider,
-			ServedModel:     call.ServedModel,
-			ServedProvider:  call.ServedProvider,
-			AttemptCount:    call.AttemptCount,
-			Rescued:         call.Rescued,
-			Answered:        call.Answered,
-			Outcome:         outcome,
-			StatusCode:      call.StatusCode,
-			ErrorClass:      debugSafeCode(call.ErrorClass),
-			FailureReason:   debugSafeCode(call.FailureReason),
-			FailureOwner:    debugSafeCode(call.FailureOwner),
-			LatencyMs:       call.LatencyMs,
-			InputTokens:     call.InputTokens,
-			OutputTokens:    call.OutputTokens,
+			Timestamp:            call.Timestamp,
+			RequestID:            call.RequestID,
+			SessionID:            call.SessionID,
+			Surface:              call.Surface,
+			Endpoint:             call.Endpoint,
+			RequestedModel:       call.RequestedModel,
+			TurnType:             call.TurnType,
+			Strategy:             call.Strategy,
+			DecisionReason:       call.DecisionReason,
+			PredictedLabel:       call.PredictedLabel,
+			PinTier:              call.PinTier,
+			PlannedModel:         call.PlannedModel,
+			PlannedProvider:      call.PlannedProvider,
+			ServedModel:          call.ServedModel,
+			ServedProvider:       call.ServedProvider,
+			AttemptCount:         call.AttemptCount,
+			Attempts:             debugCallsAttempts(call.Attempts),
+			Rescued:              call.Rescued,
+			Answered:             call.Answered,
+			Outcome:              outcome,
+			StatusCode:           call.StatusCode,
+			ErrorClass:           debugSafeCode(call.ErrorClass),
+			FailureReason:        debugSafeCode(call.FailureReason),
+			FailureOwner:         debugSafeCode(call.FailureOwner),
+			StopReason:           debugSafeCode(call.StopReason),
+			UpstreamFinishReason: debugSafeCode(call.UpstreamFinishReason),
+			RefusalClass:         debugRefusalClass(call.ErrorClass, call.StopReason),
+			LatencyMs:            call.LatencyMs,
+			InputTokens:          call.InputTokens,
+			OutputTokens:         call.OutputTokens,
 		})
 	}
 	return out
+}
+
+func debugCallsAttempts(attempts []turnrecord.DebugCallAttempt) []debugCallAttempt {
+	if len(attempts) == 0 {
+		return []debugCallAttempt{}
+	}
+	out := make([]debugCallAttempt, 0, len(attempts))
+	for _, attempt := range attempts {
+		out = append(out, debugCallAttempt{
+			AttemptIndex:  attempt.AttemptIndex,
+			Model:         attempt.Model,
+			Provider:      attempt.Provider,
+			Outcome:       debugSafeCode(attempt.Outcome),
+			ErrorClass:    debugSafeCode(attempt.ErrorClass),
+			FailureReason: debugSafeCode(attempt.FailureReason),
+			StatusCode:    attempt.StatusCode,
+			LatencyMs:     attempt.LatencyMs,
+		})
+	}
+	return out
+}
+
+func debugRefusalClass(errorClass, stopReason string) string {
+	if errorClass == "refusal" || stopReason == "refusal" {
+		return "model"
+	}
+	if errorClass == "routing_refused" || errorClass == "funding_refused" {
+		return "router"
+	}
+	if errorClass == "" {
+		return "none"
+	}
+	return "other"
 }

@@ -158,6 +158,8 @@ func recordCodexImageUsage(ctx context.Context, svc *Service, model string, star
 		UpstreamStatusCode: int32(upstreamStatus(attemptErr)),
 		CredentialSource:   requestcontext.SourceCodexSubscription,
 		CapacitySource:     string(entitlement.CapacitySourceLinkedCodex),
+		ErrorClass:         classifyTurnError(attemptErr, "", 0),
+		FailureOwner:       classifyFailureOwner(failureOwnerInput{Err: attemptErr}),
 	}
 	applySubscriptionWinnerTelemetry(ctx, &params)
 	svc.fireTelemetry(ctx, params)
