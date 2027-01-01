@@ -46,6 +46,33 @@ type survivorWalkPool struct {
 	mu       sync.Mutex
 	failures map[string]error
 	attempts []survivorWalkAttempt
+	clock    *survivorWalkClock
+}
+
+// survivorWalkClock is a deterministic clock for the healthy-pool comparison:
+// every upstream attempt advances it by one fixed step, so time to first useful
+// output and total turn time are exact multiples of the attempts a turn made,
+// never wall-clock thresholds.
+type survivorWalkClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
+}
+
+func newSurvivorWalkClock(base time.Time, step time.Duration) *survivorWalkClock {
+	return &survivorWalkClock{now: base, step: step}
+}
+
+func (c *survivorWalkClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *survivorWalkClock) Advance() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(c.step)
 }
 
 type survivorWalkAttempt struct {
@@ -85,6 +112,9 @@ func (p *survivorWalkPool) Proxy(_ context.Context, d router.Decision, prep prov
 	})
 	failure := p.failures[d.Model]
 	p.mu.Unlock()
+	if p.clock != nil {
+		p.clock.Advance()
+	}
 	if failure != nil {
 		return failure
 	}
@@ -104,10 +134,15 @@ type survivorWalkWriter struct {
 	mu          sync.Mutex
 	body        bytes.Buffer
 	firstOutput time.Time
+	clock       *survivorWalkClock
 }
 
 func newSurvivorWalkWriter() *survivorWalkWriter {
-	return &survivorWalkWriter{header: make(http.Header)}
+	return newSurvivorWalkWriterWithClock(nil)
+}
+
+func newSurvivorWalkWriterWithClock(clock *survivorWalkClock) *survivorWalkWriter {
+	return &survivorWalkWriter{header: make(http.Header), clock: clock}
 }
 
 func (w *survivorWalkWriter) Header() http.Header { return w.header }
@@ -119,6 +154,9 @@ func (w *survivorWalkWriter) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	if len(p) > 0 && w.firstOutput.IsZero() {
 		w.firstOutput = time.Now()
+		if w.clock != nil {
+			w.firstOutput = w.clock.Now()
+		}
 	}
 	return w.body.Write(p)
 }
@@ -205,31 +243,59 @@ type survivorWalkHarness struct {
 	prompt       string
 	body         []byte
 	installation string
+	clock        *survivorWalkClock
+}
+
+// survivorWalkFixture parameterises the generated pool: how many routes to
+// create, the generated model ID for each route index and the provider each
+// route is keyed to. The renamed and swapped-winner acceptance supplies its own
+// fixture to prove nothing depends on the default names or positions.
+type survivorWalkFixture struct {
+	routes      int
+	modelID     func(i int) string
+	providerFor func(i int) string
+	clock       *survivorWalkClock
+}
+
+// defaultSurvivorWalkFixture keeps the primary provider unique to the primary
+// route so the walk keeps the candidate order exactly.
+func defaultSurvivorWalkFixture() survivorWalkFixture {
+	spread := []string{providers.ProviderOpenRouter, providers.ProviderDeepInfra, providers.ProviderTogether}
+	return survivorWalkFixture{
+		routes:  survivorWalkRoutes,
+		modelID: func(i int) string { return fmt.Sprintf("gen230/route-%02d", i) },
+		providerFor: func(i int) string {
+			if i == 0 {
+				return providers.ProviderFireworks
+			}
+			return spread[i%len(spread)]
+		},
+	}
 }
 
 func newSurvivorWalkHarness(t *testing.T) *survivorWalkHarness {
 	t.Helper()
+	return newSurvivorWalkHarnessWith(t, defaultSurvivorWalkFixture())
+}
+
+func newSurvivorWalkHarnessWith(t *testing.T, fixture survivorWalkFixture) *survivorWalkHarness {
+	t.Helper()
 	h := &survivorWalkHarness{
-		models:       make([]string, survivorWalkRoutes),
-		providersFor: make([]string, survivorWalkRoutes),
-		pool:         &survivorWalkPool{},
+		models:       make([]string, fixture.routes),
+		providersFor: make([]string, fixture.routes),
+		pool:         &survivorWalkPool{clock: fixture.clock},
 		repo:         &capturingBillingRepo{},
 		installation: uuid.NewString(),
+		clock:        fixture.clock,
 	}
-	// The primary provider is unique to the primary route so the walk keeps the
-	// candidate order exactly.
-	h.providersFor[0] = providers.ProviderFireworks
-	spread := []string{providers.ProviderOpenRouter, providers.ProviderDeepInfra, providers.ProviderTogether}
 	clients := map[string]providers.Client{}
 	keyed := map[string]struct{}{}
-	candidateProviders := make(map[string]string, survivorWalkRoutes)
+	candidateProviders := make(map[string]string, fixture.routes)
 	for i := range h.models {
 		// Generated IDs, not catalog model names: unknown to the catalog, hence
 		// zero-price routes.
-		h.models[i] = fmt.Sprintf("gen230/route-%02d", i)
-		if i > 0 {
-			h.providersFor[i] = spread[i%len(spread)]
-		}
+		h.models[i] = fixture.modelID(i)
+		h.providersFor[i] = fixture.providerFor(i)
 		_, known := catalog.ByID(h.models[i])
 		require.False(t, known, "generated route %q must be a zero-price, catalog-unknown ID", h.models[i])
 		clients[h.providersFor[i]] = h.pool
@@ -262,16 +328,28 @@ func (h *survivorWalkHarness) runTurn() survivorWalkTurn {
 	before := h.pool.count()
 	ctx := router.WithStrategy(authedCtx(h.installation), survivorWalkStrategy)
 	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, uuid.NewString())
-	writer := newSurvivorWalkWriter()
-	start := time.Now()
+	writer := newSurvivorWalkWriterWithClock(h.clock)
+	start := h.now()
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
 	err := h.svc.ProxyOpenAIChatCompletion(ctx, h.body, writer, req)
-	return survivorWalkTurn{writer: writer, err: err, attempts: h.pool.attemptsSince(before), start: start, end: time.Now()}
+	return survivorWalkTurn{writer: writer, err: err, attempts: h.pool.attemptsSince(before), start: start, end: h.now()}
+}
+
+func (h *survivorWalkHarness) now() time.Time {
+	if h.clock != nil {
+		return h.clock.Now()
+	}
+	return time.Now()
 }
 
 // assertOriginalInputEverywhere proves every full-size attempt carried the
 // complete original input untouched, whoever served it.
 func (h *survivorWalkHarness) assertOriginalInputEverywhere(t *testing.T, attempts []survivorWalkAttempt) {
+	t.Helper()
+	assertSurvivorWalkOriginalInput(t, h.prompt, attempts)
+}
+
+func assertSurvivorWalkOriginalInput(t *testing.T, prompt string, attempts []survivorWalkAttempt) {
 	t.Helper()
 	require.NotEmpty(t, attempts, "a turn must dispatch at least one attempt")
 	for _, a := range attempts {
@@ -282,7 +360,7 @@ func (h *survivorWalkHarness) assertOriginalInputEverywhere(t *testing.T, attemp
 		}
 		require.NoError(t, json.Unmarshal(a.body, &sent), "attempt on %s must send a JSON body", a.model)
 		require.Len(t, sent.Messages, 1)
-		require.Equal(t, h.prompt, sent.Messages[0].Content,
+		require.Equal(t, prompt, sent.Messages[0].Content,
 			"attempt on %s must carry the full original input unchanged", a.model)
 	}
 }
