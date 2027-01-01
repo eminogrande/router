@@ -426,6 +426,13 @@ export interface RoutingDistributionPoint {
 
 export interface RoutingDistributionResponse {
   points: RoutingDistributionPoint[];
+  /**
+   * The single-model share cap the projection is judged against, when the
+   * router reports one it can stand behind. Absent on routers that have no
+   * authoritative source for it: the cap is then unknown, never a borrowed
+   * constant.
+   */
+  anti_collapse_max_share?: number | null;
 }
 
 export interface HealthServedProvider {

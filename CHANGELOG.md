@@ -2,6 +2,12 @@
 
 Dated, factual changes. Verification boundaries are stated per entry; `UNVERIFIED` marks untested claims.
 
+## 2027-01-01
+
+- The Health page's single-model collapse gauge no longer judges the projected Auto mix against a hardcoded `0.60`. It reads the cap from the same response it draws the mix from (`anti_collapse_max_share`) and, when the response reports no usable cap, keeps the largest projected share visible, draws no cap line, claims no verdict and lists **Anti-collapse cap unreported** as an unknown anomaly: a share that cannot be judged against a cap is missing evidence, not a healthy pool. The constant `ANTI_COLLAPSE_MAX_SHARE` is gone from `frontend/src/components/healthVisuals.ts`; no threshold is invented in the page.
+  **Documented gap:** no Go read reports the cap today, and the gauge therefore reads unknown on every deployment. The projection this page draws is produced by the Go HMM selection (`internal/router/hmm/selection`), which applies no single-model share cap; the anti-collapse cap (`routing.anti_collapse.max_share`, operator-owned in `config/nuri-models.yaml`, default `0.60`) and the per-session collapse guard of #619 (`sidecars/nuri-scorer`) belong to the nuri-scorer sidecar and shape the routes it serves from observed traffic, not this projection. The page keeps the projected and the observed apart: it judges the projection only against a cap the response itself reports. Making the cap authoritative is a separate serving change and is not part of this slice; no new serving preference, roster field or second model policy was added.
+  Verified: frontend `npm run test` (255 passed across 34 files), `npm run lint`, `npm run format:check`, `npm run typecheck`, `python3 scripts/check_docs.py` (211 Markdown files), `python3 scripts/scan_secrets.py --worktree` (5462 tracked blobs), `git diff --check`. RED-first: the six new frontend cases — the gauge judged against a reported cap of `0.45` and `0.8`, a `70%` share with an unreported cap (absent, `null`, `0`, `1.5`, `NaN`) reading unknown with no borrowed `60%`, the unreported cap named as its own `unknown` anomaly, and the three page-level counterparts (the `45%` caption, the unknown gauge detail with no dashed-line copy, the `Anti-collapse cap unreported` anomaly row) — were run unchanged against the `77fc880b7` page and failed there before the change. UNVERIFIED: CI, a live deployment; no production mutation was performed.
+
 ## 2026-12-31
 
 - Correction to the #527 Part 2 entry below. Its unauthenticated probe was recorded as "`/open-source-api/v1/models`

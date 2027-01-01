@@ -12,14 +12,6 @@ import { formatUtc } from "./healthDisplay";
  */
 export type HealthTone = "ok" | "warn" | "danger" | "unknown";
 
-/**
- * The scorer yields to a model above this projected share of Auto selections
- * (`anti_collapse_max_share` in `sidecars/nuri-scorer/capability_table.py`,
- * default `0.60`). It is a threshold, not a model id: every model name on this
- * page comes from the API response.
- */
-export const ANTI_COLLAPSE_MAX_SHARE = 0.6;
-
 /** A policy refresh older than this is reported as stale, never as healthy. */
 export const POLICY_REFRESH_STALE_HOURS = 24;
 
@@ -64,7 +56,8 @@ export interface CollapseGauge {
   /** The dial position where the largest share was projected. */
   qualityBias: number | null;
   status: "ok" | "collapse" | "unknown";
-  threshold: number;
+  /** The cap the response reported, or null when it reported no usable one. */
+  threshold: number | null;
 }
 
 export interface HealthAnomaly {
@@ -423,10 +416,13 @@ export function distributionModels(response: RoutingDistributionResponse): strin
 
 /**
  * The single-model collapse gauge. `maxShare` is the largest share any model is
- * projected to take anywhere on the dial; above the scorer's anti-collapse cap
- * the gauge reads `collapse` so folding cannot hide in an average.
+ * projected to take anywhere on the dial; above the cap the response reports
+ * (`anti_collapse_max_share`) the gauge reads `collapse` so folding cannot
+ * hide in an average. A response without a usable cap keeps the share visible
+ * but leaves the judgment unknown instead of assuming a cap.
  */
 export function collapseGauge(response: RoutingDistributionResponse): CollapseGauge {
+  const threshold = reportedCap(response);
   let best: { bias: number; model: string; share: number } | null = null;
   for (const point of points(response)) {
     const bias = Number.isFinite(point.quality_bias) ? point.quality_bias : 0;
@@ -445,12 +441,23 @@ export function collapseGauge(response: RoutingDistributionResponse): CollapseGa
       model: null,
       qualityBias: null,
       status: "unknown",
-      threshold: ANTI_COLLAPSE_MAX_SHARE,
+      threshold: null,
     };
   }
   const pct = `${Math.round(best.share * 100)}%`;
-  const cap = `${Math.round(ANTI_COLLAPSE_MAX_SHARE * 100)}%`;
-  const collapsed = best.share > ANTI_COLLAPSE_MAX_SHARE;
+  if (threshold === null) {
+    return {
+      detail: `${best.model} takes up to ${pct} of projected Auto selections, but the router did not report its anti-collapse cap, so the share cannot be judged against one.`,
+      headline: pct,
+      maxShare: best.share,
+      model: best.model,
+      qualityBias: best.bias,
+      status: "unknown",
+      threshold: null,
+    };
+  }
+  const cap = `${Math.round(threshold * 100)}%`;
+  const collapsed = best.share > threshold;
   return {
     detail: collapsed
       ? `${best.model} takes up to ${pct} of projected Auto selections, above the ${cap} single-model cap.`
@@ -460,8 +467,19 @@ export function collapseGauge(response: RoutingDistributionResponse): CollapseGa
     model: best.model,
     qualityBias: best.bias,
     status: collapsed ? "collapse" : "ok",
-    threshold: ANTI_COLLAPSE_MAX_SHARE,
+    threshold,
   };
+}
+
+/**
+ * The cap the response reported, or null when it reported none a share can be
+ * judged against. A cap outside `(0, 1]` is no cap: an unusable value is
+ * missing evidence, not a threshold.
+ */
+function reportedCap(response: RoutingDistributionResponse): number | null {
+  const cap = response.anti_collapse_max_share;
+  if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0 || cap > 1) return null;
+  return cap;
 }
 
 function anomaly(id: string, tone: HealthTone, title: string, detail: string): HealthAnomaly {
@@ -580,6 +598,15 @@ export function reliabilityAnomalies(
 
   if (gauge.status === "collapse") {
     found.push(anomaly("collapse", "danger", "Single-model collapse projected", gauge.detail));
+  } else if (gauge.status === "unknown" && gauge.maxShare !== null) {
+    found.push(
+      anomaly(
+        "collapse-cap",
+        "unknown",
+        "Anti-collapse cap unreported",
+        "The largest projected share is shown, but the router reported no single-model cap, so folding cannot be judged.",
+      ),
+    );
   } else if (gauge.status === "unknown") {
     found.push(
       anomaly(

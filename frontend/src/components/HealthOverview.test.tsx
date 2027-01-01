@@ -123,7 +123,7 @@ function distribution(
     },
   ],
 ): RoutingDistributionResponse {
-  return { points };
+  return { anti_collapse_max_share: 0.6, points };
 }
 
 function mockLoads(
@@ -592,6 +592,7 @@ test("the collapse gauge names the worst projected model and warns above the cap
 
 test("the collapse gauge is green when no model exceeds the cap", async () => {
   mockLoads(overview(), {
+    anti_collapse_max_share: 0.6,
     points: [
       {
         quality_bias: 0,
@@ -608,6 +609,44 @@ test("the collapse gauge is green when no model exceeds the cap", async () => {
   expect(within(gauge).getByText("50%")).toBeVisible();
   expect(within(gauge).getByText(/at or below the 60% single-model cap/)).toBeVisible();
   expect(within(gauge).queryByText("Single-model collapse")).not.toBeInTheDocument();
+});
+
+test("the collapse gauge judges the projected share against the cap the response reports", async () => {
+  mockLoads(overview(), {
+    anti_collapse_max_share: 0.45,
+    points: [
+      {
+        quality_bias: 0,
+        models: [
+          { model: "catalog-model-a", share: 0.5 },
+          { model: "catalog-model-b", share: 0.5 },
+        ],
+        projected_cost_per_1k_input_usd: 0.002,
+      },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const gauge = await screen.findByRole("region", { name: "Single-model collapse gauge" });
+  expect(within(gauge).getByText(/above the 45% single-model cap/)).toBeVisible();
+  expect(within(gauge).queryByText(/60%/)).not.toBeInTheDocument();
+});
+
+test("a share with an unreported cap stays unknown instead of assuming a default cap", async () => {
+  mockLoads(overview(), {
+    points: [
+      {
+        quality_bias: 0,
+        models: [{ model: "catalog-model-a", share: 0.7 }],
+        projected_cost_per_1k_input_usd: 0.002,
+      },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const gauge = await screen.findByRole("region", { name: "Single-model collapse gauge" });
+  expect(within(gauge).getByText("70%")).toBeVisible();
+  expect(within(gauge).getByText(/did not report/)).toBeVisible();
+  expect(within(gauge).queryByText("Single-model collapse")).not.toBeInTheDocument();
+  expect(within(gauge).queryByText(/Dashed line/)).not.toBeInTheDocument();
 });
 
 test("an unreadable distribution reads Unknown on the gauge, not a healthy zero", async () => {
@@ -704,6 +743,7 @@ test("a healthy window reports no anomaly rather than inventing one", async () =
     incomplete: 0,
   };
   mockLoads(data, {
+    anti_collapse_max_share: 0.6,
     points: [
       {
         quality_bias: 0,
@@ -718,6 +758,28 @@ test("a healthy window reports no anomaly rather than inventing one", async () =
   render(<HealthOverviewPanel />);
   const section = await screen.findByRole("region", { name: "Reliability anomalies" });
   expect(within(section).getByText("No anomaly in the evidence read")).toBeVisible();
+});
+
+test("an unreported anti-collapse cap is named as unknown evidence, not a healthy pool", async () => {
+  const data = overview();
+  data.endpoints = { ...data.endpoints, status: "ok" };
+  data.catalog.unconfigured_providers = [];
+  mockLoads(data, {
+    points: [
+      {
+        quality_bias: 0,
+        models: [
+          { model: "catalog-model-a", share: 0.5 },
+          { model: "catalog-model-b", share: 0.5 },
+        ],
+        projected_cost_per_1k_input_usd: 0.002,
+      },
+    ],
+  });
+  render(<HealthOverviewPanel />);
+  const section = await screen.findByRole("region", { name: "Reliability anomalies" });
+  expect(within(section).getByText("Anti-collapse cap unreported")).toBeVisible();
+  expect(within(section).queryByText("No anomaly in the evidence read")).not.toBeInTheDocument();
 });
 
 test("the page offers no copyable mutating refresh command", async () => {
