@@ -6,7 +6,92 @@
 inference providers, and give your coding agent or app one endpoint. Auto uses a local scorer to choose among
 your available open-weight models. The selected provider generates the answer.
 
-[Run it](#run-it) · [Connect providers](docs/CONFIGURATION.md#provider-api-keys) · [Configure models](#add-or-remove-models) · [Onboarding](docs/ONBOARDING.md) · [Status](docs/STATUS.md) · [Changelog](docs/NURI-CHANGELOG.md) · [Maintenance](docs/NURI-MAINTENANCE.md) · [Upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [Issues](https://github.com/eminogrande/router/issues)
+[Run it](#run-it) · [For operators](#for-operators-keeping-auto-current) · [Connect providers](docs/CONFIGURATION.md#provider-api-keys) · [Configure models](#add-or-remove-models) · [Onboarding](docs/ONBOARDING.md) · [Status](docs/STATUS.md) · [Changelog](docs/NURI-CHANGELOG.md) · [Maintenance](docs/NURI-MAINTENANCE.md) · [Upstream sync](docs/NURI-UPSTREAM-SYNC.md) · [Issues](https://github.com/eminogrande/router/issues)
+
+## For operators: keeping Auto current
+
+**Auto** takes one request from your client, picks an open-weight model that can answer it, sends the request to a
+provider that serves that model, and returns the answer. A local scorer ranks the eligible models; the Go proxy owns the
+choice and the dispatch. If the first route fails before any answer byte reaches the client, the proxy tries the next
+route until one answers or every callable route has refused. The turn is then settled and recorded once, against the
+route that actually answered.
+
+```mermaid
+flowchart LR
+    Client["Client: coding agent or app"] --> Proxy["Go proxy: eligibility, session pin, dispatch"]
+    Proxy --> Catalog["Catalog and folding: one model, many provider routes"]
+    Catalog --> Scorer["nuri-scorer: ranks the candidates"]
+    Embedder["nuri-embedder: prompt vector"] --> Scorer
+    Scorer -->|ranked candidates| Proxy
+    Proxy -->|first route| Route1["Provider route 1"]
+    Proxy -.->|rescue walk: next route, same request| RouteN["Provider route N"]
+    Route1 -->|upstream error| Proxy
+    RouteN -->|answer| Settle["Settlement: account once, record once"]
+    Settle --> Client
+```
+
+The moving parts: the **client**, the **Go proxy**, the **catalog** (which folds the same model from different providers
+into one identity with several routes), the **embedder** and **scorer** (which rank), the **provider routes**, the
+**rescue walk** (which retries) and **settlement**. The diagram is simplified; see [the request path](docs/NURI-ARCHITECTURE.md#request-path),
+[failover](docs/FAILOVER.md) and [image routing rescue](docs/IMAGE_ROUTING_RESCUE.md).
+
+### The operator list
+
+The regular work that keeps Auto current. Run each item at the trigger named; **live** means a command or dashboard
+exists on `paymentrequired` today, **planned** means it does not exist yet and the issue tracks it.
+
+1. **Refresh providers and available models.** Daily, and after every release.
+   The [model discovery](docs/CHORES.md#model-discovery) cron runs at 04:40 UTC, and the
+   [model lifecycle actor](docs/CHORES.md#model-lifecycle-actor) runs at 05:30 UTC and opens one `model-lifecycle`
+   pull request; it never merges. One offline command composes the evidence of all eight refresh steps:
+   `python3 scripts/nuri_refresh_checklist.py` ([refresh checklist](docs/NURI-REFRESH-CHECKLIST.md)). **Live.**
+2. **Fold the same model from different providers into one catalog identity.** Each lifecycle run, then review the PR.
+   The actor applies the [same-model folding rules](docs/CHORES.md#same-model-folding-rules); a fold needs evidence,
+   and builds with different weights stay separate. The Health tab shows the folding counts (**Catalog and folding**).
+   See [inventory and folding](.agents/skills/model-catalog-sync/SKILL.md#1-inventory-and-folding). **Live.**
+3. **Run the Nuri benchmark and keep a measured baseline.** Weekly review, and on a new binding or changed build.
+   `python3 bench/nuri/maintenance.py` is the offline checklist; the weekly report is under
+   **Actions → Nuri measurement checklist** (Mondays 07:17 UTC). A funded comparison is
+   `python3 bench/nuri/eval_model.py` ([weekly comparison checklist](docs/NURI-MAINTENANCE.md#weekly-comparison-checklist))
+   and the frozen 300-prompt holdout replay is `python3 bench/nuri/baseline.py`. **Live**, but the paired comparison
+   spends quota and is an operator run. No baseline file is committed: archive each run's report with its serving
+   revision and judge panel, and compare the next run against it.
+4. **Check that automatic routing works.** Daily.
+   The [daily router test](.github/workflows/daily-router-test.yml) runs at 06:00 UTC:
+   `python3 scripts/nuri_daily_test.py` probes each enabled model, 20 `/v1/route` decisions and 10 real `auto` calls.
+   In the dashboard, the admin-only **Health** page at `/ui/health` shows recorded outcomes and the projected Auto
+   distribution ([Health tab](docs/HEALTH_TAB.md)). **Live.**
+5. **Check refusal handling and reroute to another model.** Before a routing release, and as part of the battery in item 7.
+   A refusal-only model is served only on an explicit refusal signal such as `{"previous_refusal": true}`; the daily test
+   never forces one. A standing refusal-then-reroute check does not exist yet: **planned**, tracked in
+   [#637](https://github.com/eminogrande/router/issues/637). Until then, run the offline
+   [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) with fake providers.
+6. **Check reliability: keep trying until a callable route answers.** Before accepting any routing change.
+   The offline [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) pins this with fake
+   providers; the Health tab counts rescues and exhausted requests over the last 24 hours, and
+   `GET /admin/v1/debug/calls?status=rescued` lists the rescued calls (item 8). **Live.**
+7. **Run the standing test battery: very easy, easy, medium, hard, very hard, refusal, images, very long context.**
+   The battery does not exist as one repeatable set: **planned**, tracked in
+   [#637](https://github.com/eminogrande/router/issues/637). Today only pieces exist: the holdout has 300 synthetic
+   prompts across three difficulty tiers and the daily test probes routing. Images ([#626](https://github.com/eminogrande/router/issues/626)),
+   compaction ([#628](https://github.com/eminogrande/router/issues/628)) and the model-switch handover
+   ([#627](https://github.com/eminogrande/router/issues/627)) are open issues, not checks.
+8. **Read the failure logbook and live call inspector.** When a call fails or looks wrong, and before comparing
+   changes. `GET /admin/v1/debug/calls` (admin-only, read-only, merged in
+   [#616](https://github.com/eminogrande/router/pull/616)) lists recent, failed and rescued calls with the planned and
+   the served model; it carries no prompts, keys or request bodies. **Live.** A durable logbook built on it is
+   **planned**: [#638](https://github.com/eminogrande/router/issues/638).
+9. **Confirm server-side routing logs exist for the current single-operator deployment.** Before relying on items 4,
+   6 and 8. The production stack is wired to record each attempt and each serving outcome in PostgreSQL
+   (`router.model_router_inference_attempts`, `router.model_router_request_telemetry`). The Health tab and the call
+   inspector read them and return no prompts, keys, key hashes or request bodies; the raw tables also hold
+   request-derived columns, so query them only in a private admin session. Whether the current deployment has written
+   these rows is not verified in this repository: **unverified**. Open `GET /admin/v1/debug/calls` and the Health tab;
+   **no traffic is not a pass**. The remaining gaps are part of [#638](https://github.com/eminogrande/router/issues/638).
+
+**Rule for future changes.** A change that lowers the measured baseline (the frozen holdout replay, the paired
+Auto-versus-pinned comparison, or completion on any battery band) is a regression. Record the serving revision and
+sample size next to every result; an unverified number is not a baseline.
 
 ## Vision and mission
 
@@ -37,6 +122,9 @@ Move the working route to last place, then take it offline too. Expect one usabl
 in the first case, a clear failure and no charge in the second. [Recovery with changing providers](https://github.com/eminogrande/router/issues/230)
 tracks the wider test matrix. See [current routing limits](#what-we-added) for known gaps.
 
+[Decision log](docs/decisions.md). [Reproducible results](docs/NURI-MAINTENANCE.md#how-to-decide-whether-the-fork-improved) and
+[measured results](#measured-results) are recorded separately from planned work.
+
 We build on the upstream Go proxy and keep fork changes small so updates stay easy to merge.
 See the [agent blueprint](docs/agent-blueprint/README.md) for the contribution workflow.
 
@@ -66,6 +154,9 @@ Other [admission paths](docs/NURI-ARCHITECTURE.md#request-path) include a valid 
 router key or a supported Lightning credential. Those requests skip x402 verification and settlement.
 
 See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation), the [model refresh checklist](docs/NURI-REFRESH-CHECKLIST.md) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
+
+[Decision log](docs/decisions.md). [Reproducible results](docs/NURI-MAINTENANCE.md#how-to-decide-whether-the-fork-improved) and
+[measured results](#measured-results) are recorded separately from planned work.
 
 ## What we changed and why
 

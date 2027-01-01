@@ -13,6 +13,7 @@ Start with the task you need to complete:
 | Configure providers, credentials, or telemetry | [Configuration reference](CONFIGURATION.md) |
 | Read session costs and routing decisions | [Session cost](SESSION_COST.md) and [analytics export](ANALYTICS_EXPORT.md) |
 | See whether the release answers requests and the catalog is ready | [Health tab](HEALTH_TAB.md) |
+| Keep Auto current as an operator: the moving parts and the regular checks | [Operator list](../README.md#for-operators-keeping-auto-current) |
 | Inspect cross-format behavior | [Translation compatibility](TRANSLATION_COMPATIBILITY.md) |
 
 Use the instructions for your deployment: the hosted quickstart and self-hosted stack have different setup and credential requirements.
