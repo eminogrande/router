@@ -260,6 +260,9 @@ type credentialCase struct {
 	turns     int
 	// refused marks cases rejected before a request row is emitted.
 	refused bool
+	// routeRefused marks a refusal the router itself makes: it writes a
+	// routing_refused row, so the trace waits for that row.
+	routeRefused bool
 	// supplies lists the secrets the case hands the service; an attempt carrying
 	// any other credential is recorded as unlabeled and fails the case.
 	supplies []string
@@ -276,7 +279,7 @@ func (c credentialCase) scenario() goldenScenario {
 	}
 	requests := make([]goldenRequest, turns)
 	for i := range requests {
-		requests[i] = goldenRequest{body: ingressBody(ingress, c.stream), decorateContext: c.ctx, headers: c.headers, noTelemetry: c.refused}
+		requests[i] = goldenRequest{body: ingressBody(ingress, c.stream), decorateContext: c.ctx, headers: c.headers, noTelemetry: c.refused && !c.routeRefused}
 	}
 	allowed := map[string]string{}
 	for _, secret := range c.supplies {
@@ -375,7 +378,7 @@ func goldenCredentialScenarios() []goldenScenario {
 			ctx: chainCtx(goldenSubscriptionOnlyCtx, withBYOK(byokKey(providers.ProviderAnthropic, goldenBYOKAnthropic, auth.FundingPriorityKeyFirst)))},
 		{name: "unkeyed_oauth_bearer", supplies: []string{goldenClientOAuth}, refused: true, decisions: anthropicDecisions, upstreams: anthropicUp(ok),
 			ctx: goldenUnkeyedCtx, headers: map[string]string{"Authorization": "Bearer " + goldenClientOAuth}},
-		{name: "byok_only_without_key_refused", refused: true, decisions: anthropicDecisions, upstreams: anthropicUp(ok),
+		{name: "byok_only_without_key_refused", refused: true, routeRefused: true, decisions: anthropicDecisions, upstreams: anthropicUp(ok),
 			configure: func(svc *proxy.Service, _ *goldenHarness) *proxy.Service { return svc.WithByokOnly(true) }},
 		{name: "byok_only_with_key", supplies: []string{goldenBYOKAnthropic}, decisions: anthropicDecisions, upstreams: anthropicUp(ok),
 			ctx:       withBYOK(byokKey(providers.ProviderAnthropic, goldenBYOKAnthropic, auth.FundingPriorityPlanFirst)),

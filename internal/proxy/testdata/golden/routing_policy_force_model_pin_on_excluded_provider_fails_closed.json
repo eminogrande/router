@@ -226,7 +226,22 @@
         "kind": 25,
         "status": 400,
         "message": "z-ai/glm-5.1 is only served by fireworks, which is excluded on this installation. Clear it with the unforce-model directive, or pick a model from a permitted provider."
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "client",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "claude-sonnet-4-5",
+          "SpanType": "router.upstream",
+          "Strategy": "hmm_embedding",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 400,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "routing_policy_force_model_pin_on_excluded_provider_fails_closed"

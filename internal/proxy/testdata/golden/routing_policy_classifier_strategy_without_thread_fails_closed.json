@@ -11,7 +11,22 @@
         "kind": 39,
         "status": 409,
         "message": "Classifier thread history is unavailable or changed. Restore the complete original history; do not re-enroll a compacted thread."
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "client",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "claude-sonnet-4-5",
+          "SpanType": "router.upstream",
+          "Strategy": "llm_classifier",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 409,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "routing_policy_classifier_strategy_without_thread_fails_closed"

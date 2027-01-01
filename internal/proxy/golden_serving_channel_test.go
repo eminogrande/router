@@ -148,6 +148,6 @@ func goldenServingChannelScenarios() []goldenScenario {
 		servingChannelScenario("blind_control_arm_serves_control_model_for_auto", ingressUnmanagedWorker,
 			routingPolicyRequest(servingChannelBody(string(router.ModelAutomatic)), servingChannelControlArm(routingPolicyLow))),
 		servingChannelScenario("blind_control_arm_keeps_explicit_hmm_model", ingressUnmanagedWorker,
-			routingPolicyRefused(servingChannelBody(string(router.ModelHMM)), nil, servingChannelControlArm(routingPolicyLow))),
+			routingPolicyRouteRefused(servingChannelBody(string(router.ModelHMM)), servingChannelControlArm(routingPolicyLow))),
 	}
 }

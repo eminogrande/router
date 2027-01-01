@@ -226,7 +226,22 @@
         "status": 400,
         "message": "No model can serve this request: every model the routing policy could pick is ruled out for this turn, by the request's provider requirements or by models that already failed this turn. Retrying the same request will not help.",
         "no_client_retry": true
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "router",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "claude-sonnet-4-5",
+          "SpanType": "router.upstream",
+          "Strategy": "hmm_embedding",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 400,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "candidate_enforcement_hmm_pick_safety_excluded_without_eligible_fallback"

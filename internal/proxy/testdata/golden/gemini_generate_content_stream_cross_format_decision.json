@@ -18,7 +18,21 @@
             "status": "UPSTREAM_ERROR"
           }
         }
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "router",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "gemini-2.5-flash",
+          "SpanType": "router.upstream",
+          "Strategy": "hmm_embedding",
+          "UpstreamStatusCode": 503,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "gemini_generate_content_stream_cross_format_decision"

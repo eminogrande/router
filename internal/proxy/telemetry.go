@@ -182,4 +182,6 @@ const DecisionReasonPolicyPinUnservable = router.PolicyPinUnavailableReason
 
 const DecisionReasonRoutingFailed = "routing_failed"
 
+const DecisionReasonImageLimitExceeded = "image_limit_exceeded"
+
 func plannerOutcome(outcome planner.Outcome) string { return routingpolicy.PlannerOutcome(outcome) }

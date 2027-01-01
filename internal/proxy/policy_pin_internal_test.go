@@ -92,13 +92,13 @@ func TestClassifyDispatchError_PolicyPinUnavailableIs503WithTypedReason(t *testi
 	assert.Contains(t, cls.Message, router.PolicyPinUnavailableReason)
 }
 
-func TestRecordPolicyPinRouteFailureWritesHonouredFalseRow(t *testing.T) {
+func TestRecordRoutingFailureTelemetryWritesHonouredFalseRow(t *testing.T) {
 	sink := newBypassCaptureTelemetry()
 	svc := &Service{engine: dispatch.NewEngine(nil), strategyServing: hmmPorts(), turnTelemetry: turnTelemetry{repo: sink}}
 	installationID := uuid.New()
 	ctx := context.WithValue(pinnedContext(true), requestcontext.InstallationIDContextKey{}, installationID.String())
 
-	svc.recordPolicyPinRouteFailure(ctx, routeFailureRequest{RequestID: "req-pin", RequestStart: time.Now(), RequestedModel: "claude-sonnet-5", Strategy: router.StrategyFromContext(ctx)}, turntype.TurnType("interactive"), true, router.ErrPolicyPinUnavailable)
+	svc.recordRoutingFailureTelemetry(ctx, routeFailureRequest{RequestID: "req-pin", RequestStart: time.Now(), RequestedModel: "claude-sonnet-5", Strategy: router.StrategyFromContext(ctx)}, turntype.TurnType("interactive"), true, router.ErrPolicyPinUnavailable, 5)
 
 	select {
 	case <-sink.notify:
@@ -116,18 +116,26 @@ func TestRecordPolicyPinRouteFailureWritesHonouredFalseRow(t *testing.T) {
 	assert.Equal(t, boolPtr(false), row.PolicyPinHonoured)
 }
 
-func TestRecordPolicyPinRouteFailureIsSilentWithoutAPin(t *testing.T) {
+func TestRecordRoutingFailureTelemetryWritesUnpinnedRefusalRow(t *testing.T) {
 	sink := newBypassCaptureTelemetry()
 	svc := &Service{engine: dispatch.NewEngine(nil), strategyServing: hmmPorts(), turnTelemetry: turnTelemetry{repo: sink}}
 	ctx := context.WithValue(context.Background(), requestcontext.InstallationIDContextKey{}, uuid.New().String())
 
-	svc.recordPolicyPinRouteFailure(ctx, routeFailureRequest{RequestID: "req-plain", RequestStart: time.Now(), RequestedModel: "claude-sonnet-5", Strategy: router.StrategyFromContext(ctx)}, turntype.TurnType("interactive"), false, errors.New("routing failed"))
+	svc.recordRoutingFailureTelemetry(ctx, routeFailureRequest{RequestID: "req-plain", RequestStart: time.Now(), RequestedModel: "claude-sonnet-5", Strategy: router.StrategyFromContext(ctx)}, turntype.TurnType("interactive"), false, errors.New("routing failed"), 5)
 
 	select {
 	case <-sink.notify:
-		t.Fatal("a routing failure without a pin must not write a telemetry row")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(2 * time.Second):
+		t.Fatal("a routing failure without a pin must write a telemetry row")
 	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	require.Len(t, sink.rows, 1)
+	row := sink.rows[0]
+	assert.Equal(t, DecisionReasonRoutingFailed, row.DecisionReason)
+	assert.Equal(t, turnrecord.TurnErrorRoutingRefused, row.ErrorClass)
+	assert.Equal(t, turnrecord.FailureOwnerUnknown, row.FailureOwner)
+	assert.Equal(t, int32(0), row.UpstreamStatusCode)
 }
 
 type countingPinnedRouter struct {

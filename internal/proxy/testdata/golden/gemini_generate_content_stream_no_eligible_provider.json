@@ -22,7 +22,22 @@
             "status": "FAILED_PRECONDITION"
           }
         }
-      }
+      },
+      "telemetry": [
+        {
+          "APIKeyID": "golden-key",
+          "DecisionReason": "routing_failed",
+          "ErrorClass": "routing_refused",
+          "FailureOwner": "client",
+          "InstallationID": "00000000-0000-4000-8000-000000000001",
+          "RequestedModel": "gemini-2.5-flash",
+          "SpanType": "router.upstream",
+          "Strategy": "hmm_embedding",
+          "TurnType": "main_loop",
+          "UpstreamStatusCode": 400,
+          "UserPrompt": true
+        }
+      ]
     }
   ],
   "scenario": "gemini_generate_content_stream_no_eligible_provider"

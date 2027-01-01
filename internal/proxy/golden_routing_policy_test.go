@@ -276,6 +276,12 @@ func routingPolicyRefused(body string, headers map[string]string, decorators ...
 	return goldenRequest{body: body, headers: headers, decorateContext: routingPolicyCtx(decorators...), noTelemetry: true}
 }
 
+// routingPolicyRouteRefused is a turn the router itself refuses: it now writes a
+// routing_refused telemetry row, so the trace waits for that row.
+func routingPolicyRouteRefused(body string, decorators ...func(context.Context) context.Context) goldenRequest {
+	return goldenRequest{body: body, decorateContext: routingPolicyCtx(decorators...)}
+}
+
 func routingPolicyForce(model string) map[string]string {
 	return map[string]string{requestcontext.ForceModelHeader: model}
 }
@@ -350,14 +356,13 @@ func routingPolicyEscalationAndClassifierScenarios() []goldenScenario {
 	first, next := goldenRequest{body: routingPolicyFirstTurn}, goldenRequest{body: routingPolicyFollowUp("Now say bye")}
 	return []goldenScenario{
 		routingPolicyScenario("classifier_strategy_without_thread_fails_closed", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow))},
-			routingPolicyRefused(routingPolicyFirstTurn, nil, routingPolicyStrategy(router.StrategyLLMClassifier))),
+			routingPolicyRouteRefused(routingPolicyFirstTurn, routingPolicyStrategy(router.StrategyLLMClassifier))),
 		routingPolicyScenario("classifier_strategy_rejects_utility_turn", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow))},
-			routingPolicyRefused(goldenClassifierBody, nil, routingPolicyStrategy(router.StrategyLLMClassifier))),
+			routingPolicyRouteRefused(goldenClassifierBody, routingPolicyStrategy(router.StrategyLLMClassifier))),
 		routingPolicyScenario("strategy_without_router_fails_closed", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow))},
-			routingPolicyRefused(routingPolicyFirstTurn, nil, routingPolicyStrategy(router.Strategy("rl")))),
+			routingPolicyRouteRefused(routingPolicyFirstTurn, routingPolicyStrategy(router.Strategy("rl")))),
 		routingPolicyScenario("policy_pin_not_honoured_fails_closed", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow))},
-			// Not routingPolicyRefused: this refusal writes its routing_refused row asynchronously, so the trace waits for it.
-			routingPolicyRequest(routingPolicyFirstTurn, routingPolicyAuthorizedPin)),
+			routingPolicyRouteRefused(routingPolicyFirstTurn, routingPolicyAuthorizedPin)),
 		routingPolicyScenario("policy_pin_honoured_skips_session_pin", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow), router.Decision{
 			Provider: providers.ProviderAnthropic, Model: routingPolicyHigh, Reason: "golden_route", Metadata: &router.RoutingMetadata{PolicyPinHonoured: true}})},
 			first, routingPolicyRequest(next.body, routingPolicyAuthorizedPin)),
@@ -429,7 +434,7 @@ func routingPolicyForceModelScenarios() []goldenScenario {
 			routingPolicyRefused(routingPolicyFirstTurn, routingPolicyForce(routingPolicyHigh), routingPolicyAllowModels(routingPolicyLow))),
 		routingPolicyScenario("force_model_pin_on_excluded_provider_fails_closed", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow)), session: moved,
 			options: []func(*proxy.Service) *proxy.Service{excludeCompatProvider}},
-			forced, routingPolicyRefused(next.body, nil, moved.editPins("force_model", routingPolicyMoveToCompat(translate.ReasonUserForceModel)))),
+			forced, routingPolicyRouteRefused(next.body, moved.editPins("force_model", routingPolicyMoveToCompat(translate.ReasonUserForceModel)))),
 		routingPolicyScenario("force_model_text_only_dropped_for_image_turn", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyHigh))},
 			goldenRequest{body: routingPolicyFirstTurn, headers: routingPolicyForce(routingPolicyTextOnly)}, goldenRequest{body: routingPolicyImageTurn}),
 		routingPolicyScenario("force_cluster_on_non_hmm_strategy_fails_closed", routingPolicySetup{turns: routingPolicyTurns(routingPolicyAnthropic(routingPolicyLow))},
