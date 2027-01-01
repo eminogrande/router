@@ -118,18 +118,41 @@ func (s *thinkTagSplitter) Drain() []thinkSegment {
 		if text == "" {
 			return nil
 		}
+		// The partial opening tag was committed as literal content, so a later
+		// completion of the tag must stay content as well.
+		s.state = thPassthrough
 		return []thinkSegment{{kind: segText, text: text}}
 	case thInsideThink:
 		if s.tail.Len() == 0 {
 			return nil
 		}
-		text := s.tail.String()
+		// The held-back tail may still complete </think> with the next text
+		// part. Emit only the part that cannot, keep the rest for that part,
+		// and let Flush release it if the stream ends first.
+		tail := s.tail.String()
+		keep := partialCloseTagSuffixLen(tail)
+		emit := tail[:len(tail)-keep]
 		s.tail.Reset()
-		return []thinkSegment{{kind: segThinking, text: text}}
+		s.tail.WriteString(tail[len(tail)-keep:])
+		if emit == "" {
+			return nil
+		}
+		return []thinkSegment{{kind: segThinking, text: emit}}
 	case thPassthrough:
 		return nil
 	}
 	return nil
+}
+
+// partialCloseTagSuffixLen returns the length of the longest suffix of text
+// that is a proper prefix of the closing tag, or 0 when no such suffix exists.
+func partialCloseTagSuffixLen(text string) int {
+	for k := min(len(text), len(thinkCloseTag)-1); k > 0; k-- {
+		if strings.HasPrefix(thinkCloseTag, text[len(text)-k:]) {
+			return k
+		}
+	}
+	return 0
 }
 
 func (s *thinkTagSplitter) Flush() []thinkSegment {

@@ -187,3 +187,35 @@ func TestThinkTagGeminiToChatBufferedKeepsToolCallAndSignature(t *testing.T) {
 	encoded := base64.RawURLEncoding.EncodeToString([]byte("SIG"))
 	assert.Contains(t, gjson.GetBytes(out, "choices.0.message.tool_calls.0.id").String(), encoded)
 }
+
+// Drain before a tool call must not turn a committed partial opening tag
+// into a tag opener, and must not drop a partial closing tag the next text
+// part still completes. Both cases match the no-tool-call outcome.
+func TestThinkTagGeminiToChatDrainBeforeToolCallKeepsPartialOpenAsText(t *testing.T) {
+	out := driveGeminiChatStream(t,
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"text":"<thi"}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"Bash","args":{"command":"ls"}}}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"text":"<think>x</think>"}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}`),
+	)
+
+	reasoning, content := collectChatDeltas(out)
+	assert.Empty(t, reasoning)
+	assert.Equal(t, "<thi<think>x</think>", content)
+	assert.Contains(t, out, `"name":"Bash"`)
+}
+
+func TestThinkTagGeminiToChatDrainBeforeToolCallKeepsPartialCloseForNextPart(t *testing.T) {
+	out := driveGeminiChatStream(t,
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"text":"<think>plan</thi"}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"Bash","args":{"command":"ls"}}}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[{"text":"nk>answer"}]}}]}`),
+		geminiChatEvent(`{"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}`),
+	)
+
+	reasoning, content := collectChatDeltas(out)
+	assert.Equal(t, "plan", reasoning)
+	assert.Equal(t, "answer", content)
+	assert.NotContains(t, out, "</thi")
+	assert.Contains(t, out, `"name":"Bash"`)
+}
