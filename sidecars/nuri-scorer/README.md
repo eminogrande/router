@@ -21,10 +21,10 @@ ROUTER_POLICY_SIDECARS='{"nuri":"http://nuri-scorer:8090"}'
 |---|---|---|
 | `PORT` | `8090` | HTTP listen port |
 | `NURI_EMBEDDER_URL` | empty | Optional 512d `POST /embed` endpoint |
-| `NURI_EMBED_TIMEOUT_MS` | `35` | Strict embed timeout, capped at 35 ms |
-| `NURI_ROUTE_DEADLINE_MS` | `45` | Internal route budget, capped at 49 ms |
-| `NURI_ARTIFACT_ROOT` | `./artifacts` | Immutable artifact parent |
-| `NURI_ARTIFACT_VERSION` | `v0.1.0` | Boot-loaded version |
+| `NURI_EMBED_TIMEOUT_MS` | `180` | Embed timeout in milliseconds; values below 1 ms are raised to 1 ms |
+| `NURI_ROUTE_BUDGET_MS` | `240` | Internal route budget in milliseconds; values below 5 ms are raised to 5 ms |
+| `NURI_ARTIFACT_ROOT` | `./artifacts` beside `artifacts.py` | Immutable artifact parent |
+| `NURI_ARTIFACT_VERSION` | `v0.3.0` | Boot-loaded version |
 | `NURI_CAPABILITY_TABLE` | built-in pool | Refreshable JSON or YAML table |
 
 The embedder accepts `{"text":"..."}` and returns `{"embedding":[...512 values...]}`. Embedder failure or timeout uses zeroed embeddings plus Stage 1 features. Regressor failure or deadline expiry uses the deterministic MiniMax-M4 fallback. If Go supplies candidates, every response selects only that set; a rule targeting an absent model degrades to the best eligible utility.
@@ -43,4 +43,4 @@ The scorer ranks exactly the routes Go offers and never narrows them to the pool
 
 ## Artifact identity
 
-`artifacts/v0.1.0` contains a real, tiny XGBoost model trained on synthetic bootstrap data. It proves the serving path and is not a quality-calibrated release. The loader verifies the manifest schema, feature order, dimensions, model size, and model SHA-256 before accepting it. Existing version directories cannot be overwritten. See `training/README.md` for benchmark training and promotion.
+`artifacts/v0.3.0` is the boot-loaded default: an XGBoost model trained on 28,403 rows (27,203 `NPULH/LLMRouterBench` plus 1,200 casual-chat rows). `artifacts/v0.1.0` is the bootstrap model trained on 96 synthetic rows that proved the serving path. The loader verifies the manifest schema, feature order, dimensions, model size, and model SHA-256 before accepting it. Existing version directories cannot be overwritten. See `training/README.md` for benchmark training and promotion.
