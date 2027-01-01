@@ -1,8 +1,3 @@
-// Package refreshchecklist reads the checklist report that the operator's
-// offline command (scripts/nuri_refresh_checklist.py --json-out) writes. It is
-// a read-only adapter: it starts nothing, polls nothing, and keeps only the
-// per-step evidence the dashboard shows, never the report's local file paths,
-// hashes or detail payloads.
 package refreshchecklist
 
 import (
@@ -21,8 +16,6 @@ const (
 	errorReportLimit = "checklist report exceeds size limit"
 )
 
-// FileReader reads one checklist report file. The path is operator
-// configuration; the router never writes it and never runs the checklist.
 type FileReader struct {
 	path string
 }
@@ -56,10 +49,6 @@ var overalls = map[string]struct{}{
 	"pass": {}, "review": {}, "failed": {}, "missing": {},
 }
 
-// ReadRefreshChecklist reads and validates the configured report. A missing
-// file is found=false with no error. A report with another schema, a malformed
-// body, or an oversized file is an error; the caller keeps every step unknown
-// rather than guessing. Unknown step states or ids are dropped.
 func (r *FileReader) ReadRefreshChecklist(ctx context.Context) (catalog.RefreshChecklist, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return catalog.RefreshChecklist{}, false, err

@@ -36,8 +36,6 @@ func withModelDiscovery(features server.Features, envKeyedProviders map[string]s
 	return features
 }
 
-// withRefreshChecklist wires the read-only operator checklist report when its
-// path is configured. Unset keeps every refresh step unknown on /ui/health.
 func withRefreshChecklist(features server.Features) server.Features {
 	if path := strings.TrimSpace(config.GetOr("ROUTER_REFRESH_CHECKLIST_PATH", "")); path != "" {
 		features.RefreshChecklist = refreshchecklist.NewFileReader(path)
