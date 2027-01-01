@@ -59,7 +59,9 @@ Pi's Anthropic transport appends `/v1/messages` itself.
   `lsp_enable` installs servers only after user consent. See `/skill:lsp-guide`.
 - **Compaction safeguard:** preserves genuine SDK probes, repairs clamped
   tool-result continuations, compacts after long routed tool loops, and resumes
-  the loop without racing Pi's own threshold compaction.
+  the loop only when its output was cut off by the token limit. A finished
+  answer, a user abort or a failed request stays stopped. It never races Pi's
+  own threshold compaction.
 - **Safety backstop:** blocks a small set of catastrophic shell commands.
 - **Durable capacity waiting (opt-in):** holds the turn while 402 Router reports
   `capacity_exhausted`, and resumes it when capacity returns. See
