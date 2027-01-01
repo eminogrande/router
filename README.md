@@ -25,15 +25,36 @@ flowchart LR
     Scorer -->|ranked candidates| Proxy
     Proxy -->|first route| Route1["Provider route 1"]
     Proxy -.->|rescue walk: next route, same request| RouteN["Provider route N"]
-    Route1 -->|upstream error| Proxy
+    Route1 -->|refused before any output byte| Proxy
     RouteN -->|answer| Settle["Settlement: account once, record once"]
     Settle --> Client
+    Proxy -->|every route refused transiently| Window["Auto retry window: 60 s, or 300 s on a keepalive-held stream"]
+    Window -->|walk every route again| Proxy
+    Window -->|exhausted: capacity_exhausted, or upstream_outcome_unknown if ambiguous| Client
+    Route1 -->|failed after output reached the client| Unknown["Never replayed: upstream_outcome_unknown, nothing settles"]
+    Unknown --> Client
+    Client -.->|opt-in wait, Pi client only, on trunk, not deployed| Proxy
 ```
 
 The moving parts: the **client**, the **Go proxy**, the **catalog** (which folds the same model from different providers
 into one identity with several routes), the **embedder** and **scorer** (which rank), the **provider routes**, the
-**rescue walk** (which retries) and **settlement**. The diagram is simplified; see [the request path](docs/NURI-ARCHITECTURE.md#request-path),
+**rescue walk** (which retries), the **Auto retry window**, the **capacity signal** and **settlement**. The diagram is
+simplified; see [the request path](docs/NURI-ARCHITECTURE.md#request-path),
 [failover](docs/FAILOVER.md) and [image routing rescue](docs/IMAGE_ROUTING_RESCUE.md).
+
+**Retry, queue and handoff, as the code has them today.** There is no queue in the router. A turn is retried in
+process for a bounded time, and a client that wants to wait longer does so itself. **Deployed** means the behaviour is
+in the running build that `GET /v1/version` reports; **on trunk** means it is in `paymentrequired` but not yet running.
+
+| Step | What the code does | State |
+| --- | --- | --- |
+| Retry | The rescue walk tries every callable route in turn; it ends only when every route refused or answer bytes reached the client ([failover](docs/FAILOVER.md)). | **Deployed.** |
+| Bounded wait | After a transient exhaustion, an Auto turn sleeps with backoff (capped at 10 s) and walks every route again for up to `60 s`, or `ROUTER_AUTO_RETRY_BUDGET_SECONDS` (default `300`) while SSE keepalives hold the stream open. A silent turn keeps `60 s`. Nothing is persisted; the process holds the turn (`internal/dispatch/auto_retry_window.go`). | **Deployed** since `402-v0.3.51`. |
+| Capacity signal | When every route still refuses, the answer carries `capacity_exhausted` (nothing was accepted; wait and retry) or `upstream_outcome_unknown` (an attempt may have been accepted; reconcile, never resend) ([capacity signal](docs/ENDPOINTS.md#capacity-signal)). A turn that never streamed gets a `503` with `Retry-After: 10` for `capacity_exhausted`; once keepalive pings have primed the stream the status and headers are already sent, so the code arrives in the first error frame, with `retry_after: 10` in the frame for `capacity_exhausted` only. | **Deployed** since `402-v0.3.52`. Not yet observed in production. |
+| Client wait | The Pi client extension keeps an opted-in turn open through an outage, with paced retries and a visible waiting state, and resumes it when a standalone session reopens; an RPC session leaves the turn to the host and sends no continuation. A wait expires at its retention limit (7 days by default) (`clients/x402-pi-router`, default off: `X402_CAPACITY_WAIT=1`). | **On trunk** (`402-v0.3.54`), not deployed. |
+| Survives a runner restart | A pending client wait does not survive a T3 process restart: on T3 `0.1.18` startup recovery cancels the waiting run. Measured and independently re-measured on [#572](https://github.com/eminogrande/router/issues/572). | **Open.** Needs a T3-side change; no router queue is planned. |
+| Handoff before the first output byte | The failed route's refusal is followed by the next route; the route that answers settles the turn once. | **Deployed.** The pins are on trunk ([#627](https://github.com/eminogrande/router/pull/648)). |
+| Handoff after output | Once text or a tool block has reached the client, the turn is never replayed, so a tool never runs twice; it ends with `upstream_outcome_unknown` and nothing settles ([output boundaries](docs/FAILOVER.md#model-switch-at-the-output-boundaries)). | **Deployed.** |
 
 ### The operator list
 
@@ -53,9 +74,11 @@ exists on `paymentrequired` today, **planned** means it does not exist yet and t
    `python3 bench/nuri/maintenance.py` is the offline checklist; the weekly report is under
    **Actions → Nuri measurement checklist** (Mondays 07:17 UTC). A funded comparison is
    `python3 bench/nuri/eval_model.py` ([weekly comparison checklist](docs/NURI-MAINTENANCE.md#weekly-comparison-checklist))
-   and the frozen 300-prompt holdout replay is `python3 bench/nuri/baseline.py`. **Live**, but the paired comparison
-   spends quota and is an operator run. No baseline file is committed: archive each run's report with its serving
-   revision and judge panel, and compare the next run against it.
+   and the frozen 300-prompt holdout replay is `python3 bench/nuri/baseline.py`. **Live**, but the funded model
+   comparison spends quota and is an operator run. No baseline file is committed: archive each run's report with its
+   serving revision and judge panel, and compare the next run against it. The controlled matched campaign against
+   upstream is a different thing and is currently blocked; see
+   [recorded comparisons](#recorded-comparisons-with-a-revision-and-a-sample-size).
 4. **Check that automatic routing works.** Daily.
    The [daily router test](.github/workflows/daily-router-test.yml) runs at 06:00 UTC:
    `python3 scripts/nuri_daily_test.py` probes each enabled model, 20 `/v1/route` decisions and 10 real `auto` calls.
@@ -69,17 +92,23 @@ exists on `paymentrequired` today, **planned** means it does not exist yet and t
    [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) with fake providers.
 6. **Check reliability: keep trying until a callable route answers.** Before accepting any routing change.
    The offline [reliability check](.agents/skills/model-catalog-sync/SKILL.md#reliability-check) pins this with fake
-   providers; the Health tab counts rescues and exhausted requests over the last 24 hours, and
-   `GET /admin/v1/debug/calls?status=rescued` lists the rescued calls (item 8). **Live.**
+   providers; the in-repo saturation harness drives concurrent sessions through and above a fixture admission ceiling
+   and back and pins exactly one settlement per turn (`internal/proxy/capacity_saturation_integration_test.go`,
+   [#592](https://github.com/eminogrande/router/pull/592), on trunk). The Health tab counts rescues and exhausted
+   requests over the last 24 hours, and `GET /admin/v1/debug/calls?status=rescued` lists the rescued calls (item 8).
+   A live capacity outage has never been exercised against production. **Live** offline; **unverified** in production.
 7. **Run the standing test battery: very easy, easy, medium, hard, very hard, refusal, images, very long context.**
    The battery is one repeatable set in [AUTO_BATTERY.md](docs/AUTO_BATTERY.md): the frozen 21-task fixture under
    `bench/nuri/auto_battery/` and `bench/nuri/auto_battery.py` (`replay`, `run`, `compare`). Each run records served
    model, rescue, answer, latency and failure, and `compare` treats any lower completion or quality on any band as a
    regression ([#637](https://github.com/eminogrande/router/issues/637)). Offline `replay` is **live**; the funded
    live run is **partly live** — the command exists, but a live baseline is UNVERIFIED until one is recorded with its
-   serving revision. The separate open issues (images [#626](https://github.com/eminogrande/router/issues/626),
-   compaction [#628](https://github.com/eminogrande/router/issues/628), model-switch handover
-   [#627](https://github.com/eminogrande/router/issues/627)) remain.
+   serving revision. The model-switch handover is pinned at the three output boundaries
+   ([#627](https://github.com/eminogrande/router/issues/627) in
+   [#648](https://github.com/eminogrande/router/pull/648), on trunk); the image-retry and compaction pins
+   landed on trunk as well ([#626](https://github.com/eminogrande/router/issues/626) in
+   [#650](https://github.com/eminogrande/router/pull/650), [#628](https://github.com/eminogrande/router/issues/628)
+   in [#651](https://github.com/eminogrande/router/pull/651)).
 8. **Read the failure logbook and live call inspector.** When a call fails or looks wrong, and before comparing
    changes. `GET /admin/v1/debug/calls` (admin-only, read-only, merged in
    [#616](https://github.com/eminogrande/router/pull/616)) lists recent, failed and rescued calls with the planned and
@@ -259,6 +288,26 @@ explains which checks run unattended, how to run a funded comparison and when to
 These are small operator runs, not benchmarks: the calibration is 12 requests, the A/B is 8 tasks and is a latency
 result rather than a quality win, 21 ms is not a cold-cache or p95 figure, and the `v0.2.0` correlation is not a
 `v0.3.0` measurement. Rerun them on your own workload before making capacity decisions.
+
+### Recorded comparisons with a revision and a sample size
+
+Every row below is on a public issue with its commands and raw counts. The first two rows used live `402-v0.3.53`
+(`23da618`), which is what `GET /v1/version` reports; the remaining rows are offline tests or trunk work on the
+revision each row names. **None of them is a quality win for Auto**, and no number here is a baseline.
+
+| Record | Revisions | Sample | What was measured | Limits |
+| --- | --- | --- | --- | --- |
+| 402 Auto against upstream `weave-auto` on unseen prompts ([#387](https://github.com/eminogrande/router/issues/387#issuecomment-8275545778)) | Live 402 Auto `402-v0.3.53`; upstream `af26538` as recorded after the run | 308 paired prompts: 101 low, 104 medium, 103 high | Non-empty answers 211/308 against 116/308; HTTP 200 on 285/308 against 308/308 (23 timeouts on the high band); latency p50/p90 20.9 s/80.8 s against 6.58 s/18.0 s; reported cost $0.120 against $0.218 | Delivery and latency only. The [audit](https://github.com/eminogrande/router/issues/387#issuecomment-8277574428) found answer text was not retained, so correctness cannot be graded; request order was fixed; trials were not repeated; a timeout cannot be attributed to provider, router or client. Earlier smaller runs on the same issue (6 and 18 prompts) are superseded. |
+| 402 Auto alone under real coding load ([#387](https://github.com/eminogrande/router/issues/387#issuecomment-8269566783), [ThinkPad](https://github.com/eminogrande/router/issues/387#issuecomment-8269290635)) | Live 402 Auto `402-v0.3.53`; client Pi 1.12.0 | Pi 5: 10 sessions, 214 requests. ThinkPad: 51 turns across 2 tasks | 0 non-200, 0 `Retry-After`, 0 over-limit on both; all 10 Pi 5 sessions ended `rc=0` with a locally re-verified commit; one ThinkPad session died inside a long tool call under host memory pressure and passed when re-run | No upstream arm: neither machine holds the upstream credential, so this is availability, not a comparison. Wall time for the same prompt varied 3x with the served model, which is routing variance, not a speed signal. |
+| Capacity signal on every-route-refused turns ([#572](https://github.com/eminogrande/router/issues/572#issuecomment-8262476261), [#573](https://github.com/eminogrande/router/pull/573)) | In the live build since `402-v0.3.52` | 40 failing-first assertions across Messages, Chat and Responses; 17 regenerated goldens; a localhost run with the real Pi client against a mock upstream | `capacity_exhausted` with `Retry-After: 10` on a transient refusal, or `retry_after: 10` inside the first error frame once the stream is primed; `upstream_outcome_unknown` with `x-should-retry: false` after output; permanent refusals unchanged | Never observed in production. Pi's SDK ignores `error.code` and retries `503` on its own schedule, so a client that waits on the signal must opt in (next row). |
+| Pi client capacity wait ([#572](https://github.com/eminogrande/router/issues/572#issuecomment-8269112419), [#601](https://github.com/eminogrande/router/pull/601), [#604](https://github.com/eminogrande/router/pull/604)) | Trunk `402-v0.3.54`; not in the live build | 145 tests, 6 of them driving the real Pi agent loop against a loopback fixture | One request per attempt with the model's own retries off; the wait tool never appears in a request; cancel sends nothing; a standalone session reopened mid-wait resumes the turn, while an RPC session leaves it to the host; a wait past its retention limit expires | Opt-in `X402_CAPACITY_WAIT=1`. No live 402 Auto trial. A wait does not survive a T3 runner restart: measured and independently re-measured on T3 `0.1.18` ([#572](https://github.com/eminogrande/router/issues/572#issuecomment-8280709793)). |
+| Saturation and recovery under concurrency ([#592](https://github.com/eminogrande/router/pull/592)) | Trunk `996c5fed5`, in `402-v0.3.54` | 6 scenarios; 12/12 pass on a Pi 5 (`go1.26.12 linux/arm64`) and 12/12 again on a local `go test` run | Turns above a fixture ceiling park, recover when capacity returns and settle once; an over-window outage settles nothing; committed work never replays | Synthetic loopback fixture and a virtual clock, no real provider capacity. |
+
+**The controlled live matched comparison is blocked, not run.** [#387](https://github.com/eminogrande/router/issues/387)
+asks for identical unseen prompts, randomized order and repeated trials against fork, upstream and pinned baselines. Its
+runner passes its offline gates but fails closed on every live preflight (`ready: false`, last at 2027-01-01 11:59Z):
+the router has no server-side proof that a chat turn cannot spend past an allowance, so a live campaign would be an
+unenforceable spend. Until that proof exists, the rows above are what there is, and they are inconclusive on quality.
 
 For a discriminating quality benchmark of the CodeFast unlimited models (LiveCodeBench v6 hard split,
 official tests, both protocol endpoints, vision probe), see
