@@ -179,7 +179,7 @@ func (s *Service) ProxyOpenAIChatCompletion(ctx context.Context, body []byte, w 
 	}, func(routeCtx context.Context) (routingpolicy.TurnRoute, error) {
 		return taskArm.route(routeCtx, s.runTurnLoop)(env, feats, turnRequest{Strategy: strategy, APIKeyID: facts.APIKeyID, InstallationID: facts.InstallationID}, subAgentHint, r.Header, routeRequest)
 	})
-	defer routeRes.ReleaseCooldownProbes()
+	defer releaseTurnResources(routePrime, routeRes)
 	var escalationCapture *capture.Writer
 	defer func() {
 		s.completeEscalation(ctx, routeRes, returnErr, escalationCapture, translate.EscalationResponseChat)

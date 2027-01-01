@@ -66,3 +66,8 @@ func flushPrimedRouteRefusal(prime *sse.PrimeWriter, w http.ResponseWriter, emit
 	flushPrimedRefusal(prime, w, emit, err)
 	return err
 }
+
+func releaseTurnResources(prime *sse.PrimeWriter, routeRes routingpolicy.TurnRoute) {
+	prime.Close()
+	routeRes.ReleaseCooldownProbes()
+}

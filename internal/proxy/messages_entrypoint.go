@@ -145,7 +145,7 @@ func (s *Service) ProxyMessages(ctx context.Context, body []byte, w http.Respons
 		}
 		return taskArm.route(routeCtx, s.runTurnLoop)(env, feats, turnRequest{Strategy: strategy, APIKeyID: facts.APIKeyID, InstallationID: facts.InstallationID}, childHint, r.Header, req)
 	})
-	defer routeRes.ReleaseCooldownProbes()
+	defer releaseTurnResources(routePrime, routeRes)
 	var escalationCapture *capture.Writer
 	defer func() {
 		if !conversation.PreparingHandoff(ctx) {
