@@ -155,9 +155,6 @@ router key or a supported Lightning credential. Those requests skip x402 verific
 
 See the [release and rollback map](docs/NURI-ARCHITECTURE.md#release-and-rollback), [operator checklist](deploy/nuri/README.md#one-time-operator-activation), the [model refresh checklist](docs/NURI-REFRESH-CHECKLIST.md) and [open verification record](https://github.com/eminogrande/router/issues/54). Update both maps and the [changelog](docs/NURI-CHANGELOG.md) whenever the boundaries or deployment path change.
 
-[Decision log](docs/decisions.md). [Reproducible results](docs/NURI-MAINTENANCE.md#how-to-decide-whether-the-fork-improved) and
-[measured results](#measured-results) are recorded separately from planned work.
-
 ## What we changed and why
 
 | Problem we hit | What we changed |
