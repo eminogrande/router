@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
 	"weave-os/router/internal/billing"
 	"weave-os/router/internal/dispatch"
 	"weave-os/router/internal/ingress"
+	"weave-os/router/internal/observability"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/openaicompat"
 	"weave-os/router/internal/proxy"
@@ -28,6 +30,7 @@ import (
 	"weave-os/router/internal/router/catalog"
 	"weave-os/router/internal/router/hmm"
 	"weave-os/router/internal/router/policy"
+	"weave-os/router/internal/router/sessionpin"
 )
 
 // Saturation and recovery acceptance for the capacity signal (#572 slice 1)
@@ -175,7 +178,7 @@ func newSaturationFixture(t *testing.T) *saturationFixture {
 func (f *saturationFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	route := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/p/"), "/", 2)[0]
-	marker := gjson.GetBytes(body, "messages.0.content").String()
+	marker := saturationMarker(body)
 	model := gjson.GetBytes(body, "model").String()
 	stream := gjson.GetBytes(body, "stream").Bool()
 
@@ -256,6 +259,26 @@ func (f *saturationFixture) snapshot() saturationSnapshot {
 		admittedByMarker: copySaturationCounts(f.admittedByMarker),
 		routesByMarker:   copySaturationRoutes(f.routesByMarker),
 	}
+}
+
+// saturationMarker reads the turn's marker from the last user message, so a
+// multi-turn session can keep an identical first message and session key.
+func saturationMarker(body []byte) string {
+	var payload struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	for i := len(payload.Messages) - 1; i >= 0; i-- {
+		if payload.Messages[i].Role == "user" {
+			return payload.Messages[i].Content
+		}
+	}
+	return ""
 }
 
 func copySaturationCounts(in map[string]int) map[string]int {
@@ -402,16 +425,17 @@ const (
 )
 
 type saturationSession struct {
-	marker  string
-	model   string
-	stream  bool
-	cancel  context.CancelFunc
-	done    chan struct{}
-	rec     *httptest.ResponseRecorder
-	err     error
-	hold    time.Duration
-	wall    time.Duration
-	cancels bool
+	marker    string
+	requestID string
+	model     string
+	stream    bool
+	cancel    context.CancelFunc
+	done      chan struct{}
+	rec       *httptest.ResponseRecorder
+	err       error
+	hold      time.Duration
+	wall      time.Duration
+	cancels   bool
 }
 
 type saturationHarness struct {
@@ -429,7 +453,7 @@ type saturationHarness struct {
 	baseline  int
 }
 
-func newSaturationHarness(t *testing.T) *saturationHarness {
+func newSaturationHarness(t *testing.T, pins sessionpin.Store) *saturationHarness {
 	t.Helper()
 	baseline := runtime.NumGoroutine()
 	pool := backupPool(t, 4).choices
@@ -474,7 +498,7 @@ func newSaturationHarness(t *testing.T) *saturationHarness {
 	require.NoError(t, err)
 	svc := proxy.WithDeps(
 		proxy.WithStrategyPorts(
-			proxy.NewService(scorer, dispatch.NewClients(clients), nil, nil, false, providers.ProviderAnthropic, "claude-haiku-4-5", nil),
+			proxy.NewService(scorer, dispatch.NewClients(clients), nil, pins, false, providers.ProviderAnthropic, "claude-haiku-4-5", nil),
 			hmm.ServingPorts(),
 		),
 		proxy.Deps{
@@ -498,14 +522,23 @@ func (h *saturationHarness) autoRoutes() []string {
 	return routes
 }
 
+// saturationInstallation derives one stable installation per session key, so
+// sequential turns of the same session share an installation (and its pins)
+// while concurrent sessions stay isolated.
+func saturationInstallation(sessionKey string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("saturation-installation:"+sessionKey)).String()
+}
+
 func (h *saturationHarness) start(sessionKey, marker, model string, stream bool) *saturationSession {
 	h.t.Helper()
-	installation := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(h.sessions)+1)
-	ctx := router.WithStrategy(authedCtx(installation), saturationAutoStrategy)
+	installation := saturationInstallation(sessionKey)
+	requestID := "saturation-request-" + marker
+	ctx := observability.WithRequestID(authedCtx(installation), requestID)
+	ctx = router.WithStrategy(ctx, saturationAutoStrategy)
 	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, "saturation-org")
 	ctx = requestcontext.WithClientIdentity(ctx, requestcontext.ClientIdentity{SessionID: "session-" + sessionKey})
 	ctx, cancel := context.WithCancel(ctx)
-	s := &saturationSession{marker: marker, model: model, stream: stream, cancel: cancel, done: make(chan struct{})}
+	s := &saturationSession{marker: marker, requestID: requestID, model: model, stream: stream, cancel: cancel, done: make(chan struct{})}
 	h.mu.Lock()
 	h.sessions = append(h.sessions, s)
 	h.active++
@@ -522,7 +555,11 @@ func (h *saturationHarness) start(sessionKey, marker, model string, stream bool)
 			h.active--
 			h.mu.Unlock()
 		}()
-		body := []byte(`{"model":"` + model + `","stream":` + boolWord(stream) + `,"messages":[{"role":"user","content":"` + marker + `"}]}`)
+		// The first message is stable per session so every turn of one session
+		// derives the same session key; the last message carries this turn's marker.
+		body := []byte(`{"model":"` + model + `","stream":` + boolWord(stream) +
+			`,"messages":[{"role":"user","content":"saturation session ` + sessionKey + `"},` +
+			`{"role":"user","content":"` + marker + `"}]}`)
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
 		started, startedWall := h.clock.Now(), time.Now()
@@ -687,7 +724,39 @@ func (h *saturationHarness) report() saturationReport {
 	encoded, err := json.Marshal(r)
 	require.NoError(h.t, err)
 	h.t.Logf("saturation_report=%s", encoded)
+	h.requireSettlementPerTurn(snap)
 	return r
+}
+
+// requireSettlementPerTurn pins settlement identity per turn: each turn that
+// served settles exactly once under its own RouterRequestID and IdempotencyKey,
+// no turn settles twice, an unserved turn settles nothing, and the settled
+// RouterModel is the model that served that session. A total debit count alone
+// cannot catch one session double-debiting while another skips.
+func (h *saturationHarness) requireSettlementPerTurn(snap saturationSnapshot) {
+	h.t.Helper()
+	byRequest := map[string]billing.DebitParams{}
+	for _, d := range h.repo.recordedDebits() {
+		require.NotEmpty(h.t, d.RouterRequestID, "a settlement must carry its turn's RouterRequestID")
+		require.Equal(h.t, d.RouterRequestID, d.IdempotencyKey, "a settlement's idempotency key must pin its turn identity")
+		_, duplicate := byRequest[d.RouterRequestID]
+		require.False(h.t, duplicate, "turn %s must settle at most once", d.RouterRequestID)
+		byRequest[d.RouterRequestID] = d
+	}
+	for _, s := range h.sessions {
+		debit, settled := byRequest[s.requestID]
+		outcome := s.outcome(snap)
+		if outcome != saturationServed && outcome != saturationRecovered {
+			require.False(h.t, settled, "turn %s ended as %s and must settle nothing", s.marker, outcome)
+			continue
+		}
+		require.True(h.t, settled, "turn %s served and must settle exactly once", s.marker)
+		delete(byRequest, s.requestID)
+		servedModel := s.rec.Header().Get(requestcontext.HeaderRouterModel)
+		require.NotEmpty(h.t, servedModel, "turn %s must report the model that served it", s.marker)
+		require.Equal(h.t, servedModel, debit.RouterModel, "turn %s must settle the model that served it", s.marker)
+	}
+	require.Empty(h.t, byRequest, "no settlement may exist without a served session")
 }
 
 func parseSaturationDuration(v string) time.Duration {
@@ -756,7 +825,7 @@ func (h *saturationHarness) requireQuiescent(r saturationReport) {
 // window and recover when capacity returns.
 func TestCapacitySaturationRampAboveCeilingThenRestore(t *testing.T) {
 	const ceiling, workers = 3, 8
-	h := newSaturationHarness(t)
+	h := newSaturationHarness(t, nil)
 	h.fixture.setCeiling(ceiling)
 	h.fixture.holdAdmitted()
 	sessions := make([]*saturationSession, workers)
@@ -806,7 +875,7 @@ func TestCapacitySaturationRampAboveCeilingThenRestore(t *testing.T) {
 // refused in the first round. The held turn must re-walk every route and serve.
 func TestCapacityAllRoutesCongestedRecoverOnARefusedRoute(t *testing.T) {
 	const workers = 6
-	h := newSaturationHarness(t)
+	h := newSaturationHarness(t, nil)
 	routes := h.autoRoutes()
 	for _, route := range routes {
 		h.fixture.setMode(route, saturationCongested)
@@ -846,7 +915,7 @@ func TestCapacityAllRoutesCongestedRecoverOnARefusedRoute(t *testing.T) {
 // An outage that outlasts the router's own retry window ends as a
 // machine-readable capacity result with a bounded retry hint.
 func TestCapacityOverWindowExhaustionCarriesRetryHint(t *testing.T) {
-	h := newSaturationHarness(t)
+	h := newSaturationHarness(t, nil)
 	for _, route := range h.autoRoutes() {
 		h.fixture.setMode(route, saturationCongested)
 	}
@@ -877,7 +946,7 @@ func TestCapacityOverWindowExhaustionCarriesRetryHint(t *testing.T) {
 // cut stays ambiguous, a caller that leaves is not an upstream ambiguity, and an
 // unaffected session keeps serving.
 func TestCapacityAmbiguousAndDisconnectedWorkNeverReplays(t *testing.T) {
-	h := newSaturationHarness(t)
+	h := newSaturationHarness(t, nil)
 	primary := h.autoRoutes()[0]
 	h.fixture.setMode(primary, saturationCutAfterCommit)
 
@@ -928,7 +997,7 @@ func TestCapacityAmbiguousAndDisconnectedWorkNeverReplays(t *testing.T) {
 // settles nothing, and the other held turns still recover.
 func TestCapacityCancellationIsolatesWaitingSessions(t *testing.T) {
 	const ceiling, workers, cancelled = 2, 6, 2
-	h := newSaturationHarness(t)
+	h := newSaturationHarness(t, nil)
 	h.fixture.setCeiling(ceiling)
 	h.fixture.holdAdmitted()
 	sessions := make([]*saturationSession, workers)
@@ -991,7 +1060,13 @@ func TestCapacityCancellationIsolatesWaitingSessions(t *testing.T) {
 // The set of available routes changes from turn to turn on one service: a route
 // refused earlier must be usable again, and the last survivor must serve.
 func TestCapacityAvailableRoutesChangeAcrossTurns(t *testing.T) {
-	h := newSaturationHarness(t)
+	// One installation and session across the four turns on one service
+	// (saturationInstallation keys off sessionKey). The existing pin store is
+	// wired so the saved Auto pin is session-scoped: it is withdrawn while its
+	// route is down and resumes when the route returns.
+	pins := newProviderRescuePinStore()
+	h := newSaturationHarness(t, pins)
+	pins.now = h.clock.Now
 	routes := h.autoRoutes()
 	models := map[string]string{}
 	for _, d := range h.pool[:len(h.pool)-1] {
@@ -1034,8 +1109,17 @@ func TestCapacityAvailableRoutesChangeAcrossTurns(t *testing.T) {
 	require.Equal(t, len(turns), r.Debits, "every turn settles exactly once")
 	require.Zero(t, r.CapacityExhausted+r.Ambiguous+r.Cancelled+r.Other, "no turn may fail, become ambiguous or be cancelled")
 	debits := h.repo.recordedDebits()
-	for i, turn := range turns {
-		require.Equal(t, models[turn.wantServed], debits[i].RouterModel, "turn %s settles the model that served it", turn.name)
+	byRequest := make(map[string]billing.DebitParams, len(debits))
+	for _, d := range debits {
+		byRequest[d.RouterRequestID] = d
 	}
+	for i, turn := range turns {
+		debit, ok := byRequest[h.sessions[i].requestID]
+		require.True(t, ok, "turn %s must settle exactly once", turn.name)
+		require.Equal(t, h.sessions[i].requestID, debit.IdempotencyKey, "turn %s settles under its own idempotency key", turn.name)
+		require.Equal(t, models[turn.wantServed], debit.RouterModel, "turn %s settles the model that served it", turn.name)
+	}
+	require.GreaterOrEqual(t, pins.getCalls, len(turns), "every turn consults the session pin store")
+	require.True(t, pins.hasPin, "the saved Auto pin survives the four turns of one session")
 	h.requireQuiescent(r)
 }
