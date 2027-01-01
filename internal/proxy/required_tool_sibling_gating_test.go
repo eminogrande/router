@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/openai"
 	"weave-os/router/internal/proxy"
+	"weave-os/router/internal/requestcontext"
 	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/hmm"
 
@@ -117,4 +119,34 @@ func TestProxyOpenAIResponses_RequiredToolChoice_SiblingFailoverOffDeliversTooll
 	assert.Contains(t, rec.Body.String(), requiredToolChatText, "the tool-less native reply is delivered when no rescue can run")
 	assert.Contains(t, rec.Body.String(), `"type":"response.completed"`)
 	assert.Len(t, repo.recordedDebits(), 1, "the served turn settles exactly once")
+}
+
+// requiredToolOAuthCtx carries a Claude subscription OAuth token, as the auth
+// middleware stashes it. OAuth makes subscriptionSiblingAllowed true, so the
+// sibling walk sets SubscriptionOnlySibling and only re-serves once the
+// subscription pool is marked unavailable. A required-tool omission never marks
+// the pool unavailable, so the walk cannot run for it and the hold must not
+// withhold the servable tool-less reply.
+func requiredToolOAuthCtx() context.Context {
+	return requestcontext.WithCredentials(requiredToolChatCtx(), &requestcontext.Credentials{
+		Source: requestcontext.SourceSubscription,
+		OAuth:  true,
+		APIKey: []byte("sk-ant-oat01-required-tool-oauth"),
+	})
+}
+
+// #578: with Claude OAuth credentials the sibling walk is subscription-only and
+// cannot run for a required-tool omission. The hold must stay disarmed so the
+// tool-less reply is delivered instead of becoming a 503 no rescue can replace.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_OAuthSubscriptionOnlyDeliversToollessReply(t *testing.T) {
+	f := newRequiredToolChatFixture(t)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	require.NoError(t, f.svc.ProxyOpenAIChatCompletion(requiredToolOAuthCtx(), []byte(requiredToolChatBody), rec, req))
+
+	assert.Zero(t, f.siblingCalls(), "the subscription-only sibling walk cannot run for a tool omission")
+	assert.Contains(t, rec.Body.String(), requiredToolChatText, "the servable tool-less reply is delivered, not withheld")
+	assert.Contains(t, rec.Body.String(), `"finish_reason":"stop"`)
+	assert.Len(t, f.repo.recordedDebits(), 1, "the served turn settles once")
 }

@@ -260,17 +260,15 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_ToollessTextIsWithheldBefo
 	assert.Contains(t, boundary.bodyString(), "toolu_chat")
 }
 
-// The native OpenAI-compatible Chat adapter has no early-stop redo target in
-// this fixture (the compatible sibling is tier-unknown), so the rescue stays
-// disarmed and the tool-less reply is delivered as before. The observer is only
-// armed when a rescue route exists, so a required-tool turn never turns a
-// servable reply into an error.
-func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReachesClientBeforeTerminalFrame(t *testing.T) {
+// The native OpenAI-compatible Chat path arms the hold from the sibling walk's
+// actual eligibility, not from an early-stop redo target. Here the compatible
+// sibling is tier-unknown (no redo target) but the sibling walk is viable, so
+// the tool-less reply is withheld and re-served on the sibling that calls the
+// tool. A required-tool turn never turns a servable reply into an error: it is
+// rescued, not dropped.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatViableSiblingWalkRescues(t *testing.T) {
 	const nativeModel = slowPrimaryModel
-	var terminalWritten, upstreamDone atomic.Bool
 	var calls int32
-	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
-	released := make(chan bool, 1)
 
 	delta := `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"` + nativeModel +
 		`","choices":[{"index":0,"delta":{"role":"assistant","content":"` + requiredToolChatText + `"},"finish_reason":null}]}` + "\n\n"
@@ -281,21 +279,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	decision := slowSiblingDecision()
 	primary := &fakeProvider{proxyResponse: func(w http.ResponseWriter) {
 		atomic.AddInt32(&calls, 1)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, delta)
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		select {
-		case <-boundary.signal:
-			released <- true
-		case <-time.After(5 * time.Second):
-			released <- false
-		}
-		terminalWritten.Store(true)
-		_, _ = io.WriteString(w, terminal)
-		upstreamDone.Store(true)
+		writeSSE(w, delta+terminal)
 	}}
 	siblingToolCall := `data: {"id":"c2","object":"chat.completion.chunk","created":1,"model":"` + slowSiblingModel +
 		`","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
@@ -312,14 +296,15 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	body := `{"model":"` + decision.Model + `","stream":true,"max_tokens":4096,
 "tools":[{"type":"function","function":{"name":"Bash","description":"run","parameters":{"type":"object"}}}],
 "tool_choice":"required","messages":[{"role":"user","content":"list the files in the repo"}]}`
+	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
-	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(body), boundary, req))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(body), rec, req))
 
-	assert.True(t, <-released, "without a rescue route the tool-less content delta reaches the client")
-	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "a committed Chat stream is never re-dispatched")
-	assert.Empty(t, sibling.proxyBodies, "the compatible sibling is never reached")
-	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
-	assert.Contains(t, boundary.bodyString(), `"finish_reason":"stop"`)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "the primary is tried once")
+	assert.NotEmpty(t, sibling.proxyBodies, "the viable sibling walk re-serves the withheld reply")
+	assert.NotContains(t, rec.Body.String(), requiredToolChatText, "the tool-less text never reaches the client")
+	assert.Contains(t, rec.Body.String(), `"tool_calls"`, "the client gets the sibling's tool call")
+	assert.Contains(t, rec.Body.String(), `"finish_reason":"tool_calls"`)
 }
 
 // Control for the two proofs above: the same staged upstream on /v1/messages,

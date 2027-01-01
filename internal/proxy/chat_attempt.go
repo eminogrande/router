@@ -49,7 +49,7 @@ type chatAttemptDeps struct {
 	responsesEndpointKey string
 	crossFormat          *bool
 	firstRouted          bool
-	requireToolCall      bool
+	requireToolCall      *bool
 }
 
 func prepareResponsesTargetNotice(ctx context.Context, deps chatAttemptDeps, target router.Decision, targetMarker string, targetNotice translate.RouterNotice, fundingCtx context.Context) error {
@@ -86,7 +86,7 @@ func (deps chatAttemptDeps) proxyAnthropicAttempt(ctx context.Context, d router.
 	if !deps.env.Stream() {
 		return p.Proxy(ctx, d, prep, w, deps.request)
 	}
-	terminal := newObserver(w, dispatch.NativeStreamAnthropic, deps.requireToolCall)
+	terminal := newObserver(w, dispatch.NativeStreamAnthropic, *deps.requireToolCall)
 	if err := p.Proxy(ctx, d, prep, terminal, deps.request); err != nil {
 		return err
 	}

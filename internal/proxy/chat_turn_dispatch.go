@@ -222,7 +222,6 @@ func (t *chatTurnDispatch) prepareSinks(ctx, credentialCtx context.Context) (con
 	t.preludeBuf.OnSuccessHeaders = switchHeaders(t.routeRes, nil)
 
 	t.toolValidator = t.env.ToolValidator()
-	t.requireToolCall = t.requiredToolRescueArmed(ctx)
 	return fundingCtx, nil
 }
 
@@ -255,7 +254,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		responsesEndpointKey: t.responsesEndpointKey,
 		crossFormat:          &t.crossFormat,
 		firstRouted:          t.firstRouted,
-		requireToolCall:      t.requireToolCall,
+		requireToolCall:      &t.requireToolCall,
 	}
 	buildProviderAttempt := func(target router.Decision, targetOpts translate.EmitOptions, targetMarker string, fundingCtx context.Context) (dispatch.UpstreamAttempt, error) {
 		targetOpts.StripThinkingHistory = targetOpts.StripThinkingHistory || targetOpts.ModelSwitched
@@ -274,10 +273,6 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 		return ctx, attemptBuildErr
 	}
 
-	surfacePurpose := inference.PurposeOpenAIChatCompletions
-	if t.isResponsesWriter {
-		surfacePurpose = inference.PurposeOpenAIResponses
-	}
 	t.rescue = &dispatch.ChatRescue{
 		RescueChain: &dispatch.RescueChain{
 			RescuePorts: rescuePortsFor(ctx, t.s, t.feats.Model, t.decision), Markers: rescueMarkers{t.s.strategyPorts, t.r.Header, announcementTurnFor(t.routeRes, t.replayedModel), t.s.credentials.UsageObserver, sessionLeftPlanOf(t.s)},
@@ -291,7 +286,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 			PreludeBuf:       t.preludeBuf,
 			Attempt:          t.attempt,
 			BuildAttempt:     t.buildAttempt,
-			Surface:          surfacePurpose,
+			Surface:          t.chatSurfacePurpose(),
 			OverflowEstimate: t.overflowEstimateOAI,
 			OutputReserve:    t.outputReserveOAI,
 			MaxTokens:        t.env.RequestedMaxTokens(),
@@ -315,6 +310,7 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	t.rescue.ArmCyberRetry(ctx, t.strategy)
 	t.rescue.ArmSubscriptionRetries(ctx)
 	ctx = t.rescue.ArmRescues(ctx)
+	t.requireToolCall = t.requiredToolRescueArmed(ctx)
 	t.rescue.HoldPrimary()
 	t.rescue.DispatchPrimary(ctx)
 	t.rescue.NotePrimaryFailure(ctx)
@@ -329,6 +325,13 @@ func (t *chatTurnDispatch) dispatchAttempts(ctx, fundingCtx context.Context) (co
 	return ctx, nil
 }
 
+func (t *chatTurnDispatch) chatSurfacePurpose() inference.Purpose {
+	if t.isResponsesWriter {
+		return inference.PurposeOpenAIResponses
+	}
+	return inference.PurposeOpenAIChatCompletions
+}
+
 func (t *chatTurnDispatch) requiredToolRescueArmed(ctx context.Context) bool {
 	if !t.env.RequiresToolCall() {
 		return false
@@ -338,11 +341,7 @@ func (t *chatTurnDispatch) requiredToolRescueArmed(ctx context.Context) bool {
 	if t.s.rescueConfig.EarlyStopRedoModeFor(ctx, rescueTurn, t.decision, t.env.Stream(), false) != flags.EarlyStopRedoOn {
 		return false
 	}
-	target, found := t.s.earlyStopRedoTarget(ctx, rescueBasisForTurn(t.decision, rescueTurn))
-	if !found {
-		return false
-	}
-	return t.s.siblingRescueAllowed(ctx, t.s.gatewaySiblingAllowed(ctx, target)) && !paidFallbackForbiddenForModel(ctx, target.Model)
+	return t.rescue.SiblingViable && !t.rescue.SubscriptionOnlySibling
 }
 
 func (t *chatTurnDispatch) flushPrimedRefusal(err error) {
