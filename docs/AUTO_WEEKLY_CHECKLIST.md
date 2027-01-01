@@ -127,6 +127,16 @@ weekly Auto slice of [CHORES.md](CHORES.md), not a replacement for it.
   `hygiene-<date>.md` for exhausted/throttled providers and rejected subscription accounts
   ([CHORES.md:322-352](CHORES.md), [CHORES.md:642-681](CHORES.md)). The daily test cannot prove which binding served each
   Auto turn or that a rescue walk debited once.
+- [ ] [automated: bench/nuri/auto_battery.py replay] Confirm the standing battery fixture and recorder still pass
+  offline after a routing change. Command: `python3 bench/nuri/auto_battery.py replay`; unit tests:
+  `python3 -m unittest discover -s bench/nuri/tests -p 'test_auto_battery.py' -v` ([AUTO_BATTERY.md](AUTO_BATTERY.md)).
+  The replay proves the recorder and regression rule, never Auto itself, and is never a baseline. **Live.**
+- [ ] [manual] Run the funded live battery and compare it to the previous live baseline. Once a release is serving,
+  run `python3 bench/nuri/auto_battery.py run --serving-revision <tag>` with an Auto credential already in the
+  environment, archive the report with its serving revision, then
+  `python3 bench/nuri/auto_battery.py compare --baseline <prev-live.json> --current <new-live.json>`; exit 1 is a
+  regression on some band ([AUTO_BATTERY.md](AUTO_BATTERY.md)). Approve the spend; the battery never runs live by
+  itself, and a live baseline is **unverified** until the first run is recorded.
 - [ ] [manual] Verify live served-model identity, fallback and rollback readiness beyond the automated gates. Inspect the
   latest `deploy-<date>-<short-sha>.md` and `weekly-summary-<iso-week>.md` for unverified checks and recording gaps;
   confirm the previous image `nuri-router-release:rollback` exists (`docker image inspect nuri-router-release:rollback`
