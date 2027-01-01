@@ -338,8 +338,11 @@ func (t *chatTurnDispatch) requiredToolRescueArmed(ctx context.Context) bool {
 	if t.s.rescueConfig.EarlyStopRedoModeFor(ctx, rescueTurn, t.decision, t.env.Stream(), false) != flags.EarlyStopRedoOn {
 		return false
 	}
-	_, found := t.s.earlyStopRedoTarget(ctx, rescueBasisForTurn(t.decision, rescueTurn))
-	return found
+	target, found := t.s.earlyStopRedoTarget(ctx, rescueBasisForTurn(t.decision, rescueTurn))
+	if !found {
+		return false
+	}
+	return t.s.siblingRescueAllowed(ctx, t.s.gatewaySiblingAllowed(ctx, target)) && !paidFallbackForbiddenForModel(ctx, target.Model)
 }
 
 func (t *chatTurnDispatch) flushPrimedRefusal(err error) {
