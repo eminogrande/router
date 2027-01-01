@@ -135,7 +135,7 @@ comment, and the time of that comment.
    Add a provider-health section: one line per provider that served or failed a turn in the window, with its counts by
    `error_class`. Flag a lane as blocked when its only errors are `auth_rejected` at status 403 or an upstream billing
    block, and as unhealthy when `upstream_5xx` or `timeout` dominates. List the CodeFast lanes explicitly (unlimited
-   OpenAI, unlimited Anthropic, PAYG OpenAI, PAYG Anthropic, nova, codex) so a wallet or package block is visible
+   OpenAI, unlimited Anthropic, PAYG OpenAI, nova, codex) so a wallet or package block is visible
    before it wastes a retry. Read-only; never probe upstream or change eligibility.
 3. Keep issues current: one issue per signature in `eminogrande/router`, label `error-digest`, title
    `Error digest: <class> on <provider>/<model> [<first 8 signature characters>]`. Open one when no open issue with

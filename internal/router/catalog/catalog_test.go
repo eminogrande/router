@@ -47,7 +47,6 @@ func TestCatalog_BindingsReferenceCanonicalProviders(t *testing.T) {
 		providers.ProviderCodeFastCodex:               {},
 		providers.ProviderCodeFastNova:                {},
 		providers.ProviderCodeFastPAYGOpenAI:          {},
-		providers.ProviderCodeFastPAYGAnthropic:       {},
 		providers.ProviderCodeFastUnlimitedOpenAI:     {},
 		providers.ProviderCodeFastUnlimitedAnthropic:  {},
 		providers.ProviderCodeFastUnlimitedOpenAI2:    {},

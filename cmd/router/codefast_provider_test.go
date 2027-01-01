@@ -26,7 +26,6 @@ func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
 			family            providers.TranslationFamily
 		}{
 			{providers.ProviderCodeFastPAYGOpenAI, "https://api.codefast.app/open-source-api/v1", providers.FamilyOpenAICompat},
-			{providers.ProviderCodeFastPAYGAnthropic, "https://api.codefast.app/claude-vertex-api", providers.FamilyAnthropic},
 			{providers.ProviderCodeFastUnlimitedOpenAI, "https://api.codefast.app/core/packages/unlimited/v1", providers.FamilyOpenAICompat},
 			{providers.ProviderCodeFastUnlimitedAnthropic, "https://api.codefast.app/core/packages/unlimited", providers.FamilyAnthropic},
 		} {
@@ -42,27 +41,32 @@ func TestCodeFastBillingRoutesUseSharedKeyWithoutSharingPools(t *testing.T) {
 			})
 		}
 		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedOpenAI], clients[providers.ProviderCodeFastPAYGOpenAI])
-		require.NotSame(t, clients[providers.ProviderCodeFastUnlimitedAnthropic], clients[providers.ProviderCodeFastPAYGAnthropic])
 	}
 }
 
 // TestCodeFastPAYGBaseURLsArePublishedPerAPIBases pins #527 Part 2: the metered
-// (PAYG) CodeFast routes use the published per-API bases instead of the retired
+// (PAYG) CodeFast route uses the published per-API base instead of the retired
 // aggregate-catalog /v1 and bare-host URLs, while keeping the PAYG pool untouched.
+// #625 removed the proprietary PAYG Anthropic route, so the open-source base is
+// the fork's only metered CodeFast lane.
 func TestCodeFastPAYGBaseURLsArePublishedPerAPIBases(t *testing.T) {
 	for provider, want := range map[string]string{
-		providers.ProviderCodeFastPAYGOpenAI:    "https://api.codefast.app/open-source-api/v1",
-		providers.ProviderCodeFastPAYGAnthropic: "https://api.codefast.app/claude-vertex-api",
+		providers.ProviderCodeFastPAYGOpenAI: "https://api.codefast.app/open-source-api/v1",
 	} {
 		require.Equal(t, want, providers.CodeFastBaseURL(provider), provider)
 		require.Equal(t, providers.CodeFastPoolPAYG, providers.CodeFastBillingPool(provider), provider)
 	}
+	require.Empty(t, providers.CodeFastBaseURL("codefast_payg_anthropic"),
+		"the retired proprietary PAYG route has no pinned base")
+	require.Empty(t, providers.CodeFastBillingPool("codefast_payg_anthropic"),
+		"the retired proprietary PAYG route has no billing pool")
+	require.Error(t, providers.ValidateCodeFastBaseURL("codefast_payg_anthropic", "https://api.codefast.app/claude-vertex-api"),
+		"the retired proprietary PAYG base is no longer accepted")
 }
 
 func TestCodeFastBaseURLsAreExactPinnedHTTPSRoutes(t *testing.T) {
 	for _, provider := range []string{
 		providers.ProviderCodeFastPAYGOpenAI,
-		providers.ProviderCodeFastPAYGAnthropic,
 		providers.ProviderCodeFastUnlimitedOpenAI,
 		providers.ProviderCodeFastUnlimitedAnthropic,
 		providers.ProviderCodeFastUnlimitedOpenAI2,

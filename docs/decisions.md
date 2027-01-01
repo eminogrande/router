@@ -64,6 +64,10 @@ Use four logical bindings: PAYG OpenAI-compatible, PAYG Anthropic Messages, unli
 Anthropic Messages. They may share one server-only credential, but exact host/path bindings determine the pool.
 Preserve all built-in Pi providers and the router's existing Codex/Nova registrations.
 
+The fork removed the PAYG Anthropic Messages binding on 2027-01-01 (#625): the fork now has three CodeFast billing
+bindings — PAYG OpenAI-compatible, unlimited OpenAI-compatible and unlimited Anthropic Messages. The Pi-side guide keeps
+describing the four logical bindings, because the choice is a Pi configuration, not a router route.
+
 For Pi, default new sessions to `max` while leaving `/thinking` and `--thinking` switchable. Set `reasoning` and
 model-specific thinking maps on custom entries; clamp or hide unsupported levels. Verify both outgoing payloads and
 usable live responses. See [CodeFast + Pi](CODEFAST-PI.md) for endpoints and bounded evidence.
@@ -84,12 +88,18 @@ safe telemetry, and budget guards under #62. Complete forced per-model/per-proto
 entitlement/no-overage confirmation with #21 before enabling included capacity. Any PAYG canary needs separate
 authorization and its own hard cap.
 
-### OPEN QUESTION — PAYG Claude entitlement
+### RESOLVED (2027-01-01) — The proprietary PAYG Claude route is removed
 
 The tested PAYG Claude model returned `403 NO_ACTIVE_PACKAGE` with `payg_excluded: true` and exclusion reason
 `claude_max_manual_delivery`. Capture-only request formatting passed, but live entitlement is absent. Keep this route
 disabled/quarantined until the provider/account state is independently resolved; do not convert the error into another
 paid request.
+
+**Resolution (#625):** the fork does not wait for that entitlement. The proprietary PAYG route `codefast_payg_anthropic`
+is removed from the provider registry, the catalog, the deployment's provider registration and the lifecycle actor's
+policy, because it carried closed-source Claude models into a metered lane that the Auto product serves from open
+models. Both Unlimited accounts and the open-model PAYG route (`codefast_payg_openai`, explicit model choice only)
+stay. Rollback is a revert of the removal commit.
 
 ### Boundaries
 

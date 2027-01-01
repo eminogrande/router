@@ -45,8 +45,7 @@ func newCodeFastWireServer(t *testing.T) *codeFastWireServer {
 	t.Helper()
 	s := &codeFastWireServer{status: map[string]int{}}
 	paths := map[string]string{
-		"/v1/chat/completions": providers.ProviderCodeFastPAYGOpenAI,
-		"/v1/messages":         providers.ProviderCodeFastPAYGAnthropic,
+		"/v1/chat/completions":                         providers.ProviderCodeFastPAYGOpenAI,
 		"/core/packages/unlimited/v1/chat/completions": providers.ProviderCodeFastUnlimitedOpenAI,
 		"/core/packages/unlimited/v1/messages":         providers.ProviderCodeFastUnlimitedAnthropic,
 	}
@@ -108,8 +107,6 @@ func (s *codeFastWireServer) service(first, second router.Decision, enabled ...s
 	clients := map[string]providers.Client{
 		providers.ProviderCodeFastPAYGOpenAI: openaicompat.NewClientWithModelIDMap(
 			"synthetic-codefast-key", s.URL+"/v1", map[string]string{"moonshotai/kimi-k3.1": "kimi-k3.1-pro", "qwen/qwen4-max": "qwen4-max"}),
-		providers.ProviderCodeFastPAYGAnthropic: anthropic.NewClient(
-			"synthetic-codefast-key", s.URL, anthropic.WithAuthScheme(anthropic.AuthResolvedAPIKey)),
 		providers.ProviderCodeFastUnlimitedOpenAI: openaicompat.NewClientWithModelIDMap(
 			"synthetic-codefast-key", s.URL+"/core/packages/unlimited/v1", map[string]string{"moonshotai/kimi-k3.1": "kimi-k3.1-pro", "qwen/qwen4-max": "qwen4-max"}),
 		providers.ProviderCodeFastUnlimitedAnthropic: anthropic.NewClient(
@@ -142,7 +139,6 @@ func TestCodeFastBillingRoutesSyntheticRequestResponse(t *testing.T) {
 		anthropicImage                          bool
 	}{
 		{name: "PAYG OpenAI", provider: providers.ProviderCodeFastPAYGOpenAI, model: "moonshotai/kimi-k3.1", upstream: "kimi-k3.1-pro", effort: "max"},
-		{name: "PAYG Anthropic", provider: providers.ProviderCodeFastPAYGAnthropic, model: "claude-sonnet-5", upstream: "claude-sonnet-5", effort: "high", anthropicImage: true},
 		{name: "unlimited OpenAI", provider: providers.ProviderCodeFastUnlimitedOpenAI, model: "qwen/qwen4-max", upstream: "qwen4-max", effort: "xhigh"},
 		{name: "unlimited Anthropic", provider: providers.ProviderCodeFastUnlimitedAnthropic, model: "moonshotai/kimi-k3.1", upstream: "kimi-k3.1-pro", effort: "high", anthropicImage: true},
 	} {
@@ -217,5 +213,4 @@ func TestCodeFastUnlimitedFailureNeverCallsPAYG(t *testing.T) {
 	require.Len(t, server.calls(providers.ProviderCodeFastUnlimitedOpenAI), 1)
 	require.Len(t, server.calls(providers.ProviderCodeFastUnlimitedAnthropic), 1)
 	require.Empty(t, server.calls(providers.ProviderCodeFastPAYGOpenAI))
-	require.Empty(t, server.calls(providers.ProviderCodeFastPAYGAnthropic))
 }

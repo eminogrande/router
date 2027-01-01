@@ -1,5 +1,7 @@
 package catalog
 
+import "weave-os/router/internal/providers"
+
 func withoutProviders(bindings []ProviderBinding, dropped []string) []ProviderBinding {
 	kept := make([]ProviderBinding, 0, len(bindings))
 	for _, binding := range bindings {
@@ -11,6 +13,16 @@ func withoutProviders(bindings []ProviderBinding, dropped []string) []ProviderBi
 			}
 		}
 		if !retired {
+			kept = append(kept, binding)
+		}
+	}
+	return kept
+}
+
+func withoutRetiredProviders(bindings []ProviderBinding) []ProviderBinding {
+	kept := make([]ProviderBinding, 0, len(bindings))
+	for _, binding := range bindings {
+		if !providers.IsRetired(binding.Provider) {
 			kept = append(kept, binding)
 		}
 	}
@@ -29,10 +41,18 @@ func withDiscovered(models []Model) []Model {
 		}
 		out = append(out, model)
 	}
-	return append(out, discoveredModels...)
+	for _, model := range discoveredModels {
+		model.Providers = withoutRetiredProviders(model.Providers)
+		if len(model.Providers) == 0 {
+			continue
+		}
+		out = append(out, model)
+	}
+	return out
 }
 
 func insertDiscovered(providers, extra []ProviderBinding) []ProviderBinding {
+	extra = withoutRetiredProviders(extra)
 	if len(extra) == 0 {
 		return providers
 	}

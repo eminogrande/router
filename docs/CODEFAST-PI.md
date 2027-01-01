@@ -230,7 +230,8 @@ env -u PI_REASONING_LEVEL pi --no-session --no-tools \
   entitlement, and a metered request is not proof that a package covers it.
 - Quarantine a route only on a structured refusal of that exact account and route: `403 NO_ACTIVE_PACKAGE` with
   `payg_excluded: true` and an exclusion reason, as observed on 2026-12-15 on one account's Claude route
-  (`claude_max_manual_delivery`, an account-delivery package, which the published FAQ excludes from PAYG).
+  (`claude_max_manual_delivery`, an account-delivery package, which the published FAQ excludes from PAYG). The fork
+  removed that route entirely on 2027-01-01 (#625), so the observation is history and no longer a live quarantine.
 - That quarantine is not permanent. Re-check the route after an entitlement change (a package activated or expired, a
   mode switched, a key replaced) before serving it again, and record the result on the issue.
 - A generic `403`, `401` or transport failure is not an exclusion and does not quarantine a route permanently. Report
@@ -251,12 +252,22 @@ The accepted routing boundary is in [the decision log](decisions.md) and
 6. Record only safe telemetry: logical route, pool, model, requested/effective effort, fallback/reservation state.
 
 Router-side base URLs live in `internal/providers/codefast.go` and are changed separately from this document. As of
-2026-12-31 the router's two metered (PAYG) routes use the published per-API bases: `https://api.codefast.app/open-source-api/v1`
-for `codefast_payg_openai` and `https://api.codefast.app/claude-vertex-api` for `codefast_payg_anthropic`. They no
-longer name the retired aggregate-catalog `https://api.codefast.app/v1` or the bare host `https://api.codefast.app`,
-and `ValidateCodeFastBaseURL` rejects both. The Unlimited routes keep their own pinned
-`https://api.codefast.app/core/packages/unlimited*` paths and pool, and the PAYG routes stay explicit-model only
+2026-12-31 the router's metered (PAYG) route uses the published per-API base `https://api.codefast.app/open-source-api/v1`
+for `codefast_payg_openai`; it no longer names the retired aggregate-catalog `https://api.codefast.app/v1` or the bare host
+`https://api.codefast.app`, and `ValidateCodeFastBaseURL` rejects both. The Unlimited routes keep their own pinned
+`https://api.codefast.app/core/packages/unlimited*` paths and pool, and the PAYG route stays explicit-model only
 (`ForceModelOnly`) with no Auto or sponsorship change.
+
+As of 2027-01-01 (#625) the fork no longer carries the proprietary PAYG route `codefast_payg_anthropic` on
+`https://api.codefast.app/claude-vertex-api`. That route served closed-source Claude models from the prepaid balance, so
+it is gone from the provider registry, from the catalog and from the deployment's provider registration, and the
+lifecycle actor no longer follows its listings (`config/nuri-lifecycle.json` lists it under `skip_providers`). The name
+stays retired in `internal/providers/retired.go`, like `makora`, so a stored exclusion entry or a stale credential key
+that names it is filtered instead of acted on. Both Unlimited accounts and the open-model PAYG route are unchanged: `codefast_payg_openai`
+still serves `deepseek/deepseek-v4.1-flash`, `moonshotai/kimi-k3.1` and `qwen/qwen4-max` on an explicit model choice
+only, and `CODEFAST_API_KEY` / `CODEFAST_API_KEY_2` keep their four Unlimited routes. The Codex and Nova channels are
+untouched. Rollback is a revert of the removal commit: it restores the provider constant, the catalog binding builder,
+the registration entry and the `curated_providers` policy entry.
 
 ### Optional second Unlimited account (`CODEFAST_API_KEY_2`)
 

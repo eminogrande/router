@@ -9,7 +9,6 @@ const (
 	ProviderCodeFastCodex               = "codefast_codex"
 	ProviderCodeFastNova                = "codefast_nova"
 	ProviderCodeFastPAYGOpenAI          = "codefast_payg_openai"
-	ProviderCodeFastPAYGAnthropic       = "codefast_payg_anthropic"
 	ProviderCodeFastUnlimitedOpenAI     = "codefast_unlimited_openai"
 	ProviderCodeFastUnlimitedAnthropic  = "codefast_unlimited_anthropic"
 	ProviderCodeFastUnlimitedOpenAI2    = "codefast_unlimited_openai_2"
@@ -27,7 +26,6 @@ type codeFastRoute struct {
 
 var codeFastRoutes = map[string]codeFastRoute{
 	ProviderCodeFastPAYGOpenAI:          {baseURL: "https://api.codefast.app/open-source-api/v1", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
-	ProviderCodeFastPAYGAnthropic:       {baseURL: "https://api.codefast.app/claude-vertex-api", pool: CodeFastPoolPAYG, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedOpenAI:     {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedAnthropic:  {baseURL: "https://api.codefast.app/core/packages/unlimited", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY"},
 	ProviderCodeFastUnlimitedOpenAI2:    {baseURL: "https://api.codefast.app/core/packages/unlimited/v1", pool: CodeFastPoolUnlimited, keyEnvVar: "CODEFAST_API_KEY_2"},
@@ -78,7 +76,6 @@ func init() {
 	ProviderFamilies[ProviderCodeFastCodex] = FamilyOpenAICompat
 	ProviderFamilies[ProviderCodeFastNova] = FamilyAnthropic
 	ProviderFamilies[ProviderCodeFastPAYGOpenAI] = FamilyOpenAICompat
-	ProviderFamilies[ProviderCodeFastPAYGAnthropic] = FamilyAnthropic
 	ProviderFamilies[ProviderCodeFastUnlimitedOpenAI] = FamilyOpenAICompat
 	ProviderFamilies[ProviderCodeFastUnlimitedAnthropic] = FamilyAnthropic
 	ProviderFamilies[ProviderCodeFastUnlimitedOpenAI2] = FamilyOpenAICompat

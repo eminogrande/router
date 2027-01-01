@@ -42,25 +42,26 @@ func TestCodeFastPAYGBindingsRequireExplicitModelChoice(t *testing.T) {
 		require.False(t, binding.CodeFastIncluded, id)
 		require.Equal(t, upstream, binding.UpstreamID, id)
 		_, ok = BindingFor(id, providers.ProviderCodeFastPAYGAnthropic)
-		require.False(t, ok, "PAYG Anthropic must not invent non-Claude model entitlements: %s", id)
+		require.False(t, ok, "PAYG must not invent non-Claude model entitlements: %s", id)
 	}
 }
 
-func TestCodeFastPAYGAnthropicBindsOnlyExplicitClaudeModels(t *testing.T) {
-	found := 0
+// #625 removed the proprietary CodeFast PAYG route, so no catalog model carries
+// it any more. The name is the retired constant, which keeps the assertion
+// meaningful now that the route is gone from the registry.
+func TestNoCatalogModelCarriesTheRetiredProprietaryPAYGRoute(t *testing.T) {
+	const retired = providers.ProviderCodeFastPAYGAnthropic
 	for _, model := range Models {
+		_, found := BindingFor(model.ID, retired)
+		require.False(t, found, "the retired proprietary PAYG route must not bind %s", model.ID)
 		for _, binding := range model.Providers {
-			if binding.Provider != providers.ProviderCodeFastPAYGAnthropic {
-				continue
-			}
-			found++
-			require.Contains(t, codeFastPAYGClaudeModels, model.ID)
-			require.True(t, binding.ForceModelOnly, model.ID)
-			require.False(t, binding.CodeFastIncluded, model.ID)
-			require.Equal(t, model.ID, binding.UpstreamID)
+			require.NotEqual(t, retired, binding.Provider, model.ID)
 		}
 	}
-	require.Equal(t, len(codeFastPAYGClaudeModels), found)
+	require.False(t, providers.IsCodeFastBillingProvider(retired),
+		"the retired proprietary PAYG route is no longer a billing provider")
+	require.True(t, providers.IsRetired(retired),
+		"the retired proprietary PAYG route is retired, so stale references are filtered")
 }
 
 func TestCodeFastUnlimitedPrimaryBindingKeepsPaidListPricing(t *testing.T) {
