@@ -161,9 +161,20 @@ func applyDemotionCooldowns(ctx context.Context, s *Service, req *router.Request
 	return ctx, demoted
 }
 
+func observedCooldownDeadline(res routingpolicy.TurnRoute, servedModel string) (time.Time, bool) {
+	if until, probed := res.CooldownProbes[servedModel]; probed {
+		return until, true
+	}
+	until, readmitted := res.SessionCooldownModels[servedModel]
+	return until, readmitted
+}
+
 func clearRecoveredCooldown(ctx context.Context, s *Service, res routingpolicy.TurnRoute, servedModel string, proxyErr error) {
-	observedUntil, probed := res.CooldownProbes[servedModel]
-	if !probed || proxyErr != nil {
+	if proxyErr != nil {
+		return
+	}
+	observedUntil, observed := observedCooldownDeadline(res, servedModel)
+	if !observed {
 		return
 	}
 	pinRole := res.PinRole

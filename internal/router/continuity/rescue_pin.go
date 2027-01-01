@@ -6,7 +6,11 @@ import (
 )
 
 func TemporaryRescue(pin sessionpin.Pin) bool {
-	switch pin.Reason {
+	return TemporaryRescueReason(pin.Reason)
+}
+
+func TemporaryRescueReason(reason string) bool {
+	switch reason {
 	case sessionpin.ReasonRescueSiblingFailover, sessionpin.ReasonRescueEarlyStopRedo,
 		sessionpin.ReasonRescueCyberRefusalRetry, sessionpin.ReasonRescueCyberRefusalRepin,
 		candidates.PolicyDeadlineDefaultReason:

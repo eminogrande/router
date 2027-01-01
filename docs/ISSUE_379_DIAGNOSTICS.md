@@ -1,13 +1,13 @@
 # Issue 379: outage, credit and recovery diagnostics
 
-Tests and diagnostics. No serving default changed; with the continuity planner
-enabled, a rescue-born pin is a soft choice for the next Auto turn since #177:
-the fresh pick wins whenever it names a different model, and the pin refreshes
-to the fresh reason when the scorer agrees with it. Softening does not apply
-when the planner is disabled (`ROUTER_PLANNER_ENABLED=false`), in tool-result
-turns that are pinned sticky, or when the fresh pick is the same model (including
-only a different provider); those cases keep the pin or fall back to the
-ordinary planner decision as before.
+Tests and diagnostics. No serving default changed; a rescue-born pin is a soft
+choice for the next Auto turn since #177: the fresh pick wins whenever it names
+a different route — another model, or the same model on another provider — and
+the pin refreshes to the fresh reason when the scorer agrees with it. The
+recheck also runs with the planner disabled (`ROUTER_PLANNER_ENABLED=false`); a
+scorer outage there keeps the rescue pin instead of failing the turn. Softening
+does not apply in tool-result turns that are pinned sticky. A cooling arm the
+rescue walk readmitted and that then answers has its cooldown cleared at once.
 
 ## Reproduce
 

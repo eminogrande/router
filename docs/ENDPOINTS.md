@@ -129,8 +129,9 @@ The reason reports the planner's switch code (`no_pin`, `ev_positive`,
 `tier_upgrade`, `pin_model_missing`, `hmm_confident_upgrade`, `hmm_phase_change`,
 or `rescue_recovery`) when the fresh pick wins. `no_pin`
 means the planner had no active model pin. `rescue_recovery` means a rescue-born
-pin was released because the scorer picks a different model; it is released the
-same way as any soft planner switch. Other values are `session_pin`
+pin was released because the scorer picks a different route — another model, or
+the same model on another provider; it is released the same way as any soft
+planner switch. Other values are `session_pin`
 (including returning to a pin after rescue), `force_model`, `forced_pin_dropped`,
 `route_selection` (other selections), and `fallback` (a different model served
 in place of the original pick). `x-router-decision` retains the original decision.
