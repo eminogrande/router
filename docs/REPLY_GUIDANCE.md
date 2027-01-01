@@ -1,5 +1,5 @@
 Created: 2026-12-30
-Last edited: 2026-12-30
+Last edited: 2027-01-01
 
 # Reply guidance (Auto requests)
 
@@ -10,22 +10,24 @@ Operator-opt-in, off-by-default reply instructions appended to the outbound syst
 `reply_guidance_action_first` (`ROUTER_REPLY_GUIDANCE_ACTION_FIRST`, `flags.KeyReplyGuidanceActionFirst`), `translate.ReplyGuidanceActionFirst`:
 
 ```
-Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement.
+Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.
 ```
 
 `reply_guidance_terse` (`ROUTER_REPLY_GUIDANCE_TERSE`, `flags.KeyReplyGuidanceTerse`), `translate.ReplyGuidanceTerse`:
 
 ```
-Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim.
+Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.
 ```
 
 `reply_guidance_minimal_changes` (`ROUTER_REPLY_GUIDANCE_MINIMAL_CHANGES`, `flags.KeyReplyGuidanceMinimalChanges`), `translate.ReplyGuidanceMinimalChanges`:
 
 ```
-Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact.
+Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.
 ```
 
 Fragments are joined with a blank line in the order action-first, terse, minimal changes. Each flag is independent; any subset works.
+
+Every fragment ends with the same preservation sentence (`translate.replyGuidancePreserve`): requested language, complete answers, explicit task requirements, needed tool calls and safety. It is repeated inside each fragment because any subset can be the only guidance a request receives, so the combined text carries it once per enabled fragment. No fragment asks for a second generation or a rewrite of the answer.
 
 ## Where guidance is applied
 
@@ -91,7 +93,7 @@ The GET `mode` is the stored override, not the effective serving value. While `o
 
 ## Limitations
 
-- Best effort: an instruction, not enforcement. Compliance is unmeasured here; measure with the paired procedure below.
+- Best effort: an instruction, not enforcement. Compliance is unmeasured here; measure with the paired procedure below and the offline five-arm plan in `bench/nuri/reply_guidance_plan.py` (see `bench/nuri/REPLY_GUIDANCE_PLAN.md`).
 - Context estimates and output limits are not recomputed after appending (the added text is a few dozen tokens).
 - Inbound Gemini requests that name a concrete model (`gemini-*`) are not Auto and are untouched; an inbound Gemini request for `auto`/`weave-auto` is guided like the other Auto surfaces (a strict `generationConfig.responseSchema`/`responseMimeType: application/json` suppresses guidance).
 - Not applied on the Anthropic usage-bypass path (`proxy.bypassToAnthropic` in `usage_bypass.go`): it builds its own emit options without `ReplyGuidance`. That path cannot serve an Auto request anyway: it engages only when `overrides.SubscriptionCoveredTarget` resolves the requested model to a catalog model with a primary Anthropic or OpenAI subscription provider, and `auto` has no catalog entry, so no Auto turn reaches it today.
@@ -101,7 +103,7 @@ The GET `mode` is the stored override, not the effective serving value. While `o
 
 ## Measured effect (2026-12-30)
 
-Small synthetic paired run for maintainers; it does not prove a general benefit.
+Small synthetic paired run for maintainers; it does not prove a general benefit. It used the earlier wording, before the preservation sentence was added, so it does not describe the current fragments.
 
 Setup: 60 requests to included endpoints, 2 models x 6 synthetic cases x 5 arms (off, action-first, terse, minimal changes, combined), random order within task/model, the exact current fragments sent as direct Chat system messages, with no router or harness in the path.
 
@@ -117,6 +119,8 @@ To repeat with fresh synthetic tasks: write new cases with no private data or mo
 ## Paired testing
 
 For each option (off, action-first, terse, minimal changes, all combined) run the same synthetic tasks on the same models and budgets, decoding the upstream request body to confirm the fragment text. Record correction rounds, successful tool use, strict-format tasks, total tokens (including added input) and elapsed time. Compare against off on identical tasks. Strict schema and non-Auto tasks should be byte-identical.
+
+The offline half of that procedure is committed: `bench/nuri/reply_guidance_plan.py` freezes the five-arm plan (`off`, `action_first`, `terse`, `minimal_changes`, `combined`), validates operator records fail-closed, grades with the #385 oracles, reuses the #436 paired statistics and the #405 correction/attribution fields, and reports compliance and remaining uncertainty. No live run is authorized by that plan.
 
 ## Rollback
 

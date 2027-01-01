@@ -293,9 +293,10 @@ func TestReplyGuidance_SurvivesRetryAndModelSwitch(t *testing.T) {
 	second := scriptedStream(chatCompleteFrames)
 	clients := map[string]providers.Client{a.Provider: first, b.Provider: second}
 	keyed := map[string]struct{}{a.Provider: {}, b.Provider: {}}
+	repo := &capturingBillingRepo{}
 	svc := proxy.WithDeps(makeProxyService(router.Decision{}, clients), proxy.Deps{
 		DeploymentKeyedProviders: keyed,
-		Telemetry:                proxy.TelemetryDeps{Billing: billing.NewService(&capturingBillingRepo{})},
+		Telemetry:                proxy.TelemetryDeps{Billing: billing.NewService(repo)},
 	}).WithPolicyStrategy(policy.StrategySpec{Strategy: strategy, Router: ranking})
 	ctx := router.WithStrategy(authedCtx(uuid.NewString()), strategy)
 	ctx = flags.WithOverrides(ctx, flags.Overrides{Bools: guidanceBools(flags.KeyReplyGuidanceActionFirst, flags.KeyReplyGuidanceMinimalChanges)})
@@ -316,4 +317,16 @@ func TestReplyGuidance_SurvivesRetryAndModelSwitch(t *testing.T) {
 	}
 	assert.Equal(t, a.Model, gjson.GetBytes(first.proxyBodies[0], "model").String())
 	assert.Equal(t, b.Model, gjson.GetBytes(second.proxyBodies[0], "model").String(), "the retry switched to a different model")
+	// Guidance edits only the prepared upstream body, so the served turn is
+	// accounted exactly once, against the attempt that actually answered. The
+	// refused primary is never debited and the guidance text never reaches the
+	// billing record.
+	debits := repo.recordedDebits()
+	require.Len(t, debits, 1, "one served turn, one debit")
+	assert.Equal(t, b.Model, debits[0].RouterModel, "the debit follows the attempt that served, not the refused primary")
+	assert.NotEmpty(t, debits[0].IdempotencyKey, "the debit is retry-safe")
+	for _, fragment := range guidanceFragments() {
+		assert.NotContains(t, debits[0].RouterRequestID, fragment)
+		assert.NotContains(t, debits[0].IdempotencyKey, fragment)
+	}
 }

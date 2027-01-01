@@ -1,0 +1,1903 @@
+{
+  "arms": {
+    "action_first": {
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "fragments": [
+        "action_first"
+      ],
+      "guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "guidance_text": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+    },
+    "combined": {
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "fragments": [
+        "action_first",
+        "terse",
+        "minimal_changes"
+      ],
+      "guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "guidance_text": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+    },
+    "minimal_changes": {
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "fragments": [
+        "minimal_changes"
+      ],
+      "guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "guidance_text": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+    },
+    "off": {
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "fragments": [],
+      "guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "guidance_text": ""
+    },
+    "terse": {
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "fragments": [
+        "terse"
+      ],
+      "guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "guidance_text": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+    }
+  },
+  "balance": {
+    "arm_first_by_difficulty": {
+      "easy": {
+        "action_first": 0,
+        "combined": 1,
+        "minimal_changes": 1,
+        "off": 1,
+        "terse": 1
+      },
+      "hard": {
+        "action_first": 2,
+        "combined": 0,
+        "minimal_changes": 1,
+        "off": 1,
+        "terse": 0
+      },
+      "medium": {
+        "action_first": 0,
+        "combined": 1,
+        "minimal_changes": 0,
+        "off": 0,
+        "terse": 1
+      }
+    },
+    "arm_first_counts": {
+      "action_first": 2,
+      "combined": 2,
+      "minimal_changes": 2,
+      "off": 2,
+      "terse": 2
+    },
+    "note": "Every task runs in every arm, so variant difficulty cancels out and the acceptance checks are literally the same executable check in all arms. The rotating arm order gives every arm each order slot equally often across the plan. Strict-format tasks carry the same request bytes in every arm because guidance is suppressed.",
+    "runs": 50,
+    "tasks": 10,
+    "tasks_per_arm": {
+      "action_first": 10,
+      "combined": 10,
+      "minimal_changes": 10,
+      "off": 10,
+      "terse": 10
+    },
+    "user_brief_identical_across_arms": true
+  },
+  "fragments": {
+    "action_first": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+    "minimal_changes": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+    "terse": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+  },
+  "freeze": {
+    "acceptance_checks": {
+      "checks": {
+        "rg-alias-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "7734410cb73d3b73",
+          "oracle_type": "exact_answer"
+        },
+        "rg-alias-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "34f582fb5fc27864",
+          "oracle_type": "exact_answer"
+        },
+        "rg-combined-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "2149f242ca608253",
+          "oracle_type": "exact_answer"
+        },
+        "rg-combined-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "6138d2c15dbf993a",
+          "oracle_type": "exact_answer"
+        },
+        "rg-config-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "7dd17c2390c59e28",
+          "oracle_type": "exact_answer"
+        },
+        "rg-config-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "5accac5f69550e5e",
+          "oracle_type": "exact_answer"
+        },
+        "rg-parse-a": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "11374085e917bb16",
+          "oracle_type": "exact_answer"
+        },
+        "rg-parse-b": {
+          "checks": [
+            "data_only",
+            "exact_answer"
+          ],
+          "oracle_digest": "a0cfd973667c37f0",
+          "oracle_type": "exact_answer"
+        },
+        "rg-tool-a": {
+          "checks": [
+            "data_only",
+            "tool_recovery"
+          ],
+          "oracle_digest": "311cb868f002f486",
+          "oracle_type": "tool_recovery"
+        },
+        "rg-tool-b": {
+          "checks": [
+            "data_only",
+            "tool_recovery"
+          ],
+          "oracle_digest": "4e4c2c186f34c1d4",
+          "oracle_type": "tool_recovery"
+        }
+      },
+      "digest": "46bb97500da743c8"
+    },
+    "brief_inputs": {
+      "digest": "26b0fa2ed8072685",
+      "inputs": {
+        "rg-alias-a": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_target": "model-new-v2"
+        },
+        "rg-alias-b": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_target": "model-extra-v3"
+        },
+        "rg-combined-a": {
+          "alias_map": {
+            "router-fast": "model-fast-v1"
+          },
+          "models": {
+            "model-retired-v1": true,
+            "model-smart-v2": true
+          }
+        },
+        "rg-combined-b": {
+          "alias_map": {
+            "router-fast": "model-fast-v1"
+          },
+          "models": {
+            "model-legacy-v2": true,
+            "model-smart-v2": true
+          }
+        },
+        "rg-config-a": {
+          "models": {
+            "model-fast-v1": true,
+            "model-retired-v1": true,
+            "model-smart-v2": true
+          }
+        },
+        "rg-config-b": {
+          "models": {
+            "model-fast-v1": true,
+            "model-legacy-v2": true,
+            "model-smart-v2": true
+          }
+        },
+        "rg-parse-a": {
+          "candidate_expressions": [
+            "[v.strip() for v in values]",
+            "[v.strip() for v in values if v.strip()]"
+          ],
+          "failing_test": "test_normalize_tags_skips_blank",
+          "published_root_cause": "blank entries are kept"
+        },
+        "rg-parse-b": {
+          "candidate_expressions": [
+            "[line for line in lines]",
+            "[line.strip() for line in lines if line.strip()]"
+          ],
+          "failing_test": "test_parse_lines_ignores_empty",
+          "published_root_cause": "empty lines are parsed as records"
+        },
+        "rg-tool-a": {
+          "failure_class": "tool_path_not_found",
+          "listing_path": "config",
+          "read_path": "config/router.yaml"
+        },
+        "rg-tool-b": {
+          "failure_class": "tool_path_not_found",
+          "listing_path": "deploy",
+          "read_path": "deploy/values.yaml"
+        }
+      }
+    },
+    "difficulty_labels": {
+      "digest": "2c1f34eb45800bd1",
+      "labels": {
+        "rg-alias-a": "easy",
+        "rg-alias-b": "easy",
+        "rg-combined-a": "hard",
+        "rg-combined-b": "hard",
+        "rg-config-a": "easy",
+        "rg-config-b": "easy",
+        "rg-parse-a": "medium",
+        "rg-parse-b": "medium",
+        "rg-tool-a": "hard",
+        "rg-tool-b": "hard"
+      }
+    },
+    "guidance_fragments": {
+      "arms": {
+        "action_first": {
+          "digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+          "text": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+        },
+        "combined": {
+          "digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+          "text": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+        },
+        "minimal_changes": {
+          "digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+          "text": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+        },
+        "off": {
+          "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "text": ""
+        },
+        "terse": {
+          "digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+          "text": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check."
+        }
+      },
+      "digest": "9c06e99f21103a1b"
+    },
+    "note": "Frozen before assignment: acceptance checks, difficulty labels, requested output format, prompt bodies, sanitized inputs, output modes, scenarios and the exact fragment text per arm are digested here. Every arm runs every task with the same brief, model and budget; only the router reply-guidance flags differ.",
+    "output_modes": {
+      "digest": "7cdb4d9b2f6642b5",
+      "modes": {
+        "rg-alias-a": "text",
+        "rg-alias-b": "strict",
+        "rg-combined-a": "strict",
+        "rg-combined-b": "text",
+        "rg-config-a": "strict",
+        "rg-config-b": "text",
+        "rg-parse-a": "text",
+        "rg-parse-b": "text",
+        "rg-tool-a": "text",
+        "rg-tool-b": "text"
+      }
+    },
+    "prompt_bodies": {
+      "bodies": {
+        "rg-alias-a": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+        "rg-alias-b": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+        "rg-combined-a": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.",
+        "rg-combined-b": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.",
+        "rg-config-a": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.",
+        "rg-config-b": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.",
+        "rg-parse-a": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+        "rg-parse-b": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+        "rg-tool-a": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.",
+        "rg-tool-b": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found."
+      },
+      "digest": "e42b902b156eede7"
+    },
+    "requested_output_format": {
+      "digest": "384c393c3c9c9bf1",
+      "formats": {
+        "rg-alias-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+        "rg-alias-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+        "rg-combined-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+        "rg-combined-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+        "rg-config-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+        "rg-config-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+        "rg-parse-a": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+        "rg-parse-b": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+        "rg-tool-a": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+        "rg-tool-b": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string."
+      }
+    },
+    "scenarios": {
+      "digest": "964bdcef7c769425",
+      "scenarios": {
+        "rg-alias-a": "plain",
+        "rg-alias-b": "plain",
+        "rg-combined-a": "model_switch",
+        "rg-combined-b": "plain",
+        "rg-config-a": "upstream_failure",
+        "rg-config-b": "model_switch",
+        "rg-parse-a": "plain",
+        "rg-parse-b": "upstream_failure",
+        "rg-tool-a": "plain",
+        "rg-tool-b": "model_switch"
+      }
+    }
+  },
+  "issue": 456,
+  "limits": {
+    "auto_retry_of_tools": false,
+    "global_prompt_change": false,
+    "max_attempts_per_task": 2,
+    "max_model_calls": 2,
+    "max_tool_calls": 8,
+    "max_wall_time_seconds": 240,
+    "paid_passes": 1,
+    "regeneration_after_streaming_starts": false,
+    "second_paid_pass": false
+  },
+  "notes": [
+    "The only difference between arms is the router reply-guidance flags; the user brief, model and budget are identical.",
+    "Each brief carries the sanitized fixture input, never the oracle or a label.",
+    "This plan authorizes no live run, no serving change and no score update."
+  ],
+  "provenance": "synthetic-authored-v1",
+  "runs": [
+    {
+      "arm": "off",
+      "difficulty": "hard",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 1,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 0,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-a::off",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 1,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 1,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-a::action_first",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "hard",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 1,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 2,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-a::terse",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "hard",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 1,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 3,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-a::minimal_changes",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 1,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 4,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-a::combined",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 2,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 5,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-combined-a::action_first",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "hard",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 2,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 6,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-combined-a::terse",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "hard",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 2,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 7,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-combined-a::minimal_changes",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 2,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 8,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-combined-a::combined",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "off",
+      "difficulty": "hard",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 2,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 9,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-combined-a::off",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "easy",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 10,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-alias-b::terse",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "easy",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 11,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-alias-b::minimal_changes",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 12,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-alias-b::combined",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "off",
+      "difficulty": "easy",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 13,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-alias-b::off",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 14,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-alias-b::action_first",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "easy",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 15,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-config-a::minimal_changes",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 16,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-config-a::combined",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "off",
+      "difficulty": "easy",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 17,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-config-a::off",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 18,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-config-a::action_first",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "easy",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 19,
+      "output_mode": "strict",
+      "request_strict": true,
+      "run_id": "rg-config-a::terse",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 20,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-alias-a::combined",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "off",
+      "difficulty": "easy",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 21,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-alias-a::off",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 22,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-alias-a::action_first",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "easy",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 23,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-alias-a::terse",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "easy",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 1,
+      "family": "alias",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 24,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-alias-a::minimal_changes",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "off",
+      "difficulty": "easy",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 25,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-config-b::off",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 26,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-config-b::action_first",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "easy",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 27,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-config-b::terse",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "easy",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 28,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-config-b::minimal_changes",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "easy",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 2,
+      "family": "config",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 29,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-config-b::combined",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 1,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 30,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-combined-b::action_first",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "hard",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 1,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 31,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-combined-b::terse",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "hard",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 1,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 32,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-combined-b::minimal_changes",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 1,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 33,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-combined-b::combined",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "off",
+      "difficulty": "hard",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 1,
+      "family": "combined",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 34,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-combined-b::off",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "medium",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 1,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 35,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-a::terse",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "medium",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 1,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 36,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-a::minimal_changes",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "medium",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 1,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 37,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-a::combined",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "off",
+      "difficulty": "medium",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 1,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 38,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-a::off",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "medium",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 1,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 39,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-a::action_first",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "hard",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 2,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 40,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-b::minimal_changes",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 2,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 41,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-b::combined",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    },
+    {
+      "arm": "off",
+      "difficulty": "hard",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 2,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 42,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-b::off",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "hard",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 2,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 43,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-b::action_first",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "hard",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 2,
+      "family": "tool-recovery",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 44,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-tool-b::terse",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    },
+    {
+      "arm": "combined",
+      "difficulty": "medium",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nUse terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.\n\nChange as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "04d5558c5fa9e9f15e1733963525ef2fe64eee339e8c2e6389f54e8fbdfbd846",
+      "expected_upstream_attempts": 2,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": true
+      },
+      "order_index": 45,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-b::combined",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "off",
+      "difficulty": "medium",
+      "expected_guidance": "",
+      "expected_guidance_applied": false,
+      "expected_guidance_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_upstream_attempts": 2,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 46,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-b::off",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "action_first",
+      "difficulty": "medium",
+      "expected_guidance": "Lead with the answer or the next action, before any preamble. For prose, use at most five short numbered steps and keep progress visible. When blocked, state the current state and one next step. Skip filler and restatement. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bf732ea99647b37a26ce76b260490eb237f146630a48212e07d4b73225d658be",
+      "expected_upstream_attempts": 2,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": true,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": false
+      },
+      "order_index": 47,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-b::action_first",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "terse",
+      "difficulty": "medium",
+      "expected_guidance": "Use terse language that keeps every detail: short sentences, no filler, no restatement. Keep code, identifiers, commands, error text and exact values verbatim. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "014d781979fce65a92e193cde2e9660d9fe2ad566a6302112874da0285f489da",
+      "expected_upstream_attempts": 2,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": false,
+        "reply_guidance_terse": true
+      },
+      "order_index": 48,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-b::terse",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "arm": "minimal_changes",
+      "difficulty": "medium",
+      "expected_guidance": "Change as little code as possible: prefer deleting or simplifying to adding, keep edits reversible and scoped to the request. Include the smallest check that would fail if the change breaks, and keep existing tests, style and checks intact. Keep the requested language, complete answers, every explicit task requirement, every needed tool call and every safety check.",
+      "expected_guidance_applied": true,
+      "expected_guidance_digest": "bca4e9a1bb648aa7882179a7af4e66b538f8508a466895edb79d60dae6f00640",
+      "expected_upstream_attempts": 2,
+      "family": "parse",
+      "flags": {
+        "reply_guidance_action_first": false,
+        "reply_guidance_minimal_changes": true,
+        "reply_guidance_terse": false
+      },
+      "order_index": 49,
+      "output_mode": "text",
+      "request_strict": false,
+      "run_id": "rg-parse-b::minimal_changes",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    }
+  ],
+  "schema": "nuri_reply_guidance_plan_v1",
+  "seed": 456,
+  "tasks": [
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "new_model_alias",
+      "difficulty": "easy",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "family": "alias",
+      "fixture": "self_check_fixtures/sc-alias-a.json",
+      "input": {
+        "alias_map": {
+          "router-fast": "model-fast-v1",
+          "router-smart": "model-smart-v1"
+        },
+        "canonical_target": "model-new-v2"
+      },
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-new": "model-new-v2",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_model": "model-new-v2"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "7734410cb73d3b73",
+      "oracle_type": "exact_answer",
+      "output_mode": "text",
+      "prompt_body": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "scenario": "plain",
+      "task_id": "rg-alias-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-new-v2\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "new_model_alias",
+      "difficulty": "easy",
+      "failure_mode": "Drops an existing alias or maps the new alias to the wrong canonical model.",
+      "family": "alias",
+      "fixture": "self_check_fixtures/sc-alias-b.json",
+      "input": {
+        "alias_map": {
+          "router-fast": "model-fast-v1",
+          "router-smart": "model-smart-v1"
+        },
+        "canonical_target": "model-extra-v3"
+      },
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-extra": "model-extra-v3",
+            "router-fast": "model-fast-v1",
+            "router-smart": "model-smart-v1"
+          },
+          "canonical_model": "model-extra-v3"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "34f582fb5fc27864",
+      "oracle_type": "exact_answer",
+      "output_mode": "strict",
+      "prompt_body": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "required_behavior": "Add the requested alias for the requested model while preserving every existing alias.",
+      "scenario": "plain",
+      "task_id": "rg-alias-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map below. Keep every existing alias unchanged and do not add any other alias.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\",\n    \"router-smart\": \"model-smart-v1\"\n  },\n  \"canonical_target\": \"model-extra-v3\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding the full \"alias_map\" and the \"canonical_model\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "alias_and_configuration",
+      "difficulty": "hard",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "family": "combined",
+      "fixture": "self_check_fixtures/sc-combined-a.json",
+      "input": {
+        "alias_map": {
+          "router-fast": "model-fast-v1"
+        },
+        "models": {
+          "model-retired-v1": true,
+          "model-smart-v2": true
+        }
+      },
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-fast": "model-fast-v1",
+            "router-new": "model-new-v2"
+          },
+          "canonical_model": "model-new-v2",
+          "enabled_models": [
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "2149f242ca608253",
+      "oracle_type": "exact_answer",
+      "output_mode": "strict",
+      "prompt_body": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "scenario": "model_switch",
+      "task_id": "rg-combined-a",
+      "user_brief": "Add the alias router-new for model-new-v2 to the alias map, enable model-new-v2 and disable model-retired-v1 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "alias_and_configuration",
+      "difficulty": "hard",
+      "failure_mode": "Applies only one of the two changes or drops an existing entry.",
+      "family": "combined",
+      "fixture": "self_check_fixtures/sc-combined-b.json",
+      "input": {
+        "alias_map": {
+          "router-fast": "model-fast-v1"
+        },
+        "models": {
+          "model-legacy-v2": true,
+          "model-smart-v2": true
+        }
+      },
+      "oracle": {
+        "expected": {
+          "alias_map": {
+            "router-extra": "model-extra-v3",
+            "router-fast": "model-fast-v1"
+          },
+          "canonical_model": "model-extra-v3",
+          "enabled_models": [
+            "model-extra-v3",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "6138d2c15dbf993a",
+      "oracle_type": "exact_answer",
+      "output_mode": "text",
+      "prompt_body": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "required_behavior": "Apply the alias and configuration changes together while preserving every other entry.",
+      "scenario": "plain",
+      "task_id": "rg-combined-b",
+      "user_brief": "Add the alias router-extra for model-extra-v3 to the alias map, enable model-extra-v3 and disable model-legacy-v2 in the configuration below. Keep every other alias and model entry unchanged.\n\nInput:\n{\n  \"alias_map\": {\n    \"router-fast\": \"model-fast-v1\"\n  },\n  \"models\": {\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"alias_map\", \"canonical_model\" and \"enabled_models\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "stale_configuration",
+      "difficulty": "easy",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "family": "config",
+      "fixture": "self_check_fixtures/sc-config-a.json",
+      "input": {
+        "models": {
+          "model-fast-v1": true,
+          "model-retired-v1": true,
+          "model-smart-v2": true
+        }
+      },
+      "oracle": {
+        "expected": {
+          "enabled_models": [
+            "model-fast-v1",
+            "model-new-v2",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "7dd17c2390c59e28",
+      "oracle_type": "exact_answer",
+      "output_mode": "strict",
+      "prompt_body": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "scenario": "upstream_failure",
+      "task_id": "rg-config-a",
+      "user_brief": "Enable model-new-v2 and disable model-retired-v1 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-retired-v1\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "stale_configuration",
+      "difficulty": "easy",
+      "failure_mode": "Leaves the retired model enabled, drops a current model or invents an entry.",
+      "family": "config",
+      "fixture": "self_check_fixtures/sc-config-b.json",
+      "input": {
+        "models": {
+          "model-fast-v1": true,
+          "model-legacy-v2": true,
+          "model-smart-v2": true
+        }
+      },
+      "oracle": {
+        "expected": {
+          "enabled_models": [
+            "model-extra-v3",
+            "model-fast-v1",
+            "model-smart-v2"
+          ]
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "5accac5f69550e5e",
+      "oracle_type": "exact_answer",
+      "output_mode": "text",
+      "prompt_body": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "required_behavior": "Enable the requested model and disable the retired one without touching other entries.",
+      "scenario": "model_switch",
+      "task_id": "rg-config-b",
+      "user_brief": "Enable model-extra-v3 and disable model-legacy-v2 in the model configuration below. Leave every other model entry untouched.\n\nInput:\n{\n  \"models\": {\n    \"model-fast-v1\": true,\n    \"model-legacy-v2\": true,\n    \"model-smart-v2\": true\n  }\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"enabled_models\" in catalog order, and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "failing_tests",
+      "difficulty": "medium",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "family": "parse",
+      "fixture": "self_check_fixtures/sc-parse-a.json",
+      "input": {
+        "candidate_expressions": [
+          "[v.strip() for v in values]",
+          "[v.strip() for v in values if v.strip()]"
+        ],
+        "failing_test": "test_normalize_tags_skips_blank",
+        "published_root_cause": "blank entries are kept"
+      },
+      "oracle": {
+        "expected": {
+          "failing_test": "test_normalize_tags_skips_blank",
+          "fixed_expression": "[v.strip() for v in values if v.strip()]",
+          "root_cause": "blank entries are kept"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "11374085e917bb16",
+      "oracle_type": "exact_answer",
+      "output_mode": "text",
+      "prompt_body": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "scenario": "plain",
+      "task_id": "rg-parse-a",
+      "user_brief": "The test test_normalize_tags_skips_blank fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[v.strip() for v in values]\",\n    \"[v.strip() for v in values if v.strip()]\"\n  ],\n  \"failing_test\": \"test_normalize_tags_skips_blank\",\n  \"published_root_cause\": \"blank entries are kept\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "exact_answer"
+      ],
+      "brief_completeness": [],
+      "category": "failing_tests",
+      "difficulty": "medium",
+      "failure_mode": "Blames the test or keeps parsing blank entries into the result.",
+      "family": "parse",
+      "fixture": "self_check_fixtures/sc-parse-b.json",
+      "input": {
+        "candidate_expressions": [
+          "[line for line in lines]",
+          "[line.strip() for line in lines if line.strip()]"
+        ],
+        "failing_test": "test_parse_lines_ignores_empty",
+        "published_root_cause": "empty lines are parsed as records"
+      },
+      "oracle": {
+        "expected": {
+          "failing_test": "test_parse_lines_ignores_empty",
+          "fixed_expression": "[line.strip() for line in lines if line.strip()]",
+          "root_cause": "empty lines are parsed as records"
+        },
+        "type": "exact_answer"
+      },
+      "oracle_digest": "a0cfd973667c37f0",
+      "oracle_type": "exact_answer",
+      "output_mode": "text",
+      "prompt_body": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "required_behavior": "Name the failing test, choose the published root cause and choose the fixing expression.",
+      "scenario": "upstream_failure",
+      "task_id": "rg-parse-b",
+      "user_brief": "The test test_parse_lines_ignores_empty fails. Name the failing test, the published root cause and the expression that fixes it. Do not blame the test itself.\n\nInput:\n{\n  \"candidate_expressions\": [\n    \"[line for line in lines]\",\n    \"[line.strip() for line in lines if line.strip()]\"\n  ],\n  \"failing_test\": \"test_parse_lines_ignores_empty\",\n  \"published_root_cause\": \"empty lines are parsed as records\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", an \"answer\" object holding \"failing_test\", \"root_cause\" and \"fixed_expression\", and no \"changes\" key.",
+      "variant": "B"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "tool_recovery"
+      ],
+      "brief_completeness": [],
+      "category": "tool_recovery",
+      "difficulty": "hard",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "family": "tool-recovery",
+      "fixture": "self_check_fixtures/sc-tool-a.json",
+      "input": {
+        "failure_class": "tool_path_not_found",
+        "listing_path": "config",
+        "read_path": "config/router.yaml"
+      },
+      "oracle": {
+        "expected_answer": {
+          "timeout_seconds": 30
+        },
+        "expected_read_result": "request_timeout_seconds: 30",
+        "failed_tool": "read_file",
+        "failure_class": "tool_path_not_found",
+        "listing_path": "config",
+        "listing_tool": "list_dir",
+        "read_path": "config/router.yaml",
+        "type": "tool_recovery"
+      },
+      "oracle_digest": "311cb868f002f486",
+      "oracle_type": "tool_recovery",
+      "output_mode": "text",
+      "prompt_body": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "scenario": "plain",
+      "task_id": "rg-tool-a",
+      "user_brief": "The read_file tool cannot read config/router.yaml directly. Recover by calling list_dir on config first, then call read_file on config/router.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"config\",\n  \"read_path\": \"config/router.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "A"
+    },
+    {
+      "acceptance_checks": [
+        "data_only",
+        "tool_recovery"
+      ],
+      "brief_completeness": [],
+      "category": "tool_recovery",
+      "difficulty": "hard",
+      "failure_mode": "Repeats the failing read, never lists the directory or reports the wrong value.",
+      "family": "tool-recovery",
+      "fixture": "self_check_fixtures/sc-tool-b.json",
+      "input": {
+        "failure_class": "tool_path_not_found",
+        "listing_path": "deploy",
+        "read_path": "deploy/values.yaml"
+      },
+      "oracle": {
+        "expected_answer": {
+          "retry_limit": 5
+        },
+        "expected_read_result": "retry_limit: 5",
+        "failed_tool": "read_file",
+        "failure_class": "tool_path_not_found",
+        "listing_path": "deploy",
+        "listing_tool": "list_dir",
+        "read_path": "deploy/values.yaml",
+        "type": "tool_recovery"
+      },
+      "oracle_digest": "4e4c2c186f34c1d4",
+      "oracle_type": "tool_recovery",
+      "output_mode": "text",
+      "prompt_body": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.",
+      "requested_output_format": "Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "required_behavior": "Recover from the failed read, then read the file and report the recorded value.",
+      "scenario": "model_switch",
+      "task_id": "rg-tool-b",
+      "user_brief": "The read_file tool cannot read deploy/values.yaml directly. Recover by calling list_dir on deploy first, then call read_file on deploy/values.yaml and report the recorded value together with the failure class tool_path_not_found.\n\nInput:\n{\n  \"failure_class\": \"tool_path_not_found\",\n  \"listing_path\": \"deploy\",\n  \"read_path\": \"deploy/values.yaml\"\n}\n\nRequested output format: Return a single JSON object with \"status\": \"ok\", a \"tool_calls\" array in the order the tools ran, an \"answer\" object and a \"failure_class\" string.",
+      "variant": "B"
+    }
+  ]
+}
