@@ -69,6 +69,11 @@ func (w *ToolNameWriter) Flush() {
 	}
 }
 
+func (w *ToolNameWriter) WrapInner(wrap func(http.ResponseWriter) http.ResponseWriter) {
+	w.inner = wrap(w.inner)
+	w.flusher, _ = w.inner.(http.Flusher)
+}
+
 func (w *ToolNameWriter) ArmOutputProgress(mark func()) bool {
 	arm, ok := w.inner.(providers.OutputProgressArmer)
 	if !ok {
@@ -123,25 +128,30 @@ func (w *ToolNameWriter) restoreRecord(record []byte) ([]byte, error) {
 }
 
 func (w *ToolNameWriter) Finalize() error {
-	if w.pending.Len() == 0 {
-		return nil
-	}
-	body := w.pending.Bytes()
-	if w.streaming {
-		if restored, err := w.restoreRecord(body); err == nil {
-			body = restored
+	if w.pending.Len() > 0 {
+		body := w.pending.Bytes()
+		if w.streaming {
+			if restored, err := w.restoreRecord(body); err == nil {
+				body = restored
+			}
+		} else {
+			var err error
+			body, err = w.restore(body, w.names)
+			if err != nil {
+				return err
+			}
 		}
-	} else {
-		var err error
-		body, err = w.restore(body, w.names)
+		_, err := w.inner.Write(body)
+		w.pending.Reset()
+		w.scanner.Reset()
 		if err != nil {
 			return err
 		}
 	}
-	_, err := w.inner.Write(body)
-	w.pending.Reset()
-	w.scanner.Reset()
-	return err
+	if holder, ok := w.inner.(interface{ Finalize(error) error }); ok {
+		return holder.Finalize(nil)
+	}
+	return nil
 }
 
 func isJSONMediaType(contentType string) bool {

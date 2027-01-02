@@ -42,8 +42,13 @@ type StreamTerminalObserver struct {
 	status          int
 	released        bool
 	hasOutput       bool
+	requireToolCall bool
+	holdOverflow    bool
 	wellFormed      bool
 	deliveryErr     error
+	completeBytes   int
+	outputBytes     int
+	frameKind       uint8
 
 	recoverChatError bool
 	chatErr          error
@@ -75,7 +80,7 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 	}
 	o.state.NoteWrite(p)
 	o.buf.Write(p)
-	if !o.released {
+	if !o.released && !o.holdOverflow {
 		o.withheld.Write(p)
 	}
 	for {
@@ -83,16 +88,19 @@ func (o *StreamTerminalObserver) Write(p []byte) (int, error) {
 		if n == 0 {
 			break
 		}
-		o.observeEvent(event)
+		o.observeEvent(event, n)
 		o.buf.Next(n)
 	}
-	if o.buf.Len() > streamCutCarryCap {
+	if o.buf.Len() > o.carryCap() {
 		o.buf.Reset()
 		o.framing.Reset()
 	}
 	if !o.released {
 		if o.chatErr != nil {
 			return 0, o.chatErr
+		}
+		if o.holdOverflow || o.holdsRequiredTool() {
+			return len(p), nil
 		}
 		if !o.hasOutput && o.withheld.Len() <= streamOutputGateCap {
 			return len(p), nil
@@ -198,14 +206,20 @@ func (o *StreamTerminalObserver) releaseAtEOF() (streamErr, deliveryErr error) {
 	if o.chatErr != nil {
 		return o.chatErr, nil
 	}
+	if o.holdOverflow {
+		return ErrRequiredToolHoldOverflow, nil
+	}
 	stateErr := o.state.Err()
 	if o.released {
 		return stateErr, nil
 	}
 	if !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeBodyIsWellFormed(o.protocol, o.withheld.Bytes())
-		if o.wellFormed && !nativeBodyHasUsableOutput(o.protocol, o.withheld.Bytes()) {
+		if o.wellFormed && !o.bodyHasUsableOutput(o.withheld.Bytes()) {
 			if stateErr == nil {
+				if o.requireToolCall {
+					return ErrRequiredToolOmitted, nil
+				}
 				return providers.ErrUpstreamEmptyCompletion, nil
 			}
 			return stateErr, nil
@@ -250,7 +264,7 @@ func (o *StreamTerminalObserver) acceptTail() string {
 		o.state.NoteFrame(rest, eventType, payload)
 		return ""
 	}
-	o.observeEvent(rest)
+	o.observeEvent(rest, len(rest))
 	switch {
 	case bytes.HasSuffix(rest, []byte("\r\n")):
 		return "\r\n"
@@ -263,12 +277,13 @@ func (o *StreamTerminalObserver) acceptTail() string {
 	}
 }
 
-func (o *StreamTerminalObserver) observeEvent(event []byte) {
+func (o *StreamTerminalObserver) observeEvent(event []byte, consumed int) {
+	o.noteRequiredToolFrame(consumed)
 	eventType, payload := sse.ParseJSONEvent(event)
 	o.state.NoteFrame(event, eventType, payload)
 	if !o.released && !o.hasOutput {
 		o.wellFormed = o.wellFormed || nativeEventIsWellFormed(o.protocol, string(eventType), payload)
-		o.hasOutput = nativeEventHasUsableOutput(o.protocol, string(eventType), payload, o.markReasoning)
+		o.hasOutput = o.eventHasUsableOutput(string(eventType), payload, consumed)
 	}
 	switch o.protocol {
 	case NativeStreamAnthropic:

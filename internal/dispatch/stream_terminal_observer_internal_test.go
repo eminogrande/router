@@ -145,6 +145,26 @@ func TestStreamTerminalObserverChatReasoningProgress(t *testing.T) {
 	assert.Empty(t, rec.Body.String())
 }
 
+func TestStreamTerminalObserverChatRequiredToolKeepsReasoningProgress(t *testing.T) {
+	rec := httptest.NewRecorder()
+	marker := translate.NewOpenAIRoutingMarkerWriter(rec, "", "")
+	marker.Streaming = true
+	observer := NewStreamTerminalObserver(marker, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	var reasoning int
+	require.True(t, observer.ArmReasoningProgress(func() { reasoning++ }))
+	_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}`+"\n\n")
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"content":" Listing them."}}]}`+"\n\n")
+	require.NoError(t, err)
+	observer.Flush()
+	assert.Equal(t, 1, reasoning, "a required-tool stream still reports reasoning progress to the output watchdog")
+	assert.Empty(t, rec.Body.String(), "reasoning and text never release a required-tool stream")
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{"}}]}}]}`+"\n\n")
+	require.NoError(t, err)
+	assert.Contains(t, rec.Body.String(), `"tool_calls"`, "the tool call releases the withheld stream")
+}
+
 func TestStreamTerminalObserverChatReasoningPastCap(t *testing.T) {
 	rec := httptest.NewRecorder()
 	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
@@ -227,4 +247,139 @@ func TestStreamTerminalObserverPropagatesTailWriteFailure(t *testing.T) {
 			require.False(t, rec.Flushed)
 		})
 	}
+}
+
+// A required-tool stream must never flush unvalidated tool-less text to the
+// client, not even when the withheld reply outgrows the withhold cap. Past the
+// cap the turn fails as a bounded, retryable omission so rescue replaces it.
+func TestStreamTerminalObserverRequiredToolTextPastCapFailsBounded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	oversized := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("x", streamOutputGateCap+1) + `"}}]}` + "\n\n"
+	_, err := io.WriteString(observer, oversized)
+	require.NoError(t, err)
+	observer.Flush()
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "the withhold cap must not flush unvalidated tool-less text")
+	err = observer.Finalize()
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err), "the bounded overflow error must stay retryable for rescue")
+	assert.Empty(t, rec.Body.String())
+}
+
+// Once the withheld reply overflowed the cap, the buffered stream is
+// incomplete, so a tool call that arrives afterwards must not release a
+// truncated buffer to the client. The turn still fails bounded and retryable.
+func TestStreamTerminalObserverRequiredToolOverflowNeverReleasesTruncatedBuffer(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	oversized := `data: {"choices":[{"delta":{"content":"` + strings.Repeat("y", streamOutputGateCap+1) + `"}}]}` + "\n\n"
+	_, err := io.WriteString(observer, oversized)
+	require.NoError(t, err)
+	tool := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+	_, err = io.WriteString(observer, tool)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "a truncated withheld buffer is never flushed, even after a late tool call")
+	err = observer.Finalize()
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err))
+	assert.Empty(t, rec.Body.String())
+}
+
+// Once the required-tool hold overflowed, later writes must not grow the
+// withheld buffer again: the buffer stays bounded and the overflow stays
+// sticky, so a late tool call still cannot release a truncated stream.
+func TestStreamTerminalObserverRequiredToolOverflowStopsRetainingBytes(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("x", streamOutputGateCap+1)+`"}}]}`+"\n\n")
+	require.NoError(t, err)
+	require.True(t, observer.holdOverflow)
+	for range 3 {
+		_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("y", streamOutputGateCap)+`"}}]}`+"\n\n")
+		require.NoError(t, err)
+		assert.LessOrEqual(t, observer.withheld.Len(), streamOutputGateCap, "the withheld buffer stays bounded after overflow")
+	}
+	_, err = io.WriteString(observer, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\n")
+	require.NoError(t, err)
+	assert.Empty(t, rec.Body.String(), "a late tool call cannot release a truncated stream")
+	err = observer.Finalize()
+	require.ErrorIs(t, err, ErrRequiredToolOmitted)
+	require.True(t, providers.IsRetryable(err))
+	assert.Empty(t, rec.Body.String())
+}
+
+func writeObserverChunks(t *testing.T, w io.Writer, frame string) {
+	t.Helper()
+	for len(frame) > 0 {
+		n := min(len(frame), 4096)
+		_, err := w.Write([]byte(frame[:n]))
+		require.NoError(t, err)
+		frame = frame[n:]
+	}
+}
+
+const requiredToolObserverToolCallFrame = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+
+// #578: a 2 MiB reasoning_content chunk followed by a tool call must reach the
+// client. The hold stays bounded, releases what it buffered once the reasoning
+// phase outgrows the cap, and passes the rest of the reply through.
+func TestStreamTerminalObserverRequiredToolReasoningPastCapReleasesLaterToolCall(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	reasoning := `data: {"choices":[{"delta":{"reasoning_content":"` + strings.Repeat("r", 2*streamOutputGateCap) + `"}}]}` + "\n\n"
+	writeObserverChunks(t, observer, reasoning)
+	require.LessOrEqual(t, observer.withheld.Len(), 2*streamOutputGateCap, "the hold stays bounded")
+
+	writeObserverChunks(t, observer, requiredToolObserverToolCallFrame)
+	_, err := io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Contains(t, rec.Body.String(), "reasoning_content")
+	assert.Contains(t, rec.Body.String(), "tool_calls")
+	assert.NoError(t, observer.Finalize())
+}
+
+// The same outcome when the reasoning phase arrives as many ordinary frames.
+func TestStreamTerminalObserverRequiredToolReasoningFramesPastCapReleaseLaterToolCall(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	for range 64 {
+		_, err := io.WriteString(observer, `data: {"choices":[{"delta":{"reasoning_content":"`+strings.Repeat("r", 20*1024)+`"}}]}`+"\n\n")
+		require.NoError(t, err)
+	}
+	_, err := io.WriteString(observer, requiredToolObserverToolCallFrame)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Contains(t, rec.Body.String(), "reasoning_content")
+	assert.Contains(t, rec.Body.String(), "tool_calls")
+	assert.NoError(t, observer.Finalize())
+}
+
+// Answer content past the cap still fails closed, chunked or not, so a late
+// tool call cannot release a truncated withheld buffer.
+func TestStreamTerminalObserverRequiredToolChunkedTextPastCapFailsBounded(t *testing.T) {
+	rec := httptest.NewRecorder()
+	observer := NewStreamTerminalObserver(rec, NativeStreamOpenAIChat)
+	observer.RequireToolCall()
+	writeObserverChunks(t, observer, `data: {"choices":[{"delta":{"content":"`+strings.Repeat("x", 2*streamOutputGateCap)+`"}}]}`+"\n\n")
+	_, err := io.WriteString(observer, requiredToolObserverToolCallFrame)
+	require.NoError(t, err)
+	_, err = io.WriteString(observer, "data: [DONE]\n\n")
+	require.NoError(t, err)
+
+	assert.Empty(t, rec.Body.String())
+	require.ErrorIs(t, observer.Finalize(), ErrRequiredToolHoldOverflow)
+	assert.Empty(t, rec.Body.String())
 }

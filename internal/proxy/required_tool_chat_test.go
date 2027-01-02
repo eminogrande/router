@@ -16,8 +16,10 @@ import (
 	"weave-os/router/internal/flags"
 	"weave-os/router/internal/providers"
 	"weave-os/router/internal/providers/anthropic"
+	"weave-os/router/internal/providers/openai"
 	"weave-os/router/internal/proxy"
 	"weave-os/router/internal/requestcontext"
+	"weave-os/router/internal/router"
 	"weave-os/router/internal/router/hmm"
 
 	"github.com/stretchr/testify/assert"
@@ -50,10 +52,10 @@ const optionalToolChatBody = `{"model":"claude-sonnet-5-6","stream":true,"max_to
 "tool_choice":"auto",
 "messages":[{"role":"user","content":"list the files in the repo"}]}`
 
-// chatClientBoundary is the client's side of the wire. It records every write,
-// snapshots the first one that carries the tool-less text, and signals the
-// upstream so a test can order "the client has the text" against "the upstream
-// wrote its terminal frame".
+// chatClientBoundary is the client's side of the wire. It records every write
+// and signals the upstream once the client has the needle text, so a test can
+// order "the client has the text" against "the upstream wrote its terminal
+// frame".
 type chatClientBoundary struct {
 	mu                 sync.Mutex
 	header             http.Header
@@ -62,20 +64,16 @@ type chatClientBoundary struct {
 	needle             string
 	signal             chan struct{}
 	once               sync.Once
-	snapshot           string
-	textBeforeTerminal bool
-	terminalWritten    *atomic.Bool
 	upstreamDone       *atomic.Bool
 	beforeUpstreamDone int32
 }
 
-func newChatClientBoundary(needle string, terminalWritten, upstreamDone *atomic.Bool) *chatClientBoundary {
+func newChatClientBoundary(needle string, upstreamDone *atomic.Bool) *chatClientBoundary {
 	return &chatClientBoundary{
-		header:          make(http.Header),
-		signal:          make(chan struct{}),
-		needle:          needle,
-		terminalWritten: terminalWritten,
-		upstreamDone:    upstreamDone,
+		header:       make(http.Header),
+		signal:       make(chan struct{}),
+		needle:       needle,
+		upstreamDone: upstreamDone,
 	}
 }
 
@@ -91,9 +89,7 @@ func (w *chatClientBoundary) Write(p []byte) (int, error) {
 		w.beforeUpstreamDone++
 	}
 	n, err := w.body.Write(p)
-	if w.needle != "" && w.snapshot == "" && strings.Contains(w.body.String(), w.needle) {
-		w.snapshot = w.body.String()
-		w.textBeforeTerminal = w.terminalWritten == nil || !w.terminalWritten.Load()
+	if w.needle != "" && strings.Contains(w.body.String(), w.needle) {
 		w.once.Do(func() { close(w.signal) })
 	}
 	return n, err
@@ -105,12 +101,6 @@ func (w *chatClientBoundary) bodyString() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.body.String()
-}
-
-func (w *chatClientBoundary) firstTextSnapshot() (string, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.snapshot, w.textBeforeTerminal
 }
 
 func (w *chatClientBoundary) writeCount() int {
@@ -198,9 +188,8 @@ func (f *requiredToolChatFixture) bodyTo(model string) []byte {
 	return f.bodies[model]
 }
 
-// The same fixture, the same flag, the same candidates: Messages re-serves the
-// tool-less reply on the sibling, Chat delivers it. The difference is the
-// surface's hold seam, not the routing inputs.
+// The same fixture, the same flag and the same candidates: both surfaces hold
+// the tool-less reply and re-serve it on the sibling. #578 acceptance for Chat.
 func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 
@@ -212,10 +201,10 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) 
 
 	chatRec := httptest.NewRecorder()
 	require.NoError(t, f.serveChat(t, requiredToolChatBody, chatRec))
-	assert.Equal(t, 1, f.siblingCalls(), "Chat never re-serves the tool-less reply")
-	assert.Contains(t, chatRec.Body.String(), requiredToolChatText, "the client gets the tool-less text")
-	assert.Contains(t, chatRec.Body.String(), `"finish_reason":"stop"`)
-	assert.NotContains(t, chatRec.Body.String(), "toolu_chat")
+	assert.Equal(t, 2, f.siblingCalls(), "Chat holds the tool-less reply and re-serves it on the sibling too")
+	assert.NotContains(t, chatRec.Body.String(), requiredToolChatText, "the client never sees the tool-less text")
+	assert.Contains(t, chatRec.Body.String(), "toolu_chat", "the client gets the sibling's tool call")
+	assert.Contains(t, chatRec.Body.String(), `"finish_reason":"tool_calls"`)
 
 	servedBody := f.bodyTo(requiredToolServedModel)
 	require.NotNil(t, servedBody)
@@ -226,16 +215,17 @@ func TestProxyRequiredToolChoice_MessagesRescuesWhereChatDelivers(t *testing.T) 
 	debits := f.repo.recordedDebits()
 	require.Len(t, debits, 2, "one served turn per surface, each settled once")
 	assert.Equal(t, requiredToolSiblingModel, debits[0].RouterModel)
-	assert.Equal(t, requiredToolServedModel, debits[1].RouterModel)
+	assert.Equal(t, requiredToolSiblingModel, debits[1].RouterModel, "the Chat turn settles on the sibling that served it")
 }
 
-// The proof: the client holds the tool-less content while the upstream has not
-// written its terminal frame yet. There is no pre-output hold on the streaming
-// Chat path, so a terminal-time rescue could only replay visible output.
-func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientBeforeTerminalFrame(t *testing.T) {
+// The proof: with the gate wired into the Chat adapter, the tool-less content is
+// withheld. The upstream's staged head (message_start + text delta) never reaches
+// the client, so the handshake times out, the reply is re-served on the sibling,
+// and the client only ever sees the tool call.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_ToollessTextIsWithheldBeforeTerminal(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 
 	released := make(chan bool, 1)
 	f.served = func(w http.ResponseWriter) {
@@ -251,7 +241,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientB
 		select {
 		case <-boundary.signal:
 			released <- true
-		case <-time.After(5 * time.Second):
+		case <-time.After(500 * time.Millisecond):
 			released <- false
 		}
 		terminalWritten.Store(true)
@@ -264,25 +254,21 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_ContentDeltaReachesClientB
 
 	require.NoError(t, f.serveChat(t, requiredToolChatBody, boundary))
 
-	assert.True(t, <-released, "the client received the tool-less content before the upstream terminal frame existed")
-	snapshot, beforeTerminal := boundary.firstTextSnapshot()
-	assert.True(t, beforeTerminal, "the tool-less text was on the client wire before the upstream wrote its terminal")
-	assert.Contains(t, snapshot, requiredToolChatText)
-	assert.NotContains(t, snapshot, `"finish_reason":"stop"`, "the terminal frame was not on the wire yet")
-	assert.NotContains(t, snapshot, "toolu_chat")
-	assert.Zero(t, f.siblingCalls(), "no rescue runs on a committed Chat stream")
-	assert.Contains(t, boundary.bodyString(), `"finish_reason":"stop"`, "the turn still completes normally")
+	assert.False(t, <-released, "the Chat gate withholds the tool-less text, so the client never sees it early")
+	assert.Equal(t, 1, f.siblingCalls(), "the withheld reply is re-served on the sibling")
+	assert.NotContains(t, boundary.bodyString(), requiredToolChatText)
+	assert.Contains(t, boundary.bodyString(), "toolu_chat")
 }
 
-// The native OpenAI-compatible Chat adapter has the same boundary: its stream
-// terminal observer releases as soon as a frame carries usable output, so the
-// first content delta commits the turn.
-func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReachesClientBeforeTerminalFrame(t *testing.T) {
+// The native OpenAI-compatible Chat path arms the hold from the sibling walk's
+// actual eligibility, not from an early-stop redo target. Here the compatible
+// sibling is tier-unknown (no redo target) but the sibling walk is viable, so
+// the tool-less reply is withheld and re-served on the sibling that calls the
+// tool. A required-tool turn never turns a servable reply into an error: it is
+// rescued, not dropped.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatViableSiblingWalkRescues(t *testing.T) {
 	const nativeModel = slowPrimaryModel
-	var terminalWritten, upstreamDone atomic.Bool
 	var calls int32
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
-	released := make(chan bool, 1)
 
 	delta := `data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"` + nativeModel +
 		`","choices":[{"index":0,"delta":{"role":"assistant","content":"` + requiredToolChatText + `"},"finish_reason":null}]}` + "\n\n"
@@ -293,21 +279,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	decision := slowSiblingDecision()
 	primary := &fakeProvider{proxyResponse: func(w http.ResponseWriter) {
 		atomic.AddInt32(&calls, 1)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, delta)
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-		select {
-		case <-boundary.signal:
-			released <- true
-		case <-time.After(5 * time.Second):
-			released <- false
-		}
-		terminalWritten.Store(true)
-		_, _ = io.WriteString(w, terminal)
-		upstreamDone.Store(true)
+		writeSSE(w, delta+terminal)
 	}}
 	siblingToolCall := `data: {"id":"c2","object":"chat.completion.chunk","created":1,"model":"` + slowSiblingModel +
 		`","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n" +
@@ -324,16 +296,15 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 	body := `{"model":"` + decision.Model + `","stream":true,"max_tokens":4096,
 "tools":[{"type":"function","function":{"name":"Bash","description":"run","parameters":{"type":"object"}}}],
 "tool_choice":"required","messages":[{"role":"user","content":"list the files in the repo"}]}`
+	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
-	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(body), boundary, req))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(body), rec, req))
 
-	assert.True(t, <-released, "the native Chat adapter put the content delta on the client wire before the terminal frame")
-	snapshot, beforeTerminal := boundary.firstTextSnapshot()
-	assert.True(t, beforeTerminal, "the tool-less text was on the client wire before the upstream wrote its terminal")
-	assert.NotContains(t, snapshot, `"finish_reason":"stop"`)
-	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "a committed Chat stream is never re-dispatched")
-	assert.Empty(t, sibling.proxyBodies, "the compatible sibling is never reached")
-	assert.Contains(t, boundary.bodyString(), `"finish_reason":"stop"`)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "the primary is tried once")
+	assert.NotEmpty(t, sibling.proxyBodies, "the viable sibling walk re-serves the withheld reply")
+	assert.NotContains(t, rec.Body.String(), requiredToolChatText, "the tool-less text never reaches the client")
+	assert.Contains(t, rec.Body.String(), `"tool_calls"`, "the client gets the sibling's tool call")
+	assert.Contains(t, rec.Body.String(), `"finish_reason":"tool_calls"`)
 }
 
 // Control for the two proofs above: the same staged upstream on /v1/messages,
@@ -343,7 +314,7 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NativeChatContentDeltaReac
 func TestProxyMessages_RequiredToolChoice_PreOutputHoldWithholdsTheToollessText(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var terminalWritten, upstreamDone atomic.Bool
-	boundary := newChatClientBoundary(requiredToolChatText, &terminalWritten, &upstreamDone)
+	boundary := newChatClientBoundary(requiredToolChatText, &upstreamDone)
 
 	released := make(chan bool, 1)
 	f.served = func(w http.ResponseWriter) {
@@ -403,13 +374,32 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_OptionalToolTurnKeepsText(
 	assert.Contains(t, rec.Body.String(), requiredToolChatText)
 }
 
+// A Claude Code tool-result turn may answer with text even though the
+// early-stop redo mode is on for it: required-tool validation is armed only
+// when the client explicitly required a tool call.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_ClaudeCodeToolResultTurnKeepsText(t *testing.T) {
+	f := newRequiredToolChatFixture(t)
+
+	ctx := requestcontext.WithClientIdentity(authedCtx("11111111-1111-1111-1111-111111111111"), requestcontext.ClientIdentity{ClientApp: requestcontext.ClientAppClaudeCode})
+	ctx = billing.WithOrganizationPrepaid(ctx)
+	ctx = context.WithValue(ctx, requestcontext.ExternalIDContextKey{}, "org-required-tool-chat")
+	body := strings.Replace(optionalToolChatBody, `"messages":[`,
+		`"messages":[{"role":"user","content":"list the files in the repo"},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},{"role":"tool","tool_call_id":"call_1","content":"a.txt"}],"x":[`, 1)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	rec := httptest.NewRecorder()
+	require.NoError(t, f.svc.ProxyOpenAIChatCompletion(ctx, []byte(body), rec, req))
+
+	assert.Zero(t, f.siblingCalls(), "a tool-result turn with tool_choice auto is never withheld")
+	assert.Contains(t, rec.Body.String(), requiredToolChatText)
+}
+
 // The one Chat pre-output hold that does exist is the non-streaming buffer:
 // the whole reply is translated before any client byte. It still has no
 // required-tool rescue hook, so the tool-less reply is delivered as-is.
 func TestProxyOpenAIChatCompletion_RequiredToolChoice_NonStreamingReplyIsBufferedButNotRescued(t *testing.T) {
 	f := newRequiredToolChatFixture(t)
 	var upstreamDone atomic.Bool
-	boundary := newChatClientBoundary("", nil, &upstreamDone)
+	boundary := newChatClientBoundary("", &upstreamDone)
 	f.served = func(w http.ResponseWriter) {
 		full := anthropicSSE(requiredToolServedModel, []string{textBlock(requiredToolChatText)}, "end_turn")
 		cut := strings.Index(full, "event: message_delta")
@@ -429,4 +419,125 @@ func TestProxyOpenAIChatCompletion_RequiredToolChoice_NonStreamingReplyIsBuffere
 	assert.Equal(t, int32(0), boundary.writesBeforeUpstreamDone(), "the whole reply is buffered before the first client byte")
 	assert.Contains(t, boundary.bodyString(), requiredToolChatText)
 	assert.Contains(t, boundary.header.Get("Content-Type"), "application/json")
+}
+
+// Seed models stream a tool call as text markup. The required-tool hold must
+// judge the converted stream, not the raw markup: the model did call the tool.
+const (
+	requiredToolSeedModel        = "qwen/qwen3.6-35b-a3b"
+	requiredToolSeedSiblingModel = "xiaomi/mimo-v2.5-pro"
+)
+
+const requiredToolSeedBody = `{"model":"qwen/qwen3.6-35b-a3b","stream":true,"max_tokens":4096,
+"tools":[{"type":"function","function":{"name":"Shell","description":"run","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}}],
+"tool_choice":"required",
+"messages":[{"role":"user","content":"list the files in the repo"}]}`
+
+func requiredToolSeedMarkupFrames(model string) []string {
+	parts := []string{
+		"<seed:tool_call>",
+		"<function_name>Shell</function_name>",
+		`<argument>{"command": "ls"}</argument>`,
+		"</seed:tool_call>",
+	}
+	frames := make([]string, 0, len(parts)+2)
+	for _, part := range parts {
+		frames = append(frames, `data: {"id":"gen-1","object":"chat.completion.chunk","model":"`+model+
+			`","choices":[{"index":0,"delta":{"role":"assistant","content":`+quoteJSON(part)+`},"finish_reason":null}]}`+"\n\n")
+	}
+	return append(frames,
+		`data: {"id":"gen-1","object":"chat.completion.chunk","model":"`+model+
+			`","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":20}}`+"\n\n",
+		"data: [DONE]\n\n")
+}
+
+func requiredToolSeedSiblingFrames(model string) []string {
+	return []string{
+		`data: {"id":"c2","object":"chat.completion.chunk","model":"` + model +
+			`","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_sib","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}` + "\n\n",
+		"data: [DONE]\n\n",
+	}
+}
+
+// runRequiredToolSeedMarkup serves the #578 Seed turn through /v1/chat/completions
+// with the requested model alias and returns what reached the client.
+func runRequiredToolSeedMarkup(t *testing.T, requestModel string) (siblingCalls int, body string, debits []billing.DebitParams) {
+	t.Helper()
+	var mu sync.Mutex
+	calls := map[string]int{}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		model := gjson.GetBytes(body, "model").String()
+		mu.Lock()
+		calls[model]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		frames := requiredToolSeedMarkupFrames(requiredToolSeedModel)
+		if model == requiredToolSeedSiblingModel {
+			frames = requiredToolSeedSiblingFrames(requiredToolSeedSiblingModel)
+		}
+		for _, frame := range frames {
+			_, _ = io.WriteString(w, frame)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	decision := router.Decision{
+		Provider: providers.ProviderOpenRouter,
+		Model:    requiredToolSeedModel,
+		Metadata: &router.RoutingMetadata{
+			PolicyGroup:     "cluster-seed",
+			CandidateModels: []string{requiredToolSeedModel, requiredToolSeedSiblingModel},
+			CandidateProviders: map[string]string{
+				requiredToolSeedModel:        providers.ProviderOpenRouter,
+				requiredToolSeedSiblingModel: providers.ProviderOpenRouter,
+			},
+		},
+	}
+	repo := &capturingBillingRepo{}
+	svc := proxy.WithDeps(proxy.WithStrategyPorts(proxy.NewService(
+		&fakeRouter{decision: decision},
+		dispatch.NewClients(map[string]providers.Client{providers.ProviderOpenRouter: openai.NewClient("test-openrouter-key", upstream.URL)}),
+		nil, newFakePinStore(), false, providers.ProviderOpenRouter, requiredToolSeedModel, newCaptureTelemetry()), hmm.ServingPorts()),
+		proxy.Deps{Telemetry: proxy.TelemetryDeps{Billing: billing.NewService(repo)}}).
+		WithDeploymentKeyedProviders(map[string]struct{}{providers.ProviderOpenRouter: {}}).
+		WithRetrySleep(noRetrySleep).
+		WithEarlyStopRedo(flags.EarlyStopRedoOn)
+
+	requestBody := strings.Replace(requiredToolSeedBody, `"model":"`+requiredToolSeedModel+`"`, `"model":"`+requestModel+`"`, 1)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(""))
+	require.NoError(t, svc.ProxyOpenAIChatCompletion(requiredToolChatCtx(), []byte(requestBody), rec, req))
+
+	mu.Lock()
+	defer mu.Unlock()
+	return calls[requiredToolSeedSiblingModel], rec.Body.String(), repo.recordedDebits()
+}
+
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupSatisfiesRequiredTool(t *testing.T) {
+	siblingCalls, body, debits := runRequiredToolSeedMarkup(t, requiredToolSeedModel)
+
+	assert.Zero(t, siblingCalls, "Seed markup that converts to the required tool call is not re-served")
+	assert.NotContains(t, body, "<seed", "no raw markup reaches the client")
+	assert.Contains(t, body, `"tool_calls"`, "the Seed markup converts into a structured tool call")
+	assert.Contains(t, body, `"Shell"`)
+	assert.Contains(t, body, `"finish_reason":"tool_calls"`)
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredToolSeedModel, debits[0].RouterModel, "the model that streamed the markup served the turn")
+}
+
+// A routing alias arms RequireChatOutput on the attempt. The Seed writer still
+// has to convert the markup before the streaming observer judges it, but the
+// dispatch layer must still see that observer through the Seed writer.
+func TestProxyOpenAIChatCompletion_RequiredToolChoice_SeedMarkupWithAutoModelSatisfiesRequiredTool(t *testing.T) {
+	siblingCalls, body, debits := runRequiredToolSeedMarkup(t, router.ModelAutomaticAlias)
+
+	assert.Zero(t, siblingCalls, "Seed markup that converts to the required tool call is not re-served")
+	assert.NotContains(t, body, "<seed", "no raw markup reaches the client")
+	assert.Contains(t, body, `"tool_calls"`, "the Seed markup converts into a structured tool call")
+	assert.Contains(t, body, `"Shell"`)
+	assert.Contains(t, body, `"finish_reason":"tool_calls"`)
+	require.Len(t, debits, 1, "one served turn settles exactly once")
+	assert.Equal(t, requiredToolSeedModel, debits[0].RouterModel, "the model that streamed the markup served the turn")
 }

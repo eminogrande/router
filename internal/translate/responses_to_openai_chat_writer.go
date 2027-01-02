@@ -245,34 +245,25 @@ func (t *ResponsesToOpenAIChatWriter) translateEvent(raw []byte) error {
 			"frame_bytes", len(data))
 		return t.emitStreamError("api_error", malformedResponsesFrameMessage)
 	}
+	if output, reasoning := ResponsesProgress(data); output {
+		t.markOutputProgress()
+	} else if reasoning {
+		t.markReasoningProgress()
+	}
 	switch responsesEventType(jsonpath.GetBytes(data, "type").String()) {
 	case responsesOutputItemAdded:
-		if responsesItemType(jsonpath.GetBytes(data, "item.type").String()) != responsesReasoningItem {
-			t.markOutputProgress()
-		}
 		return t.handleOutputItemAdded(data)
 	case "response.output_text.delta":
-		t.markOutputProgress()
 		return t.emitContentDelta(int(jsonpath.GetBytes(data, "output_index").Int()), jsonpath.GetBytes(data, "delta").String())
 	case responsesReasoningSummaryDelta, responsesReasoningTextDelta:
-		if delta := jsonpath.GetBytes(data, "delta"); delta.Type == jsonpath.String && delta.Str != "" {
-			t.markReasoningProgress()
-		}
 		return t.emitReasoningDelta(int(jsonpath.GetBytes(data, "output_index").Int()), jsonpath.GetBytes(data, "delta").String())
 	case "response.function_call_arguments.delta":
-		t.markOutputProgress()
 		t.bufferToolArgs(data, "delta", true)
 		return nil
 	case "response.function_call_arguments.done":
-		t.markOutputProgress()
 		t.bufferToolArgs(data, "arguments", false)
 		return nil
 	case responsesOutputItemDone:
-		if responsesItemType(jsonpath.GetBytes(data, "item.type").String()) != responsesReasoningItem {
-			t.markOutputProgress()
-		} else if completedReasoningHasProgress(jsonpath.GetBytes(data, "item")) {
-			t.markReasoningProgress()
-		}
 		return t.handleOutputItemDone(data)
 	case "error":
 		return t.emitStreamError(responsesErrorEventFailure(data))

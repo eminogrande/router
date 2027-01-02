@@ -246,7 +246,7 @@ func (f Fallback) dispatchPlanned(ctx context.Context, in FailoverInputs, plan i
 		},
 		RetryDelay: func(attempt Attempt, err error, backoff time.Duration) (time.Duration, bool) {
 			binding, _ := catalog.BindingFor(attempt.Target.CatalogID, attempt.Target.Provider)
-			if binding.DirectFailover || errors.Is(err, errBlankChatCompletion) {
+			if binding.DirectFailover || errors.Is(err, errBlankChatCompletion) || errors.Is(err, ErrRequiredToolOmitted) {
 				return 0, false
 			}
 			if !accounts.Bound() && attempt.Target.Provider == in.InitialDecision.Provider && preferSibling(ctx, in.siblingReady, err) {

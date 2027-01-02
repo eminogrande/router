@@ -21,6 +21,8 @@ func (w *fallbackUsageResponseWriter) Header() http.Header {
 	return w.inner.Header()
 }
 
+func (w *fallbackUsageResponseWriter) Unwrap() http.ResponseWriter { return w.inner }
+
 func (w *fallbackUsageResponseWriter) WriteHeader(statusCode int) {
 	sse.PrepareJSONResponse(w.inner)
 	w.inner.WriteHeader(statusCode)
@@ -43,4 +45,12 @@ func (w *fallbackUsageResponseWriter) ArmOutputProgress(mark func()) bool {
 		return false
 	}
 	return arm.ArmOutputProgress(mark)
+}
+
+func (w *fallbackUsageResponseWriter) ArmReasoningProgress(mark func()) bool {
+	arm, ok := w.inner.(interface{ ArmReasoningProgress(func()) bool })
+	if !ok {
+		return false
+	}
+	return arm.ArmReasoningProgress(mark)
 }

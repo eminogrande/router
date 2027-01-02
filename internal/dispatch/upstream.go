@@ -19,6 +19,27 @@ func NewUpstream(client providers.Client) Upstream {
 	return Upstream{client: client}
 }
 
+func chatStreamObserverBehindWriters(w http.ResponseWriter) *StreamTerminalObserver {
+	for range 16 {
+		if stream, ok := w.(*StreamTerminalObserver); ok {
+			if stream.protocol == NativeStreamOpenAIChat {
+				return stream
+			}
+			return nil
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		next := unwrapper.Unwrap()
+		if next == nil || next == w {
+			return nil
+		}
+		w = next
+	}
+	return nil
+}
+
 func (u Upstream) Proxy(ctx context.Context, decision router.Decision, prep providers.PreparedRequest, w http.ResponseWriter, r *http.Request) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -29,7 +50,7 @@ func (u Upstream) Proxy(ctx context.Context, decision router.Decision, prep prov
 	}
 	var terminal *StreamTerminalObserver
 	if u.requireChatOutput && prep.Endpoint == providers.EndpointChatCompletions {
-		if stream, ok := w.(*StreamTerminalObserver); ok && stream.protocol == NativeStreamOpenAIChat {
+		if stream := chatStreamObserverBehindWriters(w); stream != nil {
 			stream.recoverChatError = true
 		} else {
 			terminal = NewStreamTerminalObserver(w, NativeNonStreamOpenAIChat)
